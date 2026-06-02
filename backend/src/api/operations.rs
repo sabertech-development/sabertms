@@ -22,6 +22,13 @@ pub(crate) const OPERATIONS_COMMAND_CENTER_ROUTE: &str = "/command-center";
 pub(crate) const OPERATIONS_EXCEPTIONS_ROUTE: &str = "/exceptions";
 pub(crate) const OPERATIONS_PREFERENCES_ROUTE: &str = "/preferences";
 pub(crate) const OPERATIONS_SLA_RULES_ROUTE: &str = "/sla-rules";
+pub(crate) const OPERATIONS_REASON_CODES_ROUTE: &str = "/reason-codes";
+pub(crate) const OPERATIONS_HANDOFFS_ROUTE: &str = "/handoffs";
+pub(crate) const OPERATIONS_SUPERVISOR_REVIEWS_ROUTE: &str = "/supervisor-reviews";
+pub(crate) const OPERATIONS_DATA_QUALITY_ROUTE: &str = "/data-quality";
+pub(crate) const OPERATIONS_EXPORTS_ROUTE: &str = "/exports";
+pub(crate) const OPERATIONS_RETENTION_POLICY_ROUTE: &str = "/retention-policy";
+pub(crate) const OPERATIONS_LEGAL_HOLDS_ROUTE: &str = "/legal-holds";
 pub(crate) const OPERATIONS_ACTIVITY_ROUTE: &str = "/activity";
 pub(crate) const OPERATIONS_VISIBILITY_CONTRACT_ROUTE: &str = "/visibility-contract";
 pub(crate) const OPERATIONS_BULK_REVIEW_ROUTE: &str = "/bulk-review";
@@ -34,6 +41,9 @@ const OPERATIONS_IDEMPOTENCY_TTL_HOURS: i32 = 24;
 const DEFAULT_LIMIT: i64 = 50;
 const MAX_LIMIT: i64 = 100;
 const DEFAULT_SORT: &str = "priority_desc";
+const OPERATIONS_EXPORT_DEFAULT_ROWS: i64 = 100;
+const OPERATIONS_EXPORT_MAX_ROWS: i64 = 500;
+const OPERATIONS_EXPORTS_PER_HOUR: i64 = 10;
 const OPERATIONS_ACTIVITY_RECORD_TYPES: &[&str] = &[
     "load",
     "carrier",
@@ -77,6 +87,14 @@ pub fn operations_routes() -> Router<AppState> {
             post(reopen_operations_exception),
         )
         .route(
+            "/exceptions/:exception_id/suppress",
+            post(suppress_operations_exception),
+        )
+        .route(
+            "/exceptions/:exception_id/close",
+            post(close_operations_exception),
+        )
+        .route(
             OPERATIONS_PREFERENCES_ROUTE,
             get(get_operations_preferences).put(put_operations_preferences),
         )
@@ -91,6 +109,39 @@ pub fn operations_routes() -> Router<AppState> {
         .route(
             OPERATIONS_SLA_RULES_ROUTE,
             get(get_operations_sla_rules).post(post_operations_sla_rule),
+        )
+        .route(
+            OPERATIONS_REASON_CODES_ROUTE,
+            get(get_operations_reason_codes).post(post_operations_reason_code),
+        )
+        .route(
+            OPERATIONS_HANDOFFS_ROUTE,
+            get(get_operations_handoffs).post(post_operations_handoff),
+        )
+        .route(
+            OPERATIONS_SUPERVISOR_REVIEWS_ROUTE,
+            get(get_operations_supervisor_reviews).post(post_operations_supervisor_review),
+        )
+        .route(
+            "/supervisor-reviews/:review_id/decision",
+            post(post_operations_supervisor_review_decision),
+        )
+        .route(
+            OPERATIONS_DATA_QUALITY_ROUTE,
+            get(get_operations_data_quality),
+        )
+        .route(
+            "/data-quality/:issue_id/correction",
+            post(post_operations_data_quality_correction),
+        )
+        .route(OPERATIONS_EXPORTS_ROUTE, post(post_operations_export))
+        .route(
+            OPERATIONS_RETENTION_POLICY_ROUTE,
+            get(get_operations_retention_policy),
+        )
+        .route(
+            OPERATIONS_LEGAL_HOLDS_ROUTE,
+            post(post_operations_legal_hold),
         )
         .route(OPERATIONS_ACTIVITY_ROUTE, get(get_operations_activity))
         .route(
@@ -119,6 +170,10 @@ struct OperationsCommandCenterQuery {
     carrier: Option<String>,
     severity: Option<String>,
     due_window: Option<String>,
+    responsible_role: Option<String>,
+    assignment_state: Option<String>,
+    assignment_source: Option<String>,
+    blocked_state: Option<String>,
     unresolved_blockers: Option<bool>,
     sort: Option<String>,
 }
@@ -130,6 +185,7 @@ struct OperationsCommandCenterResponse {
     queue: Vec<OperationsCommandCenterItem>,
     filters: OperationsCommandCenterFilters,
     freshness: OperationsFreshnessSummary,
+    feature_degradation: OperationsFeatureDegradationPolicy,
     next_cursor: Option<i64>,
 }
 
@@ -165,12 +221,39 @@ struct OperationsSourceFreshness {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsFeatureDegradationPolicy {
+    overall_state: String,
+    unaffected_modules: Vec<String>,
+    degraded_modules: Vec<OperationsModuleDegradationPolicy>,
+    disabled_actions: Vec<OperationsDisabledAction>,
+    message: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsModuleDegradationPolicy {
+    module: String,
+    state: String,
+    usable_reads: bool,
+    safe_actions_enabled: Vec<String>,
+    unsafe_actions_disabled: Vec<String>,
+    message: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsDisabledAction {
+    module: String,
+    action: String,
+    reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 struct OperationsObservabilityContractResponse {
     route: &'static str,
     routes: Vec<OperationsObservedRoute>,
     metrics: Vec<OperationsMetricDefinition>,
     structured_log_fields: Vec<&'static str>,
     alerts: Vec<OperationsAlertDefinition>,
+    degradation_policy: OperationsFeatureDegradationPolicy,
     redaction_policy: &'static str,
 }
 
@@ -252,6 +335,10 @@ struct OperationsCommandCenterFilters {
     carrier: Option<String>,
     severity: Option<String>,
     due_window: Option<String>,
+    responsible_role: Option<String>,
+    assignment_state: Option<String>,
+    assignment_source: Option<String>,
+    blocked_state: Option<String>,
     unresolved_blockers: Option<bool>,
     sort: String,
     limit: i64,
@@ -429,6 +516,386 @@ struct OperationsSlaRuleMutationRequest {
 struct OperationsSlaRuleMutationResponse {
     route: &'static str,
     rule: OperationsSlaRuleConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct OperationsReasonCodeConfig {
+    code: String,
+    label: String,
+    module: String,
+    action: String,
+    next_action: String,
+    severity: String,
+    sla_impact: String,
+    company_specific: bool,
+    approval_state: String,
+    active: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct OperationsReasonCodeQuery {
+    module: Option<String>,
+    action: Option<String>,
+    active: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsReasonCodeResponse {
+    route: &'static str,
+    reason_codes: Vec<OperationsReasonCodeConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+struct OperationsReasonCodeMutationRequest {
+    code: String,
+    label: String,
+    module: String,
+    action: String,
+    next_action: String,
+    severity: String,
+    sla_impact: String,
+    approval_state: Option<String>,
+    active: Option<bool>,
+    reason: String,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsReasonCodeMutationResponse {
+    route: &'static str,
+    reason_code: OperationsReasonCodeConfig,
+}
+
+#[derive(Debug, FromRow)]
+struct OperationsReasonCodeRecord {
+    code: String,
+    label: String,
+    module: String,
+    action: String,
+    next_action: String,
+    severity: String,
+    sla_impact: String,
+    company_specific: bool,
+    approval_state: String,
+    active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct OperationsHandoffRelatedRecord {
+    record_type: String,
+    record_id: String,
+    route: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsHandoff {
+    id: String,
+    shift_name: String,
+    from_owner: String,
+    to_owner: String,
+    note: String,
+    unresolved_blockers: Vec<String>,
+    next_actions: Vec<String>,
+    related_records: Vec<OperationsHandoffRelatedRecord>,
+    created_by: String,
+    created_at: DateTime<Utc>,
+    redaction_state: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct OperationsHandoffQuery {
+    record_type: Option<String>,
+    record_id: Option<String>,
+    owner: Option<String>,
+    include_restricted: Option<bool>,
+    limit: Option<i64>,
+    cursor: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsHandoffResponse {
+    route: &'static str,
+    handoffs: Vec<OperationsHandoff>,
+    next_cursor: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+struct OperationsHandoffMutationRequest {
+    shift_name: String,
+    from_owner: String,
+    to_owner: String,
+    note: String,
+    unresolved_blockers: Vec<String>,
+    next_actions: Vec<String>,
+    related_records: Vec<OperationsHandoffRelatedRecord>,
+    reason: String,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsHandoffMutationResponse {
+    route: &'static str,
+    handoff: OperationsHandoff,
+}
+
+#[derive(Debug, FromRow)]
+struct OperationsHandoffRecord {
+    id: uuid::Uuid,
+    shift_name: String,
+    from_owner: String,
+    to_owner: String,
+    note: String,
+    unresolved_blockers: Vec<String>,
+    next_actions: Vec<String>,
+    created_by_email: String,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct OperationsHandoffRelatedRecordRow {
+    record_type: String,
+    record_id: String,
+    route: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+struct OperationsSupervisorReview {
+    id: String,
+    review_type: String,
+    source_module: String,
+    source_route: String,
+    related_record_type: String,
+    related_record_id: String,
+    severity: String,
+    status: String,
+    owner: String,
+    reason: String,
+    requested_action: String,
+    risk_factors: Vec<String>,
+    decision: Option<String>,
+    decision_reason: Option<String>,
+    assigned_owner: Option<String>,
+    reviewer: Option<String>,
+    created_by: String,
+    created_at: DateTime<Utc>,
+    decided_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct OperationsSupervisorReviewQuery {
+    review_type: Option<String>,
+    status: Option<String>,
+    owner: Option<String>,
+    severity: Option<String>,
+    limit: Option<i64>,
+    cursor: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsSupervisorReviewResponse {
+    route: &'static str,
+    reviews: Vec<OperationsSupervisorReview>,
+    next_cursor: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+struct OperationsSupervisorReviewMutationRequest {
+    review_type: String,
+    source_module: String,
+    source_route: String,
+    related_record_type: String,
+    related_record_id: String,
+    severity: String,
+    owner: Option<String>,
+    reason: String,
+    requested_action: String,
+    risk_factors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+struct OperationsSupervisorReviewDecisionRequest {
+    action: String,
+    reason: String,
+    assigned_owner: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsSupervisorReviewMutationResponse {
+    route: &'static str,
+    review: OperationsSupervisorReview,
+}
+
+#[derive(Debug, FromRow)]
+struct OperationsSupervisorReviewRecord {
+    id: uuid::Uuid,
+    review_type: String,
+    source_module: String,
+    source_route: String,
+    related_record_type: String,
+    related_record_id: String,
+    severity: String,
+    status: String,
+    owner: String,
+    reason: String,
+    requested_action: String,
+    risk_factors: Vec<String>,
+    decision: Option<String>,
+    decision_reason: Option<String>,
+    assigned_owner: Option<String>,
+    reviewer_email: Option<String>,
+    created_by_email: String,
+    created_at: DateTime<Utc>,
+    decided_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct OperationsDataQualityQuery {
+    module: Option<String>,
+    issue_type: Option<String>,
+    status: Option<String>,
+    owner: Option<String>,
+    limit: Option<i64>,
+    cursor: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsDataQualityResponse {
+    route: &'static str,
+    issues: Vec<OperationsDataQualityIssue>,
+    next_cursor: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsDataQualityIssue {
+    id: String,
+    issue_type: String,
+    module: String,
+    record_type: String,
+    record_id: String,
+    source_route: String,
+    correction_route: String,
+    owner: String,
+    severity: String,
+    message: String,
+    correction_status: String,
+    reason: Option<String>,
+    detected_at: DateTime<Utc>,
+    tenant_scope: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+struct OperationsDataQualityCorrectionRequest {
+    status: String,
+    owner: Option<String>,
+    reason: String,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsDataQualityCorrectionResponse {
+    route: &'static str,
+    issue_id: String,
+    status: String,
+    owner: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+struct OperationsExportRequest {
+    dataset: String,
+    format: String,
+    #[serde(default)]
+    filters: serde_json::Value,
+    limit: Option<i64>,
+    reason: String,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsExportResponse {
+    route: &'static str,
+    export_id: String,
+    dataset: String,
+    format: String,
+    row_count: usize,
+    limit: i64,
+    redaction_state: String,
+    filter_metadata: serde_json::Value,
+    rows: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsRetentionPolicyResponse {
+    route: &'static str,
+    retention_classes: Vec<OperationsRetentionClass>,
+    legal_hold_policy: OperationsLegalHoldPolicy,
+    destructive_delete_policy: OperationsDestructiveDeletePolicy,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsRetentionClass {
+    record_type: &'static str,
+    retention_days: i64,
+    purge_action: &'static str,
+    legal_hold_preserves_record: bool,
+    notes: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsLegalHoldPolicy {
+    route: &'static str,
+    supported_states: Vec<&'static str>,
+    supported_hold_types: Vec<&'static str>,
+    release_requires_reason: bool,
+    preserves_records: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsDestructiveDeletePolicy {
+    requires_permission: &'static str,
+    blocks_legal_hold_records: bool,
+    requires_reason: bool,
+    audit_operation: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsDestructiveDeleteDecision {
+    state: String,
+    reason_code: String,
+    next_action: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+struct OperationsLegalHoldRequest {
+    record_type: String,
+    record_id: String,
+    hold_state: String,
+    hold_type: String,
+    reason: String,
+    release_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsLegalHoldResponse {
+    route: &'static str,
+    hold_id: String,
+    record_type: String,
+    record_id: String,
+    hold_state: String,
+    hold_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OperationsDataQualityCorrectionStatus {
+    issue_id: String,
+    status: String,
+    owner: String,
+    reason: String,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct OperationsDataQualityCorrectionRecord {
+    issue_id: String,
+    status: String,
+    owner: String,
+    reason: String,
+    updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, FromRow)]
@@ -983,6 +1450,586 @@ async fn post_operations_sla_rule(
     }
 }
 
+async fn get_operations_reason_codes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<OperationsReasonCodeQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match operations_reason_codes_response_from_db(db, company_name, query).await {
+        Ok(response) => Json(response).into_response(),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_reason_codes_query_failed",
+        ),
+    }
+}
+
+async fn post_operations_reason_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<OperationsReasonCodeMutationRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !can_manage_operations_reason_codes(&user) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_reason_code_mutation_not_permitted",
+        );
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(code) = validate_operations_reason_code_request(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let route = "POST /api/operations/reason-codes";
+    let idempotency = match operations_idempotency_claim(db, &user, &headers, route, &payload).await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match upsert_operations_reason_code(db, company_name, &user, &headers, payload).await {
+        Ok(reason_code) => {
+            let response = OperationsReasonCodeMutationResponse { route, reason_code };
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_reason_code_write_failed",
+        ),
+    }
+}
+
+async fn get_operations_handoffs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<OperationsHandoffQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match operations_handoffs_from_db(db, company_name, &user, query).await {
+        Ok(response) => Json(response).into_response(),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_handoffs_query_failed",
+        ),
+    }
+}
+
+async fn post_operations_handoff(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<OperationsHandoffMutationRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !can_create_operations_handoff(&user) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_handoff_create_not_permitted",
+        );
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(code) = validate_operations_handoff_request(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let route = "POST /api/operations/handoffs";
+    let idempotency = match operations_idempotency_claim(db, &user, &headers, route, &payload).await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match create_operations_handoff_in_db(db, company_name, &user, &headers, payload).await {
+        Ok(handoff) => {
+            let response = OperationsHandoffMutationResponse { route, handoff };
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_handoff_create_failed",
+        ),
+    }
+}
+
+async fn get_operations_supervisor_reviews(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<OperationsSupervisorReviewQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match operations_supervisor_reviews_from_db(db, company_name, query).await {
+        Ok(response) => Json(response).into_response(),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_supervisor_reviews_query_failed",
+        ),
+    }
+}
+
+async fn post_operations_supervisor_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<OperationsSupervisorReviewMutationRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !can_create_operations_supervisor_review(&user) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_supervisor_review_create_not_permitted",
+        );
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(code) = validate_operations_supervisor_review_request(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let route = "POST /api/operations/supervisor-reviews";
+    let idempotency = match operations_idempotency_claim(db, &user, &headers, route, &payload).await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match create_operations_supervisor_review_in_db(db, company_name, &user, &headers, payload)
+        .await
+    {
+        Ok(review) => {
+            let response = OperationsSupervisorReviewMutationResponse { route, review };
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_supervisor_review_create_failed",
+        ),
+    }
+}
+
+async fn post_operations_supervisor_review_decision(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(review_id): Path<uuid::Uuid>,
+    Json(payload): Json<OperationsSupervisorReviewDecisionRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !can_decide_operations_supervisor_review(&user) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_supervisor_review_decision_not_permitted",
+        );
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(code) = validate_operations_supervisor_review_decision(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let route = "POST /api/operations/supervisor-reviews/:review_id/decision";
+    let idempotency_payload = serde_json::json!({
+        "review_id": review_id,
+        "request": &payload
+    });
+    let idempotency = match operations_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        route,
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match decide_operations_supervisor_review_in_db(
+        db,
+        company_name,
+        &user,
+        &headers,
+        review_id,
+        payload,
+    )
+    .await
+    {
+        Ok(Some(review)) => {
+            let response = OperationsSupervisorReviewMutationResponse { route, review };
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Ok(None) => operations_error(
+            StatusCode::NOT_FOUND,
+            "operations_supervisor_review_not_found",
+        ),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_supervisor_review_decision_failed",
+        ),
+    }
+}
+
+async fn get_operations_data_quality(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<OperationsDataQualityQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match operations_data_quality_from_db(db, company_name, query).await {
+        Ok(response) => Json(response).into_response(),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_data_quality_query_failed",
+        ),
+    }
+}
+
+async fn post_operations_data_quality_correction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(issue_id): Path<String>,
+    Json(payload): Json<OperationsDataQualityCorrectionRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !can_manage_operations_data_quality(&user) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_data_quality_correction_not_permitted",
+        );
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if issue_id.trim().is_empty() {
+        return operations_error(
+            StatusCode::BAD_REQUEST,
+            "operations_data_quality_issue_id_required",
+        );
+    }
+    if let Err(code) = validate_operations_data_quality_correction(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let route = "POST /api/operations/data-quality/:issue_id/correction";
+    let idempotency_payload = serde_json::json!({
+        "issue_id": issue_id.trim(),
+        "request": &payload
+    });
+    let idempotency = match operations_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        route,
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match upsert_operations_data_quality_correction(
+        db,
+        company_name,
+        &user,
+        &headers,
+        issue_id.trim(),
+        payload,
+    )
+    .await
+    {
+        Ok(status) => {
+            let response = OperationsDataQualityCorrectionResponse {
+                route,
+                issue_id: status.issue_id,
+                status: status.status,
+                owner: status.owner,
+            };
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_data_quality_correction_failed",
+        ),
+    }
+}
+
+async fn post_operations_export(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<OperationsExportRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !can_export_operations(&user) {
+        return operations_error(StatusCode::FORBIDDEN, "operations_export_not_permitted");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name.to_string(),
+        Err(response) => return response,
+    };
+    if let Err(code) = validate_operations_export_request(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    let Some(db) = state.db.as_ref() else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let route = "POST /api/operations/exports";
+    let idempotency = match operations_idempotency_claim(db, &user, &headers, route, &payload).await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    if operations_export_recent_count(db, &company_name, user.id)
+        .await
+        .map_or(true, |count| count >= OPERATIONS_EXPORTS_PER_HOUR)
+    {
+        return operations_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "operations_export_rate_limited",
+        );
+    }
+
+    match operations_export_response_from_db(db, &company_name, &user, &headers, payload).await {
+        Ok(response) => {
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_export_failed",
+        ),
+    }
+}
+
+async fn get_operations_retention_policy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    if let Err(response) = operations_company_scope(&user) {
+        return response;
+    }
+
+    Json(operations_retention_policy_response()).into_response()
+}
+
+async fn post_operations_legal_hold(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<OperationsLegalHoldRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !can_manage_operations_legal_hold(&user) {
+        return operations_error(StatusCode::FORBIDDEN, "operations_legal_hold_not_permitted");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name.to_string(),
+        Err(response) => return response,
+    };
+    if let Err(code) = validate_operations_legal_hold_request(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    let Some(db) = state.db.as_ref() else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let route = "POST /api/operations/legal-holds";
+    let idempotency = match operations_idempotency_claim(db, &user, &headers, route, &payload).await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match upsert_operations_legal_hold(db, &company_name, &user, &headers, payload).await {
+        Ok(response) => {
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_legal_hold_write_failed",
+        ),
+    }
+}
+
 async fn get_operations_activity(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1170,6 +2217,40 @@ async fn create_operations_exception(
             Err(response) => return response,
         };
 
+    match operations_reason_codes_from_db(&db, &company_name).await {
+        Ok(reason_codes) => {
+            let module = required_string(payload.source_module.clone());
+            let reason_code = required_string(payload.reason_code.clone());
+            if let Err(code) =
+                validate_operations_reason_code(&reason_codes, &module, "created", &reason_code)
+            {
+                return operations_error(StatusCode::BAD_REQUEST, code);
+            }
+        }
+        Err(_) => {
+            return operations_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "operations_reason_codes_query_failed",
+            );
+        }
+    }
+
+    match operations_duplicate_active_exception_exists(&db, &company_name, &payload).await {
+        Ok(true) => {
+            return operations_error(
+                StatusCode::CONFLICT,
+                "operations_exception_duplicate_active",
+            );
+        }
+        Ok(false) => {}
+        Err(_) => {
+            return operations_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "operations_exception_duplicate_check_failed",
+            );
+        }
+    }
+
     match create_operations_exception_in_db(db, company_name, &user, &headers, payload).await {
         Ok(exception) => {
             let response = OperationsExceptionMutationResponse {
@@ -1222,6 +2303,24 @@ async fn update_operations_exception(
             Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
             Err(response) => return response,
         };
+
+    match operations_reason_codes_from_db(&db, &company_name).await {
+        Ok(reason_codes) => {
+            let module = required_string(payload.source_module.clone());
+            let reason_code = required_string(payload.reason_code.clone());
+            if let Err(code) =
+                validate_operations_reason_code(&reason_codes, &module, "updated", &reason_code)
+            {
+                return operations_error(StatusCode::BAD_REQUEST, code);
+            }
+        }
+        Err(_) => {
+            return operations_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "operations_reason_codes_query_failed",
+            );
+        }
+    }
 
     match update_operations_exception_in_db(
         db,
@@ -1329,6 +2428,40 @@ async fn reopen_operations_exception(
     .await
 }
 
+async fn suppress_operations_exception(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(exception_id): Path<uuid::Uuid>,
+    Json(payload): Json<OperationsExceptionActionRequest>,
+) -> Response {
+    mutate_operations_exception_action(
+        state,
+        headers,
+        exception_id,
+        payload,
+        "suppressed",
+        "POST /api/operations/exceptions/:exception_id/suppress",
+    )
+    .await
+}
+
+async fn close_operations_exception(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(exception_id): Path<uuid::Uuid>,
+    Json(payload): Json<OperationsExceptionActionRequest>,
+) -> Response {
+    mutate_operations_exception_action(
+        state,
+        headers,
+        exception_id,
+        payload,
+        "closed",
+        "POST /api/operations/exceptions/:exception_id/close",
+    )
+    .await
+}
+
 async fn mutate_operations_exception_action(
     state: AppState,
     headers: HeaderMap,
@@ -1343,6 +2476,41 @@ async fn mutate_operations_exception_action(
     };
     if let Err(code) = validate_exception_action_request(&payload, operation) {
         return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    match operations_exception_lifecycle_context(&db, &company_name, exception_id).await {
+        Ok(Some((current_status, source_module))) => {
+            if let Err(code) = validate_exception_lifecycle_transition(&current_status, operation) {
+                return operations_error(StatusCode::CONFLICT, code);
+            }
+            match operations_reason_codes_from_db(&db, &company_name).await {
+                Ok(reason_codes) => {
+                    let reason_code = required_string(payload.reason_code.clone());
+                    if let Err(code) = validate_operations_reason_code(
+                        &reason_codes,
+                        &source_module,
+                        operation,
+                        &reason_code,
+                    ) {
+                        return operations_error(StatusCode::BAD_REQUEST, code);
+                    }
+                }
+                Err(_) => {
+                    return operations_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "operations_reason_codes_query_failed",
+                    );
+                }
+            }
+        }
+        Ok(None) => {
+            return operations_error(StatusCode::NOT_FOUND, "operations_exception_not_found")
+        }
+        Err(_) => {
+            return operations_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "operations_exception_status_query_failed",
+            );
+        }
     }
 
     let idempotency_route_family = "POST /api/operations/exceptions/:exception_id";
@@ -1598,6 +2766,7 @@ async fn operations_command_center_from_db(
     let generated_at = Utc::now();
     let freshness = operations_freshness_summary(&queue, generated_at);
     let modules = operations_module_summaries(&queue, generated_at);
+    let feature_degradation = operations_feature_degradation_policy(&freshness);
 
     Ok(OperationsCommandCenterResponse {
         route: "GET /api/operations/command-center",
@@ -1605,6 +2774,7 @@ async fn operations_command_center_from_db(
         queue: page,
         filters,
         freshness,
+        feature_degradation,
         next_cursor,
     })
 }
@@ -1652,6 +2822,414 @@ async fn operations_exceptions_from_db(
         exceptions: page,
         filters,
         next_cursor,
+    })
+}
+
+async fn operations_data_quality_from_db(
+    db: &PgPool,
+    company_name: &str,
+    query: OperationsDataQualityQuery,
+) -> Result<OperationsDataQualityResponse, sqlx::Error> {
+    let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let cursor = query.cursor.unwrap_or(0).max(0);
+    let module = normalize_optional_filter(query.module.as_deref());
+    let issue_type = normalize_optional_filter(query.issue_type.as_deref());
+    let status = normalize_optional_filter(query.status.as_deref());
+    let owner = normalize_optional_filter(query.owner.as_deref());
+    let fetch_limit = (limit + cursor + 100).clamp(100, 300);
+
+    let mut rows = Vec::new();
+    rows.extend(load_work_items(db, company_name, fetch_limit).await?);
+    rows.extend(task_work_items(db, company_name, fetch_limit).await?);
+    rows.extend(tender_work_items(db, company_name, fetch_limit).await?);
+    rows.extend(tracking_work_items(db, company_name, fetch_limit).await?);
+    rows.extend(document_work_items(db, company_name, fetch_limit).await?);
+    rows.extend(loadboard_work_items(db, company_name, fetch_limit).await?);
+    rows.extend(ltl_work_items(db, company_name, fetch_limit).await?);
+    let sla_rules = operations_sla_rules_from_db(db, company_name).await?;
+    let correction_statuses = operations_data_quality_corrections_from_db(db, company_name).await?;
+
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let mut item = OperationsCommandCenterItem::from(row);
+            apply_operations_ownership_with_sla_rules(&mut item, &sla_rules);
+            item
+        })
+        .collect::<Vec<_>>();
+
+    let mut issues =
+        operations_detect_data_quality_issues(&items, Utc::now(), &correction_statuses)
+            .into_iter()
+            .filter(|issue| {
+                module
+                    .as_deref()
+                    .map_or(true, |module| issue.module == module)
+            })
+            .filter(|issue| {
+                issue_type
+                    .as_deref()
+                    .map_or(true, |issue_type| issue.issue_type == issue_type)
+            })
+            .filter(|issue| {
+                status
+                    .as_deref()
+                    .map_or(true, |status| issue.correction_status == status)
+            })
+            .filter(|issue| {
+                owner.as_deref().map_or(true, |owner| {
+                    issue.owner.to_ascii_lowercase().contains(owner)
+                })
+            })
+            .collect::<Vec<_>>();
+
+    issues.sort_by(|left, right| {
+        severity_rank(&left.severity)
+            .cmp(&severity_rank(&right.severity))
+            .then_with(|| left.module.cmp(&right.module))
+            .then_with(|| left.record_id.cmp(&right.record_id))
+            .then_with(|| left.issue_type.cmp(&right.issue_type))
+    });
+
+    let total = issues.len() as i64;
+    let start = cursor.min(total) as usize;
+    let end = (start + limit as usize).min(issues.len());
+    let page = issues[start..end].to_vec();
+    let next_cursor = (end < issues.len()).then_some(end as i64);
+
+    Ok(OperationsDataQualityResponse {
+        route: "GET /api/operations/data-quality",
+        issues: page,
+        next_cursor,
+    })
+}
+
+async fn operations_data_quality_corrections_from_db(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<Vec<OperationsDataQualityCorrectionStatus>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, OperationsDataQualityCorrectionRecord>(
+        r#"
+        select issue_id, status, owner, reason, updated_at
+        from operations_data_quality_corrections
+        where company_name = $1
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| OperationsDataQualityCorrectionStatus {
+            issue_id: row.issue_id,
+            status: row.status,
+            owner: row.owner,
+            reason: row.reason,
+            updated_at: row.updated_at,
+        })
+        .collect())
+}
+
+async fn upsert_operations_data_quality_correction(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    issue_id: &str,
+    payload: OperationsDataQualityCorrectionRequest,
+) -> Result<OperationsDataQualityCorrectionStatus, sqlx::Error> {
+    let status = normalize_data_quality_correction_status(&payload.status);
+    let owner = payload
+        .owner
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Data quality queue")
+        .to_string();
+    let reason = payload.reason.trim().to_string();
+    let record = sqlx::query_as::<_, OperationsDataQualityCorrectionRecord>(
+        r#"
+        insert into operations_data_quality_corrections (
+            company_name, issue_id, status, owner, reason, updated_by, updated_by_email,
+            correlation_id, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, now(), now())
+        on conflict (company_name, issue_id)
+        do update set
+            status = excluded.status,
+            owner = excluded.owner,
+            reason = excluded.reason,
+            updated_by = excluded.updated_by,
+            updated_by_email = excluded.updated_by_email,
+            correlation_id = excluded.correlation_id,
+            updated_at = now()
+        returning issue_id, status, owner, reason, updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(issue_id)
+    .bind(&status)
+    .bind(&owner)
+    .bind(&reason)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(correlation_id(headers))
+    .fetch_one(db)
+    .await?;
+
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "operations_data_quality_correction_status",
+        "POST /api/operations/data-quality/:issue_id/correction",
+        "data_quality_issue",
+        issue_id,
+        None,
+        Some(serde_json::json!({
+            "status": record.status,
+            "owner": record.owner,
+            "reason": record.reason
+        })),
+        Some(record.reason.as_str()),
+    )
+    .await?;
+
+    Ok(OperationsDataQualityCorrectionStatus {
+        issue_id: record.issue_id,
+        status: record.status,
+        owner: record.owner,
+        reason: record.reason,
+        updated_at: record.updated_at,
+    })
+}
+
+async fn operations_export_response_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    payload: OperationsExportRequest,
+) -> Result<OperationsExportResponse, sqlx::Error> {
+    let dataset = normalize_operations_export_dataset(&payload.dataset);
+    let format = normalize_operations_export_format(&payload.format);
+    let limit = operations_export_limit(payload.limit);
+    let can_view_restricted = can_view_operations_export_restricted_fields(user);
+
+    let rows = match dataset.as_str() {
+        "command_center" => {
+            let query = operations_export_command_center_query(&payload.filters, limit);
+            let response = operations_command_center_from_db(db, company_name, user, query).await?;
+            operations_export_command_center_rows(&response.queue, can_view_restricted, limit)
+        }
+        "exceptions" => {
+            let query = operations_export_exception_query(&payload.filters, limit);
+            let response =
+                operations_exceptions_from_db(db, company_name, query, can_view_restricted).await?;
+            operations_export_exception_rows(&response.exceptions, can_view_restricted, limit)
+        }
+        "data_quality" => {
+            let query = operations_export_data_quality_query(&payload.filters, limit);
+            let response = operations_data_quality_from_db(db, company_name, query).await?;
+            operations_export_data_quality_rows(&response.issues, limit)
+        }
+        _ => Vec::new(),
+    };
+
+    let filter_metadata = operations_export_filter_metadata(&payload, limit);
+    let redaction_state = if can_view_restricted {
+        "visible".to_string()
+    } else {
+        "redacted".to_string()
+    };
+    let export_id = record_operations_export_event(
+        db,
+        company_name,
+        user,
+        headers,
+        &dataset,
+        &format,
+        rows.len(),
+        &filter_metadata,
+        &redaction_state,
+        &payload.reason,
+    )
+    .await?;
+
+    Ok(OperationsExportResponse {
+        route: "POST /api/operations/exports",
+        export_id,
+        dataset,
+        format,
+        row_count: rows.len(),
+        limit,
+        redaction_state,
+        filter_metadata,
+        rows,
+    })
+}
+
+async fn operations_export_recent_count(
+    db: &PgPool,
+    company_name: &str,
+    user_id: uuid::Uuid,
+) -> Result<i64, sqlx::Error> {
+    let count = sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from operations_export_events
+        where company_name = $1
+          and user_id = $2
+          and created_at >= now() - interval '1 hour'
+        "#,
+    )
+    .bind(company_name)
+    .bind(user_id)
+    .fetch_one(db)
+    .await?;
+    Ok(count)
+}
+
+async fn record_operations_export_event(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    dataset: &str,
+    format: &str,
+    row_count: usize,
+    filter_metadata: &serde_json::Value,
+    redaction_state: &str,
+    reason: &str,
+) -> Result<String, sqlx::Error> {
+    let export_id: uuid::Uuid = sqlx::query_scalar(
+        r#"
+        insert into operations_export_events (
+            company_name, user_id, user_email, dataset, format, row_count,
+            filters, redaction_state, reason, correlation_id, created_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, now())
+        returning id
+        "#,
+    )
+    .bind(company_name)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(dataset)
+    .bind(format)
+    .bind(row_count as i32)
+    .bind(filter_metadata)
+    .bind(redaction_state)
+    .bind(reason.trim())
+    .bind(correlation_id(headers))
+    .fetch_one(db)
+    .await?;
+
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "operations_export_create",
+        "POST /api/operations/exports",
+        "operations_export",
+        &export_id.to_string(),
+        None,
+        Some(serde_json::json!({
+            "dataset": dataset,
+            "format": format,
+            "row_count": row_count,
+            "redaction_state": redaction_state,
+            "filters": filter_metadata
+        })),
+        Some(reason),
+    )
+    .await?;
+
+    Ok(export_id.to_string())
+}
+
+async fn upsert_operations_legal_hold(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    payload: OperationsLegalHoldRequest,
+) -> Result<OperationsLegalHoldResponse, sqlx::Error> {
+    let record_type = normalize_operations_retention_record_type(&payload.record_type);
+    let record_id = payload.record_id.trim().to_string();
+    let hold_state = normalize_operations_legal_hold_state(&payload.hold_state);
+    let hold_type = normalize_operations_legal_hold_type(&payload.hold_type);
+    let reason = payload.reason.trim().to_string();
+    let release_reason = payload
+        .release_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string);
+
+    let hold_id: uuid::Uuid = sqlx::query_scalar(
+        r#"
+        insert into operations_legal_holds (
+            company_name, record_type, record_id, hold_state, hold_type, reason,
+            release_reason, updated_by, updated_by_email, correlation_id, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), now())
+        on conflict (company_name, record_type, record_id, hold_type)
+        do update set
+            hold_state = excluded.hold_state,
+            reason = excluded.reason,
+            release_reason = excluded.release_reason,
+            updated_by = excluded.updated_by,
+            updated_by_email = excluded.updated_by_email,
+            correlation_id = excluded.correlation_id,
+            updated_at = now()
+        returning id
+        "#,
+    )
+    .bind(company_name)
+    .bind(&record_type)
+    .bind(&record_id)
+    .bind(&hold_state)
+    .bind(&hold_type)
+    .bind(&reason)
+    .bind(&release_reason)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(correlation_id(headers))
+    .fetch_one(db)
+    .await?;
+
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "operations_legal_hold_update",
+        "POST /api/operations/legal-holds",
+        "legal_hold",
+        &hold_id.to_string(),
+        None,
+        Some(serde_json::json!({
+            "record_type": record_type,
+            "record_id": record_id,
+            "hold_state": hold_state,
+            "hold_type": hold_type,
+            "release_reason": release_reason
+        })),
+        Some(&reason),
+    )
+    .await?;
+
+    Ok(OperationsLegalHoldResponse {
+        route: "POST /api/operations/legal-holds",
+        hold_id: hold_id.to_string(),
+        record_type,
+        record_id,
+        hold_state,
+        hold_type,
     })
 }
 
@@ -1802,6 +3380,416 @@ async fn operations_audit_events_from_db(
     })
 }
 
+async fn operations_handoffs_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    query: OperationsHandoffQuery,
+) -> Result<OperationsHandoffResponse, sqlx::Error> {
+    let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let cursor = query.cursor.unwrap_or(0).max(0);
+    let owner = normalize_optional_filter(query.owner.as_deref());
+    let record_type = normalize_optional_filter(query.record_type.as_deref())
+        .map(|value| normalize_handoff_record_type(&value));
+    let record_id = normalize_optional_filter(query.record_id.as_deref());
+
+    let rows = sqlx::query_as::<_, OperationsHandoffRecord>(
+        r#"
+        select distinct
+            h.id,
+            h.shift_name,
+            h.from_owner,
+            h.to_owner,
+            h.note,
+            h.unresolved_blockers,
+            h.next_actions,
+            h.created_by_email,
+            h.created_at
+        from operations_handoffs h
+        left join operations_handoff_related_records rr
+          on rr.company_name = h.company_name
+         and rr.handoff_id = h.id
+        where h.company_name = $1
+          and ($2::text is null or h.from_owner ilike $2 or h.to_owner ilike $2)
+          and ($3::text is null or rr.record_type = $3)
+          and ($4::text is null or rr.record_id = $4)
+        order by h.created_at desc, h.id asc
+        limit $5
+        offset $6
+        "#,
+    )
+    .bind(company_name)
+    .bind(
+        owner
+            .as_deref()
+            .map(|value| format!("%{}%", escape_like(value))),
+    )
+    .bind(record_type.as_deref())
+    .bind(record_id.as_deref())
+    .bind(limit + 1)
+    .bind(cursor)
+    .fetch_all(db)
+    .await?;
+
+    let include_restricted = query.include_restricted.unwrap_or(false)
+        && can_view_operations_handoff_restricted_notes(user);
+    let mut handoffs = Vec::new();
+    for row in rows {
+        let related_records = operations_handoff_related_records(db, company_name, row.id).await?;
+        handoffs.push(permission_filter_operations_handoff(
+            operations_handoff_from_record(row, related_records),
+            include_restricted,
+        ));
+    }
+
+    let next_cursor = if handoffs.len() > limit as usize {
+        handoffs.truncate(limit as usize);
+        Some(cursor + limit)
+    } else {
+        None
+    };
+
+    Ok(OperationsHandoffResponse {
+        route: "GET /api/operations/handoffs",
+        handoffs,
+        next_cursor,
+    })
+}
+
+async fn create_operations_handoff_in_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    payload: OperationsHandoffMutationRequest,
+) -> Result<OperationsHandoff, sqlx::Error> {
+    let blockers = clean_handoff_text_list(&payload.unresolved_blockers);
+    let next_actions = clean_handoff_text_list(&payload.next_actions);
+    let related_records = normalize_handoff_related_records(&payload.related_records);
+    let record = sqlx::query_as::<_, OperationsHandoffRecord>(
+        r#"
+        insert into operations_handoffs (
+            company_name, shift_name, from_owner, to_owner, note, unresolved_blockers,
+            next_actions, created_by, created_by_email, correlation_id, created_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
+        returning id, shift_name, from_owner, to_owner, note, unresolved_blockers,
+                  next_actions, created_by_email, created_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(payload.shift_name.trim())
+    .bind(payload.from_owner.trim())
+    .bind(payload.to_owner.trim())
+    .bind(payload.note.trim())
+    .bind(&blockers)
+    .bind(&next_actions)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(correlation_id(headers))
+    .fetch_one(db)
+    .await?;
+
+    for related_record in &related_records {
+        sqlx::query(
+            r#"
+            insert into operations_handoff_related_records (
+                company_name, handoff_id, record_type, record_id, route, created_at
+            )
+            values ($1, $2, $3, $4, $5, now())
+            "#,
+        )
+        .bind(company_name)
+        .bind(record.id)
+        .bind(&related_record.record_type)
+        .bind(&related_record.record_id)
+        .bind(&related_record.route)
+        .execute(db)
+        .await?;
+    }
+
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "handoff_create",
+        "POST /api/operations/handoffs",
+        "handoff",
+        &record.id.to_string(),
+        None,
+        Some(serde_json::json!({
+            "shift_name": record.shift_name,
+            "from_owner": record.from_owner,
+            "to_owner": record.to_owner,
+            "unresolved_blocker_count": blockers.len(),
+            "next_action_count": next_actions.len(),
+            "related_records": related_records
+        })),
+        Some(payload.reason.trim()),
+    )
+    .await?;
+
+    Ok(operations_handoff_from_record(record, related_records))
+}
+
+async fn operations_handoff_related_records(
+    db: &PgPool,
+    company_name: &str,
+    handoff_id: uuid::Uuid,
+) -> Result<Vec<OperationsHandoffRelatedRecord>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, OperationsHandoffRelatedRecordRow>(
+        r#"
+        select record_type, record_id, route
+        from operations_handoff_related_records
+        where company_name = $1 and handoff_id = $2
+        order by record_type asc, record_id asc
+        "#,
+    )
+    .bind(company_name)
+    .bind(handoff_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| OperationsHandoffRelatedRecord {
+            record_type: row.record_type,
+            record_id: row.record_id,
+            route: row.route,
+        })
+        .collect())
+}
+
+async fn operations_supervisor_reviews_from_db(
+    db: &PgPool,
+    company_name: &str,
+    query: OperationsSupervisorReviewQuery,
+) -> Result<OperationsSupervisorReviewResponse, sqlx::Error> {
+    let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let cursor = query.cursor.unwrap_or(0).max(0);
+    let review_type = normalize_optional_filter(query.review_type.as_deref())
+        .map(|value| normalize_supervisor_review_type(&value));
+    let status = normalize_optional_filter(query.status.as_deref())
+        .map(|value| normalize_supervisor_review_status(&value));
+    let owner = normalize_optional_filter(query.owner.as_deref());
+    let severity = normalize_optional_filter(query.severity.as_deref())
+        .map(|value| normalize_exception_severity_token(Some(&value)).to_string());
+
+    let rows = sqlx::query_as::<_, OperationsSupervisorReviewRecord>(
+        r#"
+        select
+            id,
+            review_type,
+            source_module,
+            source_route,
+            related_record_type,
+            related_record_id,
+            severity,
+            status,
+            owner,
+            reason,
+            requested_action,
+            risk_factors,
+            decision,
+            decision_reason,
+            assigned_owner,
+            reviewer_email,
+            created_by_email,
+            created_at,
+            decided_at
+        from operations_supervisor_reviews
+        where company_name = $1
+          and ($2::text is null or review_type = $2)
+          and ($3::text is null or status = $3)
+          and ($4::text is null or owner ilike $4)
+          and ($5::text is null or severity = $5)
+        order by created_at desc, id asc
+        limit $6
+        offset $7
+        "#,
+    )
+    .bind(company_name)
+    .bind(review_type.as_deref())
+    .bind(status.as_deref())
+    .bind(
+        owner
+            .as_deref()
+            .map(|value| format!("%{}%", escape_like(value))),
+    )
+    .bind(severity.as_deref())
+    .bind(limit + 1)
+    .bind(cursor)
+    .fetch_all(db)
+    .await?;
+
+    let mut reviews = rows
+        .into_iter()
+        .map(operations_supervisor_review_from_record)
+        .collect::<Vec<_>>();
+    let next_cursor = if reviews.len() > limit as usize {
+        reviews.truncate(limit as usize);
+        Some(cursor + limit)
+    } else {
+        None
+    };
+
+    Ok(OperationsSupervisorReviewResponse {
+        route: "GET /api/operations/supervisor-reviews",
+        reviews,
+        next_cursor,
+    })
+}
+
+async fn create_operations_supervisor_review_in_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    payload: OperationsSupervisorReviewMutationRequest,
+) -> Result<OperationsSupervisorReview, sqlx::Error> {
+    let risk_factors = clean_handoff_text_list(&payload.risk_factors);
+    let owner = payload
+        .owner
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Operations supervisor");
+    let record = sqlx::query_as::<_, OperationsSupervisorReviewRecord>(
+        r#"
+        insert into operations_supervisor_reviews (
+            company_name, review_type, source_module, source_route, related_record_type,
+            related_record_id, severity, status, owner, reason, requested_action, risk_factors,
+            created_by, created_by_email, correlation_id, created_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10, $11, $12, $13, $14, now())
+        returning id, review_type, source_module, source_route, related_record_type,
+                  related_record_id, severity, status, owner, reason, requested_action,
+                  risk_factors, decision, decision_reason, assigned_owner, reviewer_email,
+                  created_by_email, created_at, decided_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(normalize_supervisor_review_type(&payload.review_type))
+    .bind(normalize_operations_module_token(&payload.source_module))
+    .bind(payload.source_route.trim())
+    .bind(normalize_handoff_record_type(&payload.related_record_type))
+    .bind(payload.related_record_id.trim())
+    .bind(normalize_exception_severity_token(Some(&payload.severity)))
+    .bind(owner)
+    .bind(payload.reason.trim())
+    .bind(payload.requested_action.trim())
+    .bind(&risk_factors)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(correlation_id(headers))
+    .fetch_one(db)
+    .await?;
+
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "supervisor_review_create",
+        "POST /api/operations/supervisor-reviews",
+        "supervisor_review",
+        &record.id.to_string(),
+        None,
+        Some(serde_json::json!({
+            "review_type": record.review_type,
+            "source_module": record.source_module,
+            "related_record_type": record.related_record_type,
+            "related_record_id": record.related_record_id,
+            "severity": record.severity,
+            "owner": record.owner,
+            "risk_factors": record.risk_factors
+        })),
+        Some(record.reason.as_str()),
+    )
+    .await?;
+
+    Ok(operations_supervisor_review_from_record(record))
+}
+
+async fn decide_operations_supervisor_review_in_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    review_id: uuid::Uuid,
+    payload: OperationsSupervisorReviewDecisionRequest,
+) -> Result<Option<OperationsSupervisorReview>, sqlx::Error> {
+    let action = normalize_supervisor_review_decision(&payload.action);
+    let status = match action.as_str() {
+        "approve" => "approved",
+        "reject" => "rejected",
+        "request_info" => "info_requested",
+        "assign" => "assigned",
+        _ => "pending",
+    };
+    let assigned_owner = payload
+        .assigned_owner
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let record = sqlx::query_as::<_, OperationsSupervisorReviewRecord>(
+        r#"
+        update operations_supervisor_reviews
+        set status = $3,
+            decision = $4,
+            decision_reason = $5,
+            assigned_owner = $6,
+            owner = coalesce($6, owner),
+            reviewer_id = $7,
+            reviewer_email = $8,
+            decided_at = now(),
+            updated_at = now()
+        where company_name = $1 and id = $2
+        returning id, review_type, source_module, source_route, related_record_type,
+                  related_record_id, severity, status, owner, reason, requested_action,
+                  risk_factors, decision, decision_reason, assigned_owner, reviewer_email,
+                  created_by_email, created_at, decided_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(review_id)
+    .bind(status)
+    .bind(&action)
+    .bind(payload.reason.trim())
+    .bind(assigned_owner)
+    .bind(user.id)
+    .bind(&user.email)
+    .fetch_optional(db)
+    .await?;
+
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "operations_supervisor_review_decision",
+        "POST /api/operations/supervisor-reviews/:review_id/decision",
+        "supervisor_review",
+        &record.id.to_string(),
+        None,
+        Some(serde_json::json!({
+            "decision": record.decision,
+            "status": record.status,
+            "assigned_owner": record.assigned_owner,
+            "review_type": record.review_type,
+            "related_record_type": record.related_record_type,
+            "related_record_id": record.related_record_id
+        })),
+        Some(payload.reason.trim()),
+    )
+    .await?;
+
+    Ok(Some(operations_supervisor_review_from_record(record)))
+}
+
 async fn create_operations_exception_in_db(
     db: PgPool,
     company_name: String,
@@ -1939,7 +3927,11 @@ async fn update_operations_exception_action_in_db(
 ) -> Result<Option<OperationsException>, sqlx::Error> {
     let (blocking_status, status) = match operation {
         "resolved" => ("resolved", "resolved"),
-        "reopened" => ("open_blocker", "open"),
+        "reopened" => ("open_blocker", "reopened"),
+        "assigned" => ("open_blocker", "assigned"),
+        "escalated" => ("open_blocker", "escalated"),
+        "suppressed" => ("resolved", "suppressed"),
+        "closed" => ("resolved", "closed"),
         _ => ("open_blocker", "open"),
     };
     let owner = empty_to_unassigned(payload.owner.as_deref().unwrap_or("Unassigned"));
@@ -2019,6 +4011,189 @@ async fn update_operations_exception_action_in_db(
     }
 }
 
+async fn operations_exception_lifecycle_context(
+    db: &PgPool,
+    company_name: &str,
+    exception_id: uuid::Uuid,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    sqlx::query_as::<_, (String, String)>(
+        r#"
+        select status, source_module
+        from operations_exceptions
+        where company_name = $1 and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(exception_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn operations_reason_codes_response_from_db(
+    db: &PgPool,
+    company_name: &str,
+    query: OperationsReasonCodeQuery,
+) -> Result<OperationsReasonCodeResponse, sqlx::Error> {
+    let module = normalize_optional_filter(query.module.as_deref());
+    let action = normalize_optional_filter(query.action.as_deref());
+    let reason_codes = operations_reason_codes_from_db(db, company_name)
+        .await?
+        .into_iter()
+        .filter(|code| {
+            module
+                .as_deref()
+                .map(|module| code.module == module)
+                .unwrap_or(true)
+        })
+        .filter(|code| {
+            action
+                .as_deref()
+                .map(|action| code.action == action)
+                .unwrap_or(true)
+        })
+        .filter(|code| {
+            query
+                .active
+                .map(|active| code.active == active)
+                .unwrap_or(true)
+        })
+        .collect();
+
+    Ok(OperationsReasonCodeResponse {
+        route: "GET /api/operations/reason-codes",
+        reason_codes,
+    })
+}
+
+async fn operations_reason_codes_from_db(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<Vec<OperationsReasonCodeConfig>, sqlx::Error> {
+    let mut reason_codes = default_operations_reason_codes();
+    let rows = sqlx::query_as::<_, OperationsReasonCodeRecord>(
+        r#"
+        select
+            code,
+            label,
+            module,
+            action,
+            next_action,
+            severity,
+            sla_impact,
+            true as company_specific,
+            approval_state,
+            active
+        from operations_reason_code_configs
+        where company_name = $1
+        order by module asc, action asc, code asc
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+
+    for row in rows {
+        let config = operations_reason_code_config_from_record(row);
+        if let Some(existing) = reason_codes.iter_mut().find(|existing| {
+            existing.module == config.module
+                && existing.action == config.action
+                && existing.code == config.code
+        }) {
+            *existing = config;
+        } else {
+            reason_codes.push(config);
+        }
+    }
+
+    reason_codes.sort_by(|left, right| {
+        left.module
+            .cmp(&right.module)
+            .then(left.action.cmp(&right.action))
+            .then(left.code.cmp(&right.code))
+    });
+    Ok(reason_codes)
+}
+
+async fn upsert_operations_reason_code(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    payload: OperationsReasonCodeMutationRequest,
+) -> Result<OperationsReasonCodeConfig, sqlx::Error> {
+    let approval_state = normalize_reason_code_approval_state(payload.approval_state.as_deref());
+    let active = payload.active.unwrap_or(true);
+    let config = OperationsReasonCodeConfig {
+        code: normalize_reason_code_token(&payload.code),
+        label: payload.label.trim().to_string(),
+        module: normalize_operations_module_token(&payload.module),
+        action: normalize_reason_code_action(&payload.action),
+        next_action: required_string(Some(payload.next_action.clone())),
+        severity: normalize_exception_severity_token(Some(&payload.severity)).to_string(),
+        sla_impact: normalize_reason_code_sla_impact(&payload.sla_impact),
+        company_specific: true,
+        approval_state: approval_state.to_string(),
+        active,
+    };
+
+    sqlx::query(
+        r#"
+        insert into operations_reason_code_configs (
+            company_name, code, label, module, action, next_action, severity, sla_impact,
+            approval_state, active, created_by, updated_by, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, now(), now())
+        on conflict (company_name, module, action, code)
+        do update set
+            label = excluded.label,
+            next_action = excluded.next_action,
+            severity = excluded.severity,
+            sla_impact = excluded.sla_impact,
+            approval_state = excluded.approval_state,
+            active = excluded.active,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        "#,
+    )
+    .bind(company_name)
+    .bind(&config.code)
+    .bind(&config.label)
+    .bind(&config.module)
+    .bind(&config.action)
+    .bind(&config.next_action)
+    .bind(&config.severity)
+    .bind(&config.sla_impact)
+    .bind(&config.approval_state)
+    .bind(config.active)
+    .bind(user.id)
+    .execute(db)
+    .await?;
+
+    let change_reason = required_string(Some(payload.reason));
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "reason_code_upsert",
+        "POST /api/operations/reason-codes",
+        "reason_code",
+        &format!("{}:{}:{}", config.module, config.action, config.code),
+        None,
+        Some(serde_json::json!({
+            "code": config.code,
+            "module": config.module,
+            "action": config.action,
+            "approval_state": config.approval_state,
+            "active": config.active
+        })),
+        Some(change_reason.as_str()),
+    )
+    .await?;
+
+    Ok(config)
+}
+
 async fn operations_exception_owner(
     db: &PgPool,
     company_name: &str,
@@ -2034,6 +4209,36 @@ async fn operations_exception_owner(
     .bind(company_name)
     .bind(exception_id)
     .fetch_optional(db)
+    .await
+}
+
+async fn operations_duplicate_active_exception_exists(
+    db: &PgPool,
+    company_name: &str,
+    payload: &OperationsExceptionMutationRequest,
+) -> Result<bool, sqlx::Error> {
+    let related_record_type = required_string(payload.related_record_type.clone());
+    let related_record_id = required_string(payload.related_record_id.clone());
+    let reason_code = required_string(payload.reason_code.clone());
+
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists (
+            select 1
+            from operations_exceptions
+            where company_name = $1
+              and related_record_type = $2
+              and related_record_id = $3
+              and reason_code = $4
+              and status in ('open', 'assigned', 'escalated', 'reopened')
+        )
+        "#,
+    )
+    .bind(company_name)
+    .bind(related_record_type)
+    .bind(related_record_id)
+    .bind(reason_code)
+    .fetch_one(db)
     .await
 }
 
@@ -2128,6 +4333,8 @@ fn source_route_for_exception_operation(operation: &str) -> &'static str {
         "escalated" => "POST /api/operations/exceptions/:exception_id/escalate",
         "resolved" => "POST /api/operations/exceptions/:exception_id/resolve",
         "reopened" => "POST /api/operations/exceptions/:exception_id/reopen",
+        "suppressed" => "POST /api/operations/exceptions/:exception_id/suppress",
+        "closed" => "POST /api/operations/exceptions/:exception_id/close",
         _ => "PATCH /api/operations/exceptions/:exception_id",
     }
 }
@@ -2491,6 +4698,10 @@ fn normalize_command_center_filters(
         carrier: normalized_filter(query.carrier),
         severity: normalized_filter(query.severity),
         due_window: normalized_filter(query.due_window),
+        responsible_role: normalized_filter(query.responsible_role),
+        assignment_state: normalized_filter(query.assignment_state),
+        assignment_source: normalized_filter(query.assignment_source),
+        blocked_state: normalized_filter(query.blocked_state),
         unresolved_blockers: query.unresolved_blockers,
         sort: operations_sort_token(
             query
@@ -2543,6 +4754,10 @@ fn operations_search_is_too_broad(filters: &OperationsCommandCenterFilters) -> b
         && filters.carrier.is_none()
         && filters.severity.is_none()
         && filters.due_window.is_none()
+        && filters.responsible_role.is_none()
+        && filters.assignment_state.is_none()
+        && filters.assignment_source.is_none()
+        && filters.blocked_state.is_none()
         && filters.unresolved_blockers != Some(true)
 }
 
@@ -2557,6 +4772,13 @@ fn operations_filter_item(
         && filter_matches_optional(filters.carrier.as_deref(), item.carrier.as_deref())
         && filter_matches(filters.severity.as_deref(), &item.severity)
         && due_window_matches(filters.due_window.as_deref(), item.due_time)
+        && filter_equals(filters.responsible_role.as_deref(), &item.responsible_role)
+        && filter_equals(filters.assignment_state.as_deref(), &item.assignment_state)
+        && filter_equals(
+            filters.assignment_source.as_deref(),
+            &item.assignment_source,
+        )
+        && filter_equals(filters.blocked_state.as_deref(), &item.blocked_state)
         && filters
             .unresolved_blockers
             .map(|required| !required || item.blocking_state == "blocked")
@@ -2682,6 +4904,101 @@ fn permission_filter_operations_command_center_item(
         item.revenue_impact = "restricted".to_string();
     }
     item
+}
+
+fn operations_export_command_center_rows(
+    items: &[OperationsCommandCenterItem],
+    can_view_restricted: bool,
+    limit: i64,
+) -> Vec<serde_json::Value> {
+    items
+        .iter()
+        .take(limit.max(0) as usize)
+        .map(|item| {
+            serde_json::json!({
+                "id": item.id,
+                "module": item.module,
+                "label": item.label,
+                "source_route": item.source_route,
+                "record_id": item.record_id,
+                "title": item.title,
+                "status": item.status,
+                "urgency": item.urgency,
+                "sla_risk": item.sla_risk,
+                "customer_priority": item.customer_priority,
+                "revenue_impact": if can_view_restricted {
+                    item.revenue_impact.clone()
+                } else {
+                    "restricted".to_string()
+                },
+                "assigned_owner": item.assigned_owner,
+                "due_time": item.due_time,
+                "blocking_state": item.blocking_state,
+                "customer": item.customer,
+                "carrier": item.carrier,
+                "severity": item.severity,
+                "next_action": item.next_action,
+                "responsible_role": item.responsible_role,
+                "assignment_state": item.assignment_state,
+                "assignment_source": item.assignment_source,
+                "blocked_state": item.blocked_state,
+                "escalation_state": item.escalation_state,
+                "sla_timer_kind": item.sla_timer_kind,
+                "sla_timer_state": item.sla_timer_state,
+                "sla_timer_due_time": item.sla_timer_due_time,
+            })
+        })
+        .collect()
+}
+
+fn operations_export_exception_rows(
+    exceptions: &[OperationsException],
+    can_view_restricted: bool,
+    limit: i64,
+) -> Vec<serde_json::Value> {
+    exceptions
+        .iter()
+        .take(limit.max(0) as usize)
+        .map(|exception| {
+            serde_json::json!({
+                "id": exception.id,
+                "severity": exception.severity,
+                "owner": exception.owner,
+                "reason_code": exception.reason_code,
+                "reason": exception.reason,
+                "blocking_status": exception.blocking_status,
+                "next_action": exception.next_action,
+                "due_time": exception.due_time,
+                "source_module": exception.source_module,
+                "source_route": exception.source_route,
+                "related_records": exception.related_records,
+                "responsible_role": exception.responsible_role,
+                "assignment_state": exception.assignment_state,
+                "blocked_state": exception.blocked_state,
+                "audit_trail": if can_view_restricted {
+                    serde_json::to_value(&exception.audit_trail).unwrap_or_else(|_| serde_json::json!([]))
+                } else {
+                    serde_json::json!([])
+                },
+                "reassignment_history": if can_view_restricted {
+                    serde_json::to_value(&exception.reassignment_history).unwrap_or_else(|_| serde_json::json!([]))
+                } else {
+                    serde_json::json!([])
+                },
+            })
+        })
+        .collect()
+}
+
+fn operations_export_data_quality_rows(
+    issues: &[OperationsDataQualityIssue],
+    limit: i64,
+) -> Vec<serde_json::Value> {
+    issues
+        .iter()
+        .take(limit.max(0) as usize)
+        .map(|issue| serde_json::to_value(issue).unwrap_or_else(|_| serde_json::json!({})))
+        .collect()
 }
 
 fn permission_filter_operations_activity_event(
@@ -2869,6 +5186,10 @@ fn operations_observability_contract() -> OperationsObservabilityContractRespons
         metrics: operations_observability_metrics(),
         structured_log_fields: operations_structured_log_fields(),
         alerts: operations_observability_alerts(),
+        degradation_policy: operations_feature_degradation_policy(&operations_freshness_summary(
+            &[],
+            Utc::now(),
+        )),
         redaction_policy:
             "structured logs and metrics must include correlation and route context without private notes, contact details, coordinates, margin, cost data, credentials, or payload bodies",
     }
@@ -3001,6 +5322,16 @@ fn operations_critical_route_observability() -> Vec<OperationsObservedRoute> {
             "/api/operations/exceptions/:exception_id/reopen",
             "exception_reopen",
         ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/exceptions/:exception_id/suppress",
+            "exception_suppress",
+        ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/exceptions/:exception_id/close",
+            "exception_close",
+        ),
         operations_observed_read_route(
             "GET",
             "/api/operations/preferences",
@@ -3038,6 +5369,78 @@ fn operations_critical_route_observability() -> Vec<OperationsObservedRoute> {
             vec!["operations_route_latency_high"],
         ),
         operations_observed_mutation_route("POST", "/api/operations/sla-rules", "sla_rule_upsert"),
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/reason-codes",
+            "reason_codes_read",
+            vec!["operations_route_latency_ms"],
+            vec!["operations_route_latency_high"],
+        ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/reason-codes",
+            "reason_code_upsert",
+        ),
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/handoffs",
+            "handoffs_read",
+            vec!["operations_route_latency_ms"],
+            vec!["operations_route_latency_high"],
+        ),
+        operations_observed_mutation_route("POST", "/api/operations/handoffs", "handoff_create"),
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/supervisor-reviews",
+            "supervisor_reviews_read",
+            vec!["operations_queue_depth", "operations_route_latency_ms"],
+            vec![
+                "operations_queue_depth_high",
+                "operations_route_latency_high",
+            ],
+        ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/supervisor-reviews",
+            "supervisor_review_create",
+        ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/supervisor-reviews/:review_id/decision",
+            "supervisor_review_decision",
+        ),
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/data-quality",
+            "data_quality_read",
+            vec!["operations_queue_depth", "operations_route_latency_ms"],
+            vec![
+                "operations_queue_depth_high",
+                "operations_route_latency_high",
+            ],
+        ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/data-quality/:issue_id/correction",
+            "data_quality_correction",
+        ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/exports",
+            "operations_export_create",
+        ),
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/retention-policy",
+            "retention_policy_read",
+            vec!["operations_route_latency_ms"],
+            vec!["operations_route_latency_high"],
+        ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/legal-holds",
+            "legal_hold_update",
+        ),
         operations_observed_read_route(
             "GET",
             "/api/operations/activity",
@@ -3902,6 +6305,12 @@ fn filter_matches_optional(filter: Option<&str>, value: Option<&str>) -> bool {
     }
 }
 
+fn filter_equals(filter: Option<&str>, value: &str) -> bool {
+    filter
+        .map(|filter| value.trim().eq_ignore_ascii_case(filter))
+        .unwrap_or(true)
+}
+
 fn due_window_matches(filter: Option<&str>, due_time: Option<DateTime<Utc>>) -> bool {
     let Some(filter) = filter else {
         return true;
@@ -4635,6 +7044,23 @@ fn operations_sla_rule_config_from_record(
     }
 }
 
+fn operations_reason_code_config_from_record(
+    record: OperationsReasonCodeRecord,
+) -> OperationsReasonCodeConfig {
+    OperationsReasonCodeConfig {
+        code: record.code,
+        label: record.label,
+        module: record.module,
+        action: record.action,
+        next_action: record.next_action,
+        severity: record.severity,
+        sla_impact: record.sla_impact,
+        company_specific: record.company_specific,
+        approval_state: record.approval_state,
+        active: record.active,
+    }
+}
+
 fn operations_module_summaries(
     queue: &[OperationsCommandCenterItem],
     generated_at: DateTime<Utc>,
@@ -4804,6 +7230,169 @@ fn operations_freshness_message(source: &str, state: &str) -> String {
         "partial" => format!("{source} is partially refreshed."),
         _ => format!("{source} freshness is unknown."),
     }
+}
+
+fn operations_feature_degradation_policy(
+    freshness: &OperationsFreshnessSummary,
+) -> OperationsFeatureDegradationPolicy {
+    let mut degraded_modules = Vec::new();
+    let mut disabled_actions = Vec::new();
+
+    for source in &freshness.sources {
+        if !operations_degradation_module_is_actionable(&source.source) {
+            continue;
+        }
+        if matches!(source.state.as_str(), "stale" | "degraded" | "failed") {
+            let module_policy = operations_module_degradation_policy(source);
+            disabled_actions.extend(module_policy.unsafe_actions_disabled.iter().map(|action| {
+                OperationsDisabledAction {
+                    module: module_policy.module.clone(),
+                    action: action.clone(),
+                    reason: module_policy.message.clone(),
+                }
+            }));
+            degraded_modules.push(module_policy);
+        }
+    }
+
+    let unaffected_modules = operations_degradation_modules()
+        .iter()
+        .filter(|module| {
+            !degraded_modules
+                .iter()
+                .any(|policy| policy.module == **module)
+        })
+        .map(|module| (*module).to_string())
+        .collect::<Vec<_>>();
+
+    let overall_state = if degraded_modules.is_empty() {
+        "normal"
+    } else if !unaffected_modules.is_empty() {
+        "partial_degradation"
+    } else {
+        "degraded"
+    }
+    .to_string();
+
+    let message = match overall_state.as_str() {
+        "normal" => "All Operations workflows are available.".to_string(),
+        "partial_degradation" => {
+            "Some provider-backed actions are paused. Unaffected workflows remain available."
+                .to_string()
+        }
+        _ => "Provider-backed actions are degraded. Use safe manual workflows.".to_string(),
+    };
+
+    OperationsFeatureDegradationPolicy {
+        overall_state,
+        unaffected_modules,
+        degraded_modules,
+        disabled_actions,
+        message,
+    }
+}
+
+fn operations_module_degradation_policy(
+    freshness: &OperationsSourceFreshness,
+) -> OperationsModuleDegradationPolicy {
+    let unsafe_actions = operations_unsafe_actions_for_degraded_module(&freshness.source)
+        .iter()
+        .map(|action| (*action).to_string())
+        .collect::<Vec<_>>();
+    let safe_actions = operations_safe_actions_for_degraded_module(&freshness.source)
+        .iter()
+        .map(|action| (*action).to_string())
+        .collect::<Vec<_>>();
+    let message = match freshness.state.as_str() {
+        "failed" => format!(
+            "{} provider actions are paused. Visible rows remain usable for manual work.",
+            operations_module_label(&freshness.source)
+        ),
+        "degraded" => format!(
+            "{} provider data is delayed. Manual review stays available.",
+            operations_module_label(&freshness.source)
+        ),
+        "stale" => format!(
+            "{} data is stale. Refresh before provider-backed actions.",
+            operations_module_label(&freshness.source)
+        ),
+        _ => format!(
+            "{} is available.",
+            operations_module_label(&freshness.source)
+        ),
+    };
+
+    OperationsModuleDegradationPolicy {
+        module: freshness.source.clone(),
+        state: freshness.state.clone(),
+        usable_reads: freshness.usable_stale_data || freshness.state == "fresh",
+        safe_actions_enabled: safe_actions,
+        unsafe_actions_disabled: unsafe_actions,
+        message,
+    }
+}
+
+fn operations_degradation_modules() -> &'static [&'static str] {
+    &[
+        "loads",
+        "tasks",
+        "edi_tenders",
+        "tracking",
+        "documents",
+        "load_boards",
+        "ltl_orders",
+    ]
+}
+
+fn operations_degradation_module_is_actionable(module: &str) -> bool {
+    operations_degradation_modules().contains(&module)
+}
+
+fn operations_safe_actions_for_degraded_module(module: &str) -> &'static [&'static str] {
+    match module {
+        "tracking" => &[
+            "view_rows",
+            "manual_check_call",
+            "manual_eta_update",
+            "create_task",
+        ],
+        "load_boards" => &["view_rows", "review_posting_status", "create_task"],
+        "edi_tenders" => &["view_rows", "manual_review", "create_task"],
+        "documents" => &[
+            "view_rows",
+            "manual_review",
+            "upload_document",
+            "create_task",
+        ],
+        "loads" => &["view_rows", "manual_review", "create_task"],
+        "tasks" => &["view_rows", "assign_owner", "comment", "create_task"],
+        "ltl_orders" => &["view_rows", "manual_review", "create_task"],
+        _ => &["view_rows"],
+    }
+}
+
+fn operations_unsafe_actions_for_degraded_module(module: &str) -> &'static [&'static str] {
+    match module {
+        "tracking" => &[
+            "provider_gps_refresh",
+            "provider_retry",
+            "auto_customer_update",
+        ],
+        "load_boards" => &["publish_to_board", "retry_webhook", "auto_repost"],
+        "edi_tenders" => &["auto_accept", "auto_reject", "retry_partner_response"],
+        "documents" => &["auto_ocr_retry", "auto_packet_submit", "external_share"],
+        "loads" => &["auto_dispatch", "auto_status_sync"],
+        "tasks" => &["bulk_status_update", "auto_close"],
+        "ltl_orders" => &["auto_rate_shop", "auto_terminal_sync"],
+        _ => &[],
+    }
+}
+
+fn operations_module_label(module: &str) -> &'static str {
+    operations_modules()
+        .iter()
+        .find_map(|(key, label)| (*key == module).then_some(*label))
+        .unwrap_or("Operations")
 }
 
 impl From<OperationsSavedViewRecord> for OperationsSavedView {
@@ -5252,6 +7841,71 @@ fn can_manage_operations_sla_rules(user: &AuthUser) -> bool {
         || has_permission(user, "search.admin")
 }
 
+fn can_manage_operations_reason_codes(user: &AuthUser) -> bool {
+    has_permission(user, "operations.reason_codes.write")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_create_operations_handoff(user: &AuthUser) -> bool {
+    has_permission(user, "operations.handoffs.write")
+        || has_permission(user, "operations.exceptions.write")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_create_operations_supervisor_review(user: &AuthUser) -> bool {
+    has_permission(user, "operations.supervisor_reviews.write")
+        || has_permission(user, "operations.exceptions.write")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_decide_operations_supervisor_review(user: &AuthUser) -> bool {
+    has_permission(user, "operations.supervisor_reviews.decide")
+        || has_permission(user, "operations.supervisor_reviews.write")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_manage_operations_data_quality(user: &AuthUser) -> bool {
+    has_permission(user, "operations.data_quality.write")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_export_operations(user: &AuthUser) -> bool {
+    has_permission(user, "operations.export")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_manage_operations_legal_hold(user: &AuthUser) -> bool {
+    has_permission(user, "operations.retention.write")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_perform_operations_destructive_delete(user: &AuthUser) -> bool {
+    has_permission(user, "operations.retention.delete")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_view_operations_export_restricted_fields(user: &AuthUser) -> bool {
+    has_permission(user, "accounting.read")
+        || has_permission(user, "operations.financials.view")
+        || has_permission(user, "operations.audit.read")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_view_operations_handoff_restricted_notes(user: &AuthUser) -> bool {
+    has_permission(user, "operations.handoffs.restricted")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
 fn can_manage_operations_shared_saved_views(user: &AuthUser) -> bool {
     can_manage_operations_shared_saved_views_permissions(
         &user
@@ -5340,6 +7994,328 @@ fn validate_operations_bulk_review_request(
         return Err("operations_bulk_review_not_confirmed");
     }
     Ok(())
+}
+
+fn validate_operations_export_request(
+    payload: &OperationsExportRequest,
+) -> Result<(), &'static str> {
+    if payload.dataset.trim().is_empty() {
+        return Err("operations_export_dataset_required");
+    }
+    if !operations_export_dataset_allowed(&payload.dataset) {
+        return Err("operations_export_dataset_invalid");
+    }
+    if payload.format.trim().is_empty() {
+        return Err("operations_export_format_required");
+    }
+    if !operations_export_format_allowed(&payload.format) {
+        return Err("operations_export_format_invalid");
+    }
+    if !payload.filters.is_object() {
+        return Err("operations_export_filters_invalid");
+    }
+    if payload.limit.unwrap_or(OPERATIONS_EXPORT_DEFAULT_ROWS) > OPERATIONS_EXPORT_MAX_ROWS {
+        return Err("operations_export_limit_exceeded");
+    }
+    if payload.limit.unwrap_or(OPERATIONS_EXPORT_DEFAULT_ROWS) < 1 {
+        return Err("operations_export_limit_invalid");
+    }
+    required_raw_str(&payload.reason, "operations_export_reason_required")?;
+    Ok(())
+}
+
+fn operations_retention_policy_response() -> OperationsRetentionPolicyResponse {
+    OperationsRetentionPolicyResponse {
+        route: "GET /api/operations/retention-policy",
+        retention_classes: operations_retention_classes(),
+        legal_hold_policy: OperationsLegalHoldPolicy {
+            route: "POST /api/operations/legal-holds",
+            supported_states: vec!["active", "released"],
+            supported_hold_types: vec![
+                "litigation",
+                "claim",
+                "audit",
+                "customer_dispute",
+                "regulatory",
+            ],
+            release_requires_reason: true,
+            preserves_records: true,
+        },
+        destructive_delete_policy: OperationsDestructiveDeletePolicy {
+            requires_permission: "operations.retention.delete",
+            blocks_legal_hold_records: true,
+            requires_reason: true,
+            audit_operation: "operations_destructive_delete_review",
+        },
+    }
+}
+
+fn operations_retention_classes() -> Vec<OperationsRetentionClass> {
+    vec![
+        OperationsRetentionClass {
+            record_type: "activity",
+            retention_days: 2555,
+            purge_action: "archive_then_purge",
+            legal_hold_preserves_record: true,
+            notes: "Operator activity is retained for operational history and investigations.",
+        },
+        OperationsRetentionClass {
+            record_type: "audit",
+            retention_days: 3650,
+            purge_action: "archive_then_purge",
+            legal_hold_preserves_record: true,
+            notes: "Audit records are retained longer than operational rows and never hard-deleted while held.",
+        },
+        OperationsRetentionClass {
+            record_type: "exception",
+            retention_days: 2555,
+            purge_action: "archive_then_purge",
+            legal_hold_preserves_record: true,
+            notes: "Exception history is retained with related work and escalation context.",
+        },
+        OperationsRetentionClass {
+            record_type: "handoff",
+            retention_days: 1095,
+            purge_action: "archive_then_purge",
+            legal_hold_preserves_record: true,
+            notes: "Shift handoffs are retained for ownership and escalation continuity.",
+        },
+        OperationsRetentionClass {
+            record_type: "export",
+            retention_days: 3650,
+            purge_action: "metadata_retained_content_expires",
+            legal_hold_preserves_record: true,
+            notes: "Export metadata and filters are retained; generated content is not treated as a permanent source of record.",
+        },
+        OperationsRetentionClass {
+            record_type: "notification",
+            retention_days: 1095,
+            purge_action: "archive_then_purge",
+            legal_hold_preserves_record: true,
+            notes: "Notification delivery history is retained for customer and provider dispute review.",
+        },
+        OperationsRetentionClass {
+            record_type: "attachment",
+            retention_days: 2555,
+            purge_action: "storage_lifecycle_hold_aware",
+            legal_hold_preserves_record: true,
+            notes: "Attachments follow storage lifecycle rules and are never purged while legal hold is active.",
+        },
+    ]
+}
+
+fn validate_operations_legal_hold_request(
+    payload: &OperationsLegalHoldRequest,
+) -> Result<(), &'static str> {
+    required_raw_str(
+        &payload.record_type,
+        "operations_legal_hold_record_type_required",
+    )?;
+    required_raw_str(
+        &payload.record_id,
+        "operations_legal_hold_record_id_required",
+    )?;
+    required_raw_str(&payload.hold_state, "operations_legal_hold_state_required")?;
+    required_raw_str(&payload.hold_type, "operations_legal_hold_type_required")?;
+    required_raw_str(&payload.reason, "operations_legal_hold_reason_required")?;
+    if !operations_retention_record_type_allowed(&payload.record_type) {
+        return Err("operations_legal_hold_record_type_invalid");
+    }
+    let state = normalize_operations_legal_hold_state(&payload.hold_state);
+    if !matches!(state.as_str(), "active" | "released") {
+        return Err("operations_legal_hold_state_invalid");
+    }
+    if !operations_legal_hold_type_allowed(&payload.hold_type) {
+        return Err("operations_legal_hold_type_invalid");
+    }
+    if state == "released"
+        && payload
+            .release_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+    {
+        return Err("operations_legal_hold_release_reason_required");
+    }
+    Ok(())
+}
+
+fn operations_destructive_delete_decision(
+    record_type: &str,
+    has_active_legal_hold: bool,
+    user: &AuthUser,
+) -> OperationsDestructiveDeleteDecision {
+    if !operations_retention_record_type_allowed(record_type) {
+        return OperationsDestructiveDeleteDecision {
+            state: "blocked".to_string(),
+            reason_code: "retention_record_type_invalid".to_string(),
+            next_action: "Select a supported retained Operations record type.".to_string(),
+        };
+    }
+    if has_active_legal_hold {
+        return OperationsDestructiveDeleteDecision {
+            state: "blocked".to_string(),
+            reason_code: "legal_hold_active".to_string(),
+            next_action: "Release the legal hold with approval before any destructive action."
+                .to_string(),
+        };
+    }
+    if !can_perform_operations_destructive_delete(user) {
+        return OperationsDestructiveDeleteDecision {
+            state: "blocked".to_string(),
+            reason_code: "destructive_delete_not_permitted".to_string(),
+            next_action: "Ask an administrator with retention delete access to review.".to_string(),
+        };
+    }
+    OperationsDestructiveDeleteDecision {
+        state: "allowed".to_string(),
+        reason_code: "destructive_delete_permitted".to_string(),
+        next_action: "Record a reason and audit the destructive action before execution."
+            .to_string(),
+    }
+}
+
+fn operations_retention_record_type_allowed(record_type: &str) -> bool {
+    let normalized = normalize_operations_retention_record_type(record_type);
+    operations_retention_classes()
+        .iter()
+        .any(|class| class.record_type == normalized)
+}
+
+fn operations_legal_hold_type_allowed(hold_type: &str) -> bool {
+    matches!(
+        normalize_operations_legal_hold_type(hold_type).as_str(),
+        "litigation" | "claim" | "audit" | "customer_dispute" | "regulatory"
+    )
+}
+
+fn normalize_operations_retention_record_type(record_type: &str) -> String {
+    record_type
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .replace(' ', "_")
+}
+
+fn normalize_operations_legal_hold_state(state: &str) -> String {
+    state.trim().to_ascii_lowercase().replace('-', "_")
+}
+
+fn normalize_operations_legal_hold_type(hold_type: &str) -> String {
+    hold_type
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .replace(' ', "_")
+}
+
+fn operations_export_dataset_allowed(dataset: &str) -> bool {
+    matches!(
+        normalize_operations_export_dataset(dataset).as_str(),
+        "command_center" | "exceptions" | "data_quality"
+    )
+}
+
+fn operations_export_format_allowed(format: &str) -> bool {
+    matches!(
+        normalize_operations_export_format(format).as_str(),
+        "json" | "csv"
+    )
+}
+
+fn normalize_operations_export_dataset(dataset: &str) -> String {
+    dataset
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .replace(' ', "_")
+}
+
+fn normalize_operations_export_format(format: &str) -> String {
+    format.trim().to_ascii_lowercase()
+}
+
+fn operations_export_limit(limit: Option<i64>) -> i64 {
+    limit
+        .unwrap_or(OPERATIONS_EXPORT_DEFAULT_ROWS)
+        .clamp(1, OPERATIONS_EXPORT_MAX_ROWS)
+}
+
+fn operations_export_filter_metadata(
+    payload: &OperationsExportRequest,
+    resolved_limit: i64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "dataset": normalize_operations_export_dataset(&payload.dataset),
+        "format": normalize_operations_export_format(&payload.format),
+        "requested_limit": resolved_limit,
+        "filters": payload.filters,
+    })
+}
+
+fn operations_export_command_center_query(
+    filters: &serde_json::Value,
+    limit: i64,
+) -> OperationsCommandCenterQuery {
+    OperationsCommandCenterQuery {
+        limit: Some(limit),
+        q: json_filter_string(filters, "q"),
+        module: json_filter_string(filters, "module"),
+        owner: json_filter_string(filters, "owner"),
+        customer: json_filter_string(filters, "customer"),
+        carrier: json_filter_string(filters, "carrier"),
+        severity: json_filter_string(filters, "severity"),
+        due_window: json_filter_string(filters, "due_window"),
+        responsible_role: json_filter_string(filters, "responsible_role"),
+        assignment_state: json_filter_string(filters, "assignment_state"),
+        assignment_source: json_filter_string(filters, "assignment_source"),
+        blocked_state: json_filter_string(filters, "blocked_state"),
+        unresolved_blockers: json_filter_bool(filters, "unresolved_blockers"),
+        sort: json_filter_string(filters, "sort"),
+        cursor: None,
+    }
+}
+
+fn operations_export_exception_query(
+    filters: &serde_json::Value,
+    limit: i64,
+) -> OperationsExceptionQuery {
+    OperationsExceptionQuery {
+        module: json_filter_string(filters, "module"),
+        severity: json_filter_string(filters, "severity"),
+        owner: json_filter_string(filters, "owner"),
+        include_audit: json_filter_bool(filters, "include_audit"),
+        limit: Some(limit),
+        cursor: None,
+    }
+}
+
+fn operations_export_data_quality_query(
+    filters: &serde_json::Value,
+    limit: i64,
+) -> OperationsDataQualityQuery {
+    OperationsDataQualityQuery {
+        module: json_filter_string(filters, "module"),
+        issue_type: json_filter_string(filters, "issue_type"),
+        status: json_filter_string(filters, "status"),
+        owner: json_filter_string(filters, "owner"),
+        limit: Some(limit),
+        cursor: None,
+    }
+}
+
+fn json_filter_string(filters: &serde_json::Value, key: &str) -> Option<String> {
+    filters
+        .get(key)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+}
+
+fn json_filter_bool(filters: &serde_json::Value, key: &str) -> Option<bool> {
+    filters.get(key).and_then(|value| value.as_bool())
 }
 
 fn operations_bulk_review_action_is_risky(action: &str) -> bool {
@@ -5440,6 +8416,947 @@ fn operations_bulk_review_record_result(
     }
 }
 
+fn default_operations_reason_codes() -> Vec<OperationsReasonCodeConfig> {
+    [
+        (
+            "tracking",
+            "late_delivery",
+            "Late delivery",
+            "created",
+            "Review delivery risk",
+            "high",
+            "delivery_risk",
+        ),
+        (
+            "tracking",
+            "late_pickup",
+            "Late pickup",
+            "created",
+            "Review pickup risk",
+            "high",
+            "pickup_risk",
+        ),
+        (
+            "tracking",
+            "carrier_confirmed",
+            "Carrier confirmed",
+            "resolved",
+            "Close tracking exception",
+            "normal",
+            "tracking_update_deadline",
+        ),
+        (
+            "tracking",
+            "dispatcher_correction",
+            "Dispatcher correction",
+            "updated",
+            "Review corrected tracking state",
+            "normal",
+            "tracking_update_deadline",
+        ),
+        (
+            "edi_tenders",
+            "tender_response_overdue",
+            "Tender response overdue",
+            "created",
+            "Review tender response",
+            "high",
+            "tender_response_deadline",
+        ),
+        (
+            "documents",
+            "missing_document",
+            "Missing document",
+            "created",
+            "Request required document",
+            "high",
+            "document_deadline",
+        ),
+        (
+            "tasks",
+            "owner_change",
+            "Owner change",
+            "assigned",
+            "Continue assigned work",
+            "normal",
+            "task_deadline",
+        ),
+        (
+            "load_boards",
+            "sync_failed",
+            "Sync failed",
+            "created",
+            "Review load board sync",
+            "high",
+            "loadboard_sync_deadline",
+        ),
+        (
+            "ltl_orders",
+            "terminal_delay",
+            "Terminal delay",
+            "created",
+            "Review LTL order deadline",
+            "high",
+            "ltl_order_deadline",
+        ),
+        (
+            "operations",
+            "supervisor_review",
+            "Supervisor review",
+            "escalated",
+            "Supervisor review required",
+            "critical",
+            "operations_deadline",
+        ),
+        (
+            "operations",
+            "no_action_required",
+            "No action required",
+            "suppressed",
+            "Keep audit evidence",
+            "normal",
+            "operations_deadline",
+        ),
+        (
+            "operations",
+            "work_complete",
+            "Work complete",
+            "closed",
+            "No further action",
+            "normal",
+            "operations_deadline",
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(module, code, label, action, next_action, severity, sla_impact)| {
+            OperationsReasonCodeConfig {
+                code: code.to_string(),
+                label: label.to_string(),
+                module: module.to_string(),
+                action: action.to_string(),
+                next_action: next_action.to_string(),
+                severity: severity.to_string(),
+                sla_impact: sla_impact.to_string(),
+                company_specific: false,
+                approval_state: "approved".to_string(),
+                active: true,
+            }
+        },
+    )
+    .collect()
+}
+
+fn validate_operations_reason_code(
+    catalog: &[OperationsReasonCodeConfig],
+    module: &str,
+    action: &str,
+    reason_code: &str,
+) -> Result<(), &'static str> {
+    let module = normalize_operations_module_token(module);
+    let action = normalize_reason_code_action(action);
+    let reason_code = normalize_reason_code_token(reason_code);
+    let Some(config) = catalog.iter().find(|config| {
+        config.module == module && config.action == action && config.code == reason_code
+    }) else {
+        return Err("operations_reason_code_invalid");
+    };
+
+    if !config.active {
+        return Err("operations_reason_code_inactive");
+    }
+    if config.company_specific && config.approval_state != "approved" {
+        return Err("operations_reason_code_not_approved");
+    }
+    Ok(())
+}
+
+fn validate_operations_reason_code_request(
+    payload: &OperationsReasonCodeMutationRequest,
+) -> Result<(), &'static str> {
+    required_raw_str(&payload.code, "operations_reason_code_required")?;
+    required_raw_str(&payload.label, "operations_reason_code_label_required")?;
+    required_raw_str(&payload.module, "operations_reason_code_module_required")?;
+    required_raw_str(&payload.action, "operations_reason_code_action_required")?;
+    required_raw_str(
+        &payload.next_action,
+        "operations_reason_code_next_action_required",
+    )?;
+    required_raw_str(
+        &payload.severity,
+        "operations_reason_code_severity_required",
+    )?;
+    required_raw_str(
+        &payload.sla_impact,
+        "operations_reason_code_sla_impact_required",
+    )?;
+    required_raw_str(
+        &payload.reason,
+        "operations_reason_code_change_reason_required",
+    )?;
+
+    let module = normalize_operations_module_token(&payload.module);
+    if !operations_modules()
+        .iter()
+        .any(|(supported, _)| *supported == module)
+        && !matches!(module.as_str(), "billing" | "operations")
+    {
+        return Err("operations_reason_code_module_invalid");
+    }
+    if !matches!(
+        normalize_reason_code_action(&payload.action).as_str(),
+        "created"
+            | "updated"
+            | "assigned"
+            | "escalated"
+            | "resolved"
+            | "reopened"
+            | "suppressed"
+            | "closed"
+    ) {
+        return Err("operations_reason_code_action_invalid");
+    }
+    if !matches!(
+        payload.severity.trim().to_ascii_lowercase().as_str(),
+        "normal" | "high" | "critical"
+    ) {
+        return Err("operations_reason_code_severity_invalid");
+    }
+    if normalize_reason_code_sla_impact(&payload.sla_impact) == "invalid" {
+        return Err("operations_reason_code_sla_impact_invalid");
+    }
+    if !matches!(
+        normalize_reason_code_approval_state(payload.approval_state.as_deref()),
+        "pending" | "approved" | "rejected"
+    ) {
+        return Err("operations_reason_code_approval_state_invalid");
+    }
+    Ok(())
+}
+
+fn validate_operations_handoff_request(
+    payload: &OperationsHandoffMutationRequest,
+) -> Result<(), &'static str> {
+    required_raw_str(&payload.shift_name, "operations_handoff_shift_required")?;
+    required_raw_str(
+        &payload.from_owner,
+        "operations_handoff_from_owner_required",
+    )?;
+    required_raw_str(&payload.to_owner, "operations_handoff_to_owner_required")?;
+    required_raw_str(&payload.note, "operations_handoff_note_required")?;
+    required_raw_str(&payload.reason, "operations_handoff_reason_required")?;
+    if clean_handoff_text_list(&payload.next_actions).is_empty() {
+        return Err("operations_handoff_next_action_required");
+    }
+    if payload.related_records.is_empty() {
+        return Err("operations_handoff_related_record_required");
+    }
+    if payload.related_records.len() > 50 {
+        return Err("operations_handoff_related_record_limit_exceeded");
+    }
+    for record in &payload.related_records {
+        required_raw_str(
+            &record.record_type,
+            "operations_handoff_record_type_required",
+        )?;
+        required_raw_str(&record.record_id, "operations_handoff_record_id_required")?;
+        required_raw_str(&record.route, "operations_handoff_record_route_required")?;
+        let record_type = normalize_handoff_record_type(&record.record_type);
+        if !operations_handoff_record_type_allowed(&record_type) {
+            return Err("operations_handoff_record_type_invalid");
+        }
+    }
+    Ok(())
+}
+
+fn validate_operations_supervisor_review_request(
+    payload: &OperationsSupervisorReviewMutationRequest,
+) -> Result<(), &'static str> {
+    required_raw_str(
+        &payload.review_type,
+        "operations_supervisor_review_type_required",
+    )?;
+    required_raw_str(
+        &payload.source_module,
+        "operations_supervisor_review_source_module_required",
+    )?;
+    required_raw_str(
+        &payload.source_route,
+        "operations_supervisor_review_source_route_required",
+    )?;
+    required_raw_str(
+        &payload.related_record_type,
+        "operations_supervisor_review_record_type_required",
+    )?;
+    required_raw_str(
+        &payload.related_record_id,
+        "operations_supervisor_review_record_id_required",
+    )?;
+    required_raw_str(
+        &payload.severity,
+        "operations_supervisor_review_severity_required",
+    )?;
+    required_raw_str(
+        &payload.reason,
+        "operations_supervisor_review_reason_required",
+    )?;
+    required_raw_str(
+        &payload.requested_action,
+        "operations_supervisor_review_requested_action_required",
+    )?;
+
+    if !operations_supervisor_review_type_allowed(&normalize_supervisor_review_type(
+        &payload.review_type,
+    )) {
+        return Err("operations_supervisor_review_type_invalid");
+    }
+
+    let module = normalize_operations_module_token(&payload.source_module);
+    if !operations_modules()
+        .iter()
+        .any(|(supported, _)| *supported == module)
+        && !matches!(module.as_str(), "billing" | "operations")
+    {
+        return Err("operations_supervisor_review_source_module_invalid");
+    }
+
+    let record_type = normalize_handoff_record_type(&payload.related_record_type);
+    if !operations_handoff_record_type_allowed(&record_type) {
+        return Err("operations_supervisor_review_record_type_invalid");
+    }
+
+    if !matches!(
+        payload.severity.trim().to_ascii_lowercase().as_str(),
+        "normal" | "high" | "critical"
+    ) {
+        return Err("operations_supervisor_review_severity_invalid");
+    }
+
+    if clean_handoff_text_list(&payload.risk_factors).is_empty() {
+        return Err("operations_supervisor_review_risk_factor_required");
+    }
+
+    Ok(())
+}
+
+fn validate_operations_supervisor_review_decision(
+    payload: &OperationsSupervisorReviewDecisionRequest,
+) -> Result<(), &'static str> {
+    required_raw_str(
+        &payload.action,
+        "operations_supervisor_review_decision_required",
+    )?;
+    required_raw_str(
+        &payload.reason,
+        "operations_supervisor_review_decision_reason_required",
+    )?;
+
+    let action = normalize_supervisor_review_decision(&payload.action);
+    if !matches!(
+        action.as_str(),
+        "approve" | "reject" | "request_info" | "assign"
+    ) {
+        return Err("operations_supervisor_review_decision_invalid");
+    }
+
+    if action == "assign"
+        && payload
+            .assigned_owner
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+    {
+        return Err("operations_supervisor_review_assigned_owner_required");
+    }
+
+    Ok(())
+}
+
+fn validate_operations_data_quality_correction(
+    payload: &OperationsDataQualityCorrectionRequest,
+) -> Result<(), &'static str> {
+    required_raw_str(
+        &payload.status,
+        "operations_data_quality_correction_status_required",
+    )?;
+    required_raw_str(
+        &payload.reason,
+        "operations_data_quality_correction_reason_required",
+    )?;
+    let status = normalize_data_quality_correction_status(&payload.status);
+    if !operations_data_quality_correction_status_allowed(&status) {
+        return Err("operations_data_quality_correction_status_invalid");
+    }
+    if matches!(status.as_str(), "in_progress" | "routed")
+        && payload
+            .owner
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+    {
+        return Err("operations_data_quality_correction_owner_required");
+    }
+    Ok(())
+}
+
+fn operations_detect_data_quality_issues(
+    items: &[OperationsCommandCenterItem],
+    detected_at: DateTime<Utc>,
+    correction_statuses: &[OperationsDataQualityCorrectionStatus],
+) -> Vec<OperationsDataQualityIssue> {
+    let mut issues = Vec::new();
+    for item in items {
+        if operations_item_owner_missing(item) {
+            issues.push(operations_data_quality_issue(
+                item,
+                "missing_owner",
+                "high",
+                "Assign an owner before this work can move safely.",
+                detected_at,
+                correction_statuses,
+            ));
+        }
+        if item
+            .customer
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+            && matches!(
+                item.module.as_str(),
+                "loads" | "tracking" | "edi_tenders" | "ltl_orders"
+            )
+        {
+            issues.push(operations_data_quality_issue(
+                item,
+                "missing_customer",
+                "high",
+                "Add a customer before customer-facing work continues.",
+                detected_at,
+                correction_statuses,
+            ));
+        }
+        if item
+            .carrier
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+            && matches!(
+                item.module.as_str(),
+                "loads" | "tracking" | "ltl_orders" | "load_boards"
+            )
+        {
+            issues.push(operations_data_quality_issue(
+                item,
+                "missing_carrier",
+                "normal",
+                "Add a carrier or keep this in an unassigned workflow.",
+                detected_at,
+                correction_statuses,
+            ));
+        }
+        if operations_item_has_impossible_date(item, detected_at) {
+            issues.push(operations_data_quality_issue(
+                item,
+                "impossible_date",
+                "critical",
+                "Correct the date before SLA or customer updates are trusted.",
+                detected_at,
+                correction_statuses,
+            ));
+        }
+        if !operations_item_status_allowed(item) {
+            issues.push(operations_data_quality_issue(
+                item,
+                "invalid_status",
+                "high",
+                "Move this record back to a supported workflow status.",
+                detected_at,
+                correction_statuses,
+            ));
+        }
+        if item.source_route.trim().is_empty() || item.record_id.trim().is_empty() {
+            issues.push(operations_data_quality_issue(
+                item,
+                "orphaned_record",
+                "critical",
+                "Reconnect this work to a real record before action.",
+                detected_at,
+                correction_statuses,
+            ));
+        }
+        if item.module == "documents"
+            && matches!(
+                item.status.trim().to_ascii_lowercase().as_str(),
+                "missing" | "missing_required" | "required_missing"
+            )
+        {
+            issues.push(operations_data_quality_issue(
+                item,
+                "missing_document",
+                "high",
+                "Request or upload the required document.",
+                detected_at,
+                correction_statuses,
+            ));
+        }
+    }
+
+    for item in operations_duplicate_reference_items(items) {
+        issues.push(operations_data_quality_issue(
+            item,
+            "duplicate_reference",
+            "high",
+            "Review duplicate references before dispatch or billing actions.",
+            detected_at,
+            correction_statuses,
+        ));
+    }
+
+    issues
+}
+
+fn operations_data_quality_issue(
+    item: &OperationsCommandCenterItem,
+    issue_type: &str,
+    severity: &str,
+    message: &str,
+    detected_at: DateTime<Utc>,
+    correction_statuses: &[OperationsDataQualityCorrectionStatus],
+) -> OperationsDataQualityIssue {
+    let id = operations_data_quality_issue_id(item, issue_type);
+    let correction = correction_statuses
+        .iter()
+        .find(|status| status.issue_id == id);
+    let owner = correction
+        .map(|status| status.owner.clone())
+        .unwrap_or_else(|| operations_data_quality_owner(item, issue_type));
+
+    OperationsDataQualityIssue {
+        id,
+        issue_type: issue_type.to_string(),
+        module: item.module.clone(),
+        record_type: operations_data_quality_record_type(&item.module).to_string(),
+        record_id: item.record_id.clone(),
+        source_route: item.source_route.trim().to_string(),
+        correction_route: operations_data_quality_correction_route(item, issue_type),
+        owner,
+        severity: severity.to_string(),
+        message: message.to_string(),
+        correction_status: correction
+            .map(|status| status.status.clone())
+            .unwrap_or_else(|| "open".to_string()),
+        reason: correction.map(|status| status.reason.clone()),
+        detected_at: correction
+            .map(|status| status.updated_at)
+            .unwrap_or(detected_at),
+        tenant_scope: "company".to_string(),
+    }
+}
+
+fn operations_data_quality_issue_id(
+    item: &OperationsCommandCenterItem,
+    issue_type: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(item.module.as_bytes());
+    hasher.update(b":");
+    hasher.update(item.record_id.trim().as_bytes());
+    hasher.update(b":");
+    hasher.update(issue_type.as_bytes());
+    let digest = hasher.finalize();
+    format!("{digest:x}")
+}
+
+fn operations_item_owner_missing(item: &OperationsCommandCenterItem) -> bool {
+    let owner = item.assigned_owner.trim();
+    owner.is_empty()
+        || owner.eq_ignore_ascii_case("unassigned")
+        || matches!(
+            item.assignment_state.as_str(),
+            "manual_assignment_required" | "ownership_blocked"
+        )
+}
+
+fn operations_item_has_impossible_date(
+    item: &OperationsCommandCenterItem,
+    detected_at: DateTime<Utc>,
+) -> bool {
+    let Some(due_time) = item.due_time else {
+        return false;
+    };
+    due_time < detected_at - chrono::Duration::days(365 * 5)
+        || due_time > detected_at + chrono::Duration::days(365 * 3)
+}
+
+fn operations_item_status_allowed(item: &OperationsCommandCenterItem) -> bool {
+    let status = item.status.trim().to_ascii_lowercase();
+    if status.is_empty() {
+        return false;
+    }
+    matches!(
+        status.as_str(),
+        "open"
+            | "new"
+            | "pending"
+            | "assigned"
+            | "covered"
+            | "in_transit"
+            | "delivered"
+            | "completed"
+            | "closed"
+            | "resolved"
+            | "reopened"
+            | "escalated"
+            | "needs_review"
+            | "missing"
+            | "failed"
+            | "stale"
+            | "queued"
+            | "posted"
+            | "accepted"
+            | "rejected"
+            | "cancelled"
+            | "canceled"
+            | "hold"
+            | "blocked"
+            | "waiting"
+    )
+}
+
+fn operations_duplicate_reference_items(
+    items: &[OperationsCommandCenterItem],
+) -> Vec<&OperationsCommandCenterItem> {
+    let mut counts = std::collections::HashMap::<(&str, &str), usize>::new();
+    for item in items {
+        let record_id = item.record_id.trim();
+        if !record_id.is_empty() {
+            *counts.entry((item.module.as_str(), record_id)).or_default() += 1;
+        }
+    }
+    items
+        .iter()
+        .filter(|item| {
+            counts
+                .get(&(item.module.as_str(), item.record_id.trim()))
+                .copied()
+                .unwrap_or_default()
+                > 1
+        })
+        .collect()
+}
+
+fn operations_data_quality_owner(item: &OperationsCommandCenterItem, issue_type: &str) -> String {
+    match issue_type {
+        "missing_document" => "Document owner".to_string(),
+        "missing_customer" => "CSR queue".to_string(),
+        "missing_carrier" => "Dispatch queue".to_string(),
+        "impossible_date" => "Operations manager".to_string(),
+        "invalid_status" | "orphaned_record" | "duplicate_reference" => {
+            "Data quality queue".to_string()
+        }
+        _ => empty_to_unassigned(&item.assigned_owner),
+    }
+}
+
+fn operations_data_quality_record_type(module: &str) -> &'static str {
+    match module {
+        "loads" => "load",
+        "tasks" => "task",
+        "edi_tenders" => "edi_tender",
+        "tracking" => "tracking",
+        "documents" => "document",
+        "load_boards" => "load_board",
+        "ltl_orders" => "ltl_order",
+        _ => "operations_record",
+    }
+}
+
+fn operations_data_quality_correction_route(
+    item: &OperationsCommandCenterItem,
+    issue_type: &str,
+) -> String {
+    match issue_type {
+        "missing_owner" => format!("/tasks?related={}", item.record_id),
+        "missing_customer" => format!("/customers?record={}", item.record_id),
+        "missing_carrier" => format!("/carriers?record={}", item.record_id),
+        "missing_document" => format!("/documents?record={}", item.record_id),
+        "impossible_date" => item.source_route.trim().to_string(),
+        "invalid_status" => item.source_route.trim().to_string(),
+        "duplicate_reference" => format!("/search?q={}", item.record_id),
+        "orphaned_record" => "/operations/data-quality".to_string(),
+        _ => item.source_route.trim().to_string(),
+    }
+}
+
+fn normalize_data_quality_correction_status(value: &str) -> String {
+    match normalize_reason_code_token(value).as_str() {
+        "open" | "new" => "open".to_string(),
+        "routed" | "assigned" => "routed".to_string(),
+        "progress" | "in_progress" => "in_progress".to_string(),
+        "resolved" | "fixed" | "complete" => "resolved".to_string(),
+        "dismissed" | "ignore" | "ignored" => "dismissed".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn operations_data_quality_correction_status_allowed(status: &str) -> bool {
+    matches!(
+        status,
+        "open" | "routed" | "in_progress" | "resolved" | "dismissed"
+    )
+}
+
+fn operations_supervisor_review_from_record(
+    record: OperationsSupervisorReviewRecord,
+) -> OperationsSupervisorReview {
+    OperationsSupervisorReview {
+        id: record.id.to_string(),
+        review_type: record.review_type,
+        source_module: record.source_module,
+        source_route: record.source_route,
+        related_record_type: record.related_record_type,
+        related_record_id: record.related_record_id,
+        severity: record.severity,
+        status: record.status,
+        owner: record.owner,
+        reason: record.reason,
+        requested_action: record.requested_action,
+        risk_factors: record.risk_factors,
+        decision: record.decision,
+        decision_reason: record.decision_reason,
+        assigned_owner: record.assigned_owner,
+        reviewer: record.reviewer_email,
+        created_by: record.created_by_email,
+        created_at: record.created_at,
+        decided_at: record.decided_at,
+    }
+}
+
+fn normalize_supervisor_review_type(value: &str) -> String {
+    match normalize_reason_code_token(value).as_str() {
+        "risky" | "risky_override" | "override" => "risky_override".to_string(),
+        "stale_owner" | "stale_ownership" | "ownership" => "stale_ownership".to_string(),
+        "missed_sla" | "sla_miss" | "missed_deadline" => "missed_sla".to_string(),
+        "bulk" | "bulk_change" | "bulk_action" => "bulk_change".to_string(),
+        "repeat_failure" | "repeated_failure" | "repeated_failures" => {
+            "repeated_failure".to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
+fn operations_supervisor_review_type_allowed(review_type: &str) -> bool {
+    matches!(
+        review_type,
+        "risky_override" | "stale_ownership" | "missed_sla" | "bulk_change" | "repeated_failure"
+    )
+}
+
+fn normalize_supervisor_review_status(value: &str) -> String {
+    match normalize_reason_code_token(value).as_str() {
+        "open" | "pending" => "pending".to_string(),
+        "approved" | "approve" => "approved".to_string(),
+        "rejected" | "reject" => "rejected".to_string(),
+        "info" | "info_requested" | "request_info" => "info_requested".to_string(),
+        "assigned" | "assign" => "assigned".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn normalize_supervisor_review_decision(value: &str) -> String {
+    match normalize_reason_code_token(value).as_str() {
+        "approved" | "approve" => "approve".to_string(),
+        "rejected" | "reject" => "reject".to_string(),
+        "info" | "info_requested" | "request_info" => "request_info".to_string(),
+        "assigned" | "assign" => "assign".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn operations_handoff_from_record(
+    record: OperationsHandoffRecord,
+    related_records: Vec<OperationsHandoffRelatedRecord>,
+) -> OperationsHandoff {
+    OperationsHandoff {
+        id: record.id.to_string(),
+        shift_name: record.shift_name,
+        from_owner: record.from_owner,
+        to_owner: record.to_owner,
+        note: record.note,
+        unresolved_blockers: record.unresolved_blockers,
+        next_actions: record.next_actions,
+        related_records,
+        created_by: record.created_by_email,
+        created_at: record.created_at,
+        redaction_state: "visible".to_string(),
+    }
+}
+
+fn permission_filter_operations_handoff(
+    mut handoff: OperationsHandoff,
+    include_restricted: bool,
+) -> OperationsHandoff {
+    if !include_restricted {
+        handoff.note = "Restricted".to_string();
+        handoff.redaction_state = "restricted".to_string();
+    }
+    handoff
+}
+
+fn normalize_handoff_related_records(
+    records: &[OperationsHandoffRelatedRecord],
+) -> Vec<OperationsHandoffRelatedRecord> {
+    records
+        .iter()
+        .map(|record| OperationsHandoffRelatedRecord {
+            record_type: normalize_handoff_record_type(&record.record_type),
+            record_id: record.record_id.trim().to_string(),
+            route: record.route.trim().to_string(),
+        })
+        .collect()
+}
+
+fn clean_handoff_text_list(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn normalize_handoff_record_type(value: &str) -> String {
+    match normalize_reason_code_token(value).as_str() {
+        "edi" | "edi_tender" | "edi_tenders" => "edi_tender".to_string(),
+        "loadboard" | "load_board" | "load_boards" => "load_board".to_string(),
+        "ltl" | "ltl_order" | "ltl_orders" => "ltl_order".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn operations_handoff_record_type_allowed(record_type: &str) -> bool {
+    matches!(
+        record_type,
+        "load"
+            | "task"
+            | "edi_tender"
+            | "tracking"
+            | "document"
+            | "ltl_order"
+            | "exception"
+            | "load_board"
+            | "carrier"
+            | "customer"
+    )
+}
+
+fn operations_reason_code_label(catalog: &[OperationsReasonCodeConfig], code: &str) -> String {
+    let token = normalize_reason_code_token(code);
+    catalog
+        .iter()
+        .find(|config| config.code == token)
+        .map(|config| config.label.clone())
+        .unwrap_or_else(|| fallback_reason_code_label(&token))
+}
+
+fn fallback_reason_code_label(code: &str) -> String {
+    code.split('_')
+        .filter(|part| !part.is_empty())
+        .enumerate()
+        .map(|(index, part)| {
+            if index == 0 {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            } else {
+                part.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn normalize_reason_code_token(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect::<String>()
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+fn normalize_operations_module_token(value: &str) -> String {
+    let token = normalize_reason_code_token(value);
+    match token.as_str() {
+        "edi" | "edi_tender" | "edi_tenders" => "edi_tenders".to_string(),
+        "loadboards" | "load_board" | "load_boards" => "load_boards".to_string(),
+        "ltl" | "ltl_order" | "ltl_orders" => "ltl_orders".to_string(),
+        _ => token,
+    }
+}
+
+fn normalize_reason_code_action(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "create" | "created" => "created".to_string(),
+        "update" | "updated" => "updated".to_string(),
+        "assign" | "assigned" => "assigned".to_string(),
+        "escalate" | "escalated" => "escalated".to_string(),
+        "resolve" | "resolved" => "resolved".to_string(),
+        "reopen" | "reopened" => "reopened".to_string(),
+        "suppress" | "suppressed" => "suppressed".to_string(),
+        "close" | "closed" => "closed".to_string(),
+        other => normalize_reason_code_token(other),
+    }
+}
+
+fn normalize_reason_code_sla_impact(value: &str) -> String {
+    let token = normalize_reason_code_token(value);
+    if matches!(
+        token.as_str(),
+        "pickup_risk"
+            | "delivery_risk"
+            | "tender_response_deadline"
+            | "document_deadline"
+            | "billing_packet_deadline"
+            | "carrier_response_deadline"
+            | "tracking_update_deadline"
+            | "task_deadline"
+            | "loadboard_sync_deadline"
+            | "ltl_order_deadline"
+            | "load_lifecycle_deadline"
+            | "operations_deadline"
+            | "none"
+    ) {
+        token
+    } else {
+        "invalid".to_string()
+    }
+}
+
+fn normalize_reason_code_approval_state(value: Option<&str>) -> &'static str {
+    match value
+        .unwrap_or("pending")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "approved" => "approved",
+        "rejected" => "rejected",
+        "pending" | "" => "pending",
+        _ => "invalid",
+    }
+}
+
 fn validate_operations_sla_rule_request(
     payload: &OperationsSlaRuleMutationRequest,
 ) -> Result<(), &'static str> {
@@ -5528,6 +9445,67 @@ fn validate_exception_action_request(
         required_option(&payload.owner, "operations_exception_owner_required")?;
     }
     Ok(())
+}
+
+fn validate_exception_lifecycle_transition(
+    current_status: &str,
+    operation: &str,
+) -> Result<(), &'static str> {
+    let current_status = normalize_exception_lifecycle_status(current_status);
+    let target_status = exception_lifecycle_target_status(operation)
+        .ok_or("operations_exception_lifecycle_action_invalid")?;
+
+    if current_status == target_status {
+        return Err("operations_exception_lifecycle_duplicate_transition");
+    }
+
+    let allowed = match current_status {
+        "open" => matches!(
+            target_status,
+            "assigned" | "escalated" | "resolved" | "suppressed" | "closed"
+        ),
+        "assigned" => matches!(
+            target_status,
+            "escalated" | "resolved" | "suppressed" | "closed"
+        ),
+        "escalated" => matches!(target_status, "resolved" | "suppressed" | "closed"),
+        "resolved" => matches!(target_status, "reopened" | "closed"),
+        "reopened" => matches!(
+            target_status,
+            "assigned" | "escalated" | "resolved" | "suppressed" | "closed"
+        ),
+        "suppressed" => matches!(target_status, "reopened" | "closed"),
+        "closed" => false,
+        _ => false,
+    };
+
+    allowed
+        .then_some(())
+        .ok_or("operations_exception_lifecycle_transition_invalid")
+}
+
+fn normalize_exception_lifecycle_status(value: &str) -> &'static str {
+    match value.trim().to_lowercase().as_str() {
+        "assigned" => "assigned",
+        "escalated" => "escalated",
+        "resolved" => "resolved",
+        "reopened" => "reopened",
+        "suppressed" => "suppressed",
+        "closed" => "closed",
+        _ => "open",
+    }
+}
+
+fn exception_lifecycle_target_status(operation: &str) -> Option<&'static str> {
+    match operation {
+        "assigned" => Some("assigned"),
+        "escalated" => Some("escalated"),
+        "resolved" => Some("resolved"),
+        "reopened" => Some("reopened"),
+        "suppressed" => Some("suppressed"),
+        "closed" => Some("closed"),
+        _ => None,
+    }
 }
 
 fn required_option(value: &Option<String>, code: &'static str) -> Result<(), &'static str> {
@@ -5815,6 +9793,10 @@ mod tests {
             "carrier",
             "severity",
             "due_window",
+            "responsible_role",
+            "assignment_state",
+            "assignment_source",
+            "blocked_state",
             "unresolved_blockers",
         ] {
             assert!(
@@ -5871,11 +9853,50 @@ mod tests {
             customer: Some("atlas".to_string()),
             carrier: Some("blue".to_string()),
             severity: Some("high".to_string()),
+            responsible_role: Some("manager".to_string()),
+            assignment_state: Some("assigned".to_string()),
+            assignment_source: Some("record_owner".to_string()),
+            blocked_state: Some("clear".to_string()),
             unresolved_blockers: Some(true),
             ..Default::default()
         };
 
         assert!(operations_filter_item(&item, &filters));
+
+        let blocked_state_mismatch = OperationsCommandCenterFilters {
+            blocked_state: Some("ownership_blocked".to_string()),
+            ..filters
+        };
+        assert!(!operations_filter_item(&item, &blocked_state_mismatch));
+    }
+
+    #[test]
+    fn command_center_ownership_filters_normalize_and_narrow_searches() {
+        let saved_preferences = OperationsUserPreferences::default();
+        let filters = normalize_command_center_filters(
+            OperationsCommandCenterQuery {
+                q: Some("x".to_string()),
+                responsible_role: Some(" DISPATCHER ".to_string()),
+                assignment_state: Some("manual_assignment_required".to_string()),
+                assignment_source: Some("fallback_queue".to_string()),
+                blocked_state: Some("ownership_blocked".to_string()),
+                sort: Some("owner_asc".to_string()),
+                cursor: Some(25),
+                ..Default::default()
+            },
+            &saved_preferences,
+        );
+
+        assert_eq!(filters.responsible_role.as_deref(), Some("dispatcher"));
+        assert_eq!(
+            filters.assignment_state.as_deref(),
+            Some("manual_assignment_required")
+        );
+        assert_eq!(filters.assignment_source.as_deref(), Some("fallback_queue"));
+        assert_eq!(filters.blocked_state.as_deref(), Some("ownership_blocked"));
+        assert_eq!(filters.sort, "owner_asc");
+        assert_eq!(filters.cursor, 25);
+        assert!(!operations_search_is_too_broad(&filters));
     }
 
     #[test]
@@ -6059,6 +10080,510 @@ mod tests {
     }
 
     #[test]
+    fn operations_feature_degradation_policy_keeps_unaffected_workflows_usable() {
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+        let mut tracking = command_center_test_item(
+            "tracking-1",
+            "tracking",
+            "normal",
+            "normal",
+            "standard",
+            "0",
+            "Tracking queue",
+        );
+        tracking.due_time = Some(now - chrono::Duration::minutes(300));
+        let mut load = command_center_test_item(
+            "load-1", "loads", "normal", "normal", "standard", "0", "Dispatch",
+        );
+        load.due_time = Some(now - chrono::Duration::minutes(5));
+
+        let freshness = operations_freshness_summary(&[tracking, load], now);
+        let policy = operations_feature_degradation_policy(&freshness);
+
+        assert_eq!(policy.overall_state, "partial_degradation");
+        assert!(policy
+            .unaffected_modules
+            .iter()
+            .any(|module| module == "loads"));
+        let tracking_policy = policy
+            .degraded_modules
+            .iter()
+            .find(|module| module.module == "tracking")
+            .expect("tracking policy exists");
+        assert!(tracking_policy.usable_reads);
+        assert!(tracking_policy
+            .safe_actions_enabled
+            .contains(&"manual_check_call".to_string()));
+        assert!(tracking_policy
+            .unsafe_actions_disabled
+            .contains(&"provider_gps_refresh".to_string()));
+        assert!(policy
+            .disabled_actions
+            .iter()
+            .all(|action| action.module == "tracking"));
+        assert_eq!(
+            policy.message,
+            "Some provider-backed actions are paused. Unaffected workflows remain available."
+        );
+    }
+
+    #[test]
+    fn operations_feature_degradation_policy_disables_only_unsafe_provider_actions() {
+        let source = OperationsSourceFreshness {
+            source: "load_boards".to_string(),
+            state: "failed".to_string(),
+            last_seen_at: None,
+            age_minutes: None,
+            threshold_minutes: 60,
+            usable_stale_data: true,
+            recovered: false,
+            message: "Load boards has a blocking freshness issue.".to_string(),
+        };
+
+        let module_policy = operations_module_degradation_policy(&source);
+
+        assert_eq!(module_policy.module, "load_boards");
+        assert!(module_policy.usable_reads);
+        assert!(module_policy
+            .safe_actions_enabled
+            .contains(&"review_posting_status".to_string()));
+        assert!(module_policy
+            .unsafe_actions_disabled
+            .contains(&"publish_to_board".to_string()));
+        assert!(module_policy
+            .unsafe_actions_disabled
+            .contains(&"retry_webhook".to_string()));
+        assert!(module_policy
+            .message
+            .contains("provider actions are paused"));
+    }
+
+    #[test]
+    fn operations_data_quality_checks_detect_route_and_track_corrections() {
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+        let mut missing_owner =
+            command_center_test_item("load-1", "loads", "normal", "normal", "standard", "0", "");
+        missing_owner.customer = Some("ACME".to_string());
+        missing_owner.carrier = Some("Blue Ridge".to_string());
+        missing_owner.assignment_state = "manual_assignment_required".to_string();
+
+        let mut missing_customer = command_center_test_item(
+            "load-2", "loads", "normal", "normal", "standard", "0", "Dispatch",
+        );
+        missing_customer.carrier = Some("Blue Ridge".to_string());
+
+        let mut missing_carrier = command_center_test_item(
+            "load-3", "loads", "normal", "normal", "standard", "0", "Dispatch",
+        );
+        missing_carrier.customer = Some("ACME".to_string());
+
+        let mut impossible_date = command_center_test_item(
+            "load-4", "loads", "normal", "normal", "standard", "0", "Dispatch",
+        );
+        impossible_date.customer = Some("ACME".to_string());
+        impossible_date.carrier = Some("Blue Ridge".to_string());
+        impossible_date.due_time = Some(now - chrono::Duration::days(3700));
+
+        let mut invalid_status = command_center_test_item(
+            "load-5", "loads", "normal", "normal", "standard", "0", "Dispatch",
+        );
+        invalid_status.customer = Some("ACME".to_string());
+        invalid_status.carrier = Some("Blue Ridge".to_string());
+        invalid_status.status = "floating".to_string();
+
+        let mut duplicate_a = command_center_test_item(
+            "dup-1", "loads", "normal", "normal", "standard", "0", "Dispatch",
+        );
+        duplicate_a.customer = Some("ACME".to_string());
+        duplicate_a.carrier = Some("Blue Ridge".to_string());
+        let mut duplicate_b = duplicate_a.clone();
+        duplicate_b.id = "dup-2".to_string();
+        duplicate_b.source_route = "/loads/dup-2".to_string();
+
+        let mut orphaned = command_center_test_item(
+            "orphan-1", "tasks", "normal", "normal", "standard", "0", "Ops",
+        );
+        orphaned.source_route = " ".to_string();
+
+        let mut missing_document = command_center_test_item(
+            "doc-1",
+            "documents",
+            "normal",
+            "normal",
+            "standard",
+            "0",
+            "Document owner",
+        );
+        missing_document.status = "missing".to_string();
+
+        let items = vec![
+            missing_owner,
+            missing_customer,
+            missing_carrier,
+            impossible_date,
+            invalid_status,
+            duplicate_a,
+            duplicate_b,
+            orphaned,
+            missing_document,
+        ];
+
+        let issues = operations_detect_data_quality_issues(&items, now, &[]);
+        let issue_types = issues
+            .iter()
+            .map(|issue| issue.issue_type.as_str())
+            .collect::<Vec<_>>();
+
+        for expected in [
+            "missing_owner",
+            "missing_customer",
+            "missing_carrier",
+            "impossible_date",
+            "invalid_status",
+            "duplicate_reference",
+            "orphaned_record",
+            "missing_document",
+        ] {
+            assert!(
+                issue_types.contains(&expected),
+                "missing data quality issue type {expected}"
+            );
+        }
+
+        let first_issue = issues.first().expect("issue exists");
+        assert_eq!(first_issue.correction_status, "open");
+        assert!(!first_issue.correction_route.trim().is_empty());
+        assert!(!first_issue.owner.trim().is_empty());
+        assert_eq!(first_issue.tenant_scope, "company");
+
+        let tracked = OperationsDataQualityCorrectionStatus {
+            issue_id: first_issue.id.clone(),
+            status: "in_progress".to_string(),
+            owner: "Data steward".to_string(),
+            reason: "Assigned for correction".to_string(),
+            updated_at: now,
+        };
+        let issues = operations_detect_data_quality_issues(&items, now, &[tracked.clone()]);
+        let tracked_issue = issues
+            .iter()
+            .find(|issue| issue.id == tracked.issue_id)
+            .expect("tracked issue remains visible");
+        assert_eq!(tracked_issue.correction_status, "in_progress");
+        assert_eq!(tracked_issue.owner, "Data steward");
+    }
+
+    #[test]
+    fn operations_data_quality_contract_requires_routes_storage_and_docs() {
+        let source = include_str!("operations.rs");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "OPERATIONS_DATA_QUALITY_ROUTE",
+            "get_operations_data_quality",
+            "post_operations_data_quality_correction",
+            "OperationsDataQualityIssue",
+            "OperationsDataQualityCorrectionRequest",
+            "operations_detect_data_quality_issues",
+            "operations_data_quality_corrections_from_db",
+            "upsert_operations_data_quality_correction",
+            "operations_data_quality_corrections",
+            "operations_data_quality_correction_status",
+            "record_operations_audit_event",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing data quality implementation contract {required}"
+            );
+        }
+
+        for required in [
+            "GET /api/operations/data-quality",
+            "POST /api/operations/data-quality/:issue_id/correction",
+            "missing_owner",
+            "missing_customer",
+            "missing_carrier",
+            "impossible_date",
+            "invalid_status",
+            "duplicate_reference",
+            "orphaned_record",
+        ] {
+            assert!(
+                routes.contains(required),
+                "missing data quality route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_export_controls_contract_requires_permission_redaction_audit_limits_and_docs() {
+        let source = include_str!("operations.rs");
+        let migration = include_str!("../../migrations/0150_operations_export_events.sql");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "OPERATIONS_EXPORTS_ROUTE",
+            "post_operations_export",
+            "OperationsExportRequest",
+            "OperationsExportResponse",
+            "can_export_operations",
+            "operations_export_command_center_rows",
+            "operations_export_filter_metadata",
+            "operations_export_events",
+            "record_operations_export_event",
+            "operations_export_not_permitted",
+            "operations_export_rate_limited",
+            "operations_export_limit_exceeded",
+            "record_operations_audit_event",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations export-control fragment {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists operations_export_events",
+            "company_name text not null",
+            "user_id uuid not null",
+            "dataset text not null",
+            "format text not null",
+            "row_count integer not null",
+            "redaction_state text not null",
+            "created_at timestamptz not null default now()",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Operations export migration fragment {required}"
+            );
+        }
+
+        assert!(
+            docs.contains("POST /api/operations/exports"),
+            "apiroutes.md must document Operations exports"
+        );
+    }
+
+    #[test]
+    fn operations_export_controls_redact_filter_metadata_and_limit_rows() {
+        let mut first = command_center_test_item(
+            "export-1",
+            "loads",
+            "high",
+            "overdue",
+            "priority",
+            "4200.00",
+            "Dispatcher One",
+        );
+        first.customer = Some("Atlas".to_string());
+        first.carrier = Some("Blue Ridge".to_string());
+        let second = command_center_test_item(
+            "export-2", "tasks", "normal", "watch", "standard", "1100.00", "CSR One",
+        );
+
+        let rows = operations_export_command_center_rows(&[first, second], false, 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["revenue_impact"], "restricted");
+        assert_eq!(rows[0]["module"], "loads");
+        assert!(rows[0].get("search_text").is_none());
+
+        let visible_rows = operations_export_command_center_rows(
+            &[command_center_test_item(
+                "export-3",
+                "loads",
+                "normal",
+                "watch",
+                "standard",
+                "900.00",
+                "Dispatcher One",
+            )],
+            true,
+            5,
+        );
+        assert_eq!(visible_rows[0]["revenue_impact"], "900.00");
+
+        let request = OperationsExportRequest {
+            dataset: " command_center ".to_string(),
+            format: " json ".to_string(),
+            filters: serde_json::json!({ "module": "loads", "owner": "dispatch" }),
+            limit: Some(25),
+            reason: "Manager review".to_string(),
+        };
+        let metadata = operations_export_filter_metadata(&request, 25);
+        assert_eq!(metadata["dataset"], "command_center");
+        assert_eq!(metadata["format"], "json");
+        assert_eq!(metadata["requested_limit"], 25);
+        assert_eq!(metadata["filters"]["module"], "loads");
+
+        assert!(validate_operations_export_request(&request).is_ok());
+        assert_eq!(
+            validate_operations_export_request(&OperationsExportRequest {
+                limit: Some(OPERATIONS_EXPORT_MAX_ROWS + 1),
+                ..request.clone()
+            }),
+            Err("operations_export_limit_exceeded")
+        );
+        assert_eq!(
+            validate_operations_export_request(&OperationsExportRequest {
+                reason: " ".to_string(),
+                ..request
+            }),
+            Err("operations_export_reason_required")
+        );
+    }
+
+    #[test]
+    fn operations_export_permission_gate_denies_standard_readers() {
+        let standard = auth_user_with_permissions(&["search.read"]);
+        let exporter = auth_user_with_permissions(&["search.read", "operations.export"]);
+        let admin = auth_user_with_permissions(&["search.admin"]);
+
+        assert!(!can_export_operations(&standard));
+        assert!(can_export_operations(&exporter));
+        assert!(can_export_operations(&admin));
+        assert!(!can_view_operations_export_restricted_fields(&exporter));
+        assert!(can_view_operations_export_restricted_fields(&admin));
+    }
+
+    #[test]
+    fn operations_retention_policy_contract_covers_records_holds_and_docs() {
+        let source = include_str!("operations.rs");
+        let migration = include_str!("../../migrations/0151_operations_legal_holds.sql");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "OPERATIONS_RETENTION_POLICY_ROUTE",
+            "OPERATIONS_LEGAL_HOLDS_ROUTE",
+            "get_operations_retention_policy",
+            "post_operations_legal_hold",
+            "OperationsRetentionPolicyResponse",
+            "OperationsRetentionClass",
+            "OperationsLegalHoldRequest",
+            "operations_retention_classes",
+            "operations_destructive_delete_decision",
+            "can_manage_operations_legal_hold",
+            "can_perform_operations_destructive_delete",
+            "operations_legal_holds",
+            "record_operations_audit_event",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations retention fragment {required}"
+            );
+        }
+
+        for record_type in [
+            "activity",
+            "audit",
+            "exception",
+            "handoff",
+            "export",
+            "notification",
+            "attachment",
+        ] {
+            assert!(
+                source.contains(record_type),
+                "missing retention record type {record_type}"
+            );
+        }
+
+        for required in [
+            "create table if not exists operations_legal_holds",
+            "company_name text not null",
+            "record_type text not null",
+            "record_id text not null",
+            "hold_state text not null",
+            "reason text not null",
+            "constraint operations_legal_holds_state_ck",
+            "operations_legal_holds_company_record_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Operations legal-hold migration fragment {required}"
+            );
+        }
+
+        assert!(docs.contains("GET /api/operations/retention-policy"));
+        assert!(docs.contains("POST /api/operations/legal-holds"));
+    }
+
+    #[test]
+    fn operations_retention_classes_preserve_holds_and_block_unpermitted_deletes() {
+        let policy = operations_retention_policy_response();
+        let record_types = policy
+            .retention_classes
+            .iter()
+            .map(|class| class.record_type)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "activity",
+            "audit",
+            "exception",
+            "handoff",
+            "export",
+            "notification",
+            "attachment",
+        ] {
+            assert!(
+                record_types.contains(&required),
+                "missing retention class {required}"
+            );
+        }
+        assert!(policy
+            .retention_classes
+            .iter()
+            .all(|class| class.legal_hold_preserves_record));
+
+        let standard = auth_user_with_permissions(&["search.read"]);
+        let delete_admin = auth_user_with_permissions(&["operations.retention.delete"]);
+
+        let held = operations_destructive_delete_decision("audit", true, &delete_admin);
+        assert_eq!(held.state, "blocked");
+        assert_eq!(held.reason_code, "legal_hold_active");
+
+        let denied = operations_destructive_delete_decision("audit", false, &standard);
+        assert_eq!(denied.state, "blocked");
+        assert_eq!(denied.reason_code, "destructive_delete_not_permitted");
+
+        let allowed = operations_destructive_delete_decision("audit", false, &delete_admin);
+        assert_eq!(allowed.state, "allowed");
+    }
+
+    #[test]
+    fn operations_legal_hold_validation_requires_permissioned_record_reason_and_state() {
+        let standard = auth_user_with_permissions(&["search.read"]);
+        let manager = auth_user_with_permissions(&["operations.retention.write"]);
+        assert!(!can_manage_operations_legal_hold(&standard));
+        assert!(can_manage_operations_legal_hold(&manager));
+
+        let request = OperationsLegalHoldRequest {
+            record_type: " audit ".to_string(),
+            record_id: " audit-1 ".to_string(),
+            hold_state: " active ".to_string(),
+            hold_type: " litigation ".to_string(),
+            reason: "Preserve for claim review".to_string(),
+            release_reason: None,
+        };
+        assert!(validate_operations_legal_hold_request(&request).is_ok());
+
+        assert_eq!(
+            validate_operations_legal_hold_request(&OperationsLegalHoldRequest {
+                hold_state: "released".to_string(),
+                release_reason: None,
+                ..request.clone()
+            }),
+            Err("operations_legal_hold_release_reason_required")
+        );
+        assert_eq!(
+            validate_operations_legal_hold_request(&OperationsLegalHoldRequest {
+                record_type: "unknown".to_string(),
+                ..request
+            }),
+            Err("operations_legal_hold_record_type_invalid")
+        );
+    }
+
+    #[test]
     fn operations_observability_contract_covers_required_signals() {
         let source = include_str!("operations.rs");
 
@@ -6089,6 +10614,10 @@ mod tests {
             "operations_stale_records_high",
             "operations_auth_failures_spike",
             "operations_provider_outage",
+            "OperationsFeatureDegradationPolicy",
+            "operations_feature_degradation_policy",
+            "unsafe_actions_disabled",
+            "safe_actions_enabled",
         ] {
             assert!(
                 source.contains(required),
@@ -6115,6 +10644,8 @@ mod tests {
             ("POST", "/api/operations/exceptions/:exception_id/escalate"),
             ("POST", "/api/operations/exceptions/:exception_id/resolve"),
             ("POST", "/api/operations/exceptions/:exception_id/reopen"),
+            ("POST", "/api/operations/exceptions/:exception_id/suppress"),
+            ("POST", "/api/operations/exceptions/:exception_id/close"),
             ("GET", "/api/operations/preferences"),
             ("PUT", "/api/operations/preferences"),
             ("GET", "/api/operations/saved-views"),
@@ -6122,6 +10653,18 @@ mod tests {
             ("DELETE", "/api/operations/saved-views/:view_id"),
             ("GET", "/api/operations/sla-rules"),
             ("POST", "/api/operations/sla-rules"),
+            ("GET", "/api/operations/reason-codes"),
+            ("POST", "/api/operations/reason-codes"),
+            ("GET", "/api/operations/handoffs"),
+            ("POST", "/api/operations/handoffs"),
+            ("GET", "/api/operations/supervisor-reviews"),
+            ("POST", "/api/operations/supervisor-reviews"),
+            (
+                "POST",
+                "/api/operations/supervisor-reviews/:review_id/decision",
+            ),
+            ("GET", "/api/operations/data-quality"),
+            ("POST", "/api/operations/data-quality/:issue_id/correction"),
             ("GET", "/api/operations/activity"),
             ("GET", "/api/operations/visibility-contract"),
             ("GET", "/api/operations/observability"),
@@ -6637,6 +11180,8 @@ mod tests {
             "post(escalate_operations_exception)",
             "post(resolve_operations_exception)",
             "post(reopen_operations_exception)",
+            "post(suppress_operations_exception)",
+            "post(close_operations_exception)",
             "operations_exception_audit_events",
             "operations_exception_mutation_not_permitted",
         ] {
@@ -6692,6 +11237,355 @@ mod tests {
         assert_eq!(
             validate_exception_mutation_request(&missing_reason),
             Err("operations_exception_reason_code_required")
+        );
+    }
+
+    #[test]
+    fn operations_exception_lifecycle_policy_rejects_invalid_transitions() {
+        assert!(validate_exception_lifecycle_transition("open", "assigned").is_ok());
+        assert!(validate_exception_lifecycle_transition("assigned", "escalated").is_ok());
+        assert!(validate_exception_lifecycle_transition("escalated", "resolved").is_ok());
+        assert!(validate_exception_lifecycle_transition("resolved", "reopened").is_ok());
+        assert!(validate_exception_lifecycle_transition("reopened", "suppressed").is_ok());
+        assert!(validate_exception_lifecycle_transition("suppressed", "closed").is_ok());
+
+        assert_eq!(
+            validate_exception_lifecycle_transition("closed", "reopened"),
+            Err("operations_exception_lifecycle_transition_invalid")
+        );
+        assert_eq!(
+            validate_exception_lifecycle_transition("resolved", "resolved"),
+            Err("operations_exception_lifecycle_duplicate_transition")
+        );
+        assert_eq!(
+            validate_exception_lifecycle_transition("open", "bad_action"),
+            Err("operations_exception_lifecycle_action_invalid")
+        );
+    }
+
+    #[test]
+    fn operations_exception_lifecycle_actions_require_reason_codes() {
+        let payload = OperationsExceptionActionRequest {
+            owner: None,
+            reason_code: None,
+            reason: Some("Resolved with carrier update".to_string()),
+            next_action: None,
+            severity: None,
+            due_time: None,
+        };
+
+        assert_eq!(
+            validate_exception_action_request(&payload, "resolved"),
+            Err("operations_exception_reason_code_required")
+        );
+
+        let payload = OperationsExceptionActionRequest {
+            reason_code: Some("carrier_confirmed".to_string()),
+            reason: None,
+            ..payload
+        };
+        assert_eq!(
+            validate_exception_action_request(&payload, "closed"),
+            Err("operations_exception_reason_required")
+        );
+    }
+
+    #[test]
+    fn operations_exception_duplicate_active_policy_is_company_record_and_reason_scoped() {
+        let source = include_str!("operations.rs");
+
+        for required in [
+            "operations_duplicate_active_exception_exists",
+            "related_record_type = $2",
+            "related_record_id = $3",
+            "reason_code = $4",
+            "status in ('open', 'assigned', 'escalated', 'reopened')",
+            "operations_exception_duplicate_active",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing duplicate active exception policy {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_exception_create_replays_idempotency_before_duplicate_active_check() {
+        let source = include_str!("operations.rs");
+        let create_start = source
+            .find("async fn create_operations_exception")
+            .expect("create exception handler exists");
+        let create_end = source[create_start..]
+            .find("async fn update_operations_exception")
+            .map(|offset| create_start + offset)
+            .expect("next handler exists");
+        let create_handler = &source[create_start..create_end];
+
+        let idempotency_pos = create_handler
+            .find("operations_idempotency_claim")
+            .expect("create handler claims idempotency");
+        let duplicate_pos = create_handler
+            .find("operations_duplicate_active_exception_exists")
+            .expect("create handler checks active duplicates");
+
+        assert!(
+            idempotency_pos < duplicate_pos,
+            "idempotency replay must happen before duplicate-active checks"
+        );
+    }
+
+    #[test]
+    fn operations_reason_code_governance_contract_requires_catalog_routes_storage_and_mapping() {
+        let source = include_str!("operations.rs");
+
+        for required in [
+            "OPERATIONS_REASON_CODES_ROUTE",
+            "get_operations_reason_codes",
+            "post_operations_reason_code",
+            "OperationsReasonCodeConfig",
+            "OperationsReasonCodeMutationRequest",
+            "operations_reason_codes_from_db",
+            "upsert_operations_reason_code",
+            "operations_reason_code_configs",
+            "next_action",
+            "severity",
+            "sla_impact",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing reason-code governance contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_reason_code_governance_rejects_invalid_codes_and_inactive_company_codes() {
+        let defaults = default_operations_reason_codes();
+        let custom = OperationsReasonCodeConfig {
+            code: "customer_blackout".to_string(),
+            label: "Customer blackout".to_string(),
+            module: "edi_tenders".to_string(),
+            action: "created".to_string(),
+            next_action: "Review tender with customer".to_string(),
+            severity: "high".to_string(),
+            sla_impact: "tender_response_deadline".to_string(),
+            company_specific: true,
+            approval_state: "pending".to_string(),
+            active: true,
+        };
+        let active_custom = OperationsReasonCodeConfig {
+            approval_state: "approved".to_string(),
+            ..custom.clone()
+        };
+
+        assert!(
+            validate_operations_reason_code(&defaults, "tracking", "created", "late_delivery")
+                .is_ok()
+        );
+        assert_eq!(
+            validate_operations_reason_code(&defaults, "tracking", "created", "made_up"),
+            Err("operations_reason_code_invalid")
+        );
+        assert_eq!(
+            validate_operations_reason_code(
+                &[custom],
+                "edi_tenders",
+                "created",
+                "customer_blackout"
+            ),
+            Err("operations_reason_code_not_approved")
+        );
+        assert!(validate_operations_reason_code(
+            &[active_custom],
+            "edi_tenders",
+            "created",
+            "customer_blackout"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn operations_reason_code_fallback_labels_are_operator_safe() {
+        assert_eq!(
+            operations_reason_code_label(&default_operations_reason_codes(), "late_delivery"),
+            "Late delivery"
+        );
+        assert_eq!(
+            operations_reason_code_label(&default_operations_reason_codes(), "customer_blackout"),
+            "Customer blackout"
+        );
+    }
+
+    #[test]
+    fn operations_handoff_workflow_contract_requires_routes_storage_visibility_and_audit() {
+        let source = include_str!("operations.rs");
+
+        for required in [
+            "OPERATIONS_HANDOFFS_ROUTE",
+            "get_operations_handoffs",
+            "post_operations_handoff",
+            "OperationsHandoffMutationRequest",
+            "OperationsHandoffRelatedRecord",
+            "operations_handoffs_from_db",
+            "create_operations_handoff_in_db",
+            "operations_handoffs",
+            "operations_handoff_related_records",
+            "permission_filter_operations_handoff",
+            "record_operations_audit_event",
+            "operations_handoff_create_failed",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing handoff workflow contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_handoff_validation_requires_note_owner_transfer_records_and_next_action() {
+        let payload = OperationsHandoffMutationRequest {
+            shift_name: "Night shift".to_string(),
+            from_owner: "Dispatcher One".to_string(),
+            to_owner: "Dispatcher Two".to_string(),
+            note: "Carrier has not confirmed updated ETA".to_string(),
+            unresolved_blockers: vec!["Delivery appointment at risk".to_string()],
+            next_actions: vec!["Call carrier before 22:00".to_string()],
+            related_records: vec![OperationsHandoffRelatedRecord {
+                record_type: "load".to_string(),
+                record_id: "LOAD-100".to_string(),
+                route: "/loads/LOAD-100".to_string(),
+            }],
+            reason: "Shift handoff".to_string(),
+        };
+
+        assert!(validate_operations_handoff_request(&payload).is_ok());
+
+        let mut missing_note = payload.clone();
+        missing_note.note = " ".to_string();
+        assert_eq!(
+            validate_operations_handoff_request(&missing_note),
+            Err("operations_handoff_note_required")
+        );
+
+        let mut missing_next_action = payload.clone();
+        missing_next_action.next_actions.clear();
+        assert_eq!(
+            validate_operations_handoff_request(&missing_next_action),
+            Err("operations_handoff_next_action_required")
+        );
+
+        let mut invalid_record = payload;
+        invalid_record.related_records[0].record_type = "payroll".to_string();
+        assert_eq!(
+            validate_operations_handoff_request(&invalid_record),
+            Err("operations_handoff_record_type_invalid")
+        );
+    }
+
+    #[test]
+    fn operations_handoff_visibility_redacts_restricted_notes_without_permission() {
+        let handoff = OperationsHandoff {
+            id: "handoff-1".to_string(),
+            shift_name: "Night shift".to_string(),
+            from_owner: "Dispatcher One".to_string(),
+            to_owner: "Dispatcher Two".to_string(),
+            note: "Private internal escalation note".to_string(),
+            unresolved_blockers: vec!["Delivery appointment at risk".to_string()],
+            next_actions: vec!["Call carrier".to_string()],
+            related_records: vec![OperationsHandoffRelatedRecord {
+                record_type: "tracking".to_string(),
+                record_id: "TRACK-1".to_string(),
+                route: "/tracking?selected=TRACK-1".to_string(),
+            }],
+            created_by: "ops@example.com".to_string(),
+            created_at: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
+            redaction_state: "visible".to_string(),
+        };
+
+        let restricted = permission_filter_operations_handoff(handoff.clone(), false);
+        assert_eq!(restricted.note, "Restricted");
+        assert_eq!(restricted.redaction_state, "restricted");
+        assert_eq!(restricted.related_records[0].record_type, "tracking");
+
+        let visible = permission_filter_operations_handoff(handoff, true);
+        assert_eq!(visible.note, "Private internal escalation note");
+        assert_eq!(visible.redaction_state, "visible");
+    }
+
+    #[test]
+    fn operations_supervisor_review_queue_contract_requires_routes_storage_decisions_and_audit() {
+        let source = include_str!("operations.rs");
+
+        for required in [
+            "OPERATIONS_SUPERVISOR_REVIEWS_ROUTE",
+            "get_operations_supervisor_reviews",
+            "post_operations_supervisor_review",
+            "post_operations_supervisor_review_decision",
+            "OperationsSupervisorReviewMutationRequest",
+            "OperationsSupervisorReviewDecisionRequest",
+            "operations_supervisor_reviews_from_db",
+            "create_operations_supervisor_review_in_db",
+            "decide_operations_supervisor_review_in_db",
+            "operations_supervisor_reviews",
+            "operations_supervisor_review_decision",
+            "record_operations_audit_event",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing supervisor review queue contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_supervisor_review_validation_covers_risky_work_and_decisions() {
+        let payload = OperationsSupervisorReviewMutationRequest {
+            review_type: "risky_override".to_string(),
+            source_module: "tracking".to_string(),
+            source_route: "/tracking?selected=LOAD-1".to_string(),
+            related_record_type: "load".to_string(),
+            related_record_id: "LOAD-1".to_string(),
+            severity: "critical".to_string(),
+            owner: Some("Tracking supervisor".to_string()),
+            reason: "Manual ETA override changed customer-visible timing".to_string(),
+            requested_action: "Approve override before customer update".to_string(),
+            risk_factors: vec!["customer_visible_change".to_string()],
+        };
+
+        assert!(validate_operations_supervisor_review_request(&payload).is_ok());
+
+        let mut invalid_type = payload.clone();
+        invalid_type.review_type = "casual_note".to_string();
+        assert_eq!(
+            validate_operations_supervisor_review_request(&invalid_type),
+            Err("operations_supervisor_review_type_invalid")
+        );
+
+        let decision = OperationsSupervisorReviewDecisionRequest {
+            action: "approve".to_string(),
+            reason: "Evidence supports the change".to_string(),
+            assigned_owner: None,
+        };
+        assert!(validate_operations_supervisor_review_decision(&decision).is_ok());
+
+        let assign_without_owner = OperationsSupervisorReviewDecisionRequest {
+            action: "assign".to_string(),
+            reason: "Needs dispatch follow-up".to_string(),
+            assigned_owner: None,
+        };
+        assert_eq!(
+            validate_operations_supervisor_review_decision(&assign_without_owner),
+            Err("operations_supervisor_review_assigned_owner_required")
+        );
+
+        let bad_decision = OperationsSupervisorReviewDecisionRequest {
+            action: "ignore".to_string(),
+            reason: "No".to_string(),
+            assigned_owner: None,
+        };
+        assert_eq!(
+            validate_operations_supervisor_review_decision(&bad_decision),
+            Err("operations_supervisor_review_decision_invalid")
         );
     }
 
@@ -7516,6 +12410,14 @@ mod tests {
                 "POST /api/operations/bulk-review",
             ),
             (
+                "async fn post_operations_export",
+                "POST /api/operations/exports",
+            ),
+            (
+                "async fn post_operations_legal_hold",
+                "POST /api/operations/legal-holds",
+            ),
+            (
                 "async fn create_operations_exception",
                 "POST /api/operations/exceptions",
             ),
@@ -7893,6 +12795,19 @@ mod tests {
             correlation_id: Some("corr-audit".to_string()),
             occurred_at: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
             redaction_state: "visible".to_string(),
+        }
+    }
+
+    fn auth_user_with_permissions(permissions: &[&str]) -> AuthUser {
+        AuthUser {
+            id: uuid::Uuid::nil(),
+            email: "operator@example.com".to_string(),
+            display_name: "Operator".to_string(),
+            company_name: Some("XYZ XPRESS LTD".to_string()),
+            permissions: permissions
+                .iter()
+                .map(|permission| permission.to_string())
+                .collect(),
         }
     }
 }

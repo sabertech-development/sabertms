@@ -43,11 +43,23 @@ struct CommandCenterItem {
     carrier: Option<String>,
     severity: String,
     next_action: String,
+    responsible_role: String,
+    assignment_state: String,
+    assignment_source: String,
+    blocked_state: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct OperationsPreferences {
     sort: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OperationsOwnershipFilters {
+    responsible_role: String,
+    assignment_state: String,
+    assignment_source: String,
+    blocked_state: String,
 }
 
 #[component]
@@ -59,6 +71,7 @@ pub fn OperationsPage() -> impl IntoView {
     let sort = create_rw_signal(DEFAULT_SORT.to_string());
     let active_queue = create_rw_signal("all".to_string());
     let active_module = create_rw_signal(None::<String>);
+    let ownership_filters = create_rw_signal(OperationsOwnershipFilters::default());
     let refresh_version = create_rw_signal(0_u32);
     let command_center_navigate = navigate.clone();
     let preferences_navigate = navigate.clone();
@@ -69,12 +82,19 @@ pub fn OperationsPage() -> impl IntoView {
         let active_sort = sort.get();
         let active_queue = active_queue.get();
         let active_module = active_module.get();
+        let ownership_filters = ownership_filters.get();
         let _refresh_version = refresh_version.get();
         let auth_navigate = command_center_navigate.clone();
         spawn_local(async move {
-            match Request::get(&command_center_route(&active_sort, &active_queue, active_module.as_deref()))
-                .send()
-                .await
+            match Request::get(&command_center_route(
+                &active_sort,
+                &active_queue,
+                active_module.as_deref(),
+                &ownership_filters,
+                None,
+            ))
+            .send()
+            .await
             {
                 Ok(response) if response.ok() => {
                     match response.json::<CommandCenterResponse>().await {
@@ -188,6 +208,59 @@ pub fn OperationsPage() -> impl IntoView {
                                 <option value="revenue_desc">"Revenue"</option>
                                 <option value="module_asc">"Module"</option>
                             </select>
+                            <select
+                                aria-label="Responsible role"
+                                prop:value=move || ownership_filters.get().responsible_role
+                                on:change=move |event| {
+                                    let selected = ownership_filter_token(&event_target_value(&event)).to_string();
+                                    ownership_filters.update(|filters| filters.responsible_role = selected);
+                                }
+                            >
+                                <option value="">"Role"</option>
+                                <option value="dispatcher">"Dispatcher"</option>
+                                <option value="csr">"CSR"</option>
+                                <option value="tracking">"Tracking"</option>
+                                <option value="document_owner">"Documents"</option>
+                                <option value="billing">"Billing"</option>
+                                <option value="manager">"Manager"</option>
+                            </select>
+                            <select
+                                aria-label="Assignment state"
+                                prop:value=move || ownership_filters.get().assignment_state
+                                on:change=move |event| {
+                                    let selected = ownership_filter_token(&event_target_value(&event)).to_string();
+                                    ownership_filters.update(|filters| filters.assignment_state = selected);
+                                }
+                            >
+                                <option value="">"Assignment"</option>
+                                <option value="assigned">"Assigned"</option>
+                                <option value="manual_assignment_required">"Needs owner"</option>
+                            </select>
+                            <select
+                                aria-label="Assignment source"
+                                prop:value=move || ownership_filters.get().assignment_source
+                                on:change=move |event| {
+                                    let selected = ownership_filter_token(&event_target_value(&event)).to_string();
+                                    ownership_filters.update(|filters| filters.assignment_source = selected);
+                                }
+                            >
+                                <option value="">"Source"</option>
+                                <option value="record_owner">"Record owner"</option>
+                                <option value="module_default">"Module default"</option>
+                                <option value="fallback_queue">"Fallback queue"</option>
+                            </select>
+                            <select
+                                aria-label="Ownership block state"
+                                prop:value=move || ownership_filters.get().blocked_state
+                                on:change=move |event| {
+                                    let selected = ownership_filter_token(&event_target_value(&event)).to_string();
+                                    ownership_filters.update(|filters| filters.blocked_state = selected);
+                                }
+                            >
+                                <option value="">"Ownership"</option>
+                                <option value="clear">"Clear"</option>
+                                <option value="ownership_blocked">"Blocked"</option>
+                            </select>
                         </div>
                     </div>
                     {move || command_center_table(loading.get(), error.get(), data.get().map(|payload| payload.queue))}
@@ -247,8 +320,17 @@ fn operations_queue_tabs() -> [OperationsQueueTab; 5] {
     ]
 }
 
-fn command_center_route(sort: &str, queue: &str, module: Option<&str>) -> String {
-    let mut route = format!("{COMMAND_CENTER_BASE_ROUTE}&sort={}", operations_sort_token(sort));
+fn command_center_route(
+    sort: &str,
+    queue: &str,
+    module: Option<&str>,
+    ownership_filters: &OperationsOwnershipFilters,
+    cursor: Option<i64>,
+) -> String {
+    let mut route = format!(
+        "{COMMAND_CENTER_BASE_ROUTE}&sort={}",
+        operations_sort_token(sort)
+    );
     match queue {
         "blocked" => route.push_str("&unresolved_blockers=true"),
         "due_soon" => route.push_str("&due_window=due_soon"),
@@ -260,7 +342,61 @@ fn command_center_route(sort: &str, queue: &str, module: Option<&str>) -> String
         route.push_str("&module=");
         route.push_str(module.trim());
     }
+    append_query_param(
+        &mut route,
+        "responsible_role",
+        &ownership_filters.responsible_role,
+    );
+    append_query_param(
+        &mut route,
+        "assignment_state",
+        &ownership_filters.assignment_state,
+    );
+    append_query_param(
+        &mut route,
+        "assignment_source",
+        &ownership_filters.assignment_source,
+    );
+    append_query_param(
+        &mut route,
+        "blocked_state",
+        &ownership_filters.blocked_state,
+    );
+    if let Some(cursor) = cursor.filter(|cursor| *cursor > 0) {
+        route.push_str("&cursor=");
+        route.push_str(&cursor.to_string());
+    }
     route
+}
+
+fn append_query_param(route: &mut String, key: &str, value: &str) {
+    let value = ownership_filter_token(value);
+    if !value.is_empty() {
+        route.push('&');
+        route.push_str(key);
+        route.push('=');
+        route.push_str(value);
+    }
+}
+
+fn ownership_filter_token(value: &str) -> &'static str {
+    match value.trim().to_lowercase().as_str() {
+        "dispatcher" => "dispatcher",
+        "csr" => "csr",
+        "tracking" => "tracking",
+        "document_owner" => "document_owner",
+        "billing" => "billing",
+        "manager" => "manager",
+        "admin" => "admin",
+        "assigned" => "assigned",
+        "manual_assignment_required" => "manual_assignment_required",
+        "record_owner" => "record_owner",
+        "module_default" => "module_default",
+        "fallback_queue" => "fallback_queue",
+        "clear" => "clear",
+        "ownership_blocked" => "ownership_blocked",
+        _ => "",
+    }
 }
 
 fn operations_sort_token(value: &str) -> &'static str {
@@ -274,7 +410,10 @@ fn operations_sort_token(value: &str) -> &'static str {
     }
 }
 
-fn module_card(module: CommandCenterModule, active_module: RwSignal<Option<String>>) -> impl IntoView {
+fn module_card(
+    module: CommandCenterModule,
+    active_module: RwSignal<Option<String>>,
+) -> impl IntoView {
     let module_key = module.module;
     let module_key_for_active = module_key.clone();
     let module_key_for_click = module_key.clone();
@@ -370,6 +509,12 @@ fn command_center_table(
                         let sla = operator_label(&item.sla_risk);
                         let severity = operator_label(&item.severity);
                         let owner = item.assigned_owner;
+                        let ownership_detail = ownership_detail_label(
+                            &item.responsible_role,
+                            &item.assignment_state,
+                            &item.assignment_source,
+                            &item.blocked_state,
+                        );
                         let due = optional_text(item.due_time);
                         let compact_due = compact_datetime(&due);
                         let customer = optional_text(item.customer);
@@ -389,7 +534,10 @@ fn command_center_table(
                                 <td class="command-center-cell" title=urgency.clone()>{urgency}</td>
                                 <td class="command-center-cell" title=sla.clone()>{sla}</td>
                                 <td class="command-center-cell" title=severity.clone()>{severity}</td>
-                                <td class="command-center-cell" title=owner.clone()>{owner}</td>
+                                <td class="command-center-cell command-center-owner-cell" title=format!("{owner} - {ownership_detail}")>
+                                    <span>{owner}</span>
+                                    <span class="muted-line">{ownership_detail}</span>
+                                </td>
                                 <td class="command-center-cell" title=due>{compact_due}</td>
                                 <td class="command-center-cell" title=customer.clone()>{customer}</td>
                                 <td class="command-center-cell" title=carrier.clone()>{carrier}</td>
@@ -423,17 +571,37 @@ fn compact_datetime(value: &str) -> String {
         return value.to_string();
     };
     let time = time.split('.').next().unwrap_or(time);
-    let time = time
-        .split(':')
-        .take(2)
-        .collect::<Vec<_>>()
-        .join(":");
+    let time = time.split(':').take(2).collect::<Vec<_>>().join(":");
 
     if time.is_empty() {
         date.to_string()
     } else {
         format!("{date} {time}")
     }
+}
+
+fn ownership_detail_label(
+    responsible_role: &str,
+    assignment_state: &str,
+    assignment_source: &str,
+    blocked_state: &str,
+) -> String {
+    let mut parts = vec![operator_label(responsible_role)];
+    if assignment_state == "manual_assignment_required" {
+        parts.push("Needs Owner".to_string());
+    }
+    if assignment_source == "fallback_queue" {
+        parts.push("Fallback Queue".to_string());
+    }
+    if blocked_state == "ownership_blocked" {
+        parts.push("Ownership Blocked".to_string());
+    }
+
+    parts
+        .into_iter()
+        .filter(|part| !part.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ")
 }
 
 fn operator_label(value: &str) -> String {
@@ -458,7 +626,13 @@ mod tests {
     #[test]
     fn command_center_route_targets_operations_api() {
         assert_eq!(
-            command_center_route(DEFAULT_SORT, "all", None),
+            command_center_route(
+                DEFAULT_SORT,
+                "all",
+                None,
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
             "/api/operations/command-center?limit=75&sort=priority_desc"
         );
     }
@@ -466,11 +640,23 @@ mod tests {
     #[test]
     fn command_center_sort_route_uses_supported_sort_token() {
         assert_eq!(
-            command_center_route("owner_asc", "all", None),
+            command_center_route(
+                "owner_asc",
+                "all",
+                None,
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
             "/api/operations/command-center?limit=75&sort=owner_asc"
         );
         assert_eq!(
-            command_center_route("bad_sort", "all", None),
+            command_center_route(
+                "bad_sort",
+                "all",
+                None,
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
             "/api/operations/command-center?limit=75&sort=priority_desc"
         );
     }
@@ -478,21 +664,70 @@ mod tests {
     #[test]
     fn command_center_tabs_build_real_filter_routes() {
         assert_eq!(
-            command_center_route(DEFAULT_SORT, "blocked", None),
+            command_center_route(
+                DEFAULT_SORT,
+                "blocked",
+                None,
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
             "/api/operations/command-center?limit=75&sort=priority_desc&unresolved_blockers=true"
         );
         assert_eq!(
-            command_center_route(DEFAULT_SORT, "due_soon", None),
+            command_center_route(
+                DEFAULT_SORT,
+                "due_soon",
+                None,
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
             "/api/operations/command-center?limit=75&sort=priority_desc&due_window=due_soon"
         );
         assert_eq!(
-            command_center_route(DEFAULT_SORT, "unassigned", Some("loads")),
+            command_center_route(
+                DEFAULT_SORT,
+                "unassigned",
+                Some("loads"),
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
             "/api/operations/command-center?limit=75&sort=priority_desc&owner=unassigned&module=loads"
         );
         assert_eq!(
-            command_center_route(DEFAULT_SORT, "revenue", None),
+            command_center_route(
+                DEFAULT_SORT,
+                "revenue",
+                None,
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
             "/api/operations/command-center?limit=75&sort=revenue_desc"
         );
+    }
+
+    #[test]
+    fn command_center_ownership_filters_build_valid_route_params() {
+        let filters = OperationsOwnershipFilters {
+            responsible_role: "dispatcher".to_string(),
+            assignment_state: "manual_assignment_required".to_string(),
+            assignment_source: "fallback_queue".to_string(),
+            blocked_state: "ownership_blocked".to_string(),
+        };
+
+        assert_eq!(
+            command_center_route("owner_asc", "all", Some("tasks"), &filters, Some(75)),
+            "/api/operations/command-center?limit=75&sort=owner_asc&module=tasks&responsible_role=dispatcher&assignment_state=manual_assignment_required&assignment_source=fallback_queue&blocked_state=ownership_blocked&cursor=75"
+        );
+    }
+
+    #[test]
+    fn command_center_ownership_filter_tokens_reject_unknown_values() {
+        assert_eq!(ownership_filter_token("dispatcher"), "dispatcher");
+        assert_eq!(
+            ownership_filter_token(" manual_assignment_required "),
+            "manual_assignment_required"
+        );
+        assert_eq!(ownership_filter_token("bad value"), "");
     }
 
     #[test]
@@ -504,6 +739,19 @@ mod tests {
     fn command_center_operator_labels_are_plain_english() {
         assert_eq!(operator_label("due_soon"), "Due Soon");
         assert_eq!(operator_label("at_risk"), "At Risk");
+    }
+
+    #[test]
+    fn command_center_ownership_detail_label_is_compact_operator_text() {
+        assert_eq!(
+            ownership_detail_label(
+                "dispatcher",
+                "manual_assignment_required",
+                "fallback_queue",
+                "ownership_blocked",
+            ),
+            "Dispatcher / Needs Owner / Fallback Queue / Ownership Blocked"
+        );
     }
 
     #[test]

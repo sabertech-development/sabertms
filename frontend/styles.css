@@ -5171,8 +5171,16 @@ tr:focus-visible td {
   gap: 3px;
 }
 
+.command-center-owner-cell {
+  display: grid;
+  align-content: center;
+  gap: 3px;
+}
+
 .command-center-work-cell .table-link,
-.command-center-work-cell .muted-line {
+.command-center-work-cell .muted-line,
+.command-center-owner-cell span,
+.command-center-owner-cell .muted-line {
   display: block;
   min-width: 0;
   overflow: hidden;
@@ -5195,6 +5203,12 @@ tr:focus-visible td {
 .command-center-work-cell .muted-line {
   color: #8fa3b4;
   font-size: 0.72rem;
+  font-weight: 720;
+}
+
+.command-center-owner-cell .muted-line {
+  color: #8fa3b4;
+  font-size: 0.68rem;
   font-weight: 720;
 }
 
