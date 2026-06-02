@@ -5037,6 +5037,55 @@ tr:focus-visible td {
   border-color: #26313a;
 }
 
+.operations-module-grid {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+.operations-module-card {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  min-height: 86px;
+  align-content: center;
+  border: 1px solid #263746;
+  border-radius: 0;
+  background: #101820;
+  color: #e4edf5;
+  padding: 12px 14px;
+  text-align: left;
+}
+
+.operations-module-card:not(.operations-module-card-static) {
+  cursor: pointer;
+}
+
+.operations-module-card:not(.operations-module-card-static):hover,
+.operations-module-card:not(.operations-module-card-static):focus-visible,
+.operations-module-card.active {
+  border-color: #4d9fbd;
+  background: #12202a;
+  outline: none;
+}
+
+.operations-module-card span,
+.operations-module-card small {
+  min-width: 0;
+  overflow: hidden;
+  color: #9fb0bd;
+  font-size: 0.68rem;
+  font-weight: 820;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.operations-module-card strong {
+  color: #f3f8fd;
+  font-size: 1.35rem;
+  line-height: 1;
+}
+
 .operations-queue-tabs button,
 .operations-queue-tabs a {
   min-height: 36px;
@@ -5049,18 +5098,109 @@ tr:focus-visible td {
   max-width: 100%;
   overflow-x: auto;
   overflow-y: auto;
+  border-top: 1px solid #26313a;
 }
 
-.operations-table-scroll table {
-  min-width: 1180px;
+.operations-table-scroll .command-center-table {
+  min-width: 1760px;
   table-layout: fixed;
+  border-collapse: collapse;
 }
 
 .operations-table-scroll th,
 .operations-table-scroll td {
-  height: 34px;
-  padding-inline: 8px;
+  min-width: 0;
+  height: 42px;
+  padding: 8px 12px;
   white-space: nowrap;
+  vertical-align: middle;
+}
+
+.operations-table-scroll th {
+  color: #aac5dc;
+  font-size: 0.7rem;
+  letter-spacing: 0;
+}
+
+.operations-table-scroll .command-center-cell {
+  max-width: 0;
+  overflow: hidden;
+  color: #e4edf5;
+  font-size: 0.82rem;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+}
+
+.command-center-col-module {
+  width: 140px;
+}
+
+.command-center-col-work {
+  width: 300px;
+}
+
+.command-center-col-urgency,
+.command-center-col-sla,
+.command-center-col-severity,
+.command-center-col-priority,
+.command-center-col-revenue,
+.command-center-col-blocker {
+  width: 125px;
+}
+
+.command-center-col-owner {
+  width: 210px;
+}
+
+.command-center-col-due {
+  width: 155px;
+}
+
+.command-center-col-customer,
+.command-center-col-carrier {
+  width: 185px;
+}
+
+.command-center-col-action {
+  width: 260px;
+}
+
+.command-center-work-cell {
+  display: grid;
+  align-content: center;
+  gap: 3px;
+}
+
+.command-center-work-cell .table-link,
+.command-center-work-cell .muted-line {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-center-work-cell .table-link {
+  color: #77d6ff;
+  text-decoration: none;
+}
+
+.command-center-work-cell .table-link:hover,
+.command-center-work-cell .table-link:focus-visible {
+  color: #b7ebff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.command-center-work-cell .muted-line {
+  color: #8fa3b4;
+  font-size: 0.72rem;
+  font-weight: 720;
+}
+
+.command-center-module-cell,
+.command-center-action-cell {
+  font-weight: 720;
 }
 
 .operations-inspector {

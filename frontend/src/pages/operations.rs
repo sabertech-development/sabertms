@@ -57,6 +57,9 @@ pub fn OperationsPage() -> impl IntoView {
     let loading = create_rw_signal(true);
     let error = create_rw_signal(None::<String>);
     let sort = create_rw_signal(DEFAULT_SORT.to_string());
+    let active_queue = create_rw_signal("all".to_string());
+    let active_module = create_rw_signal(None::<String>);
+    let refresh_version = create_rw_signal(0_u32);
     let command_center_navigate = navigate.clone();
     let preferences_navigate = navigate.clone();
 
@@ -64,9 +67,12 @@ pub fn OperationsPage() -> impl IntoView {
         loading.set(true);
         error.set(None);
         let active_sort = sort.get();
+        let active_queue = active_queue.get();
+        let active_module = active_module.get();
+        let _refresh_version = refresh_version.get();
         let auth_navigate = command_center_navigate.clone();
         spawn_local(async move {
-            match Request::get(&command_center_route_for_sort(&active_sort))
+            match Request::get(&command_center_route(&active_sort, &active_queue, active_module.as_deref()))
                 .send()
                 .await
             {
@@ -113,18 +119,49 @@ pub fn OperationsPage() -> impl IntoView {
                     <p class="eyebrow">"Operations"</p>
                     <h1>"Command Center"</h1>
                 </div>
-                <button class="primary-action" type="button">"Refresh"</button>
+                <button
+                    class="primary-action"
+                    type="button"
+                    on:click=move |_| refresh_version.update(|version| *version = version.saturating_add(1))
+                >
+                    "Refresh"
+                </button>
             </header>
 
-            <section class="metric-grid">
-                {move || data.get().map(|payload| payload.modules.into_iter().map(module_card).collect_view()).unwrap_or_else(|| view! { <div class="metric-card"><span>"Status"</span><strong>{if loading.get() { "Loading" } else { "Unavailable" }}</strong></div> }.into_view())}
+            <section class="metric-grid operations-module-grid" aria-label="Operations modules">
+                {move || data.get().map(|payload| payload.modules.into_iter().map(|module| module_card(module, active_module)).collect_view()).unwrap_or_else(|| view! {
+                    <div class="metric-card operations-module-card operations-module-card-static">
+                        <span>"Status"</span>
+                        <strong>{if loading.get() { "Loading" } else { "Unavailable" }}</strong>
+                    </div>
+                }.into_view())}
             </section>
 
             <section class="feature-layout operations-layout-stable">
                 <section class="work-area operations-work-area">
                     <nav class="queue-tabs operations-queue-tabs" aria-label="Operations queues">
-                        {["All", "Blocked", "Due Soon", "Unassigned", "Revenue"].into_iter().enumerate().map(|(index, label)| view! {
-                            <button type="button" class:active=move || index == 0>{label}</button>
+                        {operations_queue_tabs().into_iter().map(|tab| {
+                            let token = tab.token.to_string();
+                            let token_for_active = token.clone();
+                            let token_for_pressed = token.clone();
+                            let token_for_click = token.clone();
+                            let label = tab.label;
+                            let sort_token = tab.sort_token.map(str::to_string);
+                            view! {
+                            <button
+                                type="button"
+                                class:active=move || active_queue.get() == token_for_active
+                                aria-pressed=move || active_queue.get() == token_for_pressed
+                                on:click=move |_| {
+                                    active_queue.set(token_for_click.clone());
+                                    if let Some(sort_token) = sort_token.clone() {
+                                        sort.set(sort_token);
+                                    }
+                                }
+                            >
+                                {label}
+                            </button>
+                            }
                         }).collect_view()}
                     </nav>
                     <div class="grid-header">
@@ -151,8 +188,6 @@ pub fn OperationsPage() -> impl IntoView {
                                 <option value="revenue_desc">"Revenue"</option>
                                 <option value="module_asc">"Module"</option>
                             </select>
-                            <button type="button">"Columns"</button>
-                            <button type="button">"Export"</button>
                         </div>
                     </div>
                     {move || command_center_table(loading.get(), error.get(), data.get().map(|payload| payload.queue))}
@@ -175,11 +210,57 @@ pub fn OperationsPage() -> impl IntoView {
     }
 }
 
-fn command_center_route_for_sort(sort: &str) -> String {
-    format!(
-        "{COMMAND_CENTER_BASE_ROUTE}&sort={}",
-        operations_sort_token(sort)
-    )
+#[derive(Clone, Copy)]
+struct OperationsQueueTab {
+    token: &'static str,
+    label: &'static str,
+    sort_token: Option<&'static str>,
+}
+
+fn operations_queue_tabs() -> [OperationsQueueTab; 5] {
+    [
+        OperationsQueueTab {
+            token: "all",
+            label: "All",
+            sort_token: None,
+        },
+        OperationsQueueTab {
+            token: "blocked",
+            label: "Blocked",
+            sort_token: None,
+        },
+        OperationsQueueTab {
+            token: "due_soon",
+            label: "Due Soon",
+            sort_token: Some("due_asc"),
+        },
+        OperationsQueueTab {
+            token: "unassigned",
+            label: "Unassigned",
+            sort_token: Some("owner_asc"),
+        },
+        OperationsQueueTab {
+            token: "revenue",
+            label: "Revenue",
+            sort_token: Some("revenue_desc"),
+        },
+    ]
+}
+
+fn command_center_route(sort: &str, queue: &str, module: Option<&str>) -> String {
+    let mut route = format!("{COMMAND_CENTER_BASE_ROUTE}&sort={}", operations_sort_token(sort));
+    match queue {
+        "blocked" => route.push_str("&unresolved_blockers=true"),
+        "due_soon" => route.push_str("&due_window=due_soon"),
+        "unassigned" => route.push_str("&owner=unassigned"),
+        "revenue" => route = format!("{COMMAND_CENTER_BASE_ROUTE}&sort=revenue_desc"),
+        _ => {}
+    }
+    if let Some(module) = module.filter(|module| !module.trim().is_empty()) {
+        route.push_str("&module=");
+        route.push_str(module.trim());
+    }
+    route
 }
 
 fn operations_sort_token(value: &str) -> &'static str {
@@ -193,13 +274,34 @@ fn operations_sort_token(value: &str) -> &'static str {
     }
 }
 
-fn module_card(module: CommandCenterModule) -> impl IntoView {
+fn module_card(module: CommandCenterModule, active_module: RwSignal<Option<String>>) -> impl IntoView {
+    let module_key = module.module;
+    let module_key_for_active = module_key.clone();
+    let module_key_for_click = module_key.clone();
+    let label = module.label;
+    let count = module.count;
+    let blockers = module.blockers;
     view! {
-        <div class="metric-card" data-module=module.module>
-            <span>{module.label}</span>
-            <strong>{module.count}</strong>
-            <small>{format!("{} blockers", module.blockers)}</small>
-        </div>
+        <button
+            class="metric-card operations-module-card"
+            class:active=move || active_module.get().as_deref() == Some(module_key_for_active.as_str())
+            type="button"
+            data-module=module_key.clone()
+            aria-pressed=move || active_module.get().as_deref() == Some(module_key.as_str())
+            on:click=move |_| {
+                active_module.update(|active| {
+                    if active.as_deref() == Some(module_key_for_click.as_str()) {
+                        *active = None;
+                    } else {
+                        *active = Some(module_key_for_click.clone());
+                    }
+                });
+            }
+        >
+            <span>{label}</span>
+            <strong>{count}</strong>
+            <small>{format!("{blockers} blockers")}</small>
+        </button>
     }
 }
 
@@ -223,7 +325,22 @@ fn command_center_table(
 
     view! {
         <div class="table-wrap operations-table-scroll">
-            <table>
+            <table class="command-center-table">
+                <colgroup>
+                    <col class="command-center-col-module" />
+                    <col class="command-center-col-work" />
+                    <col class="command-center-col-urgency" />
+                    <col class="command-center-col-sla" />
+                    <col class="command-center-col-severity" />
+                    <col class="command-center-col-owner" />
+                    <col class="command-center-col-due" />
+                    <col class="command-center-col-customer" />
+                    <col class="command-center-col-carrier" />
+                    <col class="command-center-col-priority" />
+                    <col class="command-center-col-revenue" />
+                    <col class="command-center-col-blocker" />
+                    <col class="command-center-col-action" />
+                </colgroup>
                 <thead>
                     <tr>
                         <th>"Module"</th>
@@ -242,22 +359,46 @@ fn command_center_table(
                     </tr>
                 </thead>
                 <tbody>
-                    {queue.into_iter().map(|item| view! {
-                        <tr data-record-id=item.id data-module=item.module>
-                            <td>{item.label}</td>
-                            <td><a class="table-link" href=item.source_route>{item.title}</a><span class="muted-line">{item.status}</span></td>
-                            <td>{operator_label(&item.urgency)}</td>
-                            <td>{operator_label(&item.sla_risk)}</td>
-                            <td>{operator_label(&item.severity)}</td>
-                            <td>{item.assigned_owner}</td>
-                            <td>{optional_text(item.due_time)}</td>
-                            <td>{optional_text(item.customer)}</td>
-                            <td>{optional_text(item.carrier)}</td>
-                            <td>{operator_label(&item.customer_priority)}</td>
-                            <td>{item.revenue_impact}</td>
-                            <td>{operator_label(&item.blocking_state)}</td>
-                            <td>{item.next_action}</td>
-                        </tr>
+                    {queue.into_iter().map(|item| {
+                        let record_id = item.id;
+                        let module = item.module;
+                        let label = item.label;
+                        let source_route = item.source_route;
+                        let title = item.title;
+                        let status = operator_label(&item.status);
+                        let urgency = operator_label(&item.urgency);
+                        let sla = operator_label(&item.sla_risk);
+                        let severity = operator_label(&item.severity);
+                        let owner = item.assigned_owner;
+                        let due = optional_text(item.due_time);
+                        let compact_due = compact_datetime(&due);
+                        let customer = optional_text(item.customer);
+                        let carrier = optional_text(item.carrier);
+                        let priority = operator_label(&item.customer_priority);
+                        let revenue = item.revenue_impact;
+                        let blocker = operator_label(&item.blocking_state);
+                        let next_action = item.next_action;
+
+                        view! {
+                            <tr data-record-id=record_id data-module=module>
+                                <td class="command-center-cell command-center-module-cell" title=label.clone()>{label}</td>
+                                <td class="command-center-cell command-center-work-cell" title=format!("{title} - {status}")>
+                                    <a class="table-link" href=source_route>{title}</a>
+                                    <span class="muted-line">{status}</span>
+                                </td>
+                                <td class="command-center-cell" title=urgency.clone()>{urgency}</td>
+                                <td class="command-center-cell" title=sla.clone()>{sla}</td>
+                                <td class="command-center-cell" title=severity.clone()>{severity}</td>
+                                <td class="command-center-cell" title=owner.clone()>{owner}</td>
+                                <td class="command-center-cell" title=due>{compact_due}</td>
+                                <td class="command-center-cell" title=customer.clone()>{customer}</td>
+                                <td class="command-center-cell" title=carrier.clone()>{carrier}</td>
+                                <td class="command-center-cell" title=priority.clone()>{priority}</td>
+                                <td class="command-center-cell" title=revenue.clone()>{revenue}</td>
+                                <td class="command-center-cell" title=blocker.clone()>{blocker}</td>
+                                <td class="command-center-cell command-center-action-cell" title=next_action.clone()>{next_action}</td>
+                            </tr>
+                        }
                     }).collect_view()}
                 </tbody>
             </table>
@@ -270,6 +411,29 @@ fn optional_text(value: Option<String>) -> String {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "-".to_string())
+}
+
+fn compact_datetime(value: &str) -> String {
+    if value == "-" {
+        return value.to_string();
+    }
+
+    let value = value.trim_end_matches('Z');
+    let Some((date, time)) = value.split_once('T') else {
+        return value.to_string();
+    };
+    let time = time.split('.').next().unwrap_or(time);
+    let time = time
+        .split(':')
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(":");
+
+    if time.is_empty() {
+        date.to_string()
+    } else {
+        format!("{date} {time}")
+    }
 }
 
 fn operator_label(value: &str) -> String {
@@ -294,20 +458,40 @@ mod tests {
     #[test]
     fn command_center_route_targets_operations_api() {
         assert_eq!(
-            COMMAND_CENTER_ROUTE,
-            "/api/operations/command-center?limit=75"
+            command_center_route(DEFAULT_SORT, "all", None),
+            "/api/operations/command-center?limit=75&sort=priority_desc"
         );
     }
 
     #[test]
     fn command_center_sort_route_uses_supported_sort_token() {
         assert_eq!(
-            command_center_route_for_sort("owner_asc"),
+            command_center_route("owner_asc", "all", None),
             "/api/operations/command-center?limit=75&sort=owner_asc"
         );
         assert_eq!(
-            command_center_route_for_sort("bad_sort"),
+            command_center_route("bad_sort", "all", None),
             "/api/operations/command-center?limit=75&sort=priority_desc"
+        );
+    }
+
+    #[test]
+    fn command_center_tabs_build_real_filter_routes() {
+        assert_eq!(
+            command_center_route(DEFAULT_SORT, "blocked", None),
+            "/api/operations/command-center?limit=75&sort=priority_desc&unresolved_blockers=true"
+        );
+        assert_eq!(
+            command_center_route(DEFAULT_SORT, "due_soon", None),
+            "/api/operations/command-center?limit=75&sort=priority_desc&due_window=due_soon"
+        );
+        assert_eq!(
+            command_center_route(DEFAULT_SORT, "unassigned", Some("loads")),
+            "/api/operations/command-center?limit=75&sort=priority_desc&owner=unassigned&module=loads"
+        );
+        assert_eq!(
+            command_center_route(DEFAULT_SORT, "revenue", None),
+            "/api/operations/command-center?limit=75&sort=revenue_desc"
         );
     }
 
@@ -320,6 +504,15 @@ mod tests {
     fn command_center_operator_labels_are_plain_english() {
         assert_eq!(operator_label("due_soon"), "Due Soon");
         assert_eq!(operator_label("at_risk"), "At Risk");
+    }
+
+    #[test]
+    fn command_center_compacts_iso_due_time_for_dense_tables() {
+        assert_eq!(
+            compact_datetime("2026-06-01T20:45:03.123Z"),
+            "2026-06-01 20:45"
+        );
+        assert_eq!(compact_datetime("-"), "-");
     }
 
     #[test]
@@ -356,6 +549,9 @@ mod tests {
             "operations-state-empty",
             "operations-state-error",
             "operations-state-loading",
+            "operations-module-card",
+            "command-center-table",
+            "command-center-cell",
         ] {
             assert!(
                 source.contains(required_class) || styles.contains(required_class),
@@ -366,7 +562,9 @@ mod tests {
         for required_css in [
             ".operations-table-scroll",
             "overflow-x: auto",
-            "min-width: 1180px",
+            "min-width: 1760px",
+            "text-overflow: ellipsis",
+            ".operations-module-card",
             ".operations-queue-tabs button",
             "border-radius: 0",
             ".operations-inspector",
