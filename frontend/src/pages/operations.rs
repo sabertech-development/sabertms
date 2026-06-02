@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen_futures::spawn_local;
 
 const COMMAND_CENTER_BASE_ROUTE: &str = "/api/operations/command-center?limit=75";
-const COMMAND_CENTER_ROUTE: &str = COMMAND_CENTER_BASE_ROUTE;
 const OPERATIONS_PREFERENCES_ROUTE: &str = "/api/operations/preferences";
 const DEFAULT_SORT: &str = "priority_desc";
 
@@ -71,6 +70,7 @@ pub fn OperationsPage() -> impl IntoView {
     let sort = create_rw_signal(DEFAULT_SORT.to_string());
     let active_queue = create_rw_signal("all".to_string());
     let active_module = create_rw_signal(None::<String>);
+    let selected_item = create_rw_signal(None::<CommandCenterItem>);
     let ownership_filters = create_rw_signal(OperationsOwnershipFilters::default());
     let refresh_version = create_rw_signal(0_u32);
     let command_center_navigate = navigate.clone();
@@ -148,10 +148,10 @@ pub fn OperationsPage() -> impl IntoView {
                 </button>
             </header>
 
-            <section class="metric-grid operations-module-grid" aria-label="Operations modules">
+            <section class="operations-kpi-strip" aria-label="Operations module summary">
                 {move || data.get().map(|payload| payload.modules.into_iter().map(|module| module_card(module, active_module)).collect_view()).unwrap_or_else(|| view! {
-                    <div class="metric-card operations-module-card operations-module-card-static">
-                        <span>"Status"</span>
+                    <div class="operations-module-kpi operations-module-card operations-module-card-static operations-state-loading">
+                        <span>"Operations"</span>
                         <strong>{if loading.get() { "Loading" } else { "Unavailable" }}</strong>
                     </div>
                 }.into_view())}
@@ -263,20 +263,11 @@ pub fn OperationsPage() -> impl IntoView {
                             </select>
                         </div>
                     </div>
-                    {move || command_center_table(loading.get(), error.get(), data.get().map(|payload| payload.queue))}
+                    {move || command_center_table(loading.get(), error.get(), data.get().map(|payload| payload.queue), selected_item)}
                 </section>
 
                 <aside class="inspector operations-inspector">
-                    <div class="inspector-header">
-                        <p class="eyebrow">"Inspector"</p>
-                        <h2>"No selection"</h2>
-                    </div>
-                    <dl class="inspector-list">
-                        <div><dt>"Route"</dt><dd>{COMMAND_CENTER_ROUTE}</dd></div>
-                        <div><dt>"Scope"</dt><dd>"Company"</dd></div>
-                        <div><dt>"Modules"</dt><dd>"Operations"</dd></div>
-                        <div><dt>"Next Page"</dt><dd>{move || data.get().and_then(|payload| payload.next_cursor).map(|cursor| cursor.to_string()).unwrap_or_else(|| "-".to_string())}</dd></div>
-                    </dl>
+                    {move || operations_inspector(selected_item.get(), data.get().and_then(|payload| payload.next_cursor))}
                 </aside>
             </section>
         </section>
@@ -420,9 +411,14 @@ fn module_card(
     let label = module.label;
     let count = module.count;
     let blockers = module.blockers;
+    let class_name = if blockers > 0 {
+        "operations-module-kpi operations-module-card has-blockers"
+    } else {
+        "operations-module-kpi operations-module-card"
+    };
     view! {
         <button
-            class="metric-card operations-module-card"
+            class=class_name
             class:active=move || active_module.get().as_deref() == Some(module_key_for_active.as_str())
             type="button"
             data-module=module_key.clone()
@@ -436,11 +432,19 @@ fn module_card(
                     }
                 });
             }
-        >
+            >
             <span>{label}</span>
             <strong>{count}</strong>
-            <small>{format!("{blockers} blockers")}</small>
+            <small>{blocker_label(blockers)}</small>
         </button>
+    }
+}
+
+fn blocker_label(blockers: usize) -> String {
+    match blockers {
+        0 => "No blockers".to_string(),
+        1 => "1 blocker".to_string(),
+        count => format!("{count} blockers"),
     }
 }
 
@@ -448,6 +452,7 @@ fn command_center_table(
     loading: bool,
     error: Option<String>,
     queue: Option<Vec<CommandCenterItem>>,
+    selected_item: RwSignal<Option<CommandCenterItem>>,
 ) -> impl IntoView {
     if loading {
         return view! { <div class="preview-message operations-state-loading">"Loading"</div> }
@@ -466,90 +471,154 @@ fn command_center_table(
         <div class="table-wrap operations-table-scroll">
             <table class="command-center-table">
                 <colgroup>
+                    <col class="command-center-col-urgency" />
                     <col class="command-center-col-module" />
                     <col class="command-center-col-work" />
-                    <col class="command-center-col-urgency" />
-                    <col class="command-center-col-sla" />
-                    <col class="command-center-col-severity" />
+                    <col class="command-center-col-customer" />
                     <col class="command-center-col-owner" />
                     <col class="command-center-col-due" />
-                    <col class="command-center-col-customer" />
-                    <col class="command-center-col-carrier" />
-                    <col class="command-center-col-priority" />
-                    <col class="command-center-col-revenue" />
-                    <col class="command-center-col-blocker" />
                     <col class="command-center-col-action" />
                 </colgroup>
                 <thead>
                     <tr>
+                        <th>"Urgency"</th>
                         <th>"Module"</th>
                         <th>"Work"</th>
-                        <th>"Urgency"</th>
-                        <th>"SLA"</th>
-                        <th>"Severity"</th>
+                        <th>"Customer"</th>
                         <th>"Owner"</th>
                         <th>"Due"</th>
-                        <th>"Customer"</th>
-                        <th>"Carrier"</th>
-                        <th>"Priority"</th>
-                        <th>"Revenue"</th>
-                        <th>"Blocker"</th>
                         <th>"Next Action"</th>
                     </tr>
                 </thead>
                 <tbody>
                     {queue.into_iter().map(|item| {
-                        let record_id = item.id;
-                        let module = item.module;
-                        let label = item.label;
-                        let source_route = item.source_route;
-                        let title = item.title;
+                        let selected_for_click = item.clone();
+                        let selected_for_key = item.clone();
+                        let selected_record_id = item.id.clone();
+                        let record_id = item.id.clone();
+                        let module = item.module.clone();
+                        let label = item.label.clone();
+                        let source_route = item.source_route.clone();
+                        let title = item.title.clone();
                         let status = operator_label(&item.status);
                         let urgency = operator_label(&item.urgency);
                         let sla = operator_label(&item.sla_risk);
                         let severity = operator_label(&item.severity);
-                        let owner = item.assigned_owner;
+                        let owner = item.assigned_owner.clone();
                         let ownership_detail = ownership_detail_label(
                             &item.responsible_role,
                             &item.assignment_state,
                             &item.assignment_source,
                             &item.blocked_state,
                         );
-                        let due = optional_text(item.due_time);
+                        let due = optional_text(item.due_time.clone());
                         let compact_due = compact_datetime(&due);
-                        let customer = optional_text(item.customer);
-                        let carrier = optional_text(item.carrier);
+                        let customer = optional_text(item.customer.clone());
+                        let carrier = optional_text(item.carrier.clone());
                         let priority = operator_label(&item.customer_priority);
-                        let revenue = item.revenue_impact;
+                        let revenue = item.revenue_impact.clone();
                         let blocker = operator_label(&item.blocking_state);
-                        let next_action = item.next_action;
+                        let next_action = item.next_action.clone();
 
                         view! {
-                            <tr data-record-id=record_id data-module=module>
+                            <tr
+                                data-record-id=record_id
+                                data-module=module.clone()
+                                tabindex="0"
+                                aria-selected=move || selected_item.get().as_ref().map(|selected| selected.id.as_str()) == Some(selected_record_id.as_str())
+                                on:click=move |_| selected_item.set(Some(selected_for_click.clone()))
+                                on:keydown=move |event| {
+                                    let key = event.key();
+                                    if key == "Enter" || key == " " {
+                                        event.prevent_default();
+                                        selected_item.set(Some(selected_for_key.clone()));
+                                    }
+                                }
+                            >
+                                <td class="command-center-cell command-center-urgency-cell" title=format!("{urgency} - {sla} - {severity}")>
+                                    <span>{urgency}</span>
+                                    <span class="muted-line">{format!("{sla} / {severity}")}</span>
+                                </td>
                                 <td class="command-center-cell command-center-module-cell" title=label.clone()>{label}</td>
                                 <td class="command-center-cell command-center-work-cell" title=format!("{title} - {status}")>
                                     <a class="table-link" href=source_route>{title}</a>
                                     <span class="muted-line">{status}</span>
                                 </td>
-                                <td class="command-center-cell" title=urgency.clone()>{urgency}</td>
-                                <td class="command-center-cell" title=sla.clone()>{sla}</td>
-                                <td class="command-center-cell" title=severity.clone()>{severity}</td>
+                                <td class="command-center-cell command-center-customer-cell" title=format!("{customer} - {carrier}")>
+                                    <span>{customer}</span>
+                                    <span class="muted-line">{carrier}</span>
+                                </td>
                                 <td class="command-center-cell command-center-owner-cell" title=format!("{owner} - {ownership_detail}")>
                                     <span>{owner}</span>
                                     <span class="muted-line">{ownership_detail}</span>
                                 </td>
                                 <td class="command-center-cell" title=due>{compact_due}</td>
-                                <td class="command-center-cell" title=customer.clone()>{customer}</td>
-                                <td class="command-center-cell" title=carrier.clone()>{carrier}</td>
-                                <td class="command-center-cell" title=priority.clone()>{priority}</td>
-                                <td class="command-center-cell" title=revenue.clone()>{revenue}</td>
-                                <td class="command-center-cell" title=blocker.clone()>{blocker}</td>
-                                <td class="command-center-cell command-center-action-cell" title=next_action.clone()>{next_action}</td>
+                                <td class="command-center-cell command-center-action-cell" title=format!("{next_action} - {priority} - {revenue} - {blocker}")>
+                                    <span>{next_action}</span>
+                                    <span class="muted-line">{format!("{priority} / {blocker}")}</span>
+                                </td>
                             </tr>
                         }
                     }).collect_view()}
                 </tbody>
             </table>
+        </div>
+    }.into_view()
+}
+
+fn operations_inspector(selected: Option<CommandCenterItem>, next_cursor: Option<i64>) -> View {
+    if let Some(item) = selected {
+        let status = operator_label(&item.status);
+        let urgency = operator_label(&item.urgency);
+        let sla = operator_label(&item.sla_risk);
+        let priority = operator_label(&item.customer_priority);
+        let blocker = operator_label(&item.blocking_state);
+        let due = optional_text(item.due_time);
+        let customer = optional_text(item.customer);
+        let carrier = optional_text(item.carrier);
+        let ownership_detail = ownership_detail_label(
+            &item.responsible_role,
+            &item.assignment_state,
+            &item.assignment_source,
+            &item.blocked_state,
+        );
+
+        return view! {
+            <div class="operations-inspector-active">
+                <div class="inspector-header">
+                    <p class="eyebrow">"Inspector"</p>
+                    <h2>{item.title}</h2>
+                </div>
+                <dl class="inspector-list">
+                    <div><dt>"Module"</dt><dd>{item.label}</dd></div>
+                    <div><dt>"Customer"</dt><dd>{customer}</dd></div>
+                    <div><dt>"Carrier"</dt><dd>{carrier}</dd></div>
+                    <div><dt>"Owner"</dt><dd>{item.assigned_owner}</dd></div>
+                    <div><dt>"Ownership"</dt><dd>{ownership_detail}</dd></div>
+                    <div><dt>"Due"</dt><dd>{compact_datetime(&due)}</dd></div>
+                    <div><dt>"Status"</dt><dd>{status}</dd></div>
+                    <div><dt>"Urgency"</dt><dd>{urgency}</dd></div>
+                    <div><dt>"SLA"</dt><dd>{sla}</dd></div>
+                    <div><dt>"Priority"</dt><dd>{priority}</dd></div>
+                    <div><dt>"Blocker"</dt><dd>{blocker}</dd></div>
+                    <div><dt>"Next Action"</dt><dd>{item.next_action}</dd></div>
+                </dl>
+            </div>
+        }
+        .into_view();
+    }
+
+    view! {
+        <div class="operations-inspector-empty">
+            <div class="inspector-header">
+                <p class="eyebrow">"Inspector"</p>
+                <h2>"No selection"</h2>
+            </div>
+            <dl class="inspector-list">
+                <div><dt>"Scope"</dt><dd>"Company"</dd></div>
+                <div><dt>"Queue"</dt><dd>"Operations"</dd></div>
+                <div><dt>"Next Page"</dt><dd>{next_cursor.map(|cursor| cursor.to_string()).unwrap_or_else(|| "-".to_string())}</dd></div>
+            </dl>
         </div>
     }.into_view()
 }
@@ -764,6 +833,13 @@ mod tests {
     }
 
     #[test]
+    fn command_center_blocker_labels_are_operator_ready() {
+        assert_eq!(blocker_label(0), "No blockers");
+        assert_eq!(blocker_label(1), "1 blocker");
+        assert_eq!(blocker_label(4), "4 blockers");
+    }
+
+    #[test]
     fn operations_visual_contract_guardrails_are_documented_and_styled() {
         let source = include_str!("operations.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
@@ -774,12 +850,14 @@ mod tests {
         for required in [
             "dark, dense, professional operations visual language",
             "tables remain horizontally scrollable",
+            "compact horizontal KPI strip",
             "compact segmented tabs",
             "stable right inspector",
             "no cartoon-like tabs",
             "no oversized cards",
             "no placeholder rows",
             "no verbose instructional copy",
+            "no raw route/debug panels",
         ] {
             assert!(
                 visual_contract.contains(required),
@@ -791,8 +869,12 @@ mod tests {
             "operations-visual-contract",
             "operations-work-area",
             "operations-table-scroll",
+            "operations-kpi-strip",
+            "operations-module-kpi",
             "operations-queue-tabs",
             "operations-inspector",
+            "operations-inspector-empty",
+            "operations-inspector-active",
             "operations-layout-stable",
             "operations-state-empty",
             "operations-state-error",
@@ -810,9 +892,12 @@ mod tests {
         for required_css in [
             ".operations-table-scroll",
             "overflow-x: auto",
-            "min-width: 1760px",
+            "min-width: 1180px",
             "text-overflow: ellipsis",
-            ".operations-module-card",
+            ".operations-kpi-strip",
+            ".operations-module-kpi",
+            "repeat(auto-fit, minmax(148px, 1fr))",
+            ".command-center-table tr[aria-selected=\"true\"] td",
             ".operations-queue-tabs button",
             "border-radius: 0",
             ".operations-inspector",
@@ -830,6 +915,7 @@ mod tests {
             "demo operations row",
             "placeholder operations row",
             "marketing copy",
+            "raw route/debug panel",
         ] {
             assert!(
                 !production_source.to_ascii_lowercase().contains(forbidden),
@@ -840,5 +926,6 @@ mod tests {
         assert!(route_docs.contains("Operations visual contract guardrails"));
         assert!(route_docs.contains("docs/operations-visual-contract.md"));
         assert!(route_docs.contains("No new backend route"));
+        assert!(route_docs.contains("compact horizontal KPI strip"));
     }
 }

@@ -5,8 +5,9 @@ The Operations section must preserve the current dark, dense, professional opera
 ## Required Layout
 
 - Operations tables remain horizontally scrollable so wide production columns stay visible without card fallbacks.
+- Module counts must render as a compact horizontal KPI strip, not as a vertical card stack.
 - Use compact segmented tabs for queue and state filters.
-- Keep the stable right inspector visible on desktop and scrollable as a full-height sheet on narrow screens.
+- Keep the stable right inspector visible on desktop, contextual to the selected row, and scrollable as a full-height sheet on narrow screens.
 - Controls stay compact, text stays terse, and headings remain proportional to the working surface.
 
 ## Prohibited UI Drift
@@ -17,6 +18,7 @@ The Operations section must preserve the current dark, dense, professional opera
 - no verbose instructional copy
 - no browser-invented business data
 - no marketing copy
+- no raw route/debug panels in the operator inspector
 
 ## Required States
 
@@ -32,12 +34,15 @@ The shared Operations command center must expose these classes so regression tes
 - `operations-visual-contract`
 - `operations-work-area`
 - `operations-table-scroll`
+- `operations-kpi-strip`
+- `operations-module-kpi`
 - `operations-queue-tabs`
 - `operations-inspector`
+- `operations-inspector-empty`
+- `operations-inspector-active`
 - `operations-layout-stable`
 - `operations-state-empty`
 - `operations-state-error`
 - `operations-state-loading`
 
 The visual contract is satisfied only when the source, CSS, tests, and route documentation remain aligned.
-

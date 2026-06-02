@@ -5028,7 +5028,9 @@ tr:focus-visible td {
 }
 
 .operations-layout-stable {
-  align-items: start;
+  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 360px);
+  min-height: 0;
 }
 
 .operations-work-area,
@@ -5037,28 +5039,37 @@ tr:focus-visible td {
   border-color: #26313a;
 }
 
+.operations-kpi-strip,
 .operations-module-grid {
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
 }
 
+.operations-module-kpi,
 .operations-module-card {
   display: grid;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
-  min-height: 86px;
+  min-height: 72px;
   align-content: center;
   border: 1px solid #263746;
   border-radius: 0;
-  background: #101820;
+  background: #0f171e;
   color: #e4edf5;
-  padding: 12px 14px;
+  padding: 10px 12px;
   text-align: left;
 }
 
+.operations-module-kpi:not(.operations-module-card-static),
 .operations-module-card:not(.operations-module-card-static) {
   cursor: pointer;
 }
 
+.operations-module-kpi:not(.operations-module-card-static):hover,
+.operations-module-kpi:not(.operations-module-card-static):focus-visible,
+.operations-module-kpi.active,
 .operations-module-card:not(.operations-module-card-static):hover,
 .operations-module-card:not(.operations-module-card-static):focus-visible,
 .operations-module-card.active {
@@ -5067,6 +5078,8 @@ tr:focus-visible td {
   outline: none;
 }
 
+.operations-module-kpi span,
+.operations-module-kpi small,
 .operations-module-card span,
 .operations-module-card small {
   min-width: 0;
@@ -5080,10 +5093,15 @@ tr:focus-visible td {
   white-space: nowrap;
 }
 
+.operations-module-kpi strong,
 .operations-module-card strong {
   color: #f3f8fd;
-  font-size: 1.35rem;
+  font-size: 1.32rem;
   line-height: 1;
+}
+
+.operations-module-kpi.has-blockers small {
+  color: #e6c99c;
 }
 
 .operations-queue-tabs button,
@@ -5102,7 +5120,7 @@ tr:focus-visible td {
 }
 
 .operations-table-scroll .command-center-table {
-  min-width: 1760px;
+  min-width: 1180px;
   table-layout: fixed;
   border-collapse: collapse;
 }
@@ -5110,7 +5128,7 @@ tr:focus-visible td {
 .operations-table-scroll th,
 .operations-table-scroll td {
   min-width: 0;
-  height: 42px;
+  height: 48px;
   padding: 8px 12px;
   white-space: nowrap;
   vertical-align: middle;
@@ -5131,41 +5149,53 @@ tr:focus-visible td {
   text-overflow: ellipsis;
 }
 
+.command-center-table tbody tr {
+  cursor: pointer;
+}
+
+.command-center-table tbody tr:hover td,
+.command-center-table tbody tr:focus-visible td,
+.command-center-table tr[aria-selected="true"] td {
+  background: #14232d;
+}
+
+.command-center-table tbody tr:focus-visible {
+  outline: 1px solid #4d9fbd;
+  outline-offset: -1px;
+}
+
 .command-center-col-module {
-  width: 140px;
+  width: 124px;
 }
 
 .command-center-col-work {
-  width: 300px;
+  width: 280px;
 }
 
-.command-center-col-urgency,
-.command-center-col-sla,
-.command-center-col-severity,
-.command-center-col-priority,
-.command-center-col-revenue,
-.command-center-col-blocker {
-  width: 125px;
+.command-center-col-urgency {
+  width: 160px;
 }
 
 .command-center-col-owner {
-  width: 210px;
+  width: 190px;
 }
 
 .command-center-col-due {
-  width: 155px;
+  width: 145px;
 }
 
-.command-center-col-customer,
-.command-center-col-carrier {
-  width: 185px;
+.command-center-col-customer {
+  width: 190px;
 }
 
 .command-center-col-action {
-  width: 260px;
+  width: 286px;
 }
 
-.command-center-work-cell {
+.command-center-urgency-cell,
+.command-center-work-cell,
+.command-center-customer-cell,
+.command-center-action-cell {
   display: grid;
   align-content: center;
   gap: 3px;
@@ -5179,6 +5209,12 @@ tr:focus-visible td {
 
 .command-center-work-cell .table-link,
 .command-center-work-cell .muted-line,
+.command-center-urgency-cell span,
+.command-center-urgency-cell .muted-line,
+.command-center-customer-cell span,
+.command-center-customer-cell .muted-line,
+.command-center-action-cell span,
+.command-center-action-cell .muted-line,
 .command-center-owner-cell span,
 .command-center-owner-cell .muted-line {
   display: block;
@@ -5200,7 +5236,10 @@ tr:focus-visible td {
   text-underline-offset: 3px;
 }
 
-.command-center-work-cell .muted-line {
+.command-center-work-cell .muted-line,
+.command-center-urgency-cell .muted-line,
+.command-center-customer-cell .muted-line,
+.command-center-action-cell .muted-line {
   color: #8fa3b4;
   font-size: 0.72rem;
   font-weight: 720;
@@ -5221,6 +5260,20 @@ tr:focus-visible td {
   min-height: 0;
   max-height: calc(100dvh - 160px);
   overflow-y: auto;
+}
+
+.operations-inspector h2 {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.98rem;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.operations-inspector-empty,
+.operations-inspector-active {
+  min-height: 100%;
 }
 
 .operations-state-empty,
