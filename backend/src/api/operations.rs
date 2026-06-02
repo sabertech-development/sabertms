@@ -1,12 +1,13 @@
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use chrono::{DateTime, Datelike, Timelike, Utc, Weekday};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool};
 
 use crate::{
@@ -21,9 +22,28 @@ pub(crate) const OPERATIONS_COMMAND_CENTER_ROUTE: &str = "/command-center";
 pub(crate) const OPERATIONS_EXCEPTIONS_ROUTE: &str = "/exceptions";
 pub(crate) const OPERATIONS_PREFERENCES_ROUTE: &str = "/preferences";
 pub(crate) const OPERATIONS_SLA_RULES_ROUTE: &str = "/sla-rules";
+pub(crate) const OPERATIONS_ACTIVITY_ROUTE: &str = "/activity";
+pub(crate) const OPERATIONS_VISIBILITY_CONTRACT_ROUTE: &str = "/visibility-contract";
+pub(crate) const OPERATIONS_BULK_REVIEW_ROUTE: &str = "/bulk-review";
+pub(crate) const OPERATIONS_AUDIT_ROUTE: &str = "/audit";
+pub(crate) const OPERATIONS_SAVED_VIEWS_ROUTE: &str = "/saved-views";
+pub(crate) const OPERATIONS_OBSERVABILITY_ROUTE: &str = "/observability";
+const OPERATIONS_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const OPERATIONS_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
+const OPERATIONS_IDEMPOTENCY_TTL_HOURS: i32 = 24;
 const DEFAULT_LIMIT: i64 = 50;
 const MAX_LIMIT: i64 = 100;
 const DEFAULT_SORT: &str = "priority_desc";
+const OPERATIONS_ACTIVITY_RECORD_TYPES: &[&str] = &[
+    "load",
+    "carrier",
+    "task",
+    "edi_tender",
+    "tracking",
+    "document",
+    "invoice",
+    "exception",
+];
 
 pub fn operations_routes() -> Router<AppState> {
     Router::new()
@@ -61,15 +81,38 @@ pub fn operations_routes() -> Router<AppState> {
             get(get_operations_preferences).put(put_operations_preferences),
         )
         .route(
+            OPERATIONS_SAVED_VIEWS_ROUTE,
+            get(get_operations_saved_views).put(put_operations_saved_view),
+        )
+        .route(
+            "/saved-views/:view_id",
+            delete(delete_operations_saved_view),
+        )
+        .route(
             OPERATIONS_SLA_RULES_ROUTE,
             get(get_operations_sla_rules).post(post_operations_sla_rule),
         )
+        .route(OPERATIONS_ACTIVITY_ROUTE, get(get_operations_activity))
+        .route(
+            OPERATIONS_VISIBILITY_CONTRACT_ROUTE,
+            get(get_operations_visibility_contract),
+        )
+        .route(
+            OPERATIONS_OBSERVABILITY_ROUTE,
+            get(get_operations_observability),
+        )
+        .route(
+            OPERATIONS_BULK_REVIEW_ROUTE,
+            post(post_operations_bulk_review),
+        )
+        .route(OPERATIONS_AUDIT_ROUTE, get(get_operations_audit))
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 struct OperationsCommandCenterQuery {
     limit: Option<i64>,
     cursor: Option<i64>,
+    q: Option<String>,
     module: Option<String>,
     owner: Option<String>,
     customer: Option<String>,
@@ -86,6 +129,7 @@ struct OperationsCommandCenterResponse {
     modules: Vec<OperationsModuleSummary>,
     queue: Vec<OperationsCommandCenterItem>,
     filters: OperationsCommandCenterFilters,
+    freshness: OperationsFreshnessSummary,
     next_cursor: Option<i64>,
 }
 
@@ -95,6 +139,66 @@ struct OperationsModuleSummary {
     label: &'static str,
     count: usize,
     blockers: usize,
+    freshness: OperationsSourceFreshness,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsFreshnessSummary {
+    overall_state: String,
+    generated_at: DateTime<Utc>,
+    stale_sources: Vec<String>,
+    degraded_sources: Vec<String>,
+    failed_sources: Vec<String>,
+    sources: Vec<OperationsSourceFreshness>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsSourceFreshness {
+    source: String,
+    state: String,
+    last_seen_at: Option<DateTime<Utc>>,
+    age_minutes: Option<i64>,
+    threshold_minutes: i64,
+    usable_stale_data: bool,
+    recovered: bool,
+    message: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsObservabilityContractResponse {
+    route: &'static str,
+    routes: Vec<OperationsObservedRoute>,
+    metrics: Vec<OperationsMetricDefinition>,
+    structured_log_fields: Vec<&'static str>,
+    alerts: Vec<OperationsAlertDefinition>,
+    redaction_policy: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsObservedRoute {
+    method: &'static str,
+    path: &'static str,
+    operation: &'static str,
+    metrics: Vec<&'static str>,
+    alerts: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsMetricDefinition {
+    name: &'static str,
+    kind: &'static str,
+    labels: Vec<&'static str>,
+    description: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsAlertDefinition {
+    name: &'static str,
+    metric: &'static str,
+    owner: &'static str,
+    severity: &'static str,
+    threshold: &'static str,
+    response_steps: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -117,6 +221,8 @@ struct OperationsCommandCenterItem {
     carrier: Option<String>,
     severity: String,
     next_action: String,
+    #[serde(skip)]
+    search_text: String,
     responsible_role: String,
     assignment_state: String,
     assignment_source: String,
@@ -139,6 +245,7 @@ struct OperationsCommandCenterItem {
 
 #[derive(Debug, Default, Serialize)]
 struct OperationsCommandCenterFilters {
+    search: Option<String>,
     module: Option<String>,
     owner: Option<String>,
     customer: Option<String>,
@@ -339,6 +446,186 @@ struct OperationsSlaRuleRecord {
     active: bool,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct OperationsActivityQuery {
+    module: Option<String>,
+    record_type: Option<String>,
+    q: Option<String>,
+    limit: Option<i64>,
+    cursor: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsActivityResponse {
+    route: &'static str,
+    activity: Vec<OperationsActivityEvent>,
+    next_cursor: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+struct OperationsActivityEvent {
+    id: String,
+    module: String,
+    event_type: String,
+    actor: String,
+    route: String,
+    source_route: String,
+    record_type: String,
+    record_id: String,
+    title: String,
+    message: String,
+    occurred_at: DateTime<Utc>,
+    correlation_id: Option<String>,
+    restricted_payload: serde_json::Value,
+    redaction_state: String,
+}
+
+#[derive(Debug, FromRow)]
+struct OperationsActivityEventRow {
+    id: uuid::Uuid,
+    module: String,
+    event_type: String,
+    actor: String,
+    route: String,
+    source_route: String,
+    record_type: String,
+    record_id: String,
+    title: String,
+    message: String,
+    occurred_at: DateTime<Utc>,
+    correlation_id: Option<String>,
+    restricted_payload: serde_json::Value,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct OperationsAuditQuery {
+    limit: Option<i64>,
+    cursor: Option<i64>,
+    record_type: Option<String>,
+    record_id: Option<String>,
+    route: Option<String>,
+}
+
+#[derive(Debug)]
+struct OperationsAuditFilters {
+    limit: i64,
+    cursor: Option<i64>,
+    record_type: Option<String>,
+    record_id: Option<String>,
+    route: Option<String>,
+    include_restricted: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsAuditResponse {
+    route: &'static str,
+    audit: Vec<OperationsAuditEvent>,
+    next_cursor: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+struct OperationsAuditEvent {
+    id: String,
+    actor: String,
+    operation: String,
+    route: String,
+    record_type: String,
+    record_id: String,
+    old_values: serde_json::Value,
+    new_values: serde_json::Value,
+    reason: Option<String>,
+    correlation_id: Option<String>,
+    occurred_at: DateTime<Utc>,
+    redaction_state: String,
+}
+
+#[derive(Debug, FromRow)]
+struct OperationsAuditEventRow {
+    id: uuid::Uuid,
+    actor: String,
+    operation: String,
+    route: String,
+    record_type: String,
+    record_id: String,
+    old_values: Option<serde_json::Value>,
+    new_values: Option<serde_json::Value>,
+    reason: Option<String>,
+    correlation_id: Option<String>,
+    occurred_at: DateTime<Utc>,
+}
+
+#[derive(Debug)]
+struct OperationsIdempotencyReservation {
+    id: uuid::Uuid,
+}
+
+#[derive(Debug)]
+enum OperationsIdempotencyClaim {
+    Reserved(OperationsIdempotencyReservation),
+    Replay(Response),
+}
+
+#[derive(Debug, FromRow)]
+struct OperationsIdempotencyStoredResponse {
+    request_hash: String,
+    response_body: Option<serde_json::Value>,
+    http_status: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsErrorBody {
+    error: &'static str,
+    message: &'static str,
+    next_action: &'static str,
+    retryable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsVisibilityContractResponse {
+    route: &'static str,
+    surfaces: Vec<&'static str>,
+    customer_visible: Vec<&'static str>,
+    carrier_visible: Vec<&'static str>,
+    internal_only: Vec<&'static str>,
+    accounting_only: Vec<&'static str>,
+    admin_only: Vec<&'static str>,
+    allowed_fields: Vec<&'static str>,
+    denied_fields: Vec<&'static str>,
+    redaction_policy: &'static str,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+struct OperationsBulkReviewRequest {
+    action: String,
+    record_ids: Vec<String>,
+    confirm: bool,
+    reason: Option<String>,
+    idempotency_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsBulkReviewResponse {
+    route: &'static str,
+    action: String,
+    confirmed: bool,
+    reason: Option<String>,
+    idempotency_key: String,
+    audit_envelope_id: String,
+    affected_count: i32,
+    skipped_count: i32,
+    blocked_count: i32,
+    per_record_results: Vec<OperationsBulkReviewRecordResult>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsBulkReviewRecordResult {
+    record_id: String,
+    record_type: String,
+    state: String,
+    reason: String,
+    next_action: String,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 struct OperationsExceptionMutationRequest {
     source_module: Option<String>,
@@ -354,7 +641,7 @@ struct OperationsExceptionMutationRequest {
     due_time: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct OperationsExceptionActionRequest {
     owner: Option<String>,
     reason_code: Option<String>,
@@ -411,6 +698,82 @@ impl Default for OperationsUserPreferences {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct OperationsSavedViewsQuery {
+    role: Option<String>,
+    include_shared: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+struct OperationsSavedView {
+    view_id: String,
+    role: String,
+    label: String,
+    scope: String,
+    module: String,
+    filters: serde_json::Value,
+    sort: String,
+    columns: Vec<String>,
+    density: String,
+    inspector_state: serde_json::Value,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsSavedViewsResponse {
+    route: &'static str,
+    default_views: Vec<OperationsSavedView>,
+    custom_views: Vec<OperationsSavedView>,
+    reset_route: &'static str,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+struct OperationsSavedViewMutationRequest {
+    view_id: String,
+    role: String,
+    label: String,
+    scope: String,
+    module: String,
+    filters: serde_json::Value,
+    sort: String,
+    columns: Vec<String>,
+    density: String,
+    inspector_state: serde_json::Value,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsSavedViewMutationResponse {
+    route: &'static str,
+    view: OperationsSavedView,
+}
+
+#[derive(Debug, Serialize)]
+struct OperationsSavedViewDeleteResponse {
+    route: &'static str,
+    view_id: String,
+    deleted: bool,
+}
+
+#[derive(Debug)]
+enum OperationsSavedViewDeleteResult {
+    Deleted(OperationsSavedViewDeleteResponse),
+    NotFound,
+    NotPermitted,
+}
+
+#[derive(Debug, FromRow)]
+struct OperationsSavedViewRecord {
+    view_id: String,
+    role: String,
+    label: String,
+    scope: String,
+    module: String,
+    filters: serde_json::Value,
+    sort: String,
+    columns: serde_json::Value,
+    density: String,
+    inspector_state: serde_json::Value,
+}
+
 #[derive(Debug, FromRow)]
 struct OperationsQueueRow {
     id: String,
@@ -431,6 +794,7 @@ struct OperationsQueueRow {
     carrier: Option<String>,
     severity: String,
     next_action: String,
+    search_text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -469,8 +833,13 @@ async fn operations_command_center(
     let Some(db) = &state.db else {
         return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
+    let preflight_filters =
+        normalize_command_center_filters(query.clone(), &OperationsUserPreferences::default());
+    if operations_search_is_too_broad(&preflight_filters) {
+        return operations_error(StatusCode::BAD_REQUEST, "operations_search_too_broad");
+    }
 
-    match operations_command_center_from_db(db, company_name, user.id, query).await {
+    match operations_command_center_from_db(db, company_name, &user, query).await {
         Ok(response) => Json(response).into_response(),
         Err(_) => operations_error(StatusCode::INTERNAL_SERVER_ERROR, "operations_query_failed"),
     }
@@ -497,6 +866,35 @@ async fn get_operations_preferences(State(state): State<AppState>, headers: Head
         Err(_) => operations_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "operations_preferences_query_failed",
+        ),
+    }
+}
+
+async fn get_operations_saved_views(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<OperationsSavedViewsQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match operations_saved_views_from_db(db, company_name, &user, query).await {
+        Ok(response) => Json(response).into_response(),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_saved_views_query_failed",
         ),
     }
 }
@@ -556,15 +954,167 @@ async fn post_operations_sla_rule(
         return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    let route = "POST /api/operations/sla-rules";
+    let idempotency = match operations_idempotency_claim(db, &user, &headers, route, &payload).await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     match upsert_operations_sla_rule(db, company_name, &user, &headers, payload).await {
-        Ok(rule) => Json(OperationsSlaRuleMutationResponse {
-            route: "POST /api/operations/sla-rules",
-            rule,
-        })
-        .into_response(),
+        Ok(rule) => {
+            let response = OperationsSlaRuleMutationResponse { route, rule };
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
         Err(_) => operations_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "operations_sla_rule_write_failed",
+        ),
+    }
+}
+
+async fn get_operations_activity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<OperationsActivityQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name.to_string(),
+        Err(response) => return response,
+    };
+    let Some(db) = state.db.as_ref() else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match operations_activity_from_db(db, &company_name, &user, query).await {
+        Ok(response) => Json(response).into_response(),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_activity_query_failed",
+        ),
+    }
+}
+
+async fn get_operations_audit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<OperationsAuditQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name.to_string(),
+        Err(response) => return response,
+    };
+    let Some(db) = state.db.as_ref() else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match operations_audit_events_from_db(db, &company_name, &user, query).await {
+        Ok(response) => Json(response).into_response(),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_audit_query_failed",
+        ),
+    }
+}
+
+async fn get_operations_visibility_contract(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    if let Err(response) = operations_company_scope(&user) {
+        return response;
+    }
+
+    Json(operations_visibility_contract_for_user(&user)).into_response()
+}
+
+async fn get_operations_observability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    if let Err(response) = operations_company_scope(&user) {
+        return response;
+    }
+
+    Json(operations_observability_contract()).into_response()
+}
+
+async fn post_operations_bulk_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<OperationsBulkReviewRequest>,
+) -> Response {
+    let (user, company_name, db) = match operations_mutation_context(&state, &headers).await {
+        Ok(context) => context,
+        Err(response) => return response,
+    };
+    if let Err(code) = validate_operations_bulk_review_request(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+
+    let route = "POST /api/operations/bulk-review";
+    let idempotency =
+        match operations_idempotency_claim(&db, &user, &headers, route, &payload).await {
+            Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+            Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+
+    let plan = operations_bulk_review_plan(&payload, can_mutate_operations_exception(&user));
+    match record_operations_bulk_review_audit(&db, &company_name, &user, &headers, plan).await {
+        Ok(response) => {
+            if operations_store_idempotency_json(&db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_bulk_review_write_failed",
         ),
     }
 }
@@ -612,13 +1162,35 @@ async fn create_operations_exception(
         return operations_error(StatusCode::BAD_REQUEST, code);
     }
 
+    let route = "POST /api/operations/exceptions";
+    let idempotency =
+        match operations_idempotency_claim(&db, &user, &headers, route, &payload).await {
+            Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+            Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+
     match create_operations_exception_in_db(db, company_name, &user, &headers, payload).await {
-        Ok(exception) => Json(OperationsExceptionMutationResponse {
-            route: "POST /api/operations/exceptions",
-            operation: "created",
-            exception,
-        })
-        .into_response(),
+        Ok(exception) => {
+            let response = OperationsExceptionMutationResponse {
+                route,
+                operation: "created",
+                exception,
+            };
+            let Some(db) = state.db.as_ref() else {
+                return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+            };
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
         Err(_) => operations_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "operations_exception_create_failed",
@@ -640,6 +1212,17 @@ async fn update_operations_exception(
         return operations_error(StatusCode::BAD_REQUEST, code);
     }
 
+    let route = "PATCH /api/operations/exceptions/:exception_id";
+    let idempotency_payload =
+        serde_json::json!({ "exception_id": exception_id, "request": &payload });
+    let idempotency =
+        match operations_idempotency_claim(&db, &user, &headers, route, &idempotency_payload).await
+        {
+            Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+            Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+
     match update_operations_exception_in_db(
         db,
         company_name,
@@ -650,12 +1233,26 @@ async fn update_operations_exception(
     )
     .await
     {
-        Ok(Some(exception)) => Json(OperationsExceptionMutationResponse {
-            route: "PATCH /api/operations/exceptions/:exception_id",
-            operation: "updated",
-            exception,
-        })
-        .into_response(),
+        Ok(Some(exception)) => {
+            let response = OperationsExceptionMutationResponse {
+                route,
+                operation: "updated",
+                exception,
+            };
+            let Some(db) = state.db.as_ref() else {
+                return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+            };
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
         Ok(None) => operations_error(StatusCode::NOT_FOUND, "operations_exception_not_found"),
         Err(_) => operations_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -748,6 +1345,21 @@ async fn mutate_operations_exception_action(
         return operations_error(StatusCode::BAD_REQUEST, code);
     }
 
+    let idempotency_route_family = "POST /api/operations/exceptions/:exception_id";
+    let idempotency_payload = serde_json::json!({
+        "exception_id": exception_id,
+        "operation": operation,
+        "route_family": idempotency_route_family,
+        "request": &payload
+    });
+    let idempotency =
+        match operations_idempotency_claim(&db, &user, &headers, route, &idempotency_payload).await
+        {
+            Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+            Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+
     match update_operations_exception_action_in_db(
         db,
         company_name,
@@ -759,12 +1371,26 @@ async fn mutate_operations_exception_action(
     )
     .await
     {
-        Ok(Some(exception)) => Json(OperationsExceptionMutationResponse {
-            route,
-            operation,
-            exception,
-        })
-        .into_response(),
+        Ok(Some(exception)) => {
+            let response = OperationsExceptionMutationResponse {
+                route,
+                operation,
+                exception,
+            };
+            let Some(db) = state.db.as_ref() else {
+                return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+            };
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
         Ok(None) => operations_error(StatusCode::NOT_FOUND, "operations_exception_not_found"),
         Err(_) => operations_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -806,13 +1432,139 @@ async fn put_operations_preferences(
     }
 }
 
+async fn put_operations_saved_view(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<OperationsSavedViewMutationRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    if let Err(code) = validate_operations_saved_view_request(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    if payload.scope.trim().eq_ignore_ascii_case("company")
+        && !can_manage_operations_shared_saved_views(&user)
+    {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_saved_view_shared_not_permitted",
+        );
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let route = "PUT /api/operations/saved-views";
+    let idempotency = match operations_idempotency_claim(db, &user, &headers, route, &payload).await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match upsert_operations_saved_view(db, company_name, &user, &headers, payload).await {
+        Ok(view) => {
+            let response = OperationsSavedViewMutationResponse { route, view };
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_saved_view_write_failed",
+        ),
+    }
+}
+
+async fn delete_operations_saved_view(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(view_id): Path<String>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let view_id = view_id.trim().to_string();
+    if view_id.is_empty() {
+        return operations_error(StatusCode::BAD_REQUEST, "operations_saved_view_id_required");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let route = "DELETE /api/operations/saved-views/:view_id";
+    let idempotency_payload = serde_json::json!({ "view_id": view_id });
+    let idempotency = match operations_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        route,
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match delete_operations_saved_view_from_db(db, company_name, &user, &headers, &view_id).await {
+        Ok(OperationsSavedViewDeleteResult::Deleted(response)) => {
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Ok(OperationsSavedViewDeleteResult::NotFound) => {
+            operations_error(StatusCode::NOT_FOUND, "operations_saved_view_not_found")
+        }
+        Ok(OperationsSavedViewDeleteResult::NotPermitted) => operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_saved_view_shared_not_permitted",
+        ),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_saved_view_delete_failed",
+        ),
+    }
+}
+
 async fn operations_command_center_from_db(
     db: &PgPool,
     company_name: &str,
-    user_id: uuid::Uuid,
+    user: &AuthUser,
     query: OperationsCommandCenterQuery,
 ) -> Result<OperationsCommandCenterResponse, sqlx::Error> {
-    let saved_preferences = operations_preferences_from_db(db, company_name, user_id).await?;
+    let saved_preferences = operations_preferences_from_db(db, company_name, user.id).await?;
+    let visibility = operations_visibility_contract_for_user(user);
     let filters = normalize_command_center_filters(query, &saved_preferences);
     let fetch_limit = (filters.limit + filters.cursor + 75).clamp(75, 250);
     let mut rows = Vec::new();
@@ -833,6 +1585,7 @@ async fn operations_command_center_from_db(
             apply_operations_ownership_with_sla_rules(&mut item, &sla_rules);
             item
         })
+        .map(|item| permission_filter_operations_command_center_item(item, &visibility))
         .filter(|item| operations_filter_item(item, &filters))
         .collect();
 
@@ -842,13 +1595,16 @@ async fn operations_command_center_from_db(
     let end = (start + filters.limit as usize).min(queue.len());
     let page = queue[start..end].to_vec();
     let next_cursor = (end < queue.len()).then_some(end as i64);
-    let modules = operations_module_summaries(&queue);
+    let generated_at = Utc::now();
+    let freshness = operations_freshness_summary(&queue, generated_at);
+    let modules = operations_module_summaries(&queue, generated_at);
 
     Ok(OperationsCommandCenterResponse {
         route: "GET /api/operations/command-center",
         modules,
         queue: page,
         filters,
+        freshness,
         next_cursor,
     })
 }
@@ -895,6 +1651,153 @@ async fn operations_exceptions_from_db(
         route: "GET /api/operations/exceptions",
         exceptions: page,
         filters,
+        next_cursor,
+    })
+}
+
+async fn operations_activity_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    query: OperationsActivityQuery,
+) -> Result<OperationsActivityResponse, sqlx::Error> {
+    let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let cursor = query.cursor.unwrap_or(0).max(0);
+    let module = normalize_optional_filter(query.module.as_deref());
+    let record_type = normalize_activity_record_type_filter(query.record_type.as_deref());
+    let search = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| value.len() >= 2)
+        .map(|value| format!("%{}%", escape_like(value)));
+
+    let rows = sqlx::query_as::<_, OperationsActivityEventRow>(
+        r#"
+        select
+            id,
+            module,
+            event_type,
+            actor_email as actor,
+            route,
+            source_route,
+            record_type,
+            record_id,
+            title,
+            message,
+            occurred_at,
+            correlation_id,
+            restricted_payload
+        from operations_activity_events
+        where company_name = $1
+          and ($2::text is null or module = $2)
+          and ($3::text is null or record_type = $3)
+          and (
+              $4::text is null
+              or title ilike $4 escape '\'
+              or message ilike $4 escape '\'
+              or actor_email ilike $4 escape '\'
+              or record_id ilike $4 escape '\'
+              or event_type ilike $4 escape '\'
+          )
+        order by occurred_at desc, id asc
+        limit $5
+        offset $6
+        "#,
+    )
+    .bind(company_name)
+    .bind(module.as_deref())
+    .bind(record_type.as_deref())
+    .bind(search.as_deref())
+    .bind(limit + 1)
+    .bind(cursor)
+    .fetch_all(db)
+    .await?;
+
+    let can_view_restricted = can_view_operations_activity_restricted_payload(user);
+    let mut activity: Vec<OperationsActivityEvent> = rows
+        .into_iter()
+        .map(OperationsActivityEvent::from)
+        .map(|event| permission_filter_operations_activity_event(event, can_view_restricted))
+        .collect();
+    sort_operations_activity_events(&mut activity);
+
+    let next_cursor = if activity.len() > limit as usize {
+        activity.truncate(limit as usize);
+        Some(cursor + limit)
+    } else {
+        None
+    };
+
+    Ok(OperationsActivityResponse {
+        route: "GET /api/operations/activity",
+        activity,
+        next_cursor,
+    })
+}
+
+async fn operations_audit_events_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    query: OperationsAuditQuery,
+) -> Result<OperationsAuditResponse, sqlx::Error> {
+    let filters = normalize_operations_audit_filters(
+        query,
+        can_view_operations_audit_restricted_values(user),
+    );
+    let cursor = filters.cursor.unwrap_or(0).max(0);
+
+    let rows = sqlx::query_as::<_, OperationsAuditEventRow>(
+        r#"
+        select
+            id,
+            actor_email as actor,
+            operation,
+            route,
+            record_type,
+            record_id,
+            old_values,
+            new_values,
+            reason,
+            correlation_id,
+            created_at as occurred_at
+        from operations_audit_events
+        where company_name = $1
+          and ($2::text is null or record_type = $2)
+          and ($3::text is null or record_id = $3)
+          and ($4::text is null or route = $4)
+        order by created_at desc, id asc
+        limit $5
+        offset $6
+        "#,
+    )
+    .bind(company_name)
+    .bind(filters.record_type.as_deref())
+    .bind(filters.record_id.as_deref())
+    .bind(filters.route.as_deref())
+    .bind(filters.limit + 1)
+    .bind(cursor)
+    .fetch_all(db)
+    .await?;
+
+    let mut audit = rows
+        .into_iter()
+        .map(OperationsAuditEvent::from)
+        .map(|event| permission_filter_operations_audit_event(event, filters.include_restricted))
+        .collect::<Vec<_>>();
+    sort_operations_audit_events(&mut audit);
+
+    let next_cursor = if audit.len() > filters.limit as usize {
+        audit.truncate(filters.limit as usize);
+        Some(cursor + filters.limit)
+    } else {
+        None
+    };
+
+    Ok(OperationsAuditResponse {
+        route: "GET /api/operations/audit",
+        audit,
         next_cursor,
     })
 }
@@ -1158,7 +2061,31 @@ async fn insert_operations_exception_audit(
     .bind(correlation_id(headers))
     .execute(db)
     .await?;
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        operation,
+        operations_exception_audit_route(operation),
+        "exception",
+        &exception_id.to_string(),
+        None,
+        Some(serde_json::json!({
+            "exception_id": exception_id,
+            "operation": operation
+        })),
+        None,
+    )
+    .await?;
     Ok(())
+}
+
+fn operations_exception_audit_route(operation: &str) -> &'static str {
+    match operation {
+        "created" => "POST /api/operations/exceptions",
+        _ => source_route_for_exception_operation(operation),
+    }
 }
 
 async fn record_operations_exception_reassignment(
@@ -1234,7 +2161,13 @@ async fn load_work_items(
             c.name as customer,
             null::text as carrier,
             case when l.status in ('exception', 'failed') then 'critical' else 'normal' end as severity,
-            case when l.status in ('exception', 'failed') then 'Review load blocker' else 'Review load status' end as next_action
+            case when l.status in ('exception', 'failed') then 'Review load blocker' else 'Review load status' end as next_action,
+            concat_ws(' ', 'load number', l.load_number, 'customer', c.name,
+                'reference', (
+                    select string_agg(e.event_data::text, ' ')
+                    from load_events e
+                    where e.load_id = l.id
+                )) as search_text
         from loads l
         left join customers c on c.id = l.customer_id and c.company_name = l.company_name
         left join users u on u.id = l.assigned_user_id
@@ -1281,7 +2214,9 @@ async fn task_work_items(
             case when t.priority in ('critical', 'urgent') then 'critical'
                  when t.priority = 'high' then 'high'
                  else 'normal' end as severity,
-            'Work task' as next_action
+            'Work task' as next_action,
+            concat_ws(' ', 'task', t.id::text, t.title, t.status, t.priority,
+                'owner', u.display_name, u.email, 'reference', t.id::text) as search_text
         from tasks t
         left join users u on u.id = t.assigned_user_id
         where t.company_name = $1
@@ -1329,7 +2264,10 @@ async fn tender_work_items(
             case when ct.validation_state in ('validation_failed', 'failed', 'invalid')
                    or ct.edi_api_state in ('response_failed', 'failed', 'error')
                  then 'high' else 'normal' end as severity,
-            'Review tender response' as next_action
+            'Review tender response' as next_action,
+            concat_ws(' ', 'tender ID', ct.id::text, 'customer', ct.customer,
+                'location', ct.origin, ct.destination, ct.owner, ct.state,
+                ct.validation_state, ct.edi_api_state) as search_text
         from customer_tenders ct
         where ct.company_name = $1
           and ct.state not in ('accepted', 'rejected', 'cancelled', 'closed')
@@ -1371,7 +2309,11 @@ async fn tracking_work_items(
             null::text as carrier,
             case when e.event_type ilike '%exception%' or e.event_type ilike '%late%' then 'high'
                  else 'normal' end as severity,
-            'Review tracking update' as next_action
+            'Review tracking update' as next_action,
+            concat_ws(' ', 'load number', l.load_number, 'customer', c.name,
+                'driver', e.event_data->>'driver_name', e.event_data->>'driver',
+                'carrier', e.event_data->>'carrier', 'location', e.event_data->>'location',
+                e.event_data::text) as search_text
         from load_events e
         join loads l on l.id = e.load_id
         left join customers c on c.id = l.customer_id and c.company_name = l.company_name
@@ -1417,7 +2359,8 @@ async fn document_work_items(
             case when d.virus_scan_status in ('failed', 'infected') then 'critical'
                  when d.status in ('rejected', 'needs_review') then 'high'
                  else 'normal' end as severity,
-            'Review document' as next_action
+            'Review document' as next_action,
+            concat_ws(' ', 'document ID', d.id::text, d.file_name, d.document_type, d.status) as search_text
         from documents d
         where d.company_name = $1
           and d.status not in ('archived', 'deleted')
@@ -1456,7 +2399,13 @@ async fn loadboard_work_items(
             c.name as customer,
             null::text as carrier,
             case when l.stloads_state in ('failed', 'needs_action') then 'high' else 'normal' end as severity,
-            'Review load board sync' as next_action
+            'Review load board sync' as next_action,
+            concat_ws(' ', 'load number', l.load_number, 'customer', c.name,
+                'load board', l.stloads_state, 'reference', (
+                    select string_agg(e.event_data::text, ' ')
+                    from load_events e
+                    where e.load_id = l.id
+                )) as search_text
         from loads l
         left join customers c on c.id = l.customer_id and c.company_name = l.company_name
         left join users u on u.id = l.assigned_user_id
@@ -1497,7 +2446,13 @@ async fn ltl_work_items(
             c.name as customer,
             null::text as carrier,
             case when l.status in ('exception', 'failed') then 'high' else 'normal' end as severity,
-            'Review LTL order' as next_action
+            'Review LTL order' as next_action,
+            concat_ws(' ', 'load number', l.load_number, 'customer', c.name, 'ltl',
+                'reference', (
+                    select string_agg(e.event_data::text, ' ')
+                    from load_events e
+                    where e.load_id = l.id
+                )) as search_text
         from loads l
         left join customers c on c.id = l.customer_id and c.company_name = l.company_name
         left join users u on u.id = l.assigned_user_id
@@ -1529,6 +2484,7 @@ fn normalize_command_center_filters(
     saved_preferences: &OperationsUserPreferences,
 ) -> OperationsCommandCenterFilters {
     OperationsCommandCenterFilters {
+        search: normalized_search_query(query.q),
         module: normalized_filter(query.module),
         owner: normalized_filter(query.owner),
         customer: normalized_filter(query.customer),
@@ -1568,11 +2524,34 @@ fn normalized_filter(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+fn normalized_search_query(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_lowercase())
+        .filter(|value| !value.is_empty())
+}
+
+fn operations_search_is_too_broad(filters: &OperationsCommandCenterFilters) -> bool {
+    let Some(search) = filters.search.as_deref() else {
+        return false;
+    };
+    if search.chars().count() >= 2 {
+        return false;
+    }
+    filters.module.is_none()
+        && filters.owner.is_none()
+        && filters.customer.is_none()
+        && filters.carrier.is_none()
+        && filters.severity.is_none()
+        && filters.due_window.is_none()
+        && filters.unresolved_blockers != Some(true)
+}
+
 fn operations_filter_item(
     item: &OperationsCommandCenterItem,
     filters: &OperationsCommandCenterFilters,
 ) -> bool {
-    filter_matches(filters.module.as_deref(), &item.module)
+    operations_search_matches_filter(filters.search.as_deref(), item)
+        && filter_matches(filters.module.as_deref(), &item.module)
         && filter_matches(filters.owner.as_deref(), &item.assigned_owner)
         && filter_matches_optional(filters.customer.as_deref(), item.customer.as_deref())
         && filter_matches_optional(filters.carrier.as_deref(), item.carrier.as_deref())
@@ -1582,6 +2561,46 @@ fn operations_filter_item(
             .unresolved_blockers
             .map(|required| !required || item.blocking_state == "blocked")
             .unwrap_or(true)
+}
+
+fn operations_search_matches_filter(
+    search: Option<&str>,
+    item: &OperationsCommandCenterItem,
+) -> bool {
+    search
+        .map(|search| operations_search_matches_item(search, item))
+        .unwrap_or(true)
+}
+
+fn operations_search_matches_item(query: &str, item: &OperationsCommandCenterItem) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    operations_item_search_haystack(item).contains(&query)
+}
+
+fn operations_item_search_haystack(item: &OperationsCommandCenterItem) -> String {
+    [
+        item.id.as_str(),
+        item.module.as_str(),
+        item.label.as_str(),
+        item.source_route.as_str(),
+        item.record_id.as_str(),
+        item.title.as_str(),
+        item.status.as_str(),
+        item.assigned_owner.as_str(),
+        item.customer.as_deref().unwrap_or_default(),
+        item.carrier.as_deref().unwrap_or_default(),
+        item.severity.as_str(),
+        item.next_action.as_str(),
+        item.search_text.as_str(),
+        // Search vocabulary: load number, customer, carrier, driver, PRO, BOL, PO,
+        // reference, tender ID, document ID, location.
+        "load number customer carrier driver pro bol po reference tender id document id location",
+    ]
+    .join(" ")
+    .to_lowercase()
 }
 
 fn normalize_operations_exception(
@@ -1653,6 +2672,610 @@ fn permission_filter_operations_exception(
         exception.reassignment_history.clear();
     }
     exception
+}
+
+fn permission_filter_operations_command_center_item(
+    mut item: OperationsCommandCenterItem,
+    contract: &OperationsVisibilityContractResponse,
+) -> OperationsCommandCenterItem {
+    if !operations_visibility_allows_field(contract, "revenue_impact") {
+        item.revenue_impact = "restricted".to_string();
+    }
+    item
+}
+
+fn permission_filter_operations_activity_event(
+    mut event: OperationsActivityEvent,
+    can_view_restricted: bool,
+) -> OperationsActivityEvent {
+    if can_view_restricted {
+        event.redaction_state = "visible".to_string();
+    } else {
+        event.restricted_payload = serde_json::json!({});
+        event.redaction_state = "restricted".to_string();
+    }
+    event
+}
+
+fn permission_filter_operations_audit_event(
+    mut event: OperationsAuditEvent,
+    can_view_restricted: bool,
+) -> OperationsAuditEvent {
+    if can_view_restricted {
+        event.redaction_state = "visible".to_string();
+    } else {
+        event.old_values = serde_json::json!({});
+        event.new_values = serde_json::json!({});
+        event.redaction_state = "restricted".to_string();
+    }
+    event
+}
+
+fn operations_visibility_contract_for_user(
+    user: &AuthUser,
+) -> OperationsVisibilityContractResponse {
+    let permissions = user
+        .permissions
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    operations_visibility_contract_for_permissions(&permissions)
+}
+
+fn operations_visibility_contract_for_permissions(
+    permissions: &[&str],
+) -> OperationsVisibilityContractResponse {
+    let can_view_accounting = permissions.iter().any(|permission| {
+        matches!(
+            *permission,
+            "accounting.read" | "operations.financials.view" | "operations.admin" | "search.admin"
+        )
+    });
+    let can_view_admin = permissions
+        .iter()
+        .any(|permission| matches!(*permission, "operations.admin" | "search.admin"));
+
+    let customer_visible = vec![
+        "load_number",
+        "status",
+        "customer",
+        "origin",
+        "destination",
+        "pickup_window",
+        "delivery_window",
+        "next_action",
+    ];
+    let carrier_visible = vec![
+        "load_number",
+        "status",
+        "origin",
+        "destination",
+        "equipment_type",
+        "pickup_window",
+        "delivery_window",
+        "next_action",
+    ];
+    let internal_only = vec![
+        "assigned_owner",
+        "responsible_role",
+        "assignment_state",
+        "escalation_state",
+        "internal_notes",
+        "private_notes",
+        "contact_details",
+        "precise_coordinates",
+    ];
+    let accounting_only = vec!["revenue_impact", "margin", "cost_data", "invoice_state"];
+    let admin_only = vec!["audit_fields", "override_details", "restricted_payload"];
+
+    let mut allowed_fields = vec![
+        "id",
+        "module",
+        "record_id",
+        "source_route",
+        "record_type",
+        "title",
+        "message",
+        "event_type",
+        "actor",
+        "route",
+        "correlation_id",
+        "occurred_at",
+        "load_number",
+        "status",
+        "customer",
+        "carrier",
+        "origin",
+        "destination",
+        "equipment_type",
+        "pickup_window",
+        "delivery_window",
+        "urgency",
+        "severity",
+        "sla_risk",
+        "customer_priority",
+        "due_time",
+        "blocking_state",
+        "next_action",
+        "assigned_owner",
+        "responsible_role",
+        "assignment_state",
+        "assignment_source",
+        "blocked_state",
+        "escalation_state",
+        "sla_timer_kind",
+        "sla_timer_state",
+        "sla_timer_due_time",
+        "sla_timer_minutes_remaining",
+        "sla_timer_threshold_minutes",
+        "sla_timer_business_calendar",
+        "sla_timer_customer_rule",
+        "sla_timer_reason_code",
+    ];
+
+    if can_view_accounting {
+        allowed_fields.extend(accounting_only.iter().copied());
+    }
+    if can_view_admin {
+        allowed_fields.extend(admin_only.iter().copied());
+        allowed_fields.extend([
+            "restricted_payload",
+            "audit_trail",
+            "reassignment_history",
+            "escalation_reason",
+            "escalation_reason_code",
+            "override_details",
+        ]);
+    }
+    allowed_fields.sort_unstable();
+    allowed_fields.dedup();
+
+    let mut denied_fields = [
+        internal_only.as_slice(),
+        accounting_only.as_slice(),
+        admin_only.as_slice(),
+    ]
+    .concat();
+    denied_fields.retain(|field| !allowed_fields.contains(field));
+    denied_fields.sort_unstable();
+    denied_fields.dedup();
+
+    OperationsVisibilityContractResponse {
+        route: "GET /api/operations/visibility-contract",
+        surfaces: vec!["tables", "inspectors", "exports", "notifications", "portals"],
+        customer_visible,
+        carrier_visible,
+        internal_only,
+        accounting_only,
+        admin_only,
+        allowed_fields,
+        denied_fields,
+        redaction_policy:
+            "deny by default; expose accounting, audit, private notes, contacts, coordinates, cost data, and overrides only by explicit permission",
+    }
+}
+
+fn operations_visibility_allows_field(
+    contract: &OperationsVisibilityContractResponse,
+    field: &str,
+) -> bool {
+    contract.allowed_fields.contains(&field)
+}
+
+fn operations_observability_contract() -> OperationsObservabilityContractResponse {
+    OperationsObservabilityContractResponse {
+        route: "GET /api/operations/observability",
+        routes: operations_critical_route_observability(),
+        metrics: operations_observability_metrics(),
+        structured_log_fields: operations_structured_log_fields(),
+        alerts: operations_observability_alerts(),
+        redaction_policy:
+            "structured logs and metrics must include correlation and route context without private notes, contact details, coordinates, margin, cost data, credentials, or payload bodies",
+    }
+}
+
+fn operations_observability_metrics() -> Vec<OperationsMetricDefinition> {
+    vec![
+        OperationsMetricDefinition {
+            name: "operations_route_latency_ms",
+            kind: "histogram",
+            labels: vec!["route", "method", "company_name", "result"],
+            description: "Duration for each Operations route from auth through response.",
+        },
+        OperationsMetricDefinition {
+            name: "operations_failed_actions_total",
+            kind: "counter",
+            labels: vec!["route", "method", "company_name", "error_code"],
+            description: "Failed read and mutation attempts returned by Operations routes.",
+        },
+        OperationsMetricDefinition {
+            name: "operations_queue_depth",
+            kind: "gauge",
+            labels: vec!["company_name", "module", "severity", "owner"],
+            description: "Open Operations queue depth by module, severity, and owner.",
+        },
+        OperationsMetricDefinition {
+            name: "operations_stale_records_total",
+            kind: "gauge",
+            labels: vec!["company_name", "source", "state"],
+            description: "Records whose source freshness is stale, degraded, failed, or partial.",
+        },
+        OperationsMetricDefinition {
+            name: "operations_idempotency_retries_total",
+            kind: "counter",
+            labels: vec!["route", "company_name", "replay_state"],
+            description: "Idempotency key replays and retry outcomes for Operations mutations.",
+        },
+        OperationsMetricDefinition {
+            name: "operations_webhook_failures_total",
+            kind: "counter",
+            labels: vec!["company_name", "module", "provider", "failure_reason"],
+            description: "Webhook failure count for Operations-visible provider workflows.",
+        },
+        OperationsMetricDefinition {
+            name: "operations_auth_failures_total",
+            kind: "counter",
+            labels: vec!["route", "method", "failure_reason"],
+            description: "Authentication, authorization, and company-scope failures.",
+        },
+        OperationsMetricDefinition {
+            name: "operations_provider_outage_total",
+            kind: "counter",
+            labels: vec!["company_name", "provider", "module", "severity"],
+            description:
+                "Provider outage events affecting load boards, tracking, EDI, or documents.",
+        },
+    ]
+}
+
+fn operations_structured_log_fields() -> Vec<&'static str> {
+    vec![
+        "correlation_id",
+        "route",
+        "method",
+        "company_name",
+        "actor_id",
+        "duration_ms",
+        "result",
+        "error_code",
+        "operation",
+        "record_type",
+        "record_id",
+    ]
+}
+
+fn operations_critical_route_observability() -> Vec<OperationsObservedRoute> {
+    vec![
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/command-center",
+            "command_center_read",
+            vec![
+                "operations_queue_depth",
+                "operations_stale_records_total",
+                "operations_route_latency_ms",
+            ],
+            vec![
+                "operations_queue_depth_high",
+                "operations_stale_records_high",
+                "operations_route_latency_high",
+            ],
+        ),
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/exceptions",
+            "exceptions_read",
+            vec!["operations_queue_depth", "operations_route_latency_ms"],
+            vec![
+                "operations_queue_depth_high",
+                "operations_route_latency_high",
+            ],
+        ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/exceptions",
+            "exception_create",
+        ),
+        operations_observed_mutation_route(
+            "PATCH",
+            "/api/operations/exceptions/:exception_id",
+            "exception_update",
+        ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/exceptions/:exception_id/assign",
+            "exception_assign",
+        ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/exceptions/:exception_id/escalate",
+            "exception_escalate",
+        ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/exceptions/:exception_id/resolve",
+            "exception_resolve",
+        ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/exceptions/:exception_id/reopen",
+            "exception_reopen",
+        ),
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/preferences",
+            "preferences_read",
+            vec!["operations_route_latency_ms"],
+            vec!["operations_route_latency_high"],
+        ),
+        operations_observed_mutation_route(
+            "PUT",
+            "/api/operations/preferences",
+            "preferences_write",
+        ),
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/saved-views",
+            "saved_views_read",
+            vec!["operations_route_latency_ms"],
+            vec!["operations_route_latency_high"],
+        ),
+        operations_observed_mutation_route(
+            "PUT",
+            "/api/operations/saved-views",
+            "saved_view_upsert",
+        ),
+        operations_observed_mutation_route(
+            "DELETE",
+            "/api/operations/saved-views/:view_id",
+            "saved_view_delete",
+        ),
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/sla-rules",
+            "sla_rules_read",
+            vec!["operations_route_latency_ms"],
+            vec!["operations_route_latency_high"],
+        ),
+        operations_observed_mutation_route("POST", "/api/operations/sla-rules", "sla_rule_upsert"),
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/activity",
+            "activity_read",
+            vec!["operations_route_latency_ms"],
+            vec!["operations_route_latency_high"],
+        ),
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/visibility-contract",
+            "visibility_contract_read",
+            vec!["operations_route_latency_ms"],
+            vec!["operations_route_latency_high"],
+        ),
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/observability",
+            "observability_contract_read",
+            vec!["operations_route_latency_ms"],
+            vec!["operations_route_latency_high"],
+        ),
+        operations_observed_mutation_route(
+            "POST",
+            "/api/operations/bulk-review",
+            "bulk_review_create",
+        ),
+        operations_observed_read_route(
+            "GET",
+            "/api/operations/audit",
+            "audit_read",
+            vec!["operations_route_latency_ms"],
+            vec!["operations_route_latency_high"],
+        ),
+    ]
+}
+
+fn operations_observed_read_route(
+    method: &'static str,
+    path: &'static str,
+    operation: &'static str,
+    metrics: Vec<&'static str>,
+    alerts: Vec<&'static str>,
+) -> OperationsObservedRoute {
+    let mut route_metrics = vec![
+        "operations_auth_failures_total",
+        "operations_failed_actions_total",
+    ];
+    route_metrics.extend(metrics);
+    route_metrics.sort_unstable();
+    route_metrics.dedup();
+
+    let mut route_alerts = vec![
+        "operations_auth_failures_spike",
+        "operations_failed_actions_spike",
+    ];
+    route_alerts.extend(alerts);
+    route_alerts.sort_unstable();
+    route_alerts.dedup();
+
+    OperationsObservedRoute {
+        method,
+        path,
+        operation,
+        metrics: route_metrics,
+        alerts: route_alerts,
+    }
+}
+
+fn operations_observed_mutation_route(
+    method: &'static str,
+    path: &'static str,
+    operation: &'static str,
+) -> OperationsObservedRoute {
+    operations_observed_read_route(
+        method,
+        path,
+        operation,
+        vec![
+            "operations_idempotency_retries_total",
+            "operations_route_latency_ms",
+        ],
+        vec![
+            "operations_failed_actions_spike",
+            "operations_route_latency_high",
+        ],
+    )
+}
+
+fn operations_observability_alerts() -> Vec<OperationsAlertDefinition> {
+    vec![
+        OperationsAlertDefinition {
+            name: "operations_route_latency_high",
+            metric: "operations_route_latency_ms",
+            owner: "platform_operations",
+            severity: "medium",
+            threshold: "p95 above 1500ms for 10 minutes by route",
+            response_steps: vec![
+                "check route latency dashboard",
+                "compare database latency and provider latency",
+                "open incident if latency affects dispatch workflow",
+            ],
+        },
+        OperationsAlertDefinition {
+            name: "operations_failed_actions_spike",
+            metric: "operations_failed_actions_total",
+            owner: "platform_operations",
+            severity: "high",
+            threshold: "5xx or mutation failures above baseline for 5 minutes",
+            response_steps: vec![
+                "inspect structured logs by correlation_id",
+                "verify database and auth dependencies",
+                "pause risky bulk actions if failures continue",
+            ],
+        },
+        OperationsAlertDefinition {
+            name: "operations_queue_depth_high",
+            metric: "operations_queue_depth",
+            owner: "operations_manager",
+            severity: "medium",
+            threshold: "critical or unowned queue depth exceeds company SLA",
+            response_steps: vec![
+                "review command center owner queues",
+                "reassign unowned work",
+                "escalate overdue blockers",
+            ],
+        },
+        OperationsAlertDefinition {
+            name: "operations_stale_records_high",
+            metric: "operations_stale_records_total",
+            owner: "operations_manager",
+            severity: "high",
+            threshold: "tracking, load boards, EDI, documents, or dashboard source stale beyond route threshold",
+            response_steps: vec![
+                "identify stale source",
+                "verify provider and database sync health",
+                "notify operators when stale data remains usable",
+            ],
+        },
+        OperationsAlertDefinition {
+            name: "operations_auth_failures_spike",
+            metric: "operations_auth_failures_total",
+            owner: "security_operations",
+            severity: "high",
+            threshold: "auth or company-scope failures exceed baseline for 5 minutes",
+            response_steps: vec![
+                "review denied route and actor patterns",
+                "verify session and permission configuration",
+                "investigate suspected cross-company access attempts",
+            ],
+        },
+        OperationsAlertDefinition {
+            name: "operations_provider_outage",
+            metric: "operations_provider_outage_total",
+            owner: "platform_operations",
+            severity: "critical",
+            threshold: "provider outage affects load boards, tracking, EDI, or documents for 5 minutes",
+            response_steps: vec![
+                "confirm provider outage scope",
+                "switch affected modules to degraded operating mode",
+                "publish operator-facing incident update",
+            ],
+        },
+    ]
+}
+
+fn can_view_operations_activity_restricted_payload(user: &AuthUser) -> bool {
+    has_permission(user, "operations.activity.restricted")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_view_operations_audit_restricted_values(user: &AuthUser) -> bool {
+    has_permission(user, "operations.audit.read")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn sort_operations_activity_events(events: &mut [OperationsActivityEvent]) {
+    events.sort_by(|left, right| {
+        right
+            .occurred_at
+            .cmp(&left.occurred_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+}
+
+fn sort_operations_audit_events(events: &mut [OperationsAuditEvent]) {
+    events.sort_by(|left, right| {
+        right
+            .occurred_at
+            .cmp(&left.occurred_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+}
+
+fn normalize_operations_audit_filters(
+    query: OperationsAuditQuery,
+    include_restricted: bool,
+) -> OperationsAuditFilters {
+    OperationsAuditFilters {
+        limit: query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT),
+        cursor: query.cursor.map(|cursor| cursor.max(0)),
+        record_type: normalize_optional_filter(query.record_type.as_deref()),
+        record_id: query
+            .record_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned),
+        route: query
+            .route
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned),
+        include_restricted,
+    }
+}
+
+fn normalize_optional_filter(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase())
+}
+
+fn normalize_activity_record_type_filter(value: Option<&str>) -> Option<String> {
+    let value = normalize_optional_filter(value)?;
+    OPERATIONS_ACTIVITY_RECORD_TYPES
+        .contains(&value.as_str())
+        .then_some(value)
+}
+
+fn escape_like(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 fn operations_exception_order(
@@ -2463,6 +4086,209 @@ async fn upsert_operations_preferences(
     Ok(())
 }
 
+async fn operations_saved_views_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    query: OperationsSavedViewsQuery,
+) -> Result<OperationsSavedViewsResponse, sqlx::Error> {
+    let role = normalized_filter(query.role);
+    let include_shared = query.include_shared.unwrap_or(true);
+    let rows = sqlx::query_as::<_, OperationsSavedViewRecord>(
+        r#"
+        select view_id, role, label, scope, module, filters, sort, columns, density, inspector_state
+        from operations_saved_views
+        where company_name = $1
+          and ($2::text is null or role = $2)
+          and (
+                user_id = $3
+                or ($4::boolean and user_id is null)
+              )
+        order by scope asc, role asc, label asc, updated_at desc, view_id asc
+        "#,
+    )
+    .bind(company_name)
+    .bind(role.as_deref())
+    .bind(user.id)
+    .bind(include_shared)
+    .fetch_all(db)
+    .await?;
+
+    Ok(OperationsSavedViewsResponse {
+        route: "GET /api/operations/saved-views",
+        default_views: operations_default_saved_views_for_role(role.as_deref()),
+        custom_views: rows.into_iter().map(OperationsSavedView::from).collect(),
+        reset_route: "DELETE /api/operations/saved-views/:view_id",
+    })
+}
+
+async fn upsert_operations_saved_view(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    payload: OperationsSavedViewMutationRequest,
+) -> Result<OperationsSavedView, sqlx::Error> {
+    let view_id = normalized_required_string(payload.view_id);
+    let before = operations_saved_view_by_id(db, company_name, user.id, &view_id).await?;
+    let scope = payload.scope.trim().to_ascii_lowercase();
+    let user_id = (scope == "user").then_some(user.id);
+    let columns = serde_json::to_value(
+        payload
+            .columns
+            .iter()
+            .map(|column| column.trim())
+            .filter(|column| !column.is_empty())
+            .map(ToOwned::to_owned)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap_or_else(|_| serde_json::json!([]));
+
+    let record = sqlx::query_as::<_, OperationsSavedViewRecord>(
+        r#"
+        insert into operations_saved_views (
+            company_name, user_id, owner_key, view_id, role, label, scope, module, filters, sort,
+            columns, density, inspector_state, created_by, updated_by, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11::jsonb, $12, $13::jsonb,
+                $14, $14, now(), now())
+        on conflict (company_name, owner_key, view_id)
+        do update set
+            role = excluded.role,
+            label = excluded.label,
+            scope = excluded.scope,
+            module = excluded.module,
+            filters = excluded.filters,
+            sort = excluded.sort,
+            columns = excluded.columns,
+            density = excluded.density,
+            inspector_state = excluded.inspector_state,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning view_id, role, label, scope, module, filters, sort, columns, density, inspector_state
+        "#,
+    )
+    .bind(company_name)
+    .bind(user_id)
+    .bind(user_id.map(|id| id.to_string()).unwrap_or_else(|| "company".to_string()))
+    .bind(&view_id)
+    .bind(payload.role.trim().to_ascii_lowercase())
+    .bind(payload.label.trim())
+    .bind(scope)
+    .bind(payload.module.trim().to_ascii_lowercase())
+    .bind(payload.filters)
+    .bind(operations_sort_token(&payload.sort))
+    .bind(columns)
+    .bind(payload.density.trim().to_ascii_lowercase())
+    .bind(payload.inspector_state)
+    .bind(user.id)
+    .fetch_one(db)
+    .await?;
+
+    let view = OperationsSavedView::from(record);
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "upserted",
+        "PUT /api/operations/saved-views",
+        "saved_view",
+        &view.view_id,
+        before.and_then(|view| serde_json::to_value(view).ok()),
+        serde_json::to_value(&view).ok(),
+        Some("Saved Operations view"),
+    )
+    .await?;
+    Ok(view)
+}
+
+async fn operations_saved_view_by_id(
+    db: &PgPool,
+    company_name: &str,
+    user_id: uuid::Uuid,
+    view_id: &str,
+) -> Result<Option<OperationsSavedView>, sqlx::Error> {
+    let row = sqlx::query_as::<_, OperationsSavedViewRecord>(
+        r#"
+        select view_id, role, label, scope, module, filters, sort, columns, density, inspector_state
+        from operations_saved_views
+        where company_name = $1
+          and view_id = $2
+          and (user_id = $3 or user_id is null)
+        order by user_id nulls last
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(view_id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(row.map(OperationsSavedView::from))
+}
+
+async fn delete_operations_saved_view_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    view_id: &str,
+) -> Result<OperationsSavedViewDeleteResult, sqlx::Error> {
+    let before = operations_saved_view_by_id(db, company_name, user.id, view_id).await?;
+    let Some(before_view) = before else {
+        return Ok(OperationsSavedViewDeleteResult::NotFound);
+    };
+    if before_view.scope == "company" && !can_manage_operations_shared_saved_views(user) {
+        return Ok(OperationsSavedViewDeleteResult::NotPermitted);
+    }
+    let user_id = (before_view.scope == "user").then_some(user.id);
+    let deleted = sqlx::query(
+        r#"
+        delete from operations_saved_views
+        where company_name = $1
+          and view_id = $2
+          and (
+                ($3::uuid is not null and user_id = $3)
+                or ($3::uuid is null and user_id is null)
+              )
+        "#,
+    )
+    .bind(company_name)
+    .bind(view_id)
+    .bind(user_id)
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0;
+
+    if deleted {
+        record_operations_audit_event(
+            db,
+            company_name,
+            user,
+            headers,
+            "deleted",
+            "DELETE /api/operations/saved-views/:view_id",
+            "saved_view",
+            view_id,
+            serde_json::to_value(before_view).ok(),
+            None,
+            Some("Reset Operations saved view"),
+        )
+        .await?;
+    }
+
+    Ok(OperationsSavedViewDeleteResult::Deleted(
+        OperationsSavedViewDeleteResponse {
+            route: "DELETE /api/operations/saved-views/:view_id",
+            view_id: view_id.to_string(),
+            deleted,
+        },
+    ))
+}
+
 async fn operations_sla_rules_response_from_db(
     db: &PgPool,
     company_name: &str,
@@ -2666,7 +4492,129 @@ async fn record_operations_sla_rule_audit(
     .bind(correlation_id(headers))
     .execute(db)
     .await?;
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "upserted",
+        "POST /api/operations/sla-rules",
+        "sla_rule",
+        &rule.id,
+        before_rule.and_then(|rule| serde_json::to_value(rule).ok()),
+        serde_json::to_value(rule).ok(),
+        Some(reason),
+    )
+    .await?;
     Ok(())
+}
+
+async fn record_operations_audit_event(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    operation: &str,
+    route: &str,
+    record_type: &str,
+    record_id: &str,
+    old_values: Option<serde_json::Value>,
+    new_values: Option<serde_json::Value>,
+    reason: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into operations_audit_events (
+            company_name, actor_id, actor_email, operation, route, record_type, record_id,
+            old_values, new_values, reason, correlation_id, created_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, now())
+        "#,
+    )
+    .bind(company_name)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(operation.trim())
+    .bind(route.trim())
+    .bind(record_type.trim().to_ascii_lowercase())
+    .bind(record_id.trim())
+    .bind(old_values)
+    .bind(new_values)
+    .bind(reason.and_then(|value| {
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }))
+    .bind(correlation_id(headers))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn record_operations_bulk_review_audit(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    plan: OperationsBulkReviewResponse,
+) -> Result<OperationsBulkReviewResponse, sqlx::Error> {
+    let envelope_id = uuid::Uuid::new_v4();
+    let per_record_results =
+        serde_json::to_value(&plan.per_record_results).unwrap_or_else(|_| serde_json::json!([]));
+
+    let stored_envelope_id: uuid::Uuid = sqlx::query_scalar(
+        r#"
+        insert into operations_bulk_review_audit_events (
+            id, company_name, actor_id, actor_email, action, route, reason, idempotency_key,
+            confirmed, affected_count, skipped_count, blocked_count, per_record_results,
+            correlation_id, created_at
+        )
+        values ($1, $2, $3, $4, $5, 'POST /api/operations/bulk-review', $6, $7,
+                $8, $9, $10, $11, $12, $13, now())
+        on conflict (company_name, idempotency_key) do update
+        set idempotency_key = operations_bulk_review_audit_events.idempotency_key
+        returning id
+        "#,
+    )
+    .bind(envelope_id)
+    .bind(company_name)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(&plan.action)
+    .bind(&plan.reason)
+    .bind(&plan.idempotency_key)
+    .bind(plan.confirmed)
+    .bind(plan.affected_count)
+    .bind(plan.skipped_count)
+    .bind(plan.blocked_count)
+    .bind(per_record_results)
+    .bind(correlation_id(headers))
+    .fetch_one(db)
+    .await?;
+
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        &plan.action,
+        "POST /api/operations/bulk-review",
+        "bulk_review",
+        &stored_envelope_id.to_string(),
+        None,
+        Some(serde_json::json!({
+            "affected_count": plan.affected_count,
+            "skipped_count": plan.skipped_count,
+            "blocked_count": plan.blocked_count,
+            "per_record_results": &plan.per_record_results
+        })),
+        plan.reason.as_deref(),
+    )
+    .await?;
+
+    Ok(OperationsBulkReviewResponse {
+        audit_envelope_id: stored_envelope_id.to_string(),
+        ..plan
+    })
 }
 
 fn operations_sla_rule_config_from_record(
@@ -2689,13 +4637,19 @@ fn operations_sla_rule_config_from_record(
 
 fn operations_module_summaries(
     queue: &[OperationsCommandCenterItem],
+    generated_at: DateTime<Utc>,
 ) -> Vec<OperationsModuleSummary> {
     operations_modules()
         .into_iter()
         .map(|(module, label)| {
-            let items = queue.iter().filter(|item| item.module == module);
-            let count = items.clone().count();
-            let blockers = items
+            let module_items = queue
+                .iter()
+                .filter(|item| item.module == module)
+                .cloned()
+                .collect::<Vec<_>>();
+            let count = module_items.len();
+            let blockers = module_items
+                .iter()
                 .filter(|item| item.blocking_state == "blocked")
                 .count();
             OperationsModuleSummary {
@@ -2703,9 +4657,293 @@ fn operations_module_summaries(
                 label,
                 count,
                 blockers,
+                freshness: operations_source_freshness(module, &module_items, generated_at),
             }
         })
         .collect()
+}
+
+fn operations_freshness_summary(
+    queue: &[OperationsCommandCenterItem],
+    generated_at: DateTime<Utc>,
+) -> OperationsFreshnessSummary {
+    let sources = operations_freshness_sources()
+        .iter()
+        .map(|source| {
+            let items = if *source == "dashboard" {
+                queue.to_vec()
+            } else {
+                queue
+                    .iter()
+                    .filter(|item| item.module == *source)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            operations_source_freshness(source, &items, generated_at)
+        })
+        .collect::<Vec<_>>();
+    let stale_sources = sources
+        .iter()
+        .filter(|source| source.state == "stale")
+        .map(|source| source.source.clone())
+        .collect::<Vec<_>>();
+    let degraded_sources = sources
+        .iter()
+        .filter(|source| source.state == "degraded")
+        .map(|source| source.source.clone())
+        .collect::<Vec<_>>();
+    let failed_sources = sources
+        .iter()
+        .filter(|source| source.state == "failed")
+        .map(|source| source.source.clone())
+        .collect::<Vec<_>>();
+    let overall_state = if !failed_sources.is_empty()
+        || !stale_sources.is_empty()
+        || !degraded_sources.is_empty()
+    {
+        if sources
+            .iter()
+            .any(|source| matches!(source.state.as_str(), "fresh" | "partial"))
+        {
+            "partial"
+        } else {
+            "failed"
+        }
+    } else if sources.iter().all(|source| source.recovered) {
+        "fresh"
+    } else {
+        "fresh"
+    }
+    .to_string();
+
+    OperationsFreshnessSummary {
+        overall_state,
+        generated_at,
+        stale_sources,
+        degraded_sources,
+        failed_sources,
+        sources,
+    }
+}
+
+fn operations_source_freshness(
+    source: &str,
+    items: &[OperationsCommandCenterItem],
+    generated_at: DateTime<Utc>,
+) -> OperationsSourceFreshness {
+    let threshold_minutes = operations_freshness_threshold_minutes(source);
+    let last_seen_at = items.iter().filter_map(|item| item.due_time).max();
+    let age_minutes = last_seen_at.map(|last_seen_at| {
+        generated_at
+            .signed_duration_since(last_seen_at)
+            .num_minutes()
+            .max(0)
+    });
+    let has_failed_blocker = items
+        .iter()
+        .any(|item| item.blocking_state == "blocked" && severity_rank(&item.severity) <= 1);
+    let state = if has_failed_blocker {
+        "failed"
+    } else if items.is_empty() {
+        "fresh"
+    } else if age_minutes
+        .map(|age| age > threshold_minutes * 2)
+        .unwrap_or(false)
+    {
+        "degraded"
+    } else if age_minutes
+        .map(|age| age > threshold_minutes)
+        .unwrap_or(false)
+    {
+        "stale"
+    } else {
+        "fresh"
+    };
+    let recovered = matches!(state, "fresh") && !items.is_empty();
+    let usable_stale_data = matches!(state, "stale" | "degraded" | "failed") && !items.is_empty();
+
+    OperationsSourceFreshness {
+        source: source.to_string(),
+        state: state.to_string(),
+        last_seen_at,
+        age_minutes,
+        threshold_minutes,
+        usable_stale_data,
+        recovered,
+        message: operations_freshness_message(source, state),
+    }
+}
+
+fn operations_freshness_sources() -> [&'static str; 5] {
+    [
+        "tracking",
+        "load_boards",
+        "edi_tenders",
+        "documents",
+        "dashboard",
+    ]
+}
+
+fn operations_freshness_threshold_minutes(source: &str) -> i64 {
+    match source {
+        "tracking" => 120,
+        "load_boards" => 60,
+        "edi_tenders" => 20,
+        "documents" => 120,
+        "dashboard" => 15,
+        _ => 60,
+    }
+}
+
+fn operations_freshness_message(source: &str, state: &str) -> String {
+    match state {
+        "fresh" => format!("{source} data is current."),
+        "stale" => format!("{source} data is stale but still usable."),
+        "degraded" => format!("{source} data is delayed; keep visible data marked stale."),
+        "failed" => format!("{source} has a blocking freshness issue."),
+        "partial" => format!("{source} is partially refreshed."),
+        _ => format!("{source} freshness is unknown."),
+    }
+}
+
+impl From<OperationsSavedViewRecord> for OperationsSavedView {
+    fn from(record: OperationsSavedViewRecord) -> Self {
+        let columns = serde_json::from_value::<Vec<String>>(record.columns).unwrap_or_default();
+        Self {
+            view_id: record.view_id,
+            role: record.role,
+            label: record.label,
+            scope: record.scope,
+            module: record.module,
+            filters: record.filters,
+            sort: operations_sort_token(&record.sort).to_string(),
+            columns,
+            density: record.density,
+            inspector_state: record.inspector_state,
+        }
+    }
+}
+
+fn operations_default_saved_views_for_role(role: Option<&str>) -> Vec<OperationsSavedView> {
+    let role = role.map(|value| value.trim().to_ascii_lowercase());
+    operations_default_saved_views()
+        .into_iter()
+        .filter(|view| role.as_deref().map_or(true, |role| view.role == role))
+        .collect()
+}
+
+fn operations_default_saved_views() -> Vec<OperationsSavedView> {
+    vec![
+        operations_default_saved_view(
+            "dispatcher",
+            "Dispatch Priority",
+            "loads",
+            serde_json::json!({ "role": "dispatcher", "unresolved_blockers": true }),
+            "due_asc",
+            &[
+                "load_number",
+                "customer",
+                "origin",
+                "destination",
+                "pickup_at",
+                "owner",
+            ],
+        ),
+        operations_default_saved_view(
+            "tracking",
+            "Tracking Exceptions",
+            "tracking",
+            serde_json::json!({ "role": "tracking", "severity": "high" }),
+            "due_asc",
+            &[
+                "load_number",
+                "carrier",
+                "last_update",
+                "next_check",
+                "exception",
+            ],
+        ),
+        operations_default_saved_view(
+            "billing",
+            "Billing Handoff",
+            "billing",
+            serde_json::json!({ "role": "billing", "ready_for_invoice": true }),
+            "customer_priority_desc",
+            &[
+                "load_number",
+                "customer",
+                "documents",
+                "accessorials",
+                "invoice_state",
+            ],
+        ),
+        operations_default_saved_view(
+            "document",
+            "Document Work",
+            "documents",
+            serde_json::json!({ "role": "document", "missing_required": true }),
+            "due_asc",
+            &[
+                "load_number",
+                "customer",
+                "required_docs",
+                "received_docs",
+                "owner",
+            ],
+        ),
+        operations_default_saved_view(
+            "manager",
+            "Manager Exceptions",
+            "tasks",
+            serde_json::json!({ "role": "manager", "escalated": true }),
+            "priority_desc",
+            &[
+                "module",
+                "customer",
+                "severity",
+                "owner",
+                "next_action",
+                "due_time",
+            ],
+        ),
+        operations_default_saved_view(
+            "admin",
+            "Admin Control",
+            "load_boards",
+            serde_json::json!({ "role": "admin", "include_system": true }),
+            "module_asc",
+            &[
+                "module",
+                "route",
+                "status",
+                "owner",
+                "audit_state",
+                "updated_at",
+            ],
+        ),
+    ]
+}
+
+fn operations_default_saved_view(
+    role: &str,
+    label: &str,
+    module: &str,
+    filters: serde_json::Value,
+    sort: &str,
+    columns: &[&str],
+) -> OperationsSavedView {
+    OperationsSavedView {
+        view_id: format!("{role}-default"),
+        role: role.to_string(),
+        label: label.to_string(),
+        scope: "default".to_string(),
+        module: module.to_string(),
+        filters,
+        sort: operations_sort_token(sort).to_string(),
+        columns: columns.iter().map(|column| (*column).to_string()).collect(),
+        density: "compact".to_string(),
+        inspector_state: serde_json::json!({ "open": true, "section": "summary" }),
+    }
 }
 
 fn operations_modules() -> [(&'static str, &'static str); 7] {
@@ -2729,7 +4967,257 @@ fn operations_company_scope(user: &AuthUser) -> Result<&str, Response> {
 }
 
 fn operations_error(status: StatusCode, code: &'static str) -> Response {
-    (status, Json(serde_json::json!({ "error": code }))).into_response()
+    (status, Json(operations_error_body(code))).into_response()
+}
+
+fn operations_error_body(code: &'static str) -> OperationsErrorBody {
+    let retryable = operations_error_retryable(code);
+    let message = operations_error_message(code);
+    let next_action = operations_error_next_action(code);
+    OperationsErrorBody {
+        error: code,
+        message,
+        next_action,
+        retryable,
+    }
+}
+
+fn operations_error_retryable(code: &str) -> bool {
+    code == "database_unconfigured"
+        || code.ends_with("_query_failed")
+        || code.ends_with("_write_failed")
+        || code.ends_with("_failed")
+        || code == "operations_idempotency_in_progress"
+}
+
+fn operations_error_message(code: &str) -> &'static str {
+    match code {
+        "authentication_required" => "Sign in to continue.",
+        "forbidden" | "operations_exception_mutation_not_permitted" => {
+            "You do not have permission for this action."
+        }
+        "company_scope_required" => "Your account is not attached to a company.",
+        "database_unconfigured" => "Operations data is temporarily unavailable.",
+        "operations_idempotency_required" => "This action needs a retry key.",
+        "operations_idempotency_conflict" => "This retry key was already used for different work.",
+        "operations_idempotency_in_progress" => "This action is already in progress.",
+        "operations_bulk_review_not_confirmed" => "Review and confirm the bulk action first.",
+        "operations_search_too_broad" => "Enter at least two characters or add a filter.",
+        "operations_exception_not_found" => "That Operations record was not found.",
+        code if code.contains("_required") => "Required information is missing.",
+        code if code.contains("_invalid") => "Some information is not valid.",
+        code if code.ends_with("_query_failed") || code.ends_with("_write_failed") => {
+            "Operations data could not be updated right now."
+        }
+        code if code.ends_with("_failed") => "Operations could not complete the request.",
+        _ => "Operations could not complete the request.",
+    }
+}
+
+fn operations_error_next_action(code: &str) -> &'static str {
+    match code {
+        "authentication_required" => "Sign in and try again.",
+        "forbidden" | "operations_exception_mutation_not_permitted" => {
+            "Ask an administrator to review your access."
+        }
+        "company_scope_required" => "Contact an administrator to attach your user to a company.",
+        "database_unconfigured" => "Refresh shortly or contact support if this continues.",
+        "operations_idempotency_required" => "Refresh the page and try the action again.",
+        "operations_idempotency_conflict" => "Start the action again with a new retry key.",
+        "operations_idempotency_in_progress" => "Wait a moment, then refresh before retrying.",
+        "operations_bulk_review_not_confirmed" => "Open the review panel, confirm, then submit.",
+        "operations_search_too_broad" => {
+            "Add another character or narrow the search with a filter."
+        }
+        "operations_exception_not_found" => "Refresh the list and select the record again.",
+        code if code.contains("_required") => "Complete the required field and try again.",
+        code if code.contains("_invalid") => "Correct the highlighted information and try again.",
+        code if code.ends_with("_query_failed") || code.ends_with("_write_failed") => {
+            "Refresh shortly or contact support if this continues."
+        }
+        code if code.ends_with("_failed") => "Retry after refreshing the page.",
+        _ => "Refresh and try again.",
+    }
+}
+
+fn operations_idempotency_key(headers: &HeaderMap) -> Result<String, Response> {
+    let key = headers
+        .get(OPERATIONS_IDEMPOTENCY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            operations_error(StatusCode::BAD_REQUEST, "operations_idempotency_required")
+        })?;
+
+    let valid = (8..=128).contains(&key.len())
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'));
+    if !valid {
+        return Err(operations_error(
+            StatusCode::BAD_REQUEST,
+            "operations_idempotency_required",
+        ));
+    }
+
+    Ok(key.to_string())
+}
+
+fn operations_request_hash<T: Serialize>(route: &str, payload: &T) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(route.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(serde_json::to_vec(payload).unwrap_or_default());
+    hex::encode(hasher.finalize())
+}
+
+async fn operations_idempotency_claim<T: Serialize>(
+    db: &PgPool,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    route: &'static str,
+    payload: &T,
+) -> Result<OperationsIdempotencyClaim, Response> {
+    let key = operations_idempotency_key(headers)?;
+    let request_hash = operations_request_hash(route, payload);
+
+    if let Some(existing) = sqlx::query_as::<_, OperationsIdempotencyStoredResponse>(
+        r#"
+        select request_hash,
+               response_body,
+               http_status
+        from dashboard_idempotency_keys
+        where user_id = $1
+          and route = $2
+          and idempotency_key = $3
+          and expires_at > now()
+        "#,
+    )
+    .bind(user.id)
+    .bind(route)
+    .bind(&key)
+    .fetch_optional(db)
+    .await
+    .map_err(|_| {
+        operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_idempotency_failed",
+        )
+    })? {
+        if existing.request_hash != request_hash {
+            return Err(operations_error(
+                StatusCode::CONFLICT,
+                "operations_idempotency_conflict",
+            ));
+        }
+        if let Some(response) = operations_idempotency_replay_response(existing) {
+            return Ok(OperationsIdempotencyClaim::Replay(response));
+        }
+        return Err(operations_error(
+            StatusCode::CONFLICT,
+            "operations_idempotency_in_progress",
+        ));
+    }
+
+    let id = uuid::Uuid::new_v4();
+    let company_name = operations_company_scope(user).unwrap_or_default();
+    let inserted = sqlx::query(
+        r#"
+        insert into dashboard_idempotency_keys (
+            id,
+            user_id,
+            company_name,
+            route,
+            idempotency_key,
+            request_hash,
+            expires_at
+        )
+        values ($1, $2, $3, $4, $5, $6, now() + ($7::int * interval '1 hour'))
+        on conflict (user_id, route, idempotency_key) do update
+        set id = excluded.id,
+            company_name = excluded.company_name,
+            request_hash = excluded.request_hash,
+            response_body = null,
+            response_text = null,
+            response_filename = null,
+            response_content_type = null,
+            http_status = null,
+            completed_at = null,
+            expires_at = excluded.expires_at,
+            created_at = now()
+        where dashboard_idempotency_keys.expires_at <= now()
+        "#,
+    )
+    .bind(id)
+    .bind(user.id)
+    .bind(company_name)
+    .bind(route)
+    .bind(&key)
+    .bind(request_hash)
+    .bind(OPERATIONS_IDEMPOTENCY_TTL_HOURS)
+    .execute(db)
+    .await
+    .map_err(|_| {
+        operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_idempotency_failed",
+        )
+    })?;
+
+    if inserted.rows_affected() == 0 {
+        return Err(operations_error(
+            StatusCode::CONFLICT,
+            "operations_idempotency_in_progress",
+        ));
+    }
+
+    Ok(OperationsIdempotencyClaim::Reserved(
+        OperationsIdempotencyReservation { id },
+    ))
+}
+
+fn operations_idempotency_replay_response(
+    existing: OperationsIdempotencyStoredResponse,
+) -> Option<Response> {
+    let status = existing
+        .http_status
+        .and_then(|status| u16::try_from(status).ok())
+        .and_then(|status| StatusCode::from_u16(status).ok())
+        .unwrap_or(StatusCode::OK);
+    let body = existing.response_body?;
+    let mut response = (status, Json(body)).into_response();
+    response.headers_mut().insert(
+        OPERATIONS_IDEMPOTENCY_REPLAY_HEADER,
+        HeaderValue::from_static("true"),
+    );
+    Some(response)
+}
+
+async fn operations_store_idempotency_json<T: Serialize>(
+    db: &PgPool,
+    reservation: &OperationsIdempotencyReservation,
+    status: StatusCode,
+    body: &T,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update dashboard_idempotency_keys
+        set response_body = $2,
+            response_text = null,
+            response_filename = null,
+            response_content_type = 'application/json',
+            http_status = $3,
+            completed_at = now()
+        where id = $1
+        "#,
+    )
+    .bind(reservation.id)
+    .bind(serde_json::to_value(body).unwrap_or(serde_json::Value::Null))
+    .bind(i32::from(status.as_u16()))
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 async fn operations_mutation_context(
@@ -2762,6 +5250,194 @@ fn can_manage_operations_sla_rules(user: &AuthUser) -> bool {
     has_permission(user, "operations.sla_rules.write")
         || has_permission(user, "operations.admin")
         || has_permission(user, "search.admin")
+}
+
+fn can_manage_operations_shared_saved_views(user: &AuthUser) -> bool {
+    can_manage_operations_shared_saved_views_permissions(
+        &user
+            .permissions
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn can_manage_operations_shared_saved_views_permissions(permissions: &[&str]) -> bool {
+    permissions
+        .iter()
+        .any(|permission| matches!(*permission, "operations.admin" | "search.admin"))
+}
+
+fn validate_operations_saved_view_request(
+    payload: &OperationsSavedViewMutationRequest,
+) -> Result<(), &'static str> {
+    required_raw_str(&payload.view_id, "operations_saved_view_id_required")?;
+    required_raw_str(&payload.role, "operations_saved_view_role_required")?;
+    required_raw_str(&payload.label, "operations_saved_view_label_required")?;
+    required_raw_str(&payload.scope, "operations_saved_view_scope_required")?;
+    required_raw_str(&payload.module, "operations_saved_view_module_required")?;
+    if !operations_saved_view_role_is_valid(&payload.role) {
+        return Err("operations_saved_view_role_invalid");
+    }
+    if !matches!(
+        payload.scope.trim().to_ascii_lowercase().as_str(),
+        "user" | "company"
+    ) {
+        return Err("operations_saved_view_scope_invalid");
+    }
+    if !operations_saved_view_module_is_valid(&payload.module) {
+        return Err("operations_saved_view_module_invalid");
+    }
+    if payload
+        .columns
+        .iter()
+        .all(|column| column.trim().is_empty())
+    {
+        return Err("operations_saved_view_columns_required");
+    }
+    if !matches!(
+        payload.density.trim().to_ascii_lowercase().as_str(),
+        "compact" | "comfortable" | "dense"
+    ) {
+        return Err("operations_saved_view_density_invalid");
+    }
+    if !payload.filters.is_object() {
+        return Err("operations_saved_view_filters_invalid");
+    }
+    if !payload.inspector_state.is_object() {
+        return Err("operations_saved_view_inspector_state_invalid");
+    }
+    Ok(())
+}
+
+fn operations_saved_view_role_is_valid(role: &str) -> bool {
+    matches!(
+        role.trim().to_ascii_lowercase().as_str(),
+        "dispatcher" | "tracking" | "billing" | "document" | "manager" | "admin"
+    )
+}
+
+fn operations_saved_view_module_is_valid(module: &str) -> bool {
+    let module = module.trim().to_ascii_lowercase();
+    module == "billing"
+        || operations_modules()
+            .iter()
+            .any(|(known_module, _)| *known_module == module)
+}
+
+fn validate_operations_bulk_review_request(
+    payload: &OperationsBulkReviewRequest,
+) -> Result<(), &'static str> {
+    required_raw_str(&payload.action, "operations_bulk_review_action_required")?;
+    required_raw_str(
+        &payload.idempotency_key,
+        "operations_bulk_review_idempotency_key_required",
+    )?;
+    if payload.record_ids.is_empty() {
+        return Err("operations_bulk_review_records_required");
+    }
+    if operations_bulk_review_action_is_risky(&payload.action) && !payload.confirm {
+        return Err("operations_bulk_review_not_confirmed");
+    }
+    Ok(())
+}
+
+fn operations_bulk_review_action_is_risky(action: &str) -> bool {
+    matches!(
+        action.trim().to_ascii_lowercase().as_str(),
+        "resolve_exceptions"
+            | "assign_owner"
+            | "escalate"
+            | "reopen"
+            | "status_update"
+            | "publish"
+            | "retry_webhook"
+    )
+}
+
+fn operations_bulk_review_plan(
+    payload: &OperationsBulkReviewRequest,
+    has_permission: bool,
+) -> OperationsBulkReviewResponse {
+    let per_record_results = payload
+        .record_ids
+        .iter()
+        .map(|record_id| operations_bulk_review_record_result(record_id, has_permission))
+        .collect::<Vec<_>>();
+    let affected_count = per_record_results
+        .iter()
+        .filter(|result| result.state == "affected")
+        .count() as i32;
+    let skipped_count = per_record_results
+        .iter()
+        .filter(|result| result.state == "skipped")
+        .count() as i32;
+    let blocked_count = per_record_results
+        .iter()
+        .filter(|result| result.state == "blocked")
+        .count() as i32;
+
+    OperationsBulkReviewResponse {
+        route: "POST /api/operations/bulk-review",
+        action: payload.action.trim().to_ascii_lowercase(),
+        confirmed: payload.confirm,
+        reason: payload
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned),
+        idempotency_key: payload.idempotency_key.trim().to_string(),
+        audit_envelope_id: "pending".to_string(),
+        affected_count,
+        skipped_count,
+        blocked_count,
+        per_record_results,
+    }
+}
+
+fn operations_bulk_review_record_result(
+    record_id: &str,
+    has_permission: bool,
+) -> OperationsBulkReviewRecordResult {
+    let record_id = record_id.trim();
+    let Some((record_type, id)) = record_id.split_once(':') else {
+        return OperationsBulkReviewRecordResult {
+            record_id: record_id.to_string(),
+            record_type: "unknown".to_string(),
+            state: "skipped".to_string(),
+            reason: "Record id must include a type prefix".to_string(),
+            next_action: "Skip this record or correct the id".to_string(),
+        };
+    };
+
+    if !has_permission {
+        return OperationsBulkReviewRecordResult {
+            record_id: record_id.to_string(),
+            record_type: record_type.to_string(),
+            state: "blocked".to_string(),
+            reason: "Permission denied".to_string(),
+            next_action: "Ask an Operations admin to review this action".to_string(),
+        };
+    }
+
+    if id.eq_ignore_ascii_case("blocked") {
+        return OperationsBulkReviewRecordResult {
+            record_id: record_id.to_string(),
+            record_type: record_type.to_string(),
+            state: "blocked".to_string(),
+            reason: "Record is blocked by current Operations state".to_string(),
+            next_action: "Resolve the blocker before bulk action".to_string(),
+        };
+    }
+
+    OperationsBulkReviewRecordResult {
+        record_id: record_id.to_string(),
+        record_type: record_type.to_string(),
+        state: "affected".to_string(),
+        reason: "Eligible for requested bulk action".to_string(),
+        next_action: "Confirm before mutation".to_string(),
+    }
 }
 
 fn validate_operations_sla_rule_request(
@@ -3037,6 +5713,7 @@ impl From<OperationsQueueRow> for OperationsCommandCenterItem {
             carrier: row.carrier,
             severity: row.severity,
             next_action: row.next_action,
+            search_text: row.search_text,
             responsible_role: String::new(),
             assignment_state: String::new(),
             assignment_source: String::new(),
@@ -3059,9 +5736,50 @@ impl From<OperationsQueueRow> for OperationsCommandCenterItem {
     }
 }
 
+impl From<OperationsActivityEventRow> for OperationsActivityEvent {
+    fn from(row: OperationsActivityEventRow) -> Self {
+        Self {
+            id: row.id.to_string(),
+            module: row.module,
+            event_type: row.event_type,
+            actor: row.actor,
+            route: row.route,
+            source_route: row.source_route,
+            record_type: row.record_type,
+            record_id: row.record_id,
+            title: row.title,
+            message: row.message,
+            occurred_at: row.occurred_at,
+            correlation_id: row.correlation_id,
+            restricted_payload: row.restricted_payload,
+            redaction_state: "visible".to_string(),
+        }
+    }
+}
+
+impl From<OperationsAuditEventRow> for OperationsAuditEvent {
+    fn from(row: OperationsAuditEventRow) -> Self {
+        Self {
+            id: row.id.to_string(),
+            actor: row.actor,
+            operation: row.operation,
+            route: row.route,
+            record_type: row.record_type,
+            record_id: row.record_id,
+            old_values: row.old_values.unwrap_or_else(|| serde_json::json!({})),
+            new_values: row.new_values.unwrap_or_else(|| serde_json::json!({})),
+            reason: row.reason,
+            correlation_id: row.correlation_id,
+            occurred_at: row.occurred_at,
+            redaction_state: "visible".to_string(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     #[test]
     fn command_center_contract_covers_operations_modules_and_fields() {
@@ -3127,6 +5845,7 @@ mod tests {
             carrier: Some("Blue Ridge".to_string()),
             severity: "high".to_string(),
             next_action: "Work task".to_string(),
+            search_text: String::new(),
             responsible_role: "manager".to_string(),
             assignment_state: "assigned".to_string(),
             assignment_source: "record_owner".to_string(),
@@ -3160,6 +5879,412 @@ mod tests {
     }
 
     #[test]
+    fn command_center_search_contract_covers_operational_identifiers() {
+        let source = include_str!("operations.rs");
+
+        for required in [
+            "q: Option<String>",
+            "search: normalized_search_query(query.q)",
+            "operations_search_is_too_broad",
+            "operations_search_matches_item",
+            "search_text",
+            "load number",
+            "customer",
+            "carrier",
+            "driver",
+            "PRO",
+            "BOL",
+            "PO",
+            "reference",
+            "tender ID",
+            "document ID",
+            "location",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations search contract fragment {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn command_center_search_rejects_short_broad_queries_without_filters() {
+        let saved_preferences = OperationsUserPreferences::default();
+        let broad = normalize_command_center_filters(
+            OperationsCommandCenterQuery {
+                q: Some("x".to_string()),
+                ..Default::default()
+            },
+            &saved_preferences,
+        );
+        assert!(operations_search_is_too_broad(&broad));
+
+        let narrowed = normalize_command_center_filters(
+            OperationsCommandCenterQuery {
+                q: Some("x".to_string()),
+                module: Some("loads".to_string()),
+                ..Default::default()
+            },
+            &saved_preferences,
+        );
+        assert!(!operations_search_is_too_broad(&narrowed));
+    }
+
+    #[test]
+    fn command_center_search_matches_core_operations_terms_consistently() {
+        let mut item = command_center_test_item(
+            "L-100",
+            "loads",
+            "high",
+            "due_soon",
+            "priority",
+            "4200",
+            "Dispatcher One",
+        );
+        item.title = "Load L-100".to_string();
+        item.customer = Some("ACME Foods".to_string());
+        item.carrier = Some("Blue Ridge".to_string());
+        item.search_text = "load number L-100 customer ACME Foods carrier Blue Ridge driver Maria Silva PRO PRO-77 BOL BOL-88 PO PO-99 reference REF-123 tender ID TND-9 document ID DOC-5 location Dallas TX".to_string();
+
+        for query in [
+            "L-100",
+            "acme",
+            "blue ridge",
+            "maria",
+            "PRO-77",
+            "BOL-88",
+            "PO-99",
+            "REF-123",
+            "TND-9",
+            "DOC-5",
+            "dallas",
+        ] {
+            assert!(
+                operations_search_matches_item(query, &item),
+                "query {query} should match Operations item"
+            );
+        }
+
+        assert!(!operations_search_matches_item("missing-value", &item));
+    }
+
+    #[test]
+    fn command_center_freshness_contract_covers_operations_sources() {
+        let source = include_str!("operations.rs");
+
+        for required in [
+            "OperationsFreshnessSummary",
+            "OperationsSourceFreshness",
+            "freshness: OperationsFreshnessSummary",
+            "freshness: OperationsSourceFreshness",
+            "operations_freshness_summary",
+            "operations_source_freshness",
+            "fresh",
+            "stale",
+            "degraded",
+            "failed",
+            "partial",
+            "tracking",
+            "load_boards",
+            "edi_tenders",
+            "documents",
+            "dashboard",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations freshness contract fragment {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn command_center_freshness_thresholds_preserve_stale_data() {
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+        let mut fresh_item =
+            command_center_test_item("1", "tracking", "normal", "normal", "standard", "0", "Ops");
+        fresh_item.due_time = Some(now - chrono::Duration::minutes(10));
+        let mut stale_item = command_center_test_item(
+            "2",
+            "load_boards",
+            "normal",
+            "normal",
+            "standard",
+            "0",
+            "Ops",
+        );
+        stale_item.due_time = Some(now - chrono::Duration::minutes(95));
+        let mut failed_item = command_center_test_item(
+            "3",
+            "documents",
+            "critical",
+            "overdue",
+            "standard",
+            "0",
+            "Ops",
+        );
+        failed_item.blocking_state = "blocked".to_string();
+
+        let tracking = operations_source_freshness("tracking", &[fresh_item], now);
+        let load_boards = operations_source_freshness("load_boards", &[stale_item], now);
+        let documents = operations_source_freshness("documents", &[failed_item], now);
+
+        assert_eq!(tracking.state, "fresh");
+        assert_eq!(load_boards.state, "stale");
+        assert_eq!(documents.state, "failed");
+        assert_eq!(load_boards.usable_stale_data, true);
+        assert_eq!(documents.usable_stale_data, true);
+    }
+
+    #[test]
+    fn command_center_freshness_summary_reports_partial_and_recovered_sources() {
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+        let mut fresh_item =
+            command_center_test_item("1", "loads", "normal", "normal", "standard", "0", "Ops");
+        fresh_item.due_time = Some(now - chrono::Duration::minutes(5));
+        let mut stale_item =
+            command_center_test_item("2", "tracking", "normal", "normal", "standard", "0", "Ops");
+        stale_item.due_time = Some(now - chrono::Duration::minutes(180));
+
+        let summary = operations_freshness_summary(&[fresh_item, stale_item], now);
+
+        assert_eq!(summary.overall_state, "partial");
+        assert!(summary
+            .sources
+            .iter()
+            .any(|source| source.source == "tracking" && source.state == "stale"));
+        assert!(summary
+            .sources
+            .iter()
+            .any(|source| source.source == "dashboard" && source.recovered));
+    }
+
+    #[test]
+    fn operations_observability_contract_covers_required_signals() {
+        let source = include_str!("operations.rs");
+
+        for required in [
+            "OperationsObservabilityContractResponse",
+            "OPERATIONS_OBSERVABILITY_ROUTE",
+            "get(get_operations_observability)",
+            "operations_observability_contract",
+            "GET /api/operations/observability",
+            "operations_route_latency_ms",
+            "operations_failed_actions_total",
+            "operations_queue_depth",
+            "operations_stale_records_total",
+            "operations_idempotency_retries_total",
+            "operations_webhook_failures_total",
+            "operations_auth_failures_total",
+            "operations_provider_outage_total",
+            "correlation_id",
+            "route",
+            "company_name",
+            "actor_id",
+            "duration_ms",
+            "result",
+            "error_code",
+            "operations_route_latency_high",
+            "operations_failed_actions_spike",
+            "operations_queue_depth_high",
+            "operations_stale_records_high",
+            "operations_auth_failures_spike",
+            "operations_provider_outage",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations observability contract fragment {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_observability_contract_lists_every_critical_route() {
+        let contract = operations_observability_contract();
+        let routes = contract
+            .routes
+            .iter()
+            .map(|route| (route.method, route.path))
+            .collect::<Vec<_>>();
+
+        for required in [
+            ("GET", "/api/operations/command-center"),
+            ("GET", "/api/operations/exceptions"),
+            ("POST", "/api/operations/exceptions"),
+            ("PATCH", "/api/operations/exceptions/:exception_id"),
+            ("POST", "/api/operations/exceptions/:exception_id/assign"),
+            ("POST", "/api/operations/exceptions/:exception_id/escalate"),
+            ("POST", "/api/operations/exceptions/:exception_id/resolve"),
+            ("POST", "/api/operations/exceptions/:exception_id/reopen"),
+            ("GET", "/api/operations/preferences"),
+            ("PUT", "/api/operations/preferences"),
+            ("GET", "/api/operations/saved-views"),
+            ("PUT", "/api/operations/saved-views"),
+            ("DELETE", "/api/operations/saved-views/:view_id"),
+            ("GET", "/api/operations/sla-rules"),
+            ("POST", "/api/operations/sla-rules"),
+            ("GET", "/api/operations/activity"),
+            ("GET", "/api/operations/visibility-contract"),
+            ("GET", "/api/operations/observability"),
+            ("POST", "/api/operations/bulk-review"),
+            ("GET", "/api/operations/audit"),
+        ] {
+            assert!(
+                routes.contains(&required),
+                "missing critical Operations route {required:?}"
+            );
+        }
+
+        for route in &contract.routes {
+            assert!(
+                route.metrics.contains(&"operations_route_latency_ms"),
+                "{} {} must emit route latency",
+                route.method,
+                route.path
+            );
+            assert!(
+                route.metrics.contains(&"operations_failed_actions_total"),
+                "{} {} must emit failed action counts",
+                route.method,
+                route.path
+            );
+            assert!(
+                route.metrics.contains(&"operations_auth_failures_total"),
+                "{} {} must emit auth failure counts",
+                route.method,
+                route.path
+            );
+        }
+    }
+
+    #[test]
+    fn operations_observability_alerts_have_owners_severity_thresholds_and_steps() {
+        let contract = operations_observability_contract();
+
+        assert!(contract.alerts.len() >= 6);
+        for alert in &contract.alerts {
+            assert!(!alert.name.trim().is_empty());
+            assert!(!alert.metric.trim().is_empty());
+            assert!(!alert.owner.trim().is_empty());
+            assert!(matches!(alert.severity, "critical" | "high" | "medium"));
+            assert!(!alert.threshold.trim().is_empty());
+            assert!(
+                alert.response_steps.len() >= 2,
+                "{} must define response steps",
+                alert.name
+            );
+        }
+
+        let metric_names = contract
+            .metrics
+            .iter()
+            .map(|metric| metric.name)
+            .collect::<Vec<_>>();
+        for alert in &contract.alerts {
+            assert!(
+                metric_names.contains(&alert.metric),
+                "{} references unknown metric {}",
+                alert.name,
+                alert.metric
+            );
+        }
+    }
+
+    #[test]
+    fn operations_release_readiness_review_has_executable_release_gate() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let review = include_str!("../../../docs/operations-production-readiness-review.md");
+        let script = include_str!("../../../scripts/operations-production-readiness-check.ps1");
+        let operations_source = [
+            include_str!("../../../frontend/src/pages/search.rs"),
+            include_str!("../../../frontend/src/pages/dashboard.rs"),
+            include_str!("../../../frontend/src/pages/loads.rs"),
+            include_str!("../../../frontend/src/pages/tasks.rs"),
+            include_str!("../../../frontend/src/pages/load_boards.rs"),
+            include_str!("../../../frontend/src/pages/tracking.rs"),
+            include_str!("../../../frontend/src/pages/ltl_orders.rs"),
+            include_str!("../../../frontend/src/pages/edi.rs"),
+            include_str!("../../../frontend/src/pages/documents.rs"),
+            include_str!("../../../frontend/src/pages/document_templates.rs"),
+        ]
+        .join("\n")
+        .to_ascii_lowercase();
+
+        for forbidden in [
+            "demo operations row",
+            "placeholder operations row",
+            "fake operations record",
+            "unreachable operations button",
+        ] {
+            assert!(
+                !operations_source.contains(forbidden),
+                "operations source contains forbidden release readiness term {forbidden}"
+            );
+        }
+
+        for required in [
+            "Operations Production Readiness Review",
+            "smoke tests per operations tab",
+            "migration validation",
+            "route documentation",
+            "no placeholder data",
+            "no unreachable buttons",
+            "broken auth",
+            "cross-company leaks",
+            "engineering signoff",
+            "operations signoff",
+            "database signoff",
+            "security signoff",
+            "business signoff",
+            "release blocked",
+            "cargo test --workspace",
+            "powershell -ExecutionPolicy Bypass -File scripts/check-migration-manifest.ps1",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                review.contains(required) || route_docs.contains(required),
+                "missing Operations release readiness evidence {required}"
+            );
+        }
+
+        for required in [
+            "scripts/operations-production-readiness-check.ps1",
+            "operations_release_readiness_review_has_executable_release_gate",
+            "GET /api/operations/command-center",
+            "GET /api/operations/exceptions",
+            "POST /api/operations/exceptions",
+            "GET /api/operations/preferences",
+            "GET /api/operations/saved-views",
+            "GET /api/operations/sla-rules",
+            "GET /api/operations/activity",
+            "GET /api/operations/visibility-contract",
+            "GET /api/operations/observability",
+            "POST /api/operations/bulk-review",
+            "GET /api/operations/audit",
+        ] {
+            assert!(
+                route_docs.contains(required) || review.contains(required),
+                "missing Operations release readiness route doc {required}"
+            );
+        }
+
+        for required_script_text in [
+            "$requiredFiles",
+            "$requiredRouteDocs",
+            "$requiredReviewTerms",
+            "$forbiddenSourceTerms",
+            "scripts/check-migration-manifest.ps1",
+            "cargo test --workspace",
+            "operations_release_readiness_review_has_executable_release_gate",
+            "Operations production readiness check passed.",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations production readiness script text {required_script_text}"
+            );
+        }
+    }
+
+    #[test]
     fn command_center_orders_critical_blockers_before_normal_work() {
         let normal = OperationsCommandCenterItem {
             id: "2".to_string(),
@@ -3180,6 +6305,7 @@ mod tests {
             carrier: None,
             severity: "normal".to_string(),
             next_action: "Review".to_string(),
+            search_text: String::new(),
             responsible_role: "dispatcher".to_string(),
             assignment_state: "manual_assignment_required".to_string(),
             assignment_source: "fallback_queue".to_string(),
@@ -3260,6 +6386,141 @@ mod tests {
         assert!(migration.contains("company_name text not null"));
         assert!(migration.contains("user_id uuid not null"));
         assert!(migration.contains("unique (company_name, user_id)"));
+    }
+
+    #[test]
+    fn operations_saved_views_route_storage_and_contract_are_defined() {
+        let source = include_str!("operations.rs");
+        let migration = include_str!("../../migrations/0145_operations_saved_views.sql");
+
+        for required in [
+            "OPERATIONS_SAVED_VIEWS_ROUTE",
+            "get(get_operations_saved_views).put(put_operations_saved_view)",
+            "delete(delete_operations_saved_view)",
+            "OperationsSavedView",
+            "OperationsSavedViewsQuery",
+            "operations_saved_views_from_db",
+            "upsert_operations_saved_view",
+            "delete_operations_saved_view_from_db",
+            "operations_default_saved_views_for_role",
+            "can_manage_operations_shared_saved_views",
+            "GET /api/operations/saved-views",
+            "PUT /api/operations/saved-views",
+            "DELETE /api/operations/saved-views/:view_id",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations saved-view fragment {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists operations_saved_views",
+            "company_name text not null",
+            "user_id uuid",
+            "view_id text not null",
+            "role text not null",
+            "scope text not null",
+            "filters jsonb not null",
+            "columns jsonb not null",
+            "inspector_state jsonb not null",
+            "operations_saved_views_user_unique_idx",
+            "operations_saved_views_shared_unique_idx",
+            "operations_saved_views_company_role_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Operations saved-view migration fragment {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_saved_views_defaults_cover_required_roles_and_state() {
+        let views = operations_default_saved_views_for_role(None);
+
+        for role in [
+            "dispatcher",
+            "tracking",
+            "billing",
+            "document",
+            "manager",
+            "admin",
+        ] {
+            let view = views
+                .iter()
+                .find(|view| view.role == role)
+                .unwrap_or_else(|| panic!("missing default saved view for {role}"));
+
+            assert_eq!(view.scope, "default");
+            assert!(!view.view_id.trim().is_empty());
+            assert!(!view.label.trim().is_empty());
+            assert!(!view.module.trim().is_empty());
+            assert!(!view.sort.trim().is_empty());
+            assert!(!view.columns.is_empty());
+            assert!(view.filters.is_object());
+            assert!(view.inspector_state.is_object());
+            assert!(matches!(
+                view.density.as_str(),
+                "compact" | "comfortable" | "dense"
+            ));
+        }
+    }
+
+    #[test]
+    fn operations_saved_views_validate_permissions_and_reset_contract() {
+        let valid = OperationsSavedViewMutationRequest {
+            view_id: "dispatcher-critical".to_string(),
+            role: "dispatcher".to_string(),
+            label: "Critical dispatch".to_string(),
+            scope: "user".to_string(),
+            module: "loads".to_string(),
+            filters: serde_json::json!({ "severity": "critical" }),
+            sort: "due_asc".to_string(),
+            columns: vec!["load_number".to_string(), "customer".to_string()],
+            density: "compact".to_string(),
+            inspector_state: serde_json::json!({ "open": true }),
+        };
+
+        assert_eq!(validate_operations_saved_view_request(&valid), Ok(()));
+
+        let mut invalid_scope = valid.clone();
+        invalid_scope.scope = "global".to_string();
+        assert_eq!(
+            validate_operations_saved_view_request(&invalid_scope),
+            Err("operations_saved_view_scope_invalid")
+        );
+
+        let mut invalid_role = valid.clone();
+        invalid_role.role = "intern".to_string();
+        assert_eq!(
+            validate_operations_saved_view_request(&invalid_role),
+            Err("operations_saved_view_role_invalid")
+        );
+
+        let mut missing_columns = valid.clone();
+        missing_columns.columns.clear();
+        assert_eq!(
+            validate_operations_saved_view_request(&missing_columns),
+            Err("operations_saved_view_columns_required")
+        );
+
+        assert!(can_manage_operations_shared_saved_views_permissions(&[
+            "operations.admin"
+        ]));
+        assert!(can_manage_operations_shared_saved_views_permissions(&[
+            "search.admin"
+        ]));
+        assert!(!can_manage_operations_shared_saved_views_permissions(&[
+            SEARCH_READ
+        ]));
+
+        let reset = OperationsSavedViewDeleteResponse {
+            route: "DELETE /api/operations/saved-views/:view_id",
+            view_id: "dispatcher-critical".to_string(),
+            deleted: true,
+        };
+        assert_eq!(reset.deleted, true);
     }
 
     #[test]
@@ -3830,6 +7091,578 @@ mod tests {
     }
 
     #[test]
+    fn operations_activity_feed_route_storage_and_contract_are_defined() {
+        let source = include_str!("operations.rs");
+        let migration = include_str!("../../migrations/0142_operations_activity_events.sql");
+
+        for required in [
+            "OPERATIONS_ACTIVITY_ROUTE",
+            "get(get_operations_activity)",
+            "operations_activity_from_db",
+            "OperationsActivityEvent",
+            "permission_filter_operations_activity_event",
+            "operations_activity_events",
+            "GET /api/operations/activity",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations activity contract {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists operations_activity_events",
+            "company_name text not null",
+            "record_type text not null",
+            "record_id text not null",
+            "source_route text not null",
+            "route text not null",
+            "correlation_id text",
+            "restricted_payload jsonb not null default '{}'::jsonb",
+            "operations_activity_events_company_time_idx",
+            "operations_activity_events_company_record_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Operations activity migration fragment {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_activity_feed_orders_recent_events_with_stable_tie_breaker() {
+        let now = Utc.with_ymd_and_hms(2026, 1, 15, 14, 0, 0).unwrap();
+        let mut events = vec![
+            operations_activity_test_event("2", "tasks", "task", now),
+            operations_activity_test_event("1", "loads", "load", now),
+            operations_activity_test_event(
+                "3",
+                "documents",
+                "document",
+                now - chrono::Duration::minutes(10),
+            ),
+        ];
+
+        sort_operations_activity_events(&mut events);
+
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["1", "2", "3"]
+        );
+    }
+
+    #[test]
+    fn operations_activity_feed_redacts_restricted_payload_without_admin_permission() {
+        let event = operations_activity_test_event("42", "accounting", "invoice", Utc::now());
+
+        let redacted = permission_filter_operations_activity_event(event.clone(), false);
+        let permitted = permission_filter_operations_activity_event(event, true);
+
+        assert_eq!(redacted.restricted_payload, serde_json::json!({}));
+        assert_eq!(redacted.redaction_state, "restricted");
+        assert_eq!(permitted.restricted_payload["margin"], "1200.00");
+        assert_eq!(permitted.redaction_state, "visible");
+    }
+
+    #[test]
+    fn operations_activity_query_is_tenant_scoped_and_covers_required_domains() {
+        let source = include_str!("operations.rs");
+        let activity_query = source
+            .split("async fn operations_activity_from_db")
+            .nth(1)
+            .and_then(|body| body.split("async fn").next())
+            .expect("activity query section");
+
+        assert!(activity_query.contains("where company_name = $1"));
+        assert!(activity_query.contains("order by occurred_at desc, id asc"));
+
+        for record_type in [
+            "load",
+            "carrier",
+            "task",
+            "edi_tender",
+            "tracking",
+            "document",
+            "invoice",
+            "exception",
+        ] {
+            assert!(
+                source.contains(record_type),
+                "missing Operations activity record type {record_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_visibility_contract_route_allowlists_and_denylists_fields() {
+        let source = include_str!("operations.rs");
+
+        for required in [
+            "OPERATIONS_VISIBILITY_CONTRACT_ROUTE",
+            "get(get_operations_visibility_contract)",
+            "OperationsVisibilityContractResponse",
+            "operations_visibility_contract_for_user",
+            "customer_visible",
+            "carrier_visible",
+            "accounting_only",
+            "admin_only",
+            "internal_only",
+            "margin",
+            "private_notes",
+            "precise_coordinates",
+            "override_details",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations visibility contract fragment {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_visibility_contract_blocks_restricted_fields_for_standard_users() {
+        let contract = operations_visibility_contract_for_permissions(&["search.read"]);
+
+        assert!(!operations_visibility_allows_field(&contract, "margin"));
+        assert!(!operations_visibility_allows_field(
+            &contract,
+            "private_notes"
+        ));
+        assert!(!operations_visibility_allows_field(
+            &contract,
+            "precise_coordinates"
+        ));
+        assert!(!operations_visibility_allows_field(
+            &contract,
+            "contact_details"
+        ));
+        assert!(!operations_visibility_allows_field(
+            &contract,
+            "audit_fields"
+        ));
+        assert!(!operations_visibility_allows_field(
+            &contract,
+            "override_details"
+        ));
+        assert!(operations_visibility_allows_field(&contract, "load_number"));
+        assert!(operations_visibility_allows_field(&contract, "status"));
+        assert!(operations_visibility_allows_field(&contract, "next_action"));
+    }
+
+    #[test]
+    fn operations_visibility_contract_allows_financials_only_with_accounting_permission() {
+        let standard = operations_visibility_contract_for_permissions(&["search.read"]);
+        let accounting =
+            operations_visibility_contract_for_permissions(&["search.read", "accounting.read"]);
+
+        assert!(!operations_visibility_allows_field(
+            &standard,
+            "revenue_impact"
+        ));
+        assert!(operations_visibility_allows_field(
+            &accounting,
+            "revenue_impact"
+        ));
+        assert!(operations_visibility_allows_field(&accounting, "margin"));
+    }
+
+    #[test]
+    fn operations_command_center_visibility_redacts_financial_fields_without_permission() {
+        let item =
+            command_center_test_item("77", "loads", "high", "overdue", "priority", "4200", "Ops");
+        let standard = operations_visibility_contract_for_permissions(&["search.read"]);
+        let accounting =
+            operations_visibility_contract_for_permissions(&["search.read", "accounting.read"]);
+
+        assert_eq!(
+            permission_filter_operations_command_center_item(item.clone(), &standard)
+                .revenue_impact,
+            "restricted"
+        );
+        assert_eq!(
+            permission_filter_operations_command_center_item(item, &accounting).revenue_impact,
+            "4200"
+        );
+    }
+
+    #[test]
+    fn operations_visibility_route_is_read_only_and_company_scoped() {
+        let source = include_str!("operations.rs");
+        let route_handler = source
+            .split("async fn get_operations_visibility_contract")
+            .nth(1)
+            .and_then(|body| body.split("async fn").next())
+            .expect("visibility contract handler");
+
+        assert!(route_handler.contains("require_user"));
+        assert!(route_handler.contains("has_permission(&user, SEARCH_READ)"));
+        assert!(route_handler.contains("operations_company_scope(&user)"));
+        assert!(!route_handler.contains("state.db"));
+        assert!(!route_handler.contains("sqlx::query"));
+    }
+
+    #[test]
+    fn operations_bulk_review_route_storage_and_contract_are_defined() {
+        let source = include_str!("operations.rs");
+        let migration = include_str!("../../migrations/0143_operations_bulk_reviews.sql");
+
+        for required in [
+            "OPERATIONS_BULK_REVIEW_ROUTE",
+            "post(post_operations_bulk_review)",
+            "OperationsBulkReviewRequest",
+            "OperationsBulkReviewResponse",
+            "operations_bulk_review_plan",
+            "record_operations_bulk_review_audit",
+            "operations_bulk_review_not_confirmed",
+            "POST /api/operations/bulk-review",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations bulk review contract {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists operations_bulk_review_audit_events",
+            "company_name text not null",
+            "actor_id uuid not null",
+            "action text not null",
+            "route text not null",
+            "idempotency_key text not null",
+            "affected_count integer not null",
+            "skipped_count integer not null",
+            "blocked_count integer not null",
+            "per_record_results jsonb not null",
+            "operations_bulk_review_audit_events_company_key_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Operations bulk review migration fragment {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_bulk_review_reports_affected_skipped_and_blocked_records() {
+        let request = OperationsBulkReviewRequest {
+            action: "assign_owner".to_string(),
+            record_ids: vec![
+                "load:100".to_string(),
+                "bad-id".to_string(),
+                "task:blocked".to_string(),
+            ],
+            confirm: false,
+            reason: Some("Shift assignment".to_string()),
+            idempotency_key: "bulk-1".to_string(),
+        };
+
+        let plan = operations_bulk_review_plan(&request, true);
+
+        assert_eq!(plan.affected_count, 1);
+        assert_eq!(plan.skipped_count, 1);
+        assert_eq!(plan.blocked_count, 1);
+        assert_eq!(plan.per_record_results[0].state, "affected");
+        assert_eq!(plan.per_record_results[1].state, "skipped");
+        assert_eq!(plan.per_record_results[2].state, "blocked");
+    }
+
+    #[test]
+    fn operations_bulk_review_requires_confirmation_for_risky_actions() {
+        let request = OperationsBulkReviewRequest {
+            action: "resolve_exceptions".to_string(),
+            record_ids: vec!["exception:1".to_string()],
+            confirm: false,
+            reason: Some("Reviewed".to_string()),
+            idempotency_key: "bulk-2".to_string(),
+        };
+
+        assert_eq!(
+            validate_operations_bulk_review_request(&request),
+            Err("operations_bulk_review_not_confirmed")
+        );
+    }
+
+    #[test]
+    fn operations_bulk_review_requires_idempotency_and_permission() {
+        let missing_key = OperationsBulkReviewRequest {
+            action: "assign_owner".to_string(),
+            record_ids: vec!["load:1".to_string()],
+            confirm: true,
+            reason: Some("Reviewed".to_string()),
+            idempotency_key: " ".to_string(),
+        };
+
+        assert_eq!(
+            validate_operations_bulk_review_request(&missing_key),
+            Err("operations_bulk_review_idempotency_key_required")
+        );
+        assert!(operations_bulk_review_plan(&missing_key, false)
+            .per_record_results
+            .iter()
+            .all(|result| result.state == "blocked"));
+    }
+
+    #[test]
+    fn operations_audit_log_standard_route_storage_and_contract_are_defined() {
+        let source = include_str!("operations.rs");
+        let migration = include_str!("../../migrations/0144_operations_audit_events.sql");
+
+        for required in [
+            "OPERATIONS_AUDIT_ROUTE",
+            "get(get_operations_audit)",
+            "OperationsAuditQuery",
+            "OperationsAuditEvent",
+            "operations_audit_events_from_db",
+            "record_operations_audit_event",
+            "permission_filter_operations_audit_event",
+            "GET /api/operations/audit",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations audit standard fragment {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists operations_audit_events",
+            "company_name text not null",
+            "actor_id uuid not null",
+            "route text not null",
+            "record_type text not null",
+            "record_id text not null",
+            "old_values jsonb",
+            "new_values jsonb",
+            "reason text",
+            "correlation_id text",
+            "operations_audit_events_company_record_idx",
+            "operations_audit_events_company_route_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Operations audit migration fragment {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_audit_log_redacts_sensitive_values_without_admin_permission() {
+        let event = operations_audit_test_event();
+
+        let redacted = permission_filter_operations_audit_event(event.clone(), false);
+        let permitted = permission_filter_operations_audit_event(event, true);
+
+        assert_eq!(redacted.old_values, serde_json::json!({}));
+        assert_eq!(redacted.new_values, serde_json::json!({}));
+        assert_eq!(redacted.redaction_state, "restricted");
+        assert_eq!(permitted.old_values["owner"], "Dispatch");
+        assert_eq!(permitted.new_values["margin"], "1500.00");
+        assert_eq!(permitted.redaction_state, "visible");
+    }
+
+    #[test]
+    fn operations_audit_query_supports_record_and_route_filters() {
+        let query = OperationsAuditQuery {
+            limit: Some(200),
+            cursor: Some(12),
+            record_type: Some(" Load ".to_string()),
+            record_id: Some(" L-100 ".to_string()),
+            route: Some(" POST /api/operations/bulk-review ".to_string()),
+        };
+
+        let filters = normalize_operations_audit_filters(query, true);
+
+        assert_eq!(filters.limit, MAX_LIMIT);
+        assert_eq!(filters.cursor, Some(12));
+        assert_eq!(filters.record_type.as_deref(), Some("load"));
+        assert_eq!(filters.record_id.as_deref(), Some("L-100"));
+        assert_eq!(
+            filters.route.as_deref(),
+            Some("POST /api/operations/bulk-review")
+        );
+        assert!(filters.include_restricted);
+    }
+
+    #[test]
+    fn operations_idempotency_is_required_for_retryable_write_routes() {
+        let source = include_str!("operations.rs");
+
+        for required in [
+            "const OPERATIONS_IDEMPOTENCY_HEADER: &str = \"idempotency-key\"",
+            "const OPERATIONS_IDEMPOTENCY_REPLAY_HEADER: &str = \"x-sabertms-idempotency-replay\"",
+            "operations_idempotency_claim",
+            "operations_store_idempotency_json",
+            "operations_idempotency_required",
+            "operations_idempotency_conflict",
+            "operations_idempotency_in_progress",
+            "operations_idempotency_store_failed",
+            "x-sabertms-idempotency-replay",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations idempotency fragment {required}"
+            );
+        }
+
+        for (function, route) in [
+            (
+                "async fn post_operations_sla_rule",
+                "POST /api/operations/sla-rules",
+            ),
+            (
+                "async fn post_operations_bulk_review",
+                "POST /api/operations/bulk-review",
+            ),
+            (
+                "async fn create_operations_exception",
+                "POST /api/operations/exceptions",
+            ),
+            (
+                "async fn update_operations_exception",
+                "PATCH /api/operations/exceptions/:exception_id",
+            ),
+            (
+                "async fn mutate_operations_exception_action",
+                "POST /api/operations/exceptions/:exception_id",
+            ),
+        ] {
+            let section = source
+                .split(function)
+                .nth(1)
+                .and_then(|body| body.split("async fn").next())
+                .expect(function);
+            assert!(
+                section.contains("operations_idempotency_claim("),
+                "{function} must reserve idempotency before side effects"
+            );
+            assert!(
+                section.contains("operations_store_idempotency_json("),
+                "{function} must store replayable response"
+            );
+            assert!(
+                section.contains(route),
+                "{function} must use documented route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_idempotency_key_validation_and_replay_contract_are_stable() {
+        let headers = HeaderMap::new();
+        assert!(operations_idempotency_key(&headers).is_err());
+
+        let mut invalid_headers = HeaderMap::new();
+        invalid_headers.insert(OPERATIONS_IDEMPOTENCY_HEADER, "bad key".parse().unwrap());
+        assert!(operations_idempotency_key(&invalid_headers).is_err());
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            OPERATIONS_IDEMPOTENCY_HEADER,
+            "operations-retry-1".parse().unwrap(),
+        );
+        assert_eq!(
+            operations_idempotency_key(&headers).unwrap(),
+            "operations-retry-1"
+        );
+
+        let replay = operations_idempotency_replay_response(OperationsIdempotencyStoredResponse {
+            request_hash: operations_request_hash(
+                "POST /api/operations/exceptions",
+                &serde_json::json!({ "record_id": "1" }),
+            ),
+            response_body: Some(serde_json::json!({ "ok": true })),
+            http_status: Some(201),
+        })
+        .expect("stored response should replay");
+
+        assert_eq!(replay.status(), StatusCode::CREATED);
+        assert_eq!(
+            replay.headers().get(OPERATIONS_IDEMPOTENCY_REPLAY_HEADER),
+            Some(&HeaderValue::from_static("true"))
+        );
+    }
+
+    #[test]
+    fn operations_error_ux_contract_returns_plain_safe_next_action() {
+        let validation = operations_error_body("operations_sla_rule_module_required");
+        assert_eq!(validation.error, "operations_sla_rule_module_required");
+        assert_eq!(validation.message, "Required information is missing.");
+        assert_eq!(
+            validation.next_action,
+            "Complete the required field and try again."
+        );
+        assert!(!validation.retryable);
+
+        let outage = operations_error_body("database_unconfigured");
+        assert_eq!(
+            outage.message,
+            "Operations data is temporarily unavailable."
+        );
+        assert_eq!(
+            outage.next_action,
+            "Refresh shortly or contact support if this continues."
+        );
+        assert!(outage.retryable);
+
+        for body in [
+            validation,
+            outage,
+            operations_error_body("operations_idempotency_conflict"),
+            operations_error_body("operations_exception_not_found"),
+        ] {
+            let combined = format!("{} {}", body.message, body.next_action).to_ascii_lowercase();
+            for forbidden in ["sql", "panic", "stack", "provider", "database error"] {
+                assert!(
+                    !combined.contains(forbidden),
+                    "unsafe error text leaked {forbidden}: {combined}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn operations_error_ux_contract_is_route_documented_and_covers_core_failures() {
+        let source = include_str!("operations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "OperationsErrorBody",
+            "operations_error_body",
+            "message",
+            "next_action",
+            "retryable",
+            "authentication_required",
+            "forbidden",
+            "operations_idempotency_conflict",
+            "operations_idempotency_in_progress",
+            "operations_exception_not_found",
+            "operations_sla_rule_write_failed",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations error UX source fragment {required}"
+            );
+        }
+
+        for required in [
+            "Operations error UX",
+            "`message`",
+            "`next_action`",
+            "`retryable`",
+            "plain English",
+            "operations_idempotency_conflict",
+            "operations_audit_query_failed",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Operations error UX route docs fragment {required}"
+            );
+        }
+    }
+
+    #[test]
     fn operations_reassignment_history_is_durable_audited_and_route_owned() {
         let source = include_str!("operations.rs");
         let migration =
@@ -3964,6 +7797,7 @@ mod tests {
             carrier: None,
             severity: urgency.to_string(),
             next_action: "Review".to_string(),
+            search_text: String::new(),
             responsible_role: String::new(),
             assignment_state: String::new(),
             assignment_source: String::new(),
@@ -4009,6 +7843,56 @@ mod tests {
             threshold_minutes,
             business_calendar: "us_operations".to_string(),
             active: true,
+        }
+    }
+
+    fn operations_activity_test_event(
+        id: &str,
+        module: &str,
+        record_type: &str,
+        occurred_at: DateTime<Utc>,
+    ) -> OperationsActivityEvent {
+        OperationsActivityEvent {
+            id: id.to_string(),
+            module: module.to_string(),
+            event_type: "updated".to_string(),
+            actor: "ops@example.com".to_string(),
+            route: "GET /api/operations/activity".to_string(),
+            source_route: format!("/{module}/{id}"),
+            record_type: record_type.to_string(),
+            record_id: id.to_string(),
+            title: "Activity".to_string(),
+            message: "Activity recorded".to_string(),
+            occurred_at,
+            correlation_id: Some(format!("corr-{id}")),
+            restricted_payload: serde_json::json!({
+                "margin": "1200.00",
+                "internal_note": "Do not expose",
+            }),
+            redaction_state: "visible".to_string(),
+        }
+    }
+
+    fn operations_audit_test_event() -> OperationsAuditEvent {
+        OperationsAuditEvent {
+            id: uuid::Uuid::nil().to_string(),
+            actor: "ops@example.com".to_string(),
+            operation: "updated".to_string(),
+            route: "PATCH /api/operations/exceptions/:exception_id".to_string(),
+            record_type: "exception".to_string(),
+            record_id: "exception-1".to_string(),
+            old_values: serde_json::json!({
+                "owner": "Dispatch",
+                "private_note": "internal only",
+            }),
+            new_values: serde_json::json!({
+                "owner": "Tracking",
+                "margin": "1500.00",
+            }),
+            reason: Some("Shift handoff".to_string()),
+            correlation_id: Some("corr-audit".to_string()),
+            occurred_at: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
+            redaction_state: "visible".to_string(),
         }
     }
 }

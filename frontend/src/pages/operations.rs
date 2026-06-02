@@ -107,7 +107,7 @@ pub fn OperationsPage() -> impl IntoView {
     });
 
     view! {
-        <section class="feature-page">
+        <section class="feature-page operations-visual-contract">
             <header class="feature-header">
                 <div>
                     <p class="eyebrow">"Operations"</p>
@@ -120,9 +120,9 @@ pub fn OperationsPage() -> impl IntoView {
                 {move || data.get().map(|payload| payload.modules.into_iter().map(module_card).collect_view()).unwrap_or_else(|| view! { <div class="metric-card"><span>"Status"</span><strong>{if loading.get() { "Loading" } else { "Unavailable" }}</strong></div> }.into_view())}
             </section>
 
-            <section class="feature-layout">
-                <section class="work-area">
-                    <nav class="queue-tabs" aria-label="Operations queues">
+            <section class="feature-layout operations-layout-stable">
+                <section class="work-area operations-work-area">
+                    <nav class="queue-tabs operations-queue-tabs" aria-label="Operations queues">
                         {["All", "Blocked", "Due Soon", "Unassigned", "Revenue"].into_iter().enumerate().map(|(index, label)| view! {
                             <button type="button" class:active=move || index == 0>{label}</button>
                         }).collect_view()}
@@ -158,7 +158,7 @@ pub fn OperationsPage() -> impl IntoView {
                     {move || command_center_table(loading.get(), error.get(), data.get().map(|payload| payload.queue))}
                 </section>
 
-                <aside class="inspector">
+                <aside class="inspector operations-inspector">
                     <div class="inspector-header">
                         <p class="eyebrow">"Inspector"</p>
                         <h2>"No selection"</h2>
@@ -209,18 +209,20 @@ fn command_center_table(
     queue: Option<Vec<CommandCenterItem>>,
 ) -> impl IntoView {
     if loading {
-        return view! { <div class="preview-message">"Loading"</div> }.into_view();
+        return view! { <div class="preview-message operations-state-loading">"Loading"</div> }
+            .into_view();
     }
     if let Some(message) = error {
-        return view! { <div class="search-alert">{message}</div> }.into_view();
+        return view! { <div class="search-alert operations-state-error">{message}</div> }
+            .into_view();
     }
     let queue = queue.unwrap_or_default();
     if queue.is_empty() {
-        return view! { <div class="preview-message">"No work returned"</div> }.into_view();
+        return view! { <div class="preview-message operations-state-empty">"No work returned"</div> }.into_view();
     }
 
     view! {
-        <div class="table-wrap">
+        <div class="table-wrap operations-table-scroll">
             <table>
                 <thead>
                     <tr>
@@ -318,5 +320,79 @@ mod tests {
     fn command_center_operator_labels_are_plain_english() {
         assert_eq!(operator_label("due_soon"), "Due Soon");
         assert_eq!(operator_label("at_risk"), "At Risk");
+    }
+
+    #[test]
+    fn operations_visual_contract_guardrails_are_documented_and_styled() {
+        let source = include_str!("operations.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let styles = include_str!("../../styles.css");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let visual_contract = include_str!("../../../docs/operations-visual-contract.md");
+
+        for required in [
+            "dark, dense, professional operations visual language",
+            "tables remain horizontally scrollable",
+            "compact segmented tabs",
+            "stable right inspector",
+            "no cartoon-like tabs",
+            "no oversized cards",
+            "no placeholder rows",
+            "no verbose instructional copy",
+        ] {
+            assert!(
+                visual_contract.contains(required),
+                "missing Operations visual contract text {required}"
+            );
+        }
+
+        for required_class in [
+            "operations-visual-contract",
+            "operations-work-area",
+            "operations-table-scroll",
+            "operations-queue-tabs",
+            "operations-inspector",
+            "operations-layout-stable",
+            "operations-state-empty",
+            "operations-state-error",
+            "operations-state-loading",
+        ] {
+            assert!(
+                source.contains(required_class) || styles.contains(required_class),
+                "missing Operations visual state class {required_class}"
+            );
+        }
+
+        for required_css in [
+            ".operations-table-scroll",
+            "overflow-x: auto",
+            "min-width: 1180px",
+            ".operations-queue-tabs button",
+            "border-radius: 0",
+            ".operations-inspector",
+            "min-height: 0",
+            "overflow-y: auto",
+            "@media (max-width: 760px)",
+        ] {
+            assert!(
+                styles.contains(required_css),
+                "missing Operations visual CSS guardrail {required_css}"
+            );
+        }
+
+        for forbidden in [
+            "demo operations row",
+            "placeholder operations row",
+            "marketing copy",
+        ] {
+            assert!(
+                !production_source.to_ascii_lowercase().contains(forbidden),
+                "Operations source contains forbidden visual contract term {forbidden}"
+            );
+        }
+
+        assert!(route_docs.contains("Operations visual contract guardrails"));
+        assert!(route_docs.contains("docs/operations-visual-contract.md"));
+        assert!(route_docs.contains("No new backend route"));
     }
 }

@@ -5022,6 +5022,68 @@ tr:focus-visible td {
   box-shadow: inset 0 -2px 0 #4d9fbd;
 }
 
+.operations-visual-contract {
+  background: #080d12;
+  color: #dce6ee;
+}
+
+.operations-layout-stable {
+  align-items: start;
+}
+
+.operations-work-area,
+.operations-inspector {
+  background: #10161c;
+  border-color: #26313a;
+}
+
+.operations-queue-tabs button,
+.operations-queue-tabs a {
+  min-height: 36px;
+  border-radius: 0;
+  font-size: 0.82rem;
+  letter-spacing: 0;
+}
+
+.operations-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+}
+
+.operations-table-scroll table {
+  min-width: 1180px;
+  table-layout: fixed;
+}
+
+.operations-table-scroll th,
+.operations-table-scroll td {
+  height: 34px;
+  padding-inline: 8px;
+  white-space: nowrap;
+}
+
+.operations-inspector {
+  min-height: 0;
+  max-height: calc(100dvh - 160px);
+  overflow-y: auto;
+}
+
+.operations-state-empty,
+.operations-state-error,
+.operations-state-loading {
+  min-height: 136px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-top: 1px solid #26313a;
+  color: #9fb0bd;
+}
+
+.operations-state-error {
+  color: #f0b6ae;
+}
+
 .grid-header,
 .inspector-header {
   display: flex;
@@ -10830,6 +10892,19 @@ dd {
 
   .table-wrap {
     overflow-x: visible;
+  }
+
+  .operations-table-scroll {
+    overflow-x: auto;
+  }
+
+  .operations-table-scroll table {
+    min-width: 1180px;
+  }
+
+  .operations-inspector {
+    max-height: 70dvh;
+    overflow-y: auto;
   }
 
   .dashboard-table-wrap {
