@@ -4,6 +4,8 @@ This review is an executable release gate for the Saber TMS Operations section. 
 
 STLoads remains the loadboard of record.
 
+The production evidence index is `docs/operations-production-evidence-index.md`. Run `powershell -ExecutionPolicy Bypass -File scripts/operations-production-evidence-check.ps1` before release to verify required readiness, smoke, disaster recovery, recovery drill, incident response, visual contract, accessibility, performance, rollback, migration, permission, export, configuration, and deploy evidence remains linked.
+
 ## Required Route Evidence
 
 The release review must verify these Operations route families are documented, tested, authenticated, company scoped, permission checked, observable, and rollback-safe:
@@ -48,7 +50,7 @@ Smoke evidence must use production-like company-scoped data or approved seeded d
 
 ## Migration Validation
 
-Production readiness requires migration validation before deployment. Run `powershell -ExecutionPolicy Bypass -File scripts/check-migration-manifest.ps1` and record the migration set, manifest hash evidence, database owner, rollback or forward-fix decision, and any irreversible migration risk.
+Production readiness requires migration validation before deployment. Run `powershell -ExecutionPolicy Bypass -File scripts/check-migration-manifest.ps1` and `powershell -ExecutionPolicy Bypass -File scripts/check-migration-rollback-classification.ps1`, then record the migration set, manifest hash evidence, database owner, rollback class, restore point evidence, tested recovery path, rollback or forward-fix decision, and any irreversible migration risk.
 
 ## Required Evidence
 
@@ -56,7 +58,10 @@ Production readiness requires migration validation before deployment. Run `power
 - `cargo fmt` has been run.
 - `git diff --check` reports no whitespace errors.
 - `apiroutes.md` is current for every implemented Operations route.
+- `docs/operations-production-evidence-index.md` links every required production evidence artifact with owner, cadence, last verified date, command or script path, route impact, and release blocker status.
+- `scripts/operations-production-evidence-check.ps1` passes.
 - `scripts/check-migration-manifest.ps1` passes.
+- `scripts/check-migration-rollback-classification.ps1` passes against `docs/migration-rollback-classification.md`.
 - Operations observability covers route logs, metrics, alerts, owners, and response steps.
 - Smoke tests per operations tab are recorded with environment, actor, company, route evidence, and result.
 - Auth, permission, company-scope, idempotency, CSRF where applicable, redaction, audit, and stable error behavior are verified.

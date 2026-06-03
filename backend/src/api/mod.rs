@@ -1215,6 +1215,7 @@ mod route_integration_tests {
                 session_secret_ref: None,
                 stloads_secret_ref: None,
                 stloads_provider_enabled: true,
+                operations_freeze_mode: false,
                 code_engine_app_name: None,
                 code_engine_project: None,
                 code_engine_region: None,

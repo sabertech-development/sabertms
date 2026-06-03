@@ -1,7 +1,12 @@
 {
   "scripts": {
-    "test:e2e": "playwright test",
-    "test:e2e:search": "playwright test e2e/search.spec.ts"
+    "test:e2e": "playwright test e2e/search.spec.ts e2e/operations_smoke.spec.ts",
+    "test:e2e:search": "playwright test e2e/search.spec.ts",
+    "test:e2e:operations": "playwright test e2e/operations_smoke.spec.ts",
+    "test:e2e:visual-regression": "playwright test e2e/operations_visual_regression.spec.ts",
+    "test:e2e:visual-regression:update": "playwright test e2e/operations_visual_regression.spec.ts --update-snapshots",
+    "test:e2e:operations:cold": "powershell -ExecutionPolicy Bypass -File scripts/operations-local-smoke.ps1 -Suite operations",
+    "test:e2e:post-deploy:operations": "powershell -ExecutionPolicy Bypass -File scripts/operations-post-deploy-browser-smoke-check.ps1"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1"

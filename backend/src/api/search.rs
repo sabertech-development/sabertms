@@ -6,7 +6,10 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 use tokio::time::timeout;
 use tracing::{error, info, info_span, Instrument};
 
@@ -47,6 +50,7 @@ pub struct SearchQuery {
     pub limit: Option<String>,
     pub cursor: Option<String>,
     pub sort: Option<String>,
+    pub selected_ids: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -392,6 +396,14 @@ async fn export_search(
         }
     };
     let mut results = collection.results;
+    let selected_ids = selected_record_ids(&query);
+    if !selected_ids.is_empty() {
+        let selected = selected_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        results.retain(|result| selected.contains(result.id.as_str()));
+    }
 
     sort_results(&mut results, query_spec.sort);
     let response = paginate_results(results, 0, EXPORT_MAX_ROWS);
@@ -766,8 +778,25 @@ fn audit_filters_for_export(query: &SearchQuery) -> serde_json::Value {
             "max_rows".to_string(),
             serde_json::Value::Number(serde_json::Number::from(EXPORT_MAX_ROWS)),
         );
+        let selected_ids = selected_record_ids(query);
+        if !selected_ids.is_empty() {
+            filters.insert("selected_ids".to_string(), serde_json::json!(selected_ids));
+        }
     }
     filters
+}
+
+fn selected_record_ids(query: &SearchQuery) -> Vec<String> {
+    query
+        .selected_ids
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .take(EXPORT_MAX_ROWS)
+        .map(str::to_string)
+        .collect()
 }
 
 fn audit_filters_for_query(query: &SearchQuery) -> serde_json::Value {
@@ -1688,6 +1717,7 @@ mod tests {
             scope: Some("loads".to_string()),
             status: Some("entered".to_string()),
             limit: Some("25".to_string()),
+            selected_ids: Some("load-1, load-2".to_string()),
             ..SearchQuery::default()
         });
 
@@ -1695,6 +1725,21 @@ mod tests {
         assert_eq!(filters["max_rows"], EXPORT_MAX_ROWS);
         assert_eq!(filters["status"], "entered");
         assert_eq!(filters["limit"], "25");
+        assert_eq!(filters["selected_ids"][0], "load-1");
+        assert_eq!(filters["selected_ids"][1], "load-2");
+    }
+
+    #[test]
+    fn selected_record_ids_ignore_blank_values() {
+        let query = SearchQuery {
+            selected_ids: Some(" load-1, ,load-2, ".to_string()),
+            ..SearchQuery::default()
+        };
+
+        assert_eq!(
+            selected_record_ids(&query),
+            vec!["load-1".to_string(), "load-2".to_string()]
+        );
     }
 
     fn test_user(permissions: Vec<&str>) -> AuthUser {
@@ -1751,6 +1796,7 @@ mod tests {
                 session_secret_ref: None,
                 stloads_secret_ref: None,
                 stloads_provider_enabled: true,
+                operations_freeze_mode: false,
                 code_engine_app_name: None,
                 code_engine_project: None,
                 code_engine_region: None,

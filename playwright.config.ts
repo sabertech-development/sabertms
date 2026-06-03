@@ -1,5 +1,10 @@
 import { defineConfig, devices } from '@playwright/test';
 
+const parsedWebServerTimeout = Number(process.env.PLAYWRIGHT_WEB_SERVER_TIMEOUT_MS);
+const webServerTimeout = Number.isFinite(parsedWebServerTimeout) && parsedWebServerTimeout > 0
+  ? parsedWebServerTimeout
+  : 300_000;
+
 export default defineConfig({
   testDir: './e2e',
   timeout: 30_000,
@@ -15,7 +20,7 @@ export default defineConfig({
     command: 'cd frontend && trunk serve --config Trunk.toml --address 127.0.0.1 --port 4173',
     url: 'http://127.0.0.1:4173',
     reuseExistingServer: !process.env.CI,
-    timeout: 120_000,
+    timeout: webServerTimeout,
   },
   projects: [
     {

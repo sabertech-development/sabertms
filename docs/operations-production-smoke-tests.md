@@ -87,3 +87,43 @@ powershell -ExecutionPolicy Bypass -File scripts/operations-production-smoke-che
 ```
 
 The script verifies that this document and `apiroutes.md` contain the required smoke-test coverage. Environment-specific HTTP smoke execution can be layered on top of this gate without weakening these release rules.
+
+## Local And CI Browser Smoke Commands
+
+Run search smoke separately when only the Search route contract changed:
+
+```powershell
+npm run test:e2e:search
+```
+
+Run the Operations protected-route smoke against an already warm local checkout:
+
+```powershell
+npm run test:e2e:operations
+```
+
+Run cold local Operations smoke before release evidence or after a clean Rust/WASM checkout:
+
+```powershell
+npm run test:e2e:operations:cold
+```
+
+The cold runner uses `scripts/operations-local-smoke.ps1`, warms the frontend with `trunk build --config Trunk.toml`, sets `PLAYWRIGHT_WEB_SERVER_TIMEOUT_MS`, starts the normal Playwright web server, and fails with a plain-English message if the frontend build or server readiness fails.
+
+Run full local browser coverage when shared shell, auth, route, or visual behavior changed:
+
+```powershell
+npm run test:e2e
+```
+
+Run post-deploy route-contract smoke separately after Code Engine deployment:
+
+```powershell
+npm run test:e2e:post-deploy:operations
+```
+
+Local Search and Operations Playwright suites are credential-safe because they use mocked auth APIs and mocked company-scoped API responses. Post-deploy smoke must use only documented environment-provided credentials from approved secret sources, never repo-stored credentials, cookies, bearer tokens, screenshots with private data, provider payloads, margin, cost, or private notes.
+
+## Expected Evidence Artifacts
+
+Release evidence must include the command used, route list, pass or fail result, git commit, migration set, and owner signoff. Browser traces, screenshots, and Playwright reports may be retained only when they do not contain restricted data. The production evidence index is `docs/operations-production-evidence-index.md`.

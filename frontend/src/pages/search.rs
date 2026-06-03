@@ -1018,16 +1018,23 @@ pub fn SearchPage() -> impl IntoView {
             return;
         }
 
-        let url = search_export_url(&current_params(
-            query,
-            scope,
-            status_filter,
-            date_from,
-            date_to,
-            limit,
-            cursor,
-            sort,
-        ));
+        let selected_ids = selected
+            .get_untracked()
+            .map(|result| vec![result.id])
+            .unwrap_or_default();
+        let url = search_export_url_with_selected_ids(
+            &current_params(
+                query,
+                scope,
+                status_filter,
+                date_from,
+                date_to,
+                limit,
+                cursor,
+                sort,
+            ),
+            &selected_ids,
+        );
         export_loading.set(true);
         export_error.set(None);
 
@@ -2598,9 +2605,26 @@ fn search_api_url(params: &SearchParams) -> String {
 }
 
 fn search_export_url(params: &SearchParams) -> String {
+    search_export_url_with_selected_ids(params, &[])
+}
+
+fn search_export_url_with_selected_ids(params: &SearchParams, selected_ids: &[String]) -> String {
     let mut params = params.clone();
     params.cursor.clear();
-    search_url(&params).replacen("/search", "/api/search/export", 1)
+    let mut url = search_url(&params).replacen("/search", "/api/search/export", 1);
+    let selected_ids = selected_ids
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty())
+        .collect::<Vec<_>>();
+    if !selected_ids.is_empty() {
+        let separator = if url.contains('?') { '&' } else { '?' };
+        let selected = selected_ids.join(",");
+        url.push(separator);
+        url.push_str("selected_ids=");
+        url.push_str(&urlencoding::encode(&selected));
+    }
+    url
 }
 
 fn export_filename_from_disposition(disposition: &str) -> Option<String> {
@@ -4248,6 +4272,19 @@ mod tests {
         assert_eq!(
             search_export_url(&params),
             "/api/search/export?q=SBR&scope=loads&status=entered"
+        );
+    }
+
+    #[test]
+    fn search_export_url_includes_selected_records_when_present() {
+        let mut params = params();
+        params.query = "SBR".to_string();
+        params.scope = "loads".to_string();
+        params.cursor = "100".to_string();
+
+        assert_eq!(
+            search_export_url_with_selected_ids(&params, &[String::from("load-1")]),
+            "/api/search/export?q=SBR&scope=loads&selected_ids=load-1"
         );
     }
 

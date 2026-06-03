@@ -97,6 +97,12 @@ Run the documentation and route-contract gate:
 powershell -ExecutionPolicy Bypass -File scripts/operations-post-deploy-browser-smoke-check.ps1
 ```
 
+The same gate is available through npm so CI and local release checks can call it consistently:
+
+```powershell
+npm run test:e2e:post-deploy:operations
+```
+
 Run authenticated browser smoke with a Playwright or browser automation harness using the same route list and environment variables above. Store evidence outside the repository with:
 
 - tested URL

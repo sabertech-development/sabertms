@@ -1,0 +1,56 @@
+# Operations Production Evidence Index
+
+This index is the release evidence map for the Saber TMS Operations section. It links production readiness, smoke tests, disaster recovery, recovery drills, incident response, visual contract, accessibility, performance, rollback, migration validation, permissions, exports, and deploy evidence.
+
+STLoads remains the loadboard of record.
+
+## Evidence Rules
+
+- Each evidence item must name owner, cadence, last verified date, command or script path, route impact, and release blocker status.
+- Evidence must be refreshed before a production deploy or marked as a release blocker.
+- Evidence must not include credentials, tokens, private notes, raw provider payloads, contact details, precise coordinates, margin, cost data, database URLs, authorization headers, cookies, or SQL stack traces.
+- Demo evidence may use only the approved `info@xyzxpressltd.com` demo company. Other signed-up accounts must remain free of demo data.
+- Route evidence must keep `apiroutes.md` current for every implemented API route.
+
+## Required Evidence Index
+
+| Evidence Area | Artifact | Owner | Cadence | Last Verified Date | Command Or Script | Route Impact | Release Blocker Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| readiness review | docs/operations-production-readiness-review.md | engineering | every release | 2026-06-02 | scripts/operations-production-readiness-check.ps1 | GET /api/operations/command-center, GET /api/operations/observability, GET /api/operations/audit, GET /api/operations/activity, and Operations browser routes | blocker when missing or stale |
+| smoke tests | docs/operations-production-smoke-tests.md | QA | every release | 2026-06-02 | scripts/operations-production-smoke-check.ps1; scripts/operations-local-smoke.ps1; npm run test:e2e:search; npm run test:e2e:operations; npm run test:e2e:operations:cold | /operations, /search, /dashboard, /loads, /loads/new, /tasks, /load-boards, /tracking, /edi, /documents, /document-templates, /customers, /shippers, /assets, /carriers, /locations | blocker when failed |
+| post-deploy smoke | docs/operations-post-deploy-browser-smoke.md | DevOps | every deploy | 2026-06-02 | scripts/operations-post-deploy-browser-smoke-check.ps1 | public route, login route, protected Operations routes, health APIs | blocker when failed |
+| disaster recovery | docs/operations-disaster-recovery-validation.md | database | quarterly and before high-risk release | 2026-06-02 | scripts/operations-disaster-recovery-check.ps1 | auth, operations, loadboard, tender, tracking recovery routes | blocker when unverified |
+| recovery drills | docs/operations-recovery-drill-evidence.md | operations | quarterly | 2026-06-02 | scripts/operations-recovery-drill-check.ps1 | Operations recovery and smoke verification routes | blocker when stale |
+| incident response | docs/operations-incident-response-runbook.md | operations | every release and incident review | 2026-06-02 | scripts/operations-incident-runbook-check.ps1 | GET /api/operations/command-center, GET /api/operations/observability, GET /api/operations/audit, GET /api/operations/activity, loads, tenders, tracking | blocker when missing |
+| visual contract | docs/operations-visual-contract.md | frontend | every UI release | 2026-06-02 | cargo test --workspace | Operations page shells and shared dark visual contract | blocker when violated |
+| visual regression baselines | docs/operations-visual-regression-baselines.md | frontend | every UI release | 2026-06-03 | npm run test:e2e:visual-regression | Operations and Network browser route baselines | blocker when stale, missing, or failed |
+| accessibility | docs/operations-browser-accessibility-gates.md | frontend | every UI release | 2026-06-02 | scripts/operations-browser-accessibility-check.ps1 | Operations browser routes and controls | blocker when failed |
+| performance | docs/operations-performance-budgets.md | engineering | every release and after query changes | 2026-06-02 | scripts/operations-performance-budget-check.ps1 | Operations list, export, bulk review, observability, and route latency budgets | blocker when over budget |
+| Code Engine rollback | docs/operations-code-engine-rollback-runbook.md | DevOps | every deploy | 2026-06-02 | scripts/operations-code-engine-rollback-check.ps1 | Code Engine revision rollback and protected route verification | blocker when previous image or compatibility is unknown |
+| migration manifest | docs/migration-manifest.sha256 | database | every migration | 2026-06-02 | scripts/check-migration-manifest.ps1 | all migration-backed API routes | blocker when hash drift exists |
+| migration rollback classification | docs/migration-rollback-classification.md | database | every migration | 2026-06-02 | scripts/check-migration-rollback-classification.ps1 | all migration-backed API routes | blocker when any migration lacks class or recovery path |
+| permission regression | docs/operations-permission-regression-matrix.md | security | every release | 2026-06-02 | scripts/operations-permission-regression-check.ps1 | Operations read, write, export, bulk, admin, and visibility routes | blocker when failed |
+| exports governance | apiroutes.md | security | every release and export change | 2026-06-02 | cargo test -p broker-backend operations_export_controls_contract_requires_permission_redaction_audit_limits_and_docs | POST /api/operations/exports and export audit routes | blocker when redaction, audit, or retention evidence is missing |
+| production configuration | docs/operations-production-configuration-validation.md | DevOps | every deploy | 2026-06-02 | scripts/operations-production-configuration-check.ps1 | startup, auth session, command center, observability | blocker when unsafe config exists |
+| customer-safe degradation copy | docs/operations-customer-safe-degradation-copy.md | operations | every release and incident review | 2026-06-02 | cargo test -p broker-backend operations_customer_safe_degradation_copy | observability, notifications, exports, incidents, portals | blocker when restricted copy leaks |
+| deploy evidence | apiroutes.md | DevOps | every deploy | 2026-06-02 | npm run test:e2e | login, search, protected Operations routes, STLoads warning path | blocker when smoke or route docs fail |
+
+## Release Blockers
+
+Production release is blocked when any required artifact is missing, any command fails, any route documentation is stale, any migration lacks rollback classification, any smoke route is blank or unstable, any control is unreachable, any operation bypasses auth, tenant scope, permissions, CSRF, idempotency, audit, retention, or visibility rules, or any evidence contains restricted data.
+
+## Required Verification Commands
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/operations-production-evidence-check.ps1
+powershell -ExecutionPolicy Bypass -File scripts/operations-production-readiness-check.ps1 -SkipCargo
+powershell -ExecutionPolicy Bypass -File scripts/check-migration-manifest.ps1
+powershell -ExecutionPolicy Bypass -File scripts/check-migration-rollback-classification.ps1
+npm run test:e2e:search
+npm run test:e2e:operations
+npm run test:e2e:visual-regression
+npm run test:e2e:operations:cold
+npm run test:e2e:post-deploy:operations
+cargo test --workspace
+npm run test:e2e
+```

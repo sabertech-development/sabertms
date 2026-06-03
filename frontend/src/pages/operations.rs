@@ -53,6 +53,22 @@ struct OperationsPreferences {
     sort: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OperatorActionFeedback {
+    state: &'static str,
+    message: &'static str,
+    retry_available: bool,
+    blocked: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OperationsStandardState {
+    kind: &'static str,
+    label: &'static str,
+    detail: &'static str,
+    next_step: &'static str,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OperationsOwnershipFilters {
     responsible_role: String,
@@ -73,6 +89,9 @@ pub fn OperationsPage() -> impl IntoView {
     let selected_item = create_rw_signal(None::<CommandCenterItem>);
     let ownership_filters = create_rw_signal(OperationsOwnershipFilters::default());
     let refresh_version = create_rw_signal(0_u32);
+    let refresh_pending = create_rw_signal(false);
+    let preferences_pending = create_rw_signal(false);
+    let operator_feedback = create_rw_signal(None::<OperatorActionFeedback>);
     let command_center_navigate = navigate.clone();
     let preferences_navigate = navigate.clone();
 
@@ -84,6 +103,7 @@ pub fn OperationsPage() -> impl IntoView {
         let active_module = active_module.get();
         let ownership_filters = ownership_filters.get();
         let _refresh_version = refresh_version.get();
+        let refresh_started_by_operator = refresh_pending.get_untracked();
         let auth_navigate = command_center_navigate.clone();
         spawn_local(async move {
             match Request::get(&command_center_route(
@@ -98,8 +118,28 @@ pub fn OperationsPage() -> impl IntoView {
             {
                 Ok(response) if response.ok() => {
                     match response.json::<CommandCenterResponse>().await {
-                        Ok(payload) => data.set(Some(payload)),
-                        Err(_) => error.set(Some("Command center unavailable".to_string())),
+                        Ok(payload) => {
+                            data.set(Some(payload));
+                            if refresh_started_by_operator {
+                                operator_feedback.set(Some(operator_action_feedback(
+                                    "saved",
+                                    "Command center refreshed",
+                                    false,
+                                    false,
+                                )));
+                            }
+                        }
+                        Err(_) => {
+                            error.set(Some("Command center unavailable".to_string()));
+                            if refresh_started_by_operator {
+                                operator_feedback.set(Some(operator_action_feedback(
+                                    "failed",
+                                    "Refresh failed. Retry available.",
+                                    true,
+                                    false,
+                                )));
+                            }
+                        }
                     }
                 }
                 Ok(response) => {
@@ -107,11 +147,32 @@ pub fn OperationsPage() -> impl IntoView {
                         auth_navigate("/login", Default::default());
                     } else {
                         error.set(Some("Command center unavailable".to_string()));
+                        if refresh_started_by_operator {
+                            operator_feedback.set(Some(operator_action_feedback(
+                                "failed",
+                                "Refresh failed. Retry available.",
+                                true,
+                                false,
+                            )));
+                        }
                     }
                 }
-                Err(_) => error.set(Some("Command center unavailable".to_string())),
+                Err(_) => {
+                    error.set(Some("Command center unavailable".to_string()));
+                    if refresh_started_by_operator {
+                        operator_feedback.set(Some(operator_action_feedback(
+                            "retry",
+                            "Refresh failed. Retry available.",
+                            true,
+                            false,
+                        )));
+                    }
+                }
             }
             loading.set(false);
+            if refresh_started_by_operator {
+                refresh_pending.set(false);
+            }
         });
     });
 
@@ -140,13 +201,43 @@ pub fn OperationsPage() -> impl IntoView {
                     <h1>"Command Center"</h1>
                 </div>
                 <button
-                    class="primary-action"
+                    class="primary-action operator-action-button"
                     type="button"
-                    on:click=move |_| refresh_version.update(|version| *version = version.saturating_add(1))
+                    data-action-state=move || operator_action_state(refresh_pending.get(), operator_feedback.get())
+                    aria-busy=move || operator_action_busy_label(refresh_pending.get())
+                    disabled=move || refresh_pending.get()
+                    on:click=move |_| {
+                        if refresh_pending.get_untracked() {
+                            operator_feedback.set(Some(operator_action_feedback(
+                                "blocked",
+                                "Refresh already in progress.",
+                                false,
+                                true,
+                            )));
+                            return;
+                        }
+                        operator_feedback.set(Some(operator_action_feedback(
+                            "clicked",
+                            "Refresh requested.",
+                            false,
+                            false,
+                        )));
+                        refresh_pending.set(true);
+                        operator_feedback.set(Some(operator_action_feedback(
+                            "pending",
+                            "Refreshing command center.",
+                            false,
+                            false,
+                        )));
+                        refresh_version.update(|version| *version = version.saturating_add(1));
+                    }
                 >
-                    "Refresh"
+                    {move || if refresh_pending.get() { "Refreshing" } else { "Refresh" }}
                 </button>
             </header>
+            <div class="operator-action-feedback-stack" aria-live="polite">
+                {move || operator_feedback.get().map(operator_action_feedback_view)}
+            </div>
 
             <section class="operations-kpi-strip" aria-label="Operations module summary">
                 {move || data.get().map(|payload| payload.modules.into_iter().map(|module| module_card(module, active_module)).collect_view()).unwrap_or_else(|| view! {
@@ -190,14 +281,62 @@ pub fn OperationsPage() -> impl IntoView {
                             <select
                                 aria-label="Sort operations work"
                                 prop:value=move || sort.get()
+                                disabled=move || preferences_pending.get()
                                 on:change=move |event| {
                                     let selected = operations_sort_token(&event_target_value(&event)).to_string();
+                                    if preferences_pending.get_untracked() {
+                                        operator_feedback.set(Some(operator_action_feedback(
+                                            "blocked",
+                                            "Sort preference is already saving.",
+                                            false,
+                                            true,
+                                        )));
+                                        return;
+                                    }
+                                    operator_feedback.set(Some(operator_action_feedback(
+                                        "clicked",
+                                        "Sort change requested.",
+                                        false,
+                                        false,
+                                    )));
+                                    preferences_pending.set(true);
+                                    operator_feedback.set(Some(operator_action_feedback(
+                                        "pending",
+                                        "Saving sort preference.",
+                                        false,
+                                        false,
+                                    )));
                                     sort.set(selected.clone());
                                     spawn_local(async move {
                                         let payload = OperationsPreferences { sort: selected };
                                         if let Ok(request) = Request::put(OPERATIONS_PREFERENCES_ROUTE).json(&payload) {
-                                            let _ = request.send().await;
+                                            match request.send().await {
+                                                Ok(response) if response.ok() => {
+                                                    operator_feedback.set(Some(operator_action_feedback(
+                                                        "saved",
+                                                        "Sort preference saved.",
+                                                        false,
+                                                        false,
+                                                    )));
+                                                }
+                                                _ => {
+                                                    operator_feedback.set(Some(operator_action_feedback(
+                                                        "failed",
+                                                        "Sort preference not saved. Retry available.",
+                                                        true,
+                                                        false,
+                                                    )));
+                                                }
+                                            }
+                                        } else {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "retry",
+                                                "Sort preference not saved. Retry available.",
+                                                true,
+                                                false,
+                                            )));
                                         }
+                                        preferences_pending.set(false);
                                     });
                                 }
                             >
@@ -401,6 +540,153 @@ fn operations_sort_token(value: &str) -> &'static str {
     }
 }
 
+fn operator_action_feedback(
+    state: &'static str,
+    message: &'static str,
+    retry_available: bool,
+    blocked: bool,
+) -> OperatorActionFeedback {
+    debug_assert!(operator_action_feedback_is_plain_english(message));
+    OperatorActionFeedback {
+        state,
+        message,
+        retry_available,
+        blocked,
+    }
+}
+
+fn operator_action_feedback_is_plain_english(message: &str) -> bool {
+    !message.contains("/api/")
+        && !message.contains("::")
+        && !message.contains('{')
+        && !message.contains('}')
+        && !message.split_whitespace().any(|part| {
+            let trimmed = part.trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_');
+            trimmed.contains('_') && trimmed.chars().any(|ch| ch.is_ascii_alphabetic())
+        })
+}
+
+fn operator_action_state(pending: bool, feedback: Option<OperatorActionFeedback>) -> &'static str {
+    if pending {
+        "pending"
+    } else {
+        feedback.map(|feedback| feedback.state).unwrap_or("idle")
+    }
+}
+
+fn operator_action_busy_label(pending: bool) -> &'static str {
+    if pending {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+fn operator_action_feedback_view(feedback: OperatorActionFeedback) -> impl IntoView {
+    view! {
+        <p
+            class="operator-action-feedback"
+            data-state=feedback.state
+            data-retry=feedback.retry_available.to_string()
+            data-blocked=feedback.blocked.to_string()
+            role="status"
+        >
+            {feedback.message}
+        </p>
+    }
+}
+
+fn operations_standard_state_kind(message: Option<&str>, has_filters: bool) -> &'static str {
+    let normalized = message.unwrap_or_default().to_ascii_lowercase();
+    if normalized.contains("permission")
+        || normalized.contains("denied")
+        || normalized.contains("unauthorized")
+        || normalized.contains("forbidden")
+    {
+        "denied"
+    } else if normalized.contains("degraded")
+        || normalized.contains("partial")
+        || normalized.contains("stale")
+    {
+        "degraded"
+    } else if normalized.contains("unavailable") || normalized.contains("failed") {
+        "error"
+    } else if has_filters {
+        "no-results"
+    } else {
+        "empty"
+    }
+}
+
+fn operations_standard_state(kind: &'static str) -> OperationsStandardState {
+    match kind {
+        "loading" => OperationsStandardState {
+            kind: "loading",
+            label: "Loading",
+            detail: "Loading current work.",
+            next_step: "Keep this view open.",
+        },
+        "degraded" => OperationsStandardState {
+            kind: "degraded",
+            label: "Degraded",
+            detail: "Some data is partially available.",
+            next_step: "Use current rows and retry paused actions later.",
+        },
+        "denied" => OperationsStandardState {
+            kind: "denied",
+            label: "Permission denied",
+            detail: "This work is not available for your account.",
+            next_step: "Ask an administrator to review access.",
+        },
+        "no-results" => OperationsStandardState {
+            kind: "no-results",
+            label: "No matching results",
+            detail: "No records match the current filters.",
+            next_step: "Adjust filters or clear the selected module.",
+        },
+        "error" => OperationsStandardState {
+            kind: "error",
+            label: "Request failed",
+            detail: "The work queue could not be refreshed.",
+            next_step: "Retry when the service is available.",
+        },
+        _ => OperationsStandardState {
+            kind: "empty",
+            label: "No records",
+            detail: "No work is waiting in this view.",
+            next_step: "Refresh or switch queues.",
+        },
+    }
+}
+
+fn operations_standard_state_copy_is_safe(state: OperationsStandardState) -> bool {
+    [state.label, state.detail, state.next_step]
+        .into_iter()
+        .all(|text| {
+            !text.contains("/api/")
+                && !text.contains("::")
+                && !text.to_ascii_lowercase().contains("sql")
+                && !text.to_ascii_lowercase().contains("stack")
+                && !text.split_whitespace().any(|part| {
+                    let trimmed =
+                        part.trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_');
+                    trimmed.contains('_') && trimmed.chars().any(|ch| ch.is_ascii_alphabetic())
+                })
+        })
+}
+
+fn operations_standard_state_view(state: OperationsStandardState) -> impl IntoView {
+    debug_assert!(operations_standard_state_copy_is_safe(state));
+    let class_name = format!("operations-state-standard operations-state-{}", state.kind);
+    view! {
+        <div class=class_name data-state=state.kind role="status">
+            <strong>{state.label}</strong>
+            <span>{state.detail}</span>
+            <small>{state.next_step}</small>
+        </div>
+    }
+}
+
 fn module_card(
     module: CommandCenterModule,
     active_module: RwSignal<Option<String>>,
@@ -436,6 +722,7 @@ fn module_card(
             <span>{label}</span>
             <strong>{count}</strong>
             <small>{blocker_label(blockers)}</small>
+            <em class="operations-module-severity">{module_severity_label(blockers)}</em>
         </button>
     }
 }
@@ -448,6 +735,14 @@ fn blocker_label(blockers: usize) -> String {
     }
 }
 
+fn module_severity_label(blockers: usize) -> &'static str {
+    if blockers == 0 {
+        "Clear"
+    } else {
+        "Blocked"
+    }
+}
+
 fn command_center_table(
     loading: bool,
     error: Option<String>,
@@ -455,16 +750,15 @@ fn command_center_table(
     selected_item: RwSignal<Option<CommandCenterItem>>,
 ) -> impl IntoView {
     if loading {
-        return view! { <div class="preview-message operations-state-loading">"Loading"</div> }
-            .into_view();
+        return operations_standard_state_view(operations_standard_state("loading")).into_view();
     }
     if let Some(message) = error {
-        return view! { <div class="search-alert operations-state-error">{message}</div> }
-            .into_view();
+        let kind = operations_standard_state_kind(Some(&message), false);
+        return operations_standard_state_view(operations_standard_state(kind)).into_view();
     }
     let queue = queue.unwrap_or_default();
     if queue.is_empty() {
-        return view! { <div class="preview-message operations-state-empty">"No work returned"</div> }.into_view();
+        return operations_standard_state_view(operations_standard_state("empty")).into_view();
     }
 
     view! {
@@ -494,7 +788,8 @@ fn command_center_table(
                     {queue.into_iter().map(|item| {
                         let selected_for_click = item.clone();
                         let selected_for_key = item.clone();
-                        let selected_record_id = item.id.clone();
+                        let selected_record_id_for_class = item.id.clone();
+                        let selected_record_id_for_aria = item.id.clone();
                         let record_id = item.id.clone();
                         let module = item.module.clone();
                         let label = item.label.clone();
@@ -522,10 +817,12 @@ fn command_center_table(
 
                         view! {
                             <tr
+                                class="command-center-row"
+                                class:command-center-row-selected=move || selected_item.get().as_ref().map(|selected| selected.id.as_str()) == Some(selected_record_id_for_class.as_str())
                                 data-record-id=record_id
                                 data-module=module.clone()
                                 tabindex="0"
-                                aria-selected=move || selected_item.get().as_ref().map(|selected| selected.id.as_str()) == Some(selected_record_id.as_str())
+                                aria-selected=move || selected_item.get().as_ref().map(|selected| selected.id.as_str()) == Some(selected_record_id_for_aria.as_str())
                                 on:click=move |_| selected_item.set(Some(selected_for_click.clone()))
                                 on:keydown=move |event| {
                                     let key = event.key();
@@ -840,6 +1137,176 @@ mod tests {
     }
 
     #[test]
+    fn command_center_module_summary_cards_are_dense_equal_and_operator_ready() {
+        assert_eq!(module_severity_label(0), "Clear");
+        assert_eq!(module_severity_label(1), "Blocked");
+        assert_eq!(module_severity_label(8), "Blocked");
+
+        let source = include_str!("operations.rs");
+        let styles = include_str!("../../styles.css");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "operations-module-severity",
+            "module_severity_label(blockers)",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations summary card source guardrail {required}"
+            );
+        }
+
+        for required in [
+            "grid-template-columns: repeat(auto-fit, minmax(132px, 1fr))",
+            "grid-auto-rows: minmax(86px, 1fr)",
+            "align-items: stretch",
+            "height: 100%",
+            "grid-template-rows: auto 1fr auto",
+            ".operations-module-severity",
+            "justify-self: end",
+            "border-left: 2px solid var(--ops-border-active)",
+            ".operations-module-card.has-blockers .operations-module-severity",
+            "border-left-color: var(--ops-border-warning)",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing Operations summary card CSS guardrail {required}"
+            );
+        }
+
+        assert!(route_docs.contains("Operations command center summary cards"));
+        assert!(route_docs.contains("equal-height responsive grid"));
+    }
+
+    #[test]
+    fn operations_visual_smoke_contract_has_cross_route_checks() {
+        let smoke = include_str!("../../../e2e/operations_smoke.spec.ts");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "assertOperationsVisualContract",
+            "assertResponsiveDensityContract",
+            "assertDarkThemeAccessibilityContrast",
+            "operationsResponsiveViewports",
+            "expectNoOverlappingText",
+            "expectNoHiddenControls",
+            "expectNoRawBrowserLinks",
+            "expectNoCartoonTabs",
+            "expectVisibleProductionBorders",
+            "expectStableFocusStates",
+            "expectContrastSample",
+            "contrastRatio",
+            "relativeLuminance",
+            "expectUsableHorizontalScroll",
+            "expectToolbarWrapsSafely",
+            "expectInspectorResponsiveBehavior",
+            "expectNoLayoutShift",
+            "operations-visual-wide",
+            "operations-visual-laptop",
+            "operations-visual-desktop",
+            "operations-visual-narrow",
+            "page.setViewportSize({ width: 1680, height: 1000 })",
+            "page.setViewportSize({ width: 1440, height: 960 })",
+            "page.setViewportSize({ width: 1280, height: 900 })",
+            "page.setViewportSize({ width: 900, height: 900 })",
+        ] {
+            assert!(
+                smoke.contains(required),
+                "missing Operations visual smoke coverage {required}"
+            );
+        }
+
+        assert!(route_docs.contains("Operations visual contract smoke test"));
+        assert!(route_docs.contains("overlapping text"));
+        assert!(route_docs.contains("representative desktop and narrow viewport screenshots"));
+        assert!(route_docs.contains("Operations responsive density rules"));
+        assert!(
+            route_docs.contains("representative wide, laptop, and narrow viewport smoke coverage")
+        );
+    }
+
+    #[test]
+    fn operations_visual_regression_baselines_have_repeatable_workflow() {
+        use std::fs;
+        use std::path::Path;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("frontend crate has a repo root");
+        let baseline_doc =
+            fs::read_to_string(root.join("docs/operations-visual-regression-baselines.md"))
+                .expect("missing visual regression baseline workflow doc");
+        let visual_spec = fs::read_to_string(root.join("e2e/operations_visual_regression.spec.ts"))
+            .expect("missing visual regression Playwright spec");
+        let route_docs = fs::read_to_string(root.join("apiroutes.md")).expect("missing route docs");
+        let package_json =
+            fs::read_to_string(root.join("package.json")).expect("missing package.json");
+        let evidence_index =
+            fs::read_to_string(root.join("docs/operations-production-evidence-index.md"))
+                .expect("missing production evidence index");
+
+        for required in [
+            "Operations Visual Regression Baselines",
+            "approved viewport sizes",
+            "baseline screenshots",
+            "repeatable test workflow",
+            "panels overlap",
+            "borders disappear",
+            "tabs become cartoon-like",
+            "raw links appear",
+            "tables collide",
+            "visual density drifts",
+            "production evidence index",
+        ] {
+            assert!(
+                baseline_doc.contains(required),
+                "missing visual regression baseline doc term {required}"
+            );
+        }
+
+        for route in [
+            "/operations",
+            "/loads",
+            "/tracking",
+            "/edi",
+            "/customers",
+            "/shippers",
+            "/assets",
+            "/carriers",
+            "/locations",
+        ] {
+            assert!(
+                visual_spec.contains(route),
+                "missing visual regression route {route}"
+            );
+        }
+
+        for required in [
+            "toHaveScreenshot",
+            "visualRegressionViewports",
+            "operations visual regression baselines",
+            "expectNoVisualRegressionDrift",
+            "panels overlap",
+            "raw links appear",
+            "tables collide",
+            "visual density drifts",
+        ] {
+            assert!(
+                visual_spec.contains(required),
+                "missing visual regression spec coverage {required}"
+            );
+        }
+
+        assert!(package_json.contains("\"test:e2e:visual-regression\""));
+        assert!(package_json.contains("\"test:e2e:visual-regression:update\""));
+        assert!(route_docs.contains("Operations visual regression baselines"));
+        assert!(route_docs.contains("No backend route was added"));
+        assert!(route_docs.contains("existing API routes are preserved unchanged"));
+        assert!(evidence_index.contains("operations-visual-regression-baselines.md"));
+        assert!(evidence_index.contains("test:e2e:visual-regression"));
+    }
+
+    #[test]
     fn operations_visual_contract_guardrails_are_documented_and_styled() {
         let source = include_str!("operations.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
@@ -849,10 +1316,46 @@ mod tests {
 
         for required in [
             "dark, dense, professional operations visual language",
+            "approved dark palette",
+            "blue-silver accents",
+            "typography scale",
+            "density rules",
+            "spacing rules",
+            "desktop density tier",
+            "laptop density tier",
+            "narrow desktop density tier",
+            "mobile-adjacent density tier",
+            "table density",
+            "toolbar wrapping",
+            "inspector behavior",
+            "side-rail interaction",
+            "panel grids",
+            "minimum usable widths",
+            "Dark Theme Accessibility Contrast Rules",
+            "text contrast",
+            "muted text contrast",
+            "border contrast",
+            "focus ring contrast",
+            "disabled state contrast",
+            "selected state contrast",
+            "warning state contrast",
+            "error state contrast",
+            "keyboard focus",
             "tables remain horizontally scrollable",
             "compact horizontal KPI strip",
             "compact segmented tabs",
             "stable right inspector",
+            "raw links for commands",
+            "overlapping table text",
+            "weak invisible borders",
+            "decorative blobs",
+            "nested cards",
+            "toy-like pills",
+            "placeholder data",
+            "verbose explanatory UI copy",
+            "Playwright visual smoke suite",
+            "production evidence index",
+            "future agents and developers",
             "no cartoon-like tabs",
             "no oversized cards",
             "no placeholder rows",
@@ -881,6 +1384,8 @@ mod tests {
             "operations-state-loading",
             "operations-module-card",
             "command-center-table",
+            "command-center-row",
+            "command-center-row-selected",
             "command-center-cell",
         ] {
             assert!(
@@ -890,10 +1395,59 @@ mod tests {
         }
 
         for required_css in [
+            "--ops-border-quiet",
+            "--ops-border-strong",
+            "--ops-border-active",
+            "--ops-border-warning",
+            "--ops-panel-bg",
+            "--ops-panel-radius",
+            "--ops-panel-padding",
+            "--ops-panel-header-min-height",
+            "--ops-panel-title-size",
+            "--ops-panel-gap",
+            "--ops-control-radius",
+            "--ops-tab-min-height",
+            "--ops-tab-inline-padding",
+            "--ops-tab-active-inset",
+            "--ops-table-row-height",
+            "--ops-table-header-bg",
+            "--ops-table-hover-bg",
+            "--ops-table-selected-bg",
+            "--ops-table-focus-ring",
+            "--ops-control-bg",
+            "--ops-control-hover-bg",
+            "--ops-control-active-bg",
+            "--ops-control-disabled-bg",
+            "--ops-control-disabled-fg",
+            "--ops-control-loading-bg",
+            "--ops-control-success-bg",
+            "--ops-control-error-bg",
+            "--ops-control-warning-bg",
+            "--ops-control-focus-ring",
+            "--ops-text-primary",
+            "--ops-text-secondary",
+            "--ops-text-muted",
+            "--ops-text-disabled",
+            "--ops-state-selected-bg",
+            "--ops-state-warning-bg",
+            "--ops-state-error-bg",
+            "--ops-state-success-bg",
+            "--ops-disabled-border",
+            "--ops-focus-ring-contrast",
             ".operations-table-scroll",
             "overflow-x: auto",
             "min-width: 1180px",
             "text-overflow: ellipsis",
+            "position: sticky",
+            "top: 0",
+            "z-index: 2",
+            ".command-center-table col",
+            ".command-center-row:hover td",
+            ".command-center-row:focus-visible td",
+            ".command-center-row.command-center-row-selected td",
+            "background: var(--ops-table-selected-bg)",
+            ".command-center-cell > :is(a, span)",
+            "max-width: 100%",
             ".operations-kpi-strip",
             ".operations-module-kpi",
             "repeat(auto-fit, minmax(148px, 1fr))",
@@ -903,6 +1457,47 @@ mod tests {
             ".operations-inspector",
             "min-height: 0",
             "overflow-y: auto",
+            ".feature-page :is(.work-area, .data-panel, .inspector-panel, .dashboard-panel, .tasks-table-panel, .loads-work-area, .tracking-work-area, .tracking-inspector, .edi-work-area, .document-template-inspector-panel)",
+            "border: 1px solid var(--ops-border-strong)",
+            "border-radius: var(--ops-panel-radius)",
+            "box-shadow: inset 0 1px 0 rgba(207, 226, 240, 0.04)",
+            ".feature-page :is(.grid-header, .loads-grid-header, .tracking-panel-header, .dashboard-panel-header, .loadboards-panel-header)",
+            "min-height: var(--ops-panel-header-min-height)",
+            ".feature-page :is(.grid-header h2, .loads-grid-header h2, .tracking-panel-header h2, .dashboard-panel-header h2, .loadboards-panel-header h2, .operations-inspector h2)",
+            "font-size: var(--ops-panel-title-size)",
+            ".feature-page :is(.data-panel, .dashboard-panel-body, .operations-inspector-empty, .operations-inspector-active, .document-template-inspector-panel, .inspector-panel)",
+            "padding: var(--ops-panel-padding)",
+            ".feature-page :is(.queue-tabs, .operations-queue-tabs, .loadboards-tabs, .tasks-saved-views, .loads-saved-filter-list, .tracking-saved-views)",
+            "border-radius: 0",
+            ".feature-page :is(.queue-tabs button, .queue-tabs a, .loadboards-tabs button, .tasks-saved-views button, .loads-saved-filter-list button, .tracking-saved-views button)",
+            "min-height: var(--ops-tab-min-height)",
+            "border-radius: var(--ops-control-radius)",
+            ".feature-page :is(.queue-tabs button.active, .queue-tabs a.active, .loadboards-tabs button.active, .tasks-saved-views button.active, .loads-saved-filter-list button.active, .tracking-saved-views button.active)",
+            "box-shadow: var(--ops-tab-active-inset)",
+            ".feature-page :is(.queue-tabs button:focus-visible, .queue-tabs a:focus-visible, .loadboards-tabs button:focus-visible, .tasks-saved-views button:focus-visible, .loads-saved-filter-list button:focus-visible, .tracking-saved-views button:focus-visible)",
+            "outline: 2px solid var(--ops-border-active)",
+            ".feature-page :is(button, .primary-action, .table-link, .link-button, .loads-action-button, .inspector-action)",
+            "background: var(--ops-control-bg)",
+            ".feature-page :is(button:hover, .primary-action:hover, .table-link:hover, .link-button:hover, .loads-action-button:hover, .inspector-action:hover)",
+            "background: var(--ops-control-hover-bg)",
+            ".feature-page :is(button:active, .primary-action:active, .link-button:active, .loads-action-button:active, .inspector-action:active)",
+            "background: var(--ops-control-active-bg)",
+            ".feature-page :is(button:disabled, button.permission-disabled, .disabled-action)",
+            "background: var(--ops-control-disabled-bg)",
+            ".feature-page :is(button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible)",
+            "outline: 2px solid var(--ops-control-focus-ring)",
+            ".feature-page :is(.operations-state-loading, .tasks-loading-state, .loads-loading-state, .tracking-loading-state)",
+            "background: var(--ops-control-loading-bg)",
+            ".feature-page :is(.tasks-mutation-success, .operations-state-success)",
+            "background: var(--ops-control-success-bg)",
+            ".feature-page :is(.operations-state-error, .tasks-error-state, .loads-error, .tracking-error-state)",
+            "background: var(--ops-control-error-bg)",
+            ".feature-page :is(.dashboard-summary-metric-warning, .loadboards-health-warning, .tracking-freshness-banner-warning)",
+            "background: var(--ops-control-warning-bg)",
+            ".feature-page :is(.queue-tabs button.active, .queue-tabs a.active, .operations-module-card.active, tr[aria-selected=\"true\"] td)",
+            "border-color: var(--ops-border-active)",
+            ".feature-page :is(.operations-state-error, .tasks-error-state, .tracking-row-alert, .dashboard-alert-critical)",
+            "border-color: var(--ops-border-warning)",
             "@media (max-width: 760px)",
         ] {
             assert!(
@@ -924,9 +1519,406 @@ mod tests {
         }
 
         assert!(route_docs.contains("Operations visual contract guardrails"));
+        assert!(route_docs.contains("Operations dark-theme accessibility contrast"));
         assert!(route_docs.contains("docs/operations-visual-contract.md"));
         assert!(route_docs.contains("No new backend route"));
         assert!(route_docs.contains("compact horizontal KPI strip"));
+        assert!(route_docs.contains("production border token"));
+        assert!(route_docs.contains("shared panel structure token"));
+        assert!(route_docs.contains("restrained operational tab treatment"));
+        assert!(route_docs.contains("Operations table readability and layout discipline"));
+        assert!(route_docs.contains("Operations shared visual control states"));
+        assert!(route_docs.contains("dashboard, command center, loads, tasks, load boards, tracking, EDI, documents, document templates, and network tabs"));
+    }
+
+    #[test]
+    fn operations_icon_and_abbreviation_contract_is_documented_styled_and_smoked() {
+        let styles = include_str!("../../styles.css");
+        let smoke = include_str!("../../../e2e/operations_smoke.spec.ts");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let visual_contract = include_str!("../../../docs/operations-visual-contract.md");
+
+        for required in [
+            "Icon And Abbreviation Rules",
+            "Icon-only controls are allowed only when the control has an accessible name",
+            "Module abbreviation badges",
+            "Abbreviations use the approved module code list",
+            "Icon-plus-text buttons are reserved for primary or high-risk actions",
+            "Random initials must not replace clear labels",
+        ] {
+            assert!(
+                visual_contract.contains(required),
+                "missing Operations icon and abbreviation contract text {required}"
+            );
+        }
+
+        for required_css in [
+            "--ops-icon-size",
+            "--ops-module-code-width",
+            "--ops-module-code-height",
+            "--ops-module-code-radius",
+            ".module-code",
+            "inline-size: var(--ops-module-code-width)",
+            "block-size: var(--ops-module-code-height)",
+            ".feature-page :is(.icon-button, .icon-only-button)",
+            "width: var(--ops-icon-size)",
+            "height: var(--ops-icon-size)",
+            ".feature-page :is(.icon-button, .icon-only-button)[aria-label=\"\"]",
+        ] {
+            assert!(
+                styles.contains(required_css),
+                "missing Operations icon and abbreviation CSS contract {required_css}"
+            );
+        }
+
+        for required_smoke in [
+            "expectIconAndAbbreviationContract",
+            "approvedModuleCodes",
+            "icon-only control is missing an accessible label",
+            "module abbreviation badge uses an unapproved code",
+            "random initials",
+        ] {
+            assert!(
+                smoke.contains(required_smoke),
+                "missing Operations icon and abbreviation smoke coverage {required_smoke}"
+            );
+        }
+
+        assert!(route_docs.contains("Operations icon and abbreviation usage"));
+        assert!(route_docs.contains("No backend route was added"));
+        assert!(route_docs.contains("approved module code list"));
+    }
+
+    #[test]
+    fn operations_operator_action_timing_feedback_contract_is_enforced() {
+        let source = include_str!("operations.rs");
+        let styles = include_str!("../../styles.css");
+        let smoke = include_str!("../../../e2e/operations_smoke.spec.ts");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let visual_contract = include_str!("../../../docs/operations-visual-contract.md");
+
+        for required in [
+            "OperatorActionFeedback",
+            "operator_action_feedback_is_plain_english",
+            "operator_action_busy_label(refresh_pending.get())",
+            "refresh_pending",
+            "preferences_pending",
+            "disabled=move || refresh_pending.get()",
+            "disabled=move || preferences_pending.get()",
+            "operator-action-feedback",
+            "operator-action-button",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations operator action timing source contract {required}"
+            );
+        }
+
+        for required_state in [
+            "\"clicked\"",
+            "\"pending\"",
+            "\"saved\"",
+            "\"failed\"",
+            "\"retry\"",
+            "\"blocked\"",
+        ] {
+            assert!(
+                source.contains(required_state),
+                "missing Operations operator action timing state {required_state}"
+            );
+        }
+
+        for required in [
+            "--ops-action-clicked-bg",
+            "--ops-action-pending-bg",
+            "--ops-action-saved-bg",
+            "--ops-action-failed-bg",
+            "--ops-action-retry-bg",
+            "--ops-action-blocked-bg",
+            ".operator-action-feedback[data-state=\"clicked\"]",
+            ".operator-action-feedback[data-state=\"pending\"]",
+            ".operator-action-feedback[data-state=\"saved\"]",
+            ".operator-action-feedback[data-state=\"failed\"]",
+            ".operator-action-feedback[data-state=\"retry\"]",
+            ".operator-action-feedback[data-state=\"blocked\"]",
+            ".operator-action-button[data-action-state=\"pending\"]",
+            ".operator-action-button[data-action-state=\"blocked\"]",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing Operations operator action timing CSS contract {required}"
+            );
+        }
+
+        for required in [
+            "assertOperatorActionTimingFeedback",
+            "expectDuplicateClickPrevention",
+            "expectOperatorFeedbackLanguage",
+            "expectPendingSavedFailedRetryBlockedStates",
+            "operator action feedback",
+        ] {
+            assert!(
+                smoke.contains(required),
+                "missing Operations operator action timing smoke coverage {required}"
+            );
+        }
+
+        for required in [
+            "Operator Action Timing Feedback Rules",
+            "clicked",
+            "pending",
+            "saved",
+            "failed",
+            "retry available",
+            "blocked",
+            "double-submit",
+            "plain-English",
+            "no raw route names",
+            "no internal enum codes",
+        ] {
+            assert!(
+                visual_contract.contains(required),
+                "missing Operations operator action timing visual contract {required}"
+            );
+        }
+
+        assert!(route_docs.contains("Operations operator action timing feedback"));
+        assert!(route_docs.contains("No new backend route is added"));
+        assert!(route_docs.contains("GET /api/operations/command-center"));
+        assert!(route_docs.contains("PUT /api/operations/preferences"));
+    }
+
+    #[test]
+    fn operations_standard_state_contract_is_documented_and_smoked() {
+        let source = include_str!("operations.rs");
+        let styles = include_str!("../../styles.css");
+        let smoke = include_str!("../../../e2e/operations_smoke.spec.ts");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let visual_contract = include_str!("../../../docs/operations-visual-contract.md");
+
+        for required in [
+            "OperationsStandardState",
+            "operations_standard_state_view",
+            "operations_standard_state_kind",
+            "operations_standard_state_copy_is_safe",
+            "operations-state-standard",
+            "operations-state-degraded",
+            "operations-state-denied",
+            "operations-state-no-results",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations standard state source contract {required}"
+            );
+        }
+
+        for required_state in [
+            "\"loading\"",
+            "\"empty\"",
+            "\"error\"",
+            "\"degraded\"",
+            "\"denied\"",
+            "\"no-results\"",
+        ] {
+            assert!(
+                source.contains(required_state),
+                "missing Operations standard state token {required_state}"
+            );
+        }
+
+        for required in [
+            "--ops-state-degraded-bg",
+            "--ops-state-denied-bg",
+            "--ops-state-no-results-bg",
+            ".operations-state-standard",
+            ".operations-state-standard[data-state=\"loading\"]",
+            ".operations-state-standard[data-state=\"empty\"]",
+            ".operations-state-standard[data-state=\"error\"]",
+            ".operations-state-standard[data-state=\"degraded\"]",
+            ".operations-state-standard[data-state=\"denied\"]",
+            ".operations-state-standard[data-state=\"no-results\"]",
+            ".operations-state-degraded",
+            ".operations-state-denied",
+            ".operations-state-no-results",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing Operations standard state CSS contract {required}"
+            );
+        }
+
+        for required in [
+            "assertStandardOperationsStates",
+            "expectStandardStateTokens",
+            "expectStandardStateLayout",
+            "expectStandardStateLanguage",
+        ] {
+            assert!(
+                smoke.contains(required),
+                "missing Operations standard state smoke coverage {required}"
+            );
+        }
+
+        for required in [
+            "Standard State Rules",
+            "No records",
+            "Loading",
+            "Request failed",
+            "Degraded",
+            "Permission denied",
+            "No matching results",
+            "partially available data",
+            "operator-safe next steps",
+            "must not expose restricted routes",
+        ] {
+            assert!(
+                visual_contract.contains(required),
+                "missing Operations standard state visual contract {required}"
+            );
+        }
+
+        assert!(route_docs
+            .contains("Operations standard empty loading error degraded unauthorized states"));
+        assert!(route_docs.contains("No new backend route is added"));
+        assert!(route_docs.contains("GET /api/operations/command-center"));
+    }
+
+    #[test]
+    fn operations_print_export_visual_sanity_contract_is_documented_and_smoked() {
+        let styles = include_str!("../../styles.css");
+        let smoke = include_str!("../../../e2e/operations_smoke.spec.ts");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let visual_contract = include_str!("../../../docs/operations-visual-contract.md");
+
+        for required in [
+            "--ops-export-paper-bg",
+            "--ops-export-paper-fg",
+            "--ops-export-paper-border",
+            ".operations-export-surface",
+            ".operations-print-surface",
+            ".document-preview-panel",
+            ".document-preview-frame",
+            "@media print",
+            "print-color-adjust: exact",
+            "box-shadow: none",
+            ".app-shell",
+            ".side-rail",
+            ".top-bar",
+            ".feature-header",
+            ".operator-action-feedback-stack",
+            ".operations-export-controls",
+            ".operations-export-content",
+            ".operations-export-redacted",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing Operations print/export CSS contract {required}"
+            );
+        }
+
+        for required in [
+            "assertPrintExportVisualSanity",
+            "expectPrintExportTokens",
+            "expectPrintMediaContract",
+            "expectExportControlsSeparatedFromContent",
+            "expectPreviewAndDownloadSurfacesReadable",
+        ] {
+            assert!(
+                smoke.contains(required),
+                "missing Operations print/export smoke coverage {required}"
+            );
+        }
+
+        for required in [
+            "Print And Export Visual Sanity Rules",
+            "downloaded reports",
+            "document previews",
+            "printable views",
+            "dark UI chrome",
+            "readable contrast",
+            "company identity",
+            "restricted fields",
+            "export UI controls separate",
+        ] {
+            assert!(
+                visual_contract.contains(required),
+                "missing Operations print/export visual contract {required}"
+            );
+        }
+
+        assert!(route_docs.contains("Operations print and export visual sanity"));
+        assert!(route_docs.contains("No new backend route is added"));
+        assert!(route_docs.contains("GET /api/search/export"));
+        assert!(route_docs.contains("GET /api/loadboard/loads/export"));
+        assert!(route_docs.contains("POST /api/operations/exports"));
+        assert!(route_docs.contains("POST /api/documents/export"));
+        assert!(route_docs.contains("POST /api/documents/:id/download"));
+        assert!(route_docs.contains("POST /api/document-templates/:template_id/export"));
+    }
+
+    #[test]
+    fn operations_production_copy_cleanup_contract_is_documented_and_smoked() {
+        let styles = include_str!("../../styles.css");
+        let smoke = include_str!("../../../e2e/operations_smoke.spec.ts");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let visual_contract = include_str!("../../../docs/operations-visual-contract.md");
+
+        for required in [
+            "Production Copy Cleanup Rules",
+            "raw route names",
+            "raw error codes",
+            "internal enum names",
+            "placeholder labels",
+            "verbose helper copy",
+            "engineering-only language",
+            "plain-English labels",
+            "technical details",
+            "Operations, Search, Dashboard, Loads, New Load, Tasks, Load Boards, Tracking, EDI, Documents, Document Templates, Customers, Shippers, Assets, Carriers, and Locations",
+        ] {
+            assert!(
+                visual_contract.contains(required),
+                "missing Operations production copy contract text {required}"
+            );
+        }
+
+        for required_css in [
+            ".operations-technical-details",
+            "font-size: 0.72rem",
+            "color: var(--ops-text-muted)",
+            "border: 1px solid var(--ops-border-quiet)",
+            ".operations-technical-details summary",
+            ".operations-technical-details code",
+        ] {
+            assert!(
+                styles.contains(required_css),
+                "missing Operations production copy CSS contract {required_css}"
+            );
+        }
+
+        for required_smoke in [
+            "expectProductionCopyContract",
+            "technicalDetailsSelectors",
+            "copyForbiddenPatterns",
+            "raw route names",
+            "raw error codes",
+            "internal enum names",
+            "placeholder labels",
+            "verbose helper copy",
+            "engineering-only language",
+            "Operations production copy cleanup",
+        ] {
+            assert!(
+                smoke.contains(required_smoke),
+                "missing Operations production copy smoke coverage {required_smoke}"
+            );
+        }
+
+        assert!(route_docs.contains("Operations production copy cleanup"));
+        assert!(route_docs.contains("No backend route was added"));
+        assert!(route_docs.contains("existing API routes are preserved unchanged"));
+        assert!(route_docs.contains("/operations"));
+        assert!(route_docs.contains("/loads/new"));
+        assert!(route_docs.contains("/document-templates"));
     }
 
     #[test]

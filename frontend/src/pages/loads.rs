@@ -12249,9 +12249,17 @@ fn install_new_load_beforeunload_guard(
             }
         }),
     );
-    let _ =
-        window.add_event_listener_with_callback("beforeunload", callback.as_ref().unchecked_ref());
-    callback.forget();
+    if window
+        .add_event_listener_with_callback("beforeunload", callback.as_ref().unchecked_ref())
+        .is_err()
+    {
+        return;
+    }
+    on_cleanup(move || {
+        let _ = window
+            .remove_event_listener_with_callback("beforeunload", callback.as_ref().unchecked_ref());
+        drop(callback);
+    });
 }
 
 #[cfg(not(target_arch = "wasm32"))]

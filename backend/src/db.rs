@@ -2602,27 +2602,31 @@ mod tests {
     }
 
     #[test]
-    fn xyz_demo_pack_migration_is_noop_and_cleanup_removes_operations_seed_rows() {
+    fn xyz_demo_pack_migration_is_immutable_and_cleanup_removes_operations_seed_rows() {
         let migration = include_str!("../migrations/0137_xyz_xpress_operations_demo_pack.sql")
             .to_ascii_lowercase();
         let cleanup = include_str!("../migrations/0152_remove_xyz_xpress_operations_demo_pack.sql")
             .to_ascii_lowercase();
 
         for required in [
-            "production no-op",
-            "fresh databases must",
-            "not receive demo loads",
-            "0152_remove_xyz_xpress_operations_demo_pack.sql",
+            "demo pack is scoped only to the xyz xpress ltd demo account",
+            "must never seed global/base data",
+            "info@xyzxpressltd.com",
+            "insert into customers",
+            "insert into carriers",
+            "insert into loads",
+            "insert into tasks",
+            "insert into customer_tenders",
         ] {
             assert!(
                 migration.contains(required),
-                "missing production no-op demo migration requirement {required}"
+                "missing immutable demo seed migration requirement {required}"
             );
         }
 
         assert!(
-            !migration.contains("insert into"),
-            "old demo migration must not seed production panels"
+            !migration.contains("northstar freight"),
+            "historical migration 0137 must not be rewritten to satisfy smoke data"
         );
 
         for required in [

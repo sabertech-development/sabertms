@@ -3463,7 +3463,7 @@ pub fn EdiPage() -> impl IntoView {
                     <div class="grid-header">
                         <div>
                             <h2>"Tender Queue"</h2>
-                            <p class="edi-route-note">{EDI_TENDER_TABLE_ROUTE}</p>
+                            <p class="edi-route-note">"Incoming customer tenders"</p>
                         </div>
                     </div>
                     <div class="edi-preference-bar" aria-label="EDI tender preferences">
@@ -11376,6 +11376,17 @@ mod tests {
                 .iter()
                 .all(|column| column.min_width_px >= 110),
             "operator columns must keep a readable minimum width"
+        );
+    }
+
+    #[test]
+    fn edi_tender_queue_note_uses_plain_operator_copy() {
+        let source = include_str!("edi.rs");
+
+        assert!(source.contains("<p class=\"edi-route-note\">\"Incoming customer tenders\"</p>"));
+        assert!(
+            !source.contains("<p class=\"edi-route-note\">{EDI_TENDER_TABLE_ROUTE}</p>"),
+            "EDI tender queue note must not expose raw API route text"
         );
     }
 

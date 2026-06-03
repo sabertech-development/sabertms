@@ -6,8 +6,12 @@ $ErrorActionPreference = "Stop"
 
 $requiredFiles = @(
     "docs/operations-production-readiness-review.md",
+    "docs/operations-production-evidence-index.md",
     "apiroutes.md",
+    "scripts/operations-production-evidence-check.ps1",
     "scripts/check-migration-manifest.ps1",
+    "scripts/check-migration-rollback-classification.ps1",
+    "docs/migration-rollback-classification.md",
     "frontend/src/pages/search.rs",
     "frontend/src/pages/dashboard.rs",
     "frontend/src/pages/loads.rs",
@@ -92,6 +96,7 @@ $requiredReviewTerms = @(
     "smoke tests per operations tab",
     "migration validation",
     "route documentation",
+    "production evidence index",
     "no placeholder data",
     "no unreachable buttons",
     "broken auth",
@@ -104,6 +109,8 @@ $requiredReviewTerms = @(
     "release blocked",
     "cargo test --workspace",
     "powershell -executionpolicy bypass -file scripts/check-migration-manifest.ps1",
+    "powershell -executionpolicy bypass -file scripts/check-migration-rollback-classification.ps1",
+    "powershell -executionpolicy bypass -file scripts/operations-production-evidence-check.ps1",
     "stloads remains the loadboard of record"
 )
 
@@ -113,9 +120,19 @@ foreach ($term in $requiredReviewTerms) {
     }
 }
 
+powershell -ExecutionPolicy Bypass -File scripts/operations-production-evidence-check.ps1
+if ($LASTEXITCODE -ne 0) {
+    throw "Operations production readiness evidence index check failed."
+}
+
 powershell -ExecutionPolicy Bypass -File scripts/check-migration-manifest.ps1
 if ($LASTEXITCODE -ne 0) {
     throw "Operations production readiness migration manifest check failed."
+}
+
+powershell -ExecutionPolicy Bypass -File scripts/check-migration-rollback-classification.ps1
+if ($LASTEXITCODE -ne 0) {
+    throw "Operations production readiness migration rollback classification check failed."
 }
 
 if (-not $SkipCargo) {

@@ -44,6 +44,32 @@ const DEFAULT_SORT: &str = "priority_desc";
 const OPERATIONS_EXPORT_DEFAULT_ROWS: i64 = 100;
 const OPERATIONS_EXPORT_MAX_ROWS: i64 = 500;
 const OPERATIONS_EXPORTS_PER_HOUR: i64 = 10;
+const OPERATIONS_EXPORT_DOWNLOAD_TTL_HOURS: i64 = 24;
+const OPERATIONS_EXPORT_RETENTION_CLASS: &str = "operations_export_metadata_3_years";
+const OPERATIONS_EXPORT_FULL_REDACTION_PROFILE: &str = "operations_full_internal";
+const OPERATIONS_EXPORT_REDACTED_PROFILE: &str = "operations_standard_redacted";
+const OPERATIONS_FREEZE_MODE_ERROR: &str = "operations_freeze_mode_active";
+const OPERATIONS_FREEZE_MESSAGE: &str =
+    "Operational freeze mode is active. Risky changes are paused; safe review work remains available.";
+const OPERATIONS_FREEZE_BLOCKED_ACTIONS: &[(&str, &str)] = &[
+    ("operations", "bulk_actions"),
+    ("operations", "destructive_deletes"),
+    ("load_boards", "automated_stloads_publish"),
+    ("load_boards", "webhook_retry"),
+    ("edi_tenders", "auto_tender_decision"),
+    ("documents", "ocr_retry"),
+    ("loads", "auto_dispatch"),
+    ("loads", "auto_close"),
+];
+const OPERATIONS_FREEZE_SAFE_ACTIONS: &[(&str, &str)] = &[
+    ("operations", "read_only_review"),
+    ("operations", "audit_reads"),
+    ("tracking", "manual_check_call"),
+    ("tasks", "create_task"),
+    ("documents", "safe_upload"),
+    ("edi_tenders", "manual_review"),
+    ("load_boards", "review_posting_status"),
+];
 const OPERATIONS_ACTIVITY_RECORD_TYPES: &[&str] = &[
     "load",
     "carrier",
@@ -254,7 +280,28 @@ struct OperationsObservabilityContractResponse {
     structured_log_fields: Vec<&'static str>,
     alerts: Vec<OperationsAlertDefinition>,
     degradation_policy: OperationsFeatureDegradationPolicy,
+    customer_safe_degradation_copy: OperationsCustomerSafeDegradationCopyContract,
     redaction_policy: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsCustomerSafeDegradationCopyContract {
+    route: &'static str,
+    surfaces: Vec<&'static str>,
+    states: Vec<OperationsCustomerSafeDegradationCopy>,
+    prohibited_terms: Vec<&'static str>,
+    enforcement: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsCustomerSafeDegradationCopy {
+    state: &'static str,
+    operator_message: &'static str,
+    customer_message: &'static str,
+    notification_message: &'static str,
+    export_message: &'static str,
+    incident_status_template: &'static str,
+    retry_window_copy: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -802,6 +849,8 @@ struct OperationsExportRequest {
     format: String,
     #[serde(default)]
     filters: serde_json::Value,
+    #[serde(default)]
+    selected_record_ids: Vec<String>,
     limit: Option<i64>,
     reason: String,
 }
@@ -815,6 +864,9 @@ struct OperationsExportResponse {
     row_count: usize,
     limit: i64,
     redaction_state: String,
+    redaction_profile: String,
+    retention_class: String,
+    download_expires_at: DateTime<Utc>,
     filter_metadata: serde_json::Value,
     rows: Vec<serde_json::Value>,
 }
@@ -1307,7 +1359,12 @@ async fn operations_command_center(
     }
 
     match operations_command_center_from_db(db, company_name, &user, query).await {
-        Ok(response) => Json(response).into_response(),
+        Ok(mut response) => {
+            if operations_freeze_mode_enabled(&state) {
+                apply_operations_freeze_degradation(&mut response.feature_degradation);
+            }
+            Json(response).into_response()
+        }
         Err(_) => operations_error(StatusCode::INTERNAL_SERVER_ERROR, "operations_query_failed"),
     }
 }
@@ -2133,6 +2190,9 @@ async fn post_operations_bulk_review(
         Ok(context) => context,
         Err(response) => return response,
     };
+    if let Err(response) = operations_freeze_guard(&state) {
+        return response;
+    }
     if let Err(code) = validate_operations_bulk_review_request(&payload) {
         return operations_error(StatusCode::BAD_REQUEST, code);
     }
@@ -3044,6 +3104,10 @@ async fn operations_export_response_from_db(
     } else {
         "redacted".to_string()
     };
+    let redaction_profile = operations_export_redaction_profile(can_view_restricted);
+    let retention_class = OPERATIONS_EXPORT_RETENTION_CLASS.to_string();
+    let download_expires_at =
+        Utc::now() + chrono::Duration::hours(OPERATIONS_EXPORT_DOWNLOAD_TTL_HOURS);
     let export_id = record_operations_export_event(
         db,
         company_name,
@@ -3053,7 +3117,11 @@ async fn operations_export_response_from_db(
         &format,
         rows.len(),
         &filter_metadata,
+        &payload.selected_record_ids,
         &redaction_state,
+        &redaction_profile,
+        &retention_class,
+        download_expires_at,
         &payload.reason,
     )
     .await?;
@@ -3066,6 +3134,9 @@ async fn operations_export_response_from_db(
         row_count: rows.len(),
         limit,
         redaction_state,
+        redaction_profile,
+        retention_class,
+        download_expires_at,
         filter_metadata,
         rows,
     })
@@ -3101,16 +3172,22 @@ async fn record_operations_export_event(
     format: &str,
     row_count: usize,
     filter_metadata: &serde_json::Value,
+    selected_record_ids: &[String],
     redaction_state: &str,
+    redaction_profile: &str,
+    retention_class: &str,
+    download_expires_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<String, sqlx::Error> {
+    let selected_records = operations_export_selected_records_metadata(selected_record_ids);
     let export_id: uuid::Uuid = sqlx::query_scalar(
         r#"
         insert into operations_export_events (
             company_name, user_id, user_email, dataset, format, row_count,
-            filters, redaction_state, reason, correlation_id, created_at
+            filters, selected_records, redaction_state, redaction_profile, retention_class,
+            download_expires_at, reason, correlation_id, created_at
         )
-        values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, now())
+        values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $12, $13, $14, now())
         returning id
         "#,
     )
@@ -3121,7 +3198,11 @@ async fn record_operations_export_event(
     .bind(format)
     .bind(row_count as i32)
     .bind(filter_metadata)
+    .bind(&selected_records)
     .bind(redaction_state)
+    .bind(redaction_profile)
+    .bind(retention_class)
+    .bind(download_expires_at)
     .bind(reason.trim())
     .bind(correlation_id(headers))
     .fetch_one(db)
@@ -3142,7 +3223,11 @@ async fn record_operations_export_event(
             "format": format,
             "row_count": row_count,
             "redaction_state": redaction_state,
-            "filters": filter_metadata
+            "redaction_profile": redaction_profile,
+            "retention_class": retention_class,
+            "download_expires_at": download_expires_at,
+            "filters": filter_metadata,
+            "selected_records": selected_records
         })),
         Some(reason),
     )
@@ -5190,9 +5275,135 @@ fn operations_observability_contract() -> OperationsObservabilityContractRespons
             &[],
             Utc::now(),
         )),
+        customer_safe_degradation_copy: operations_customer_safe_degradation_copy_contract(),
         redaction_policy:
             "structured logs and metrics must include correlation and route context without private notes, contact details, coordinates, margin, cost data, credentials, or payload bodies",
     }
+}
+
+fn operations_customer_safe_degradation_copy_contract(
+) -> OperationsCustomerSafeDegradationCopyContract {
+    OperationsCustomerSafeDegradationCopyContract {
+        route: "GET /api/operations/observability",
+        surfaces: vec![
+            "ui_error_states",
+            "notifications",
+            "exports",
+            "incident_status_updates",
+            "command_center_degradation",
+            "post_deploy_smoke",
+        ],
+        states: operations_customer_safe_degradation_copy_states(),
+        prohibited_terms: vec![
+            "sql",
+            "stack trace",
+            "credential",
+            "token",
+            "raw provider payload",
+            "private note",
+            "contact detail",
+            "precise coordinate",
+            "margin",
+            "cost data",
+            "secret",
+            "database url",
+            "authorization header",
+        ],
+        enforcement: vec![
+            "use catalog copy for provider outage, stale data, partial failure, retry window, degraded module, and recovered service states",
+            "hide implementation details behind support-visible audit and observability records",
+            "redact restricted fields before notifications, exports, customer portal responses, and incident updates",
+            "block release when UI, notification, export, or incident copy includes a prohibited term",
+        ],
+    }
+}
+
+fn operations_customer_safe_degradation_copy_states() -> Vec<OperationsCustomerSafeDegradationCopy>
+{
+    vec![
+        OperationsCustomerSafeDegradationCopy {
+            state: "provider_outage",
+            operator_message:
+                "A connected service is unavailable. Keep safe review work moving and pause dependent actions.",
+            customer_message:
+                "Some Operations updates are delayed. Freight records remain protected.",
+            notification_message:
+                "Operations updates are delayed. Safe review work remains available.",
+            export_message:
+                "Some update sources were delayed when this export was created.",
+            incident_status_template:
+                "We are investigating delayed Operations updates. Records remain protected. Next update: {time}.",
+            retry_window_copy: "Retry dependent actions after service recovery is confirmed.",
+        },
+        OperationsCustomerSafeDegradationCopy {
+            state: "stale_data",
+            operator_message:
+                "Visible data may be out of date. Refresh before provider-dependent actions.",
+            customer_message:
+                "Some update times may lag while Operations refreshes current status.",
+            notification_message:
+                "Data may be stale. Review visible records before taking action.",
+            export_message: "This export may include records awaiting a fresh update.",
+            incident_status_template:
+                "Operations data is refreshing more slowly than usual. Next update: {time}.",
+            retry_window_copy: "Refresh and retry after the next successful update.",
+        },
+        OperationsCustomerSafeDegradationCopy {
+            state: "partial_failure",
+            operator_message:
+                "Part of Operations is delayed. Unaffected workflows remain available.",
+            customer_message:
+                "Some updates are delayed while other Operations work continues.",
+            notification_message:
+                "Partial Operations delay detected. Unaffected workflows remain available.",
+            export_message:
+                "This export includes available records and marks delayed sections separately.",
+            incident_status_template:
+                "Part of Operations is delayed while unaffected work continues. Next update: {time}.",
+            retry_window_copy: "Retry paused work after the affected section is healthy.",
+        },
+        OperationsCustomerSafeDegradationCopy {
+            state: "retry_window",
+            operator_message:
+                "Retry is paused until the next safe window. Keep review and audit work available.",
+            customer_message:
+                "A delayed update is scheduled for the next safe retry window.",
+            notification_message: "Retry is paused until the next safe window.",
+            export_message:
+                "Retry timing was pending when this export was created.",
+            incident_status_template:
+                "A safe retry window is pending. Current records remain protected. Next update: {time}.",
+            retry_window_copy: "Use the next listed retry window or wait for recovery confirmation.",
+        },
+        OperationsCustomerSafeDegradationCopy {
+            state: "degraded_module",
+            operator_message:
+                "This module is degraded. Safe manual work stays available while dependent actions are paused.",
+            customer_message:
+                "One Operations area is delayed. The team can still review protected records.",
+            notification_message:
+                "Module degraded. Safe manual work remains available.",
+            export_message:
+                "This export marks degraded module sections separately.",
+            incident_status_template:
+                "One Operations area is delayed. Safe review remains available. Next update: {time}.",
+            retry_window_copy: "Retry paused actions after the module returns to normal.",
+        },
+        OperationsCustomerSafeDegradationCopy {
+            state: "recovered_service",
+            operator_message:
+                "Service has recovered. Refresh records before resuming paused actions.",
+            customer_message:
+                "Delayed Operations updates have recovered and records are refreshing.",
+            notification_message:
+                "Operations recovery confirmed. Refresh before resuming paused work.",
+            export_message:
+                "Service recovery was confirmed before this export was created.",
+            incident_status_template:
+                "Operations updates have recovered and records are refreshing. Next update: {time}.",
+            retry_window_copy: "Refresh records, then resume eligible actions.",
+        },
+    ]
 }
 
 fn operations_observability_metrics() -> Vec<OperationsMetricDefinition> {
@@ -7292,6 +7503,66 @@ fn operations_feature_degradation_policy(
     }
 }
 
+fn operations_freeze_mode_enabled(state: &AppState) -> bool {
+    state.config.operations_freeze_mode
+}
+
+fn operations_freeze_guard(state: &AppState) -> Result<(), Response> {
+    if operations_freeze_mode_enabled(state) {
+        Err(operations_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            OPERATIONS_FREEZE_MODE_ERROR,
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn apply_operations_freeze_degradation(policy: &mut OperationsFeatureDegradationPolicy) {
+    let freeze_reason = OPERATIONS_FREEZE_MESSAGE.to_string();
+    let safe_actions = OPERATIONS_FREEZE_SAFE_ACTIONS
+        .iter()
+        .map(|(_, action)| (*action).to_string())
+        .collect::<Vec<_>>();
+    let unsafe_actions = OPERATIONS_FREEZE_BLOCKED_ACTIONS
+        .iter()
+        .map(|(_, action)| (*action).to_string())
+        .collect::<Vec<_>>();
+
+    policy.overall_state = "operations_freeze".to_string();
+    policy.message = freeze_reason.clone();
+    if !policy
+        .degraded_modules
+        .iter()
+        .any(|module| module.module == "operations_freeze")
+    {
+        policy
+            .degraded_modules
+            .push(OperationsModuleDegradationPolicy {
+                module: "operations_freeze".to_string(),
+                state: "frozen".to_string(),
+                usable_reads: true,
+                safe_actions_enabled: safe_actions,
+                unsafe_actions_disabled: unsafe_actions,
+                message: freeze_reason.clone(),
+            });
+    }
+
+    for (module, action) in OPERATIONS_FREEZE_BLOCKED_ACTIONS {
+        if !policy
+            .disabled_actions
+            .iter()
+            .any(|disabled| disabled.module == *module && disabled.action == *action)
+        {
+            policy.disabled_actions.push(OperationsDisabledAction {
+                module: (*module).to_string(),
+                action: (*action).to_string(),
+                reason: freeze_reason.clone(),
+            });
+        }
+    }
+}
+
 fn operations_module_degradation_policy(
     freshness: &OperationsSourceFreshness,
 ) -> OperationsModuleDegradationPolicy {
@@ -7577,6 +7848,7 @@ fn operations_error_retryable(code: &str) -> bool {
         || code.ends_with("_write_failed")
         || code.ends_with("_failed")
         || code == "operations_idempotency_in_progress"
+        || code == OPERATIONS_FREEZE_MODE_ERROR
 }
 
 fn operations_error_message(code: &str) -> &'static str {
@@ -7593,6 +7865,7 @@ fn operations_error_message(code: &str) -> &'static str {
         "operations_bulk_review_not_confirmed" => "Review and confirm the bulk action first.",
         "operations_search_too_broad" => "Enter at least two characters or add a filter.",
         "operations_exception_not_found" => "That Operations record was not found.",
+        OPERATIONS_FREEZE_MODE_ERROR => OPERATIONS_FREEZE_MESSAGE,
         code if code.contains("_required") => "Required information is missing.",
         code if code.contains("_invalid") => "Some information is not valid.",
         code if code.ends_with("_query_failed") || code.ends_with("_write_failed") => {
@@ -7619,6 +7892,9 @@ fn operations_error_next_action(code: &str) -> &'static str {
             "Add another character or narrow the search with a filter."
         }
         "operations_exception_not_found" => "Refresh the list and select the record again.",
+        OPERATIONS_FREEZE_MODE_ERROR => {
+            "Continue read-only review or ask an administrator to turn off freeze mode after the incident."
+        }
         code if code.contains("_required") => "Complete the required field and try again.",
         code if code.contains("_invalid") => "Correct the highlighted information and try again.",
         code if code.ends_with("_query_failed") || code.ends_with("_write_failed") => {
@@ -7900,6 +8176,14 @@ fn can_view_operations_export_restricted_fields(user: &AuthUser) -> bool {
         || has_permission(user, "search.admin")
 }
 
+fn operations_export_redaction_profile(can_view_restricted: bool) -> String {
+    if can_view_restricted {
+        OPERATIONS_EXPORT_FULL_REDACTION_PROFILE.to_string()
+    } else {
+        OPERATIONS_EXPORT_REDACTED_PROFILE.to_string()
+    }
+}
+
 fn can_view_operations_handoff_restricted_notes(user: &AuthUser) -> bool {
     has_permission(user, "operations.handoffs.restricted")
         || has_permission(user, "operations.admin")
@@ -8019,6 +8303,16 @@ fn validate_operations_export_request(
     }
     if payload.limit.unwrap_or(OPERATIONS_EXPORT_DEFAULT_ROWS) < 1 {
         return Err("operations_export_limit_invalid");
+    }
+    if payload.selected_record_ids.len() > OPERATIONS_EXPORT_MAX_ROWS as usize {
+        return Err("operations_export_selected_records_exceeded");
+    }
+    if payload
+        .selected_record_ids
+        .iter()
+        .any(|record_id| record_id.trim().is_empty() || record_id.len() > 128)
+    {
+        return Err("operations_export_selected_records_invalid");
     }
     required_raw_str(&payload.reason, "operations_export_reason_required")?;
     Ok(())
@@ -8252,6 +8546,17 @@ fn operations_export_filter_metadata(
         "requested_limit": resolved_limit,
         "filters": payload.filters,
     })
+}
+
+fn operations_export_selected_records_metadata(
+    selected_record_ids: &[String],
+) -> serde_json::Value {
+    serde_json::Value::Array(
+        selected_record_ids
+            .iter()
+            .map(|record_id| serde_json::Value::String(record_id.trim().to_string()))
+            .collect(),
+    )
 }
 
 fn operations_export_command_center_query(
@@ -10159,6 +10464,71 @@ mod tests {
     }
 
     #[test]
+    fn operations_freeze_policy_blocks_risky_actions_and_keeps_safe_work() {
+        let freshness = operations_freshness_summary(
+            &[command_center_test_item(
+                "load-1", "loads", "normal", "normal", "standard", "0", "Dispatch",
+            )],
+            Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
+        );
+        let mut policy = operations_feature_degradation_policy(&freshness);
+
+        apply_operations_freeze_degradation(&mut policy);
+
+        assert_eq!(policy.overall_state, "operations_freeze");
+        assert_eq!(policy.message, OPERATIONS_FREEZE_MESSAGE);
+        let freeze_module = policy
+            .degraded_modules
+            .iter()
+            .find(|module| module.module == "operations_freeze")
+            .expect("freeze module policy");
+        assert!(freeze_module.usable_reads);
+        for (_, action) in OPERATIONS_FREEZE_SAFE_ACTIONS {
+            assert!(
+                freeze_module
+                    .safe_actions_enabled
+                    .contains(&(*action).to_string()),
+                "missing freeze-safe action {action}"
+            );
+        }
+        for (module, action) in OPERATIONS_FREEZE_BLOCKED_ACTIONS {
+            assert!(
+                policy.disabled_actions.iter().any(|disabled| {
+                    disabled.module == *module
+                        && disabled.action == *action
+                        && disabled.reason == OPERATIONS_FREEZE_MESSAGE
+                }),
+                "missing freeze-blocked action {module}/{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_freeze_error_copy_is_operator_safe_and_retryable() {
+        let body = operations_error_body(OPERATIONS_FREEZE_MODE_ERROR);
+
+        assert_eq!(body.error, OPERATIONS_FREEZE_MODE_ERROR);
+        assert_eq!(body.message, OPERATIONS_FREEZE_MESSAGE);
+        assert!(body.retryable);
+        assert!(body.next_action.contains("read-only review"));
+
+        let combined = format!("{} {}", body.message, body.next_action).to_ascii_lowercase();
+        for forbidden in [
+            "sql",
+            "stack",
+            "panic",
+            "token",
+            "credential",
+            "raw provider",
+        ] {
+            assert!(
+                !combined.contains(forbidden),
+                "freeze copy leaked unsafe term {forbidden}: {combined}"
+            );
+        }
+    }
+
+    #[test]
     fn operations_data_quality_checks_detect_route_and_track_corrections() {
         let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
         let mut missing_owner =
@@ -10318,6 +10688,8 @@ mod tests {
     fn operations_export_controls_contract_requires_permission_redaction_audit_limits_and_docs() {
         let source = include_str!("operations.rs");
         let migration = include_str!("../../migrations/0150_operations_export_events.sql");
+        let forward_migration =
+            include_str!("../../migrations/0153_operations_export_governance.sql");
         let docs = include_str!("../../../apiroutes.md");
 
         for required in [
@@ -10334,6 +10706,11 @@ mod tests {
             "operations_export_rate_limited",
             "operations_export_limit_exceeded",
             "record_operations_audit_event",
+            "selected_record_ids",
+            "OPERATIONS_EXPORT_RETENTION_CLASS",
+            "OPERATIONS_EXPORT_DOWNLOAD_TTL_HOURS",
+            "operations_export_redaction_profile",
+            "operations_export_selected_records_metadata",
         ] {
             assert!(
                 source.contains(required),
@@ -10354,6 +10731,21 @@ mod tests {
             assert!(
                 migration.contains(required),
                 "missing Operations export migration fragment {required}"
+            );
+        }
+
+        for required in [
+            "alter table operations_export_events",
+            "add column if not exists selected_records jsonb not null default '[]'::jsonb",
+            "add column if not exists redaction_profile text not null default 'operations_standard_redacted'",
+            "add column if not exists retention_class text not null default 'operations_export_metadata_3_years'",
+            "add column if not exists download_expires_at timestamptz not null default (now() + interval '24 hours')",
+            "operations_export_events_redaction_profile_ck",
+            "operations_export_events_retention_class_ck",
+        ] {
+            assert!(
+                forward_migration.contains(required),
+                "missing Operations export forward migration fragment {required}"
             );
         }
 
@@ -10405,6 +10797,7 @@ mod tests {
             dataset: " command_center ".to_string(),
             format: " json ".to_string(),
             filters: serde_json::json!({ "module": "loads", "owner": "dispatch" }),
+            selected_record_ids: vec![" load-1 ".to_string(), "task-2".to_string()],
             limit: Some(25),
             reason: "Manager review".to_string(),
         };
@@ -10413,6 +10806,18 @@ mod tests {
         assert_eq!(metadata["format"], "json");
         assert_eq!(metadata["requested_limit"], 25);
         assert_eq!(metadata["filters"]["module"], "loads");
+        assert_eq!(
+            operations_export_selected_records_metadata(&request.selected_record_ids),
+            serde_json::json!(["load-1", "task-2"])
+        );
+        assert_eq!(
+            operations_export_redaction_profile(false),
+            OPERATIONS_EXPORT_REDACTED_PROFILE
+        );
+        assert_eq!(
+            operations_export_redaction_profile(true),
+            OPERATIONS_EXPORT_FULL_REDACTION_PROFILE
+        );
 
         assert!(validate_operations_export_request(&request).is_ok());
         assert_eq!(
@@ -10421,6 +10826,13 @@ mod tests {
                 ..request.clone()
             }),
             Err("operations_export_limit_exceeded")
+        );
+        assert_eq!(
+            validate_operations_export_request(&OperationsExportRequest {
+                selected_record_ids: vec![" ".to_string()],
+                ..request.clone()
+            }),
+            Err("operations_export_selected_records_invalid")
         );
         assert_eq!(
             validate_operations_export_request(&OperationsExportRequest {
@@ -10618,10 +11030,110 @@ mod tests {
             "operations_feature_degradation_policy",
             "unsafe_actions_disabled",
             "safe_actions_enabled",
+            "OperationsCustomerSafeDegradationCopyContract",
+            "operations_customer_safe_degradation_copy_contract",
+            "customer_safe_degradation_copy",
         ] {
             assert!(
                 source.contains(required),
                 "missing Operations observability contract fragment {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_customer_safe_degradation_copy_covers_required_states_and_surfaces() {
+        let contract = operations_customer_safe_degradation_copy_contract();
+        let docs = include_str!("../../../docs/operations-customer-safe-degradation-copy.md");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let states = contract
+            .states
+            .iter()
+            .map(|copy| copy.state)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "provider_outage",
+            "stale_data",
+            "partial_failure",
+            "retry_window",
+            "degraded_module",
+            "recovered_service",
+        ] {
+            assert!(states.contains(&required), "missing copy state {required}");
+            assert!(
+                docs.contains(required),
+                "missing customer-safe copy docs state {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing route docs copy state {required}"
+            );
+        }
+
+        for surface in [
+            "ui_error_states",
+            "notifications",
+            "exports",
+            "incident_status_updates",
+            "command_center_degradation",
+            "post_deploy_smoke",
+        ] {
+            assert!(
+                contract.surfaces.contains(&surface),
+                "missing copy surface {surface}"
+            );
+            assert!(
+                docs.contains(surface),
+                "missing customer-safe copy docs surface {surface}"
+            );
+            assert!(
+                route_docs.contains(surface),
+                "missing route docs copy surface {surface}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_customer_safe_degradation_copy_rejects_restricted_language() {
+        let contract = operations_customer_safe_degradation_copy_contract();
+
+        for copy in &contract.states {
+            let combined = format!(
+                "{} {} {} {} {} {}",
+                copy.operator_message,
+                copy.customer_message,
+                copy.notification_message,
+                copy.export_message,
+                copy.incident_status_template,
+                copy.retry_window_copy
+            )
+            .to_ascii_lowercase();
+
+            for prohibited in &contract.prohibited_terms {
+                assert!(
+                    !combined.contains(&prohibited.to_ascii_lowercase()),
+                    "copy state {} leaked prohibited term {} in {}",
+                    copy.state,
+                    prohibited,
+                    combined
+                );
+            }
+        }
+
+        let docs = include_str!("../../../docs/operations-customer-safe-degradation-copy.md");
+        let route_docs = include_str!("../../../apiroutes.md");
+        for prohibited in &contract.prohibited_terms {
+            assert!(
+                docs.to_ascii_lowercase()
+                    .contains(&prohibited.to_ascii_lowercase()),
+                "docs missing prohibited term {prohibited}"
+            );
+            assert!(
+                route_docs
+                    .to_ascii_lowercase()
+                    .contains(&prohibited.to_ascii_lowercase()),
+                "route docs missing prohibited term {prohibited}"
             );
         }
     }
@@ -10766,8 +11278,10 @@ mod tests {
 
         for required in [
             "Operations Production Readiness Review",
+            "docs/operations-production-evidence-index.md",
             "smoke tests per operations tab",
             "migration validation",
+            "production evidence index",
             "route documentation",
             "no placeholder data",
             "no unreachable buttons",
@@ -10780,7 +11294,9 @@ mod tests {
             "business signoff",
             "release blocked",
             "cargo test --workspace",
+            "powershell -ExecutionPolicy Bypass -File scripts/operations-production-evidence-check.ps1",
             "powershell -ExecutionPolicy Bypass -File scripts/check-migration-manifest.ps1",
+            "powershell -ExecutionPolicy Bypass -File scripts/check-migration-rollback-classification.ps1",
             "STLoads remains the loadboard of record",
         ] {
             assert!(
@@ -10815,7 +11331,10 @@ mod tests {
             "$requiredRouteDocs",
             "$requiredReviewTerms",
             "$forbiddenSourceTerms",
+            "scripts/operations-production-evidence-check.ps1",
             "scripts/check-migration-manifest.ps1",
+            "scripts/check-migration-rollback-classification.ps1",
+            "docs/migration-rollback-classification.md",
             "cargo test --workspace",
             "operations_release_readiness_review_has_executable_release_gate",
             "Operations production readiness check passed.",
@@ -10823,6 +11342,254 @@ mod tests {
             assert!(
                 script.contains(required_script_text),
                 "missing Operations production readiness script text {required_script_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_production_evidence_index_links_required_release_artifacts() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let index = include_str!("../../../docs/operations-production-evidence-index.md");
+        let script = include_str!("../../../scripts/operations-production-evidence-check.ps1");
+        let readiness = include_str!("../../../docs/operations-production-readiness-review.md");
+
+        for required in [
+            "Operations Production Evidence Index",
+            "readiness review",
+            "smoke tests",
+            "post-deploy smoke",
+            "disaster recovery",
+            "recovery drills",
+            "incident response",
+            "visual contract",
+            "accessibility",
+            "performance",
+            "Code Engine rollback",
+            "migration manifest",
+            "migration rollback classification",
+            "permission regression",
+            "exports governance",
+            "production configuration",
+            "customer-safe degradation copy",
+            "deploy evidence",
+            "Owner",
+            "Cadence",
+            "Last Verified Date",
+            "Command Or Script",
+            "Route Impact",
+            "Release Blocker Status",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                index.contains(required),
+                "missing Operations production evidence index term {required}"
+            );
+        }
+
+        for required_artifact in [
+            "docs/operations-production-readiness-review.md",
+            "docs/operations-production-smoke-tests.md",
+            "docs/operations-post-deploy-browser-smoke.md",
+            "docs/operations-disaster-recovery-validation.md",
+            "docs/operations-recovery-drill-evidence.md",
+            "docs/operations-incident-response-runbook.md",
+            "docs/operations-visual-contract.md",
+            "docs/operations-browser-accessibility-gates.md",
+            "docs/operations-performance-budgets.md",
+            "docs/operations-code-engine-rollback-runbook.md",
+            "docs/migration-manifest.sha256",
+            "docs/migration-rollback-classification.md",
+            "docs/operations-permission-regression-matrix.md",
+            "docs/operations-production-configuration-validation.md",
+            "docs/operations-customer-safe-degradation-copy.md",
+            "apiroutes.md",
+        ] {
+            assert!(
+                index.contains(required_artifact),
+                "missing Operations production evidence artifact {required_artifact}"
+            );
+        }
+
+        for required_command in [
+            "scripts/operations-production-evidence-check.ps1",
+            "scripts/operations-production-readiness-check.ps1",
+            "scripts/operations-production-smoke-check.ps1",
+            "scripts/operations-post-deploy-browser-smoke-check.ps1",
+            "scripts/operations-disaster-recovery-check.ps1",
+            "scripts/operations-recovery-drill-check.ps1",
+            "scripts/operations-incident-runbook-check.ps1",
+            "scripts/operations-browser-accessibility-check.ps1",
+            "scripts/operations-performance-budget-check.ps1",
+            "scripts/operations-code-engine-rollback-check.ps1",
+            "scripts/check-migration-manifest.ps1",
+            "scripts/check-migration-rollback-classification.ps1",
+            "scripts/operations-permission-regression-check.ps1",
+            "scripts/operations-production-configuration-check.ps1",
+            "cargo test --workspace",
+            "npm run test:e2e",
+        ] {
+            assert!(
+                index.contains(required_command),
+                "missing Operations production evidence command {required_command}"
+            );
+        }
+
+        for required_route in [
+            "/operations",
+            "/search",
+            "/dashboard",
+            "/loads",
+            "/tasks",
+            "/load-boards",
+            "/tracking",
+            "/edi",
+            "/documents",
+            "/document-templates",
+            "GET /api/operations/command-center",
+            "GET /api/operations/observability",
+            "GET /api/operations/audit",
+            "GET /api/operations/activity",
+            "POST /api/operations/exports",
+        ] {
+            assert!(
+                index.contains(required_route) || route_docs.contains(required_route),
+                "missing Operations production evidence route {required_route}"
+            );
+        }
+
+        for forbidden in [
+            "credential=",
+            "password=",
+            "authorization header value",
+            "database url value",
+            "raw provider payload body",
+            "private note text",
+            "margin amount",
+            "cost amount",
+            "session cookie value",
+            "bearer token",
+        ] {
+            assert!(
+                !index.to_ascii_lowercase().contains(forbidden),
+                "Operations production evidence index contains forbidden term {forbidden}"
+            );
+        }
+
+        for required_script_text in [
+            "$requiredEvidenceAreas",
+            "$requiredArtifacts",
+            "$requiredCommands",
+            "$requiredRoutes",
+            "$restrictedTerms",
+            "Release Blocker Status",
+            "Operations production evidence index OK",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations production evidence script text {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "Operations production evidence index",
+            "docs/operations-production-evidence-index.md",
+            "scripts/operations-production-evidence-check.ps1",
+            "operations_production_evidence_index_links_required_release_artifacts",
+            "GET /api/operations/command-center",
+            "GET /api/operations/observability",
+            "POST /api/operations/exports",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing Operations production evidence route doc {required_route_doc}"
+            );
+        }
+
+        for required_readiness_text in [
+            "docs/operations-production-evidence-index.md",
+            "scripts/operations-production-evidence-check.ps1",
+            "owner, cadence, last verified date, command or script path, route impact, and release blocker status",
+        ] {
+            assert!(
+                readiness.contains(required_readiness_text),
+                "missing Operations production evidence readiness text {required_readiness_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_migration_rollback_classification_covers_every_migration() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let discipline = include_str!("../../../docs/migration-discipline.md");
+        let classification = include_str!("../../../docs/migration-rollback-classification.md");
+        let script = include_str!("../../../scripts/check-migration-rollback-classification.ps1");
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let migrations_dir = repo_root.join("backend/migrations");
+        let mut migration_paths = std::fs::read_dir(&migrations_dir)
+            .expect("migration directory can be read")
+            .map(|entry| {
+                let entry = entry.expect("migration entry can be read");
+                entry.file_name().to_string_lossy().to_string()
+            })
+            .filter(|name| name.ends_with(".sql"))
+            .collect::<Vec<_>>();
+        migration_paths.sort();
+
+        for required in [
+            "Migration Rollback Classification",
+            "reversible",
+            "compensating",
+            "forward-only",
+            "restore-point evidence",
+            "tested recovery path",
+            "powershell -ExecutionPolicy Bypass -File scripts/check-migration-manifest.ps1",
+            "powershell -ExecutionPolicy Bypass -File scripts/check-migration-rollback-classification.ps1",
+        ] {
+            assert!(
+                classification.contains(required) || discipline.contains(required),
+                "missing migration rollback classification term {required}"
+            );
+        }
+
+        for migration in migration_paths {
+            let relative_path = format!("backend/migrations/{migration}");
+            assert!(
+                classification.contains(&relative_path),
+                "missing rollback classification row for {relative_path}"
+            );
+        }
+
+        for required_script_text in [
+            "docs/migration-rollback-classification.md",
+            "backend/migrations",
+            "reversible",
+            "compensating",
+            "forward-only",
+            "restore point requirement",
+            "tested recovery path",
+            "Migration rollback classification OK",
+            "apiroutes.md",
+            "Operations migration rollback classification",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing migration rollback classification script text {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "Operations migration rollback classification",
+            "docs/migration-rollback-classification.md",
+            "scripts/check-migration-rollback-classification.ps1",
+            "reversible",
+            "compensating",
+            "forward-only",
+            "GET /api/operations/command-center",
+            "GET /api/operations/observability",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing migration rollback classification route doc {required_route_doc}"
             );
         }
     }

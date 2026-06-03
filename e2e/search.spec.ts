@@ -51,12 +51,6 @@ test.describe('Saber TMS search operator workflow', () => {
     await loadRow.click();
     await expect(page.getByRole('heading', { name: 'SBR-1001' })).toBeVisible();
 
-    const exportButton = page.locator('.grid-tools').getByRole('button', { name: 'Export' });
-    const exportRequest = page.waitForRequest(/\/api\/search\/export\?q=SBR&scope=loads/);
-    await exportButton.click();
-    await exportRequest;
-    await expect(exportButton).toHaveText('Export');
-
     await page.getByRole('button', { name: 'Saved Views' }).click();
     await expect(page.locator('#saved-search-views')).toBeVisible();
     await page.getByPlaceholder('View name').fill('Morning load desk');
@@ -67,6 +61,20 @@ test.describe('Saber TMS search operator workflow', () => {
 
     await page.getByRole('button', { name: 'Alerts' }).click();
     await expect(page.locator('#search-alerts-panel')).toBeVisible();
+
+    const exportButton = page.locator('.grid-tools').getByRole('button', { name: 'Export' });
+    await expectToolbarButtonIsClickable(page, exportButton, 'Export');
+    const exportRequestPromise = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return url.pathname === '/api/search/export'
+        && url.searchParams.get('q') === 'SBR'
+        && url.searchParams.get('scope') === 'loads'
+        && url.searchParams.get('selected_ids') === 'load-1';
+    });
+    await exportButton.click();
+    await exportRequestPromise;
+    await expect(exportButton).toHaveText('Export');
+
     await page.locator('#search-alerts-panel').getByRole('button', { name: 'Hide' }).click();
     await expect(page.locator('#search-alerts-panel')).toHaveAttribute('aria-hidden', 'true');
 
@@ -87,6 +95,22 @@ test.describe('Saber TMS search operator workflow', () => {
     await expect(page.getByRole('row', { name: /Select Loadboard result STLoads SBR-1001/ })).toBeVisible();
   });
 });
+
+async function expectToolbarButtonIsClickable(page: Page, button: ReturnType<Page['locator']>, label: string) {
+  await expect(button).toBeVisible();
+  const box = await button.boundingBox();
+  expect(box).not.toBeNull();
+
+  const hitText = await page.evaluate(({ x, y }) => {
+    const hit = document.elementFromPoint(x, y);
+    return hit?.closest('button')?.textContent?.trim() ?? '';
+  }, {
+    x: box!.x + box!.width / 2,
+    y: box!.y + box!.height / 2,
+  });
+
+  expect(hitText).toBe(label);
+}
 
 async function installSearchApiMocks(page: Page, options: { stloadsWarning?: boolean } = {}) {
   let savedViews: SavedSearchView[] = [];
