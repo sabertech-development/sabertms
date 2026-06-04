@@ -151,6 +151,7 @@ struct DocumentVersionListResponse {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
 struct DocumentVersionCreateResponse {
     document: DocumentDetail,
     version: DocumentVersionRecord,
@@ -564,6 +565,7 @@ struct DocumentLifecyclePayload {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
 struct DocumentLifecycleResponse {
     document: DocumentDetail,
     action: String,
@@ -2284,6 +2286,7 @@ fn document_browser_route_with_selected(
     )
 }
 
+#[allow(dead_code)]
 fn document_review_browser_route(sort: &str, filters: &DocumentReviewQueueFilters) -> String {
     document_browser_route(sort, true, filters)
 }

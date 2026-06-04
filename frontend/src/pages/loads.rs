@@ -1405,6 +1405,34 @@ struct NewLoadCustomerLookupRecord {
     status: String,
     #[serde(default)]
     email: Option<String>,
+    #[serde(default)]
+    load_defaults: Option<NewLoadCustomerDefaults>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct NewLoadCustomerDefaults {
+    #[serde(default)]
+    default_mode: Option<String>,
+    #[serde(default)]
+    default_equipment_type: Option<String>,
+    #[serde(default)]
+    default_commodity: Option<String>,
+    #[serde(default)]
+    temperature_min_f: Option<String>,
+    #[serde(default)]
+    temperature_max_f: Option<String>,
+    #[serde(default)]
+    reference_requirements: Vec<String>,
+    #[serde(default)]
+    insurance_requirements: Option<String>,
+    #[serde(default)]
+    special_instructions: Option<String>,
+    #[serde(default = "new_load_customer_defaults_override_required")]
+    override_permission_required: bool,
+}
+
+fn new_load_customer_defaults_override_required() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -3965,6 +3993,79 @@ fn new_load_apply_customer_selection(
             draft.customer_contact = email.to_string();
         }
     }
+    if let Some(defaults) = customer.load_defaults.as_ref() {
+        new_load_apply_customer_defaults(draft, defaults);
+    }
+}
+
+fn new_load_apply_customer_defaults(draft: &mut NewLoadDraft, defaults: &NewLoadCustomerDefaults) {
+    if let Some(mode) = defaults
+        .default_mode
+        .as_deref()
+        .and_then(new_load_trimmed_value)
+    {
+        if draft.intake_mode.trim().is_empty() {
+            draft.intake_mode = mode.to_string();
+        }
+    }
+    if let Some(equipment) = defaults
+        .default_equipment_type
+        .as_deref()
+        .and_then(new_load_trimmed_value)
+    {
+        if draft.equipment_type.trim().is_empty() {
+            draft.equipment_type = equipment.to_string();
+        }
+    }
+    if let Some(min) = defaults
+        .temperature_min_f
+        .as_deref()
+        .and_then(new_load_trimmed_value)
+    {
+        if draft.temperature_min.trim().is_empty() {
+            draft.temperature_min = min.to_string();
+        }
+        draft.reefer_required = true;
+        if draft.temperature_unit.trim().is_empty() {
+            draft.temperature_unit = "F".to_string();
+        }
+    }
+    if let Some(max) = defaults
+        .temperature_max_f
+        .as_deref()
+        .and_then(new_load_trimmed_value)
+    {
+        if draft.temperature_max.trim().is_empty() {
+            draft.temperature_max = max.to_string();
+        }
+        draft.reefer_required = true;
+        if draft.temperature_unit.trim().is_empty() {
+            draft.temperature_unit = "F".to_string();
+        }
+    }
+    if !defaults.reference_requirements.is_empty() && draft.custom_references.trim().is_empty() {
+        draft.custom_references = defaults.reference_requirements.join(", ");
+    }
+    let default_handling = new_load_customer_default_handling(defaults);
+    if !default_handling.is_empty() && draft.special_handling.trim().is_empty() {
+        draft.special_handling = default_handling;
+    }
+}
+
+fn new_load_customer_default_handling(defaults: &NewLoadCustomerDefaults) -> String {
+    [
+        ("Commodity", defaults.default_commodity.as_deref()),
+        ("Insurance", defaults.insurance_requirements.as_deref()),
+        ("Instructions", defaults.special_instructions.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| {
+        value
+            .and_then(new_load_trimmed_value)
+            .map(|value| format!("{label}: {value}"))
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 fn new_load_location_lookup_plan(query: &str) -> NewLoadLocationLookupPlan {
@@ -15315,12 +15416,46 @@ mod tests {
             name: "Saber Customer".to_string(),
             status: "active".to_string(),
             email: Some("ops@saber.test".to_string()),
+            load_defaults: Some(NewLoadCustomerDefaults {
+                default_mode: Some("truckload".to_string()),
+                default_equipment_type: Some("Reefer".to_string()),
+                default_commodity: Some("Frozen food".to_string()),
+                temperature_min_f: Some("-10".to_string()),
+                temperature_max_f: Some("34".to_string()),
+                reference_requirements: vec!["po".to_string(), "bol".to_string()],
+                insurance_requirements: Some("$250k cargo".to_string()),
+                special_instructions: Some("Food-grade trailer".to_string()),
+                override_permission_required: true,
+            }),
         };
         let mut draft = NewLoadDraft::default();
         new_load_apply_customer_selection(&mut draft, &selected);
         assert_eq!(draft.customer_id, selected.id);
         assert_eq!(draft.customer, selected.name);
         assert_eq!(draft.customer_contact, "ops@saber.test");
+        assert_eq!(draft.intake_mode, "truckload");
+        assert_eq!(draft.equipment_type, "Reefer");
+        assert_eq!(draft.temperature_min, "-10");
+        assert_eq!(draft.temperature_max, "34");
+        assert_eq!(draft.temperature_unit, "F");
+        assert!(draft.reefer_required);
+        assert_eq!(draft.custom_references, "po, bol");
+        assert!(draft.special_handling.contains("Commodity: Frozen food"));
+        assert!(draft.special_handling.contains("Insurance: $250k cargo"));
+        assert!(draft
+            .special_handling
+            .contains("Instructions: Food-grade trailer"));
+
+        let mut override_draft = NewLoadDraft {
+            customer_contact: "dispatch@override.test".to_string(),
+            equipment_type: "Flatbed".to_string(),
+            special_handling: "Operator override".to_string(),
+            ..Default::default()
+        };
+        new_load_apply_customer_selection(&mut override_draft, &selected);
+        assert_eq!(override_draft.customer_contact, "dispatch@override.test");
+        assert_eq!(override_draft.equipment_type, "Flatbed");
+        assert_eq!(override_draft.special_handling, "Operator override");
 
         let payload = new_load_create_payload(
             &NewLoadDraft {

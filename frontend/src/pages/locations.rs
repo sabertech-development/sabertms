@@ -108,6 +108,7 @@ struct LocationListResponse {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
 struct LocationRow {
     id: String,
     name: String,

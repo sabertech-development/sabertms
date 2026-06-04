@@ -1,17 +1,68 @@
 use gloo_net::http::Request;
 use leptos::*;
 use leptos_router::{use_navigate, use_params_map, use_query_map};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen_futures::spawn_local;
 
 const CUSTOMER_LIST_ROUTE: &str = "/api/customers?limit=25";
+const CUSTOMER_CSRF_HEADER: (&str, &str) = ("x-sabertms-csrf", "customers.v1");
+const CUSTOMER_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const CUSTOMER_CREATE_PERMISSION: &str = "customers.create";
 const CUSTOMER_EXPORT_PERMISSION: &str = "customers.export";
 const CUSTOMER_BILLING_PERMISSION: &str = "customers.billing";
 const CUSTOMER_CREDIT_PERMISSION: &str = "customers.credit.read";
 const CUSTOMER_ADMIN_PERMISSION: &str = "customers.admin";
 const CUSTOMER_SEARCH_ADMIN_PERMISSION: &str = "search.admin";
-const TABS: &[&str] = &["Customers", "Onboarding", "Contacts", "Credit", "Import"];
+const CUSTOMER_VALIDATION_ERROR_CODES: &[&str] = &[
+    "missing_customer_name",
+    "invalid_customer_status",
+    "duplicate_customer_name",
+    "invalid_customer_contact",
+    "invalid_customer_address",
+    "invalid_customer_billing_rule",
+    "invalid_customer_service_rule",
+    "invalid_customer_tender_rule",
+    "invalid_customer_contract",
+    "invalid_customer_portal_user_email",
+    "duplicate_customer_portal_user_email",
+    "invalid_customer_portal_user_status",
+    "too_many_customer_portal_users",
+    "customer_permission_denied",
+    "customer_cross_company_forbidden",
+];
+const TABS: &[&str] = &[
+    "Customers",
+    "Onboarding",
+    "Archive",
+    "Contacts",
+    "Credit",
+    "Import",
+];
+const CUSTOMER_DETAIL_TABS: &[(&str, &str)] = &[
+    ("profile", "Profile"),
+    ("contacts", "Contacts"),
+    ("locations", "Locations"),
+    ("hierarchy", "Hierarchy"),
+    ("portal-access", "Portal Access"),
+    ("billing", "Billing"),
+    ("load-defaults", "Load Defaults"),
+    ("documents", "Documents"),
+    ("service", "Service"),
+    ("tenders", "Tenders"),
+    ("contracts", "Contracts"),
+    ("activity", "Activity"),
+    ("audit", "Audit"),
+];
+
+fn customer_mutation_headers(
+    idempotency_key: &str,
+) -> ((&'static str, &'static str), (&'static str, String)) {
+    (
+        CUSTOMER_CSRF_HEADER,
+        (CUSTOMER_IDEMPOTENCY_HEADER, idempotency_key.to_string()),
+    )
+}
+
 const STATUS_FILTERS: &[(&str, &str)] = &[
     ("", "All statuses"),
     ("active", "Active"),
@@ -19,8 +70,41 @@ const STATUS_FILTERS: &[(&str, &str)] = &[
     ("onboarding", "Onboarding"),
     ("blocked", "Blocked"),
     ("credit_hold", "Credit hold"),
+    ("archived", "Archived"),
 ];
 const BOOLEAN_FILTERS: &[(&str, &str)] = &[("", "Any"), ("yes", "Yes")];
+const CREDIT_STATUS_FILTERS: &[(&str, &str)] = &[
+    ("", "Any credit"),
+    ("clear", "Clear"),
+    ("pending", "Pending"),
+    ("hold", "Hold"),
+    ("credit_hold", "Credit hold"),
+];
+const SETUP_STATE_FILTERS: &[(&str, &str)] = &[
+    ("", "Any setup"),
+    ("complete", "Complete"),
+    ("incomplete", "Incomplete"),
+    ("blocked", "Blocked"),
+];
+const EDI_STATE_FILTERS: &[(&str, &str)] = &[
+    ("", "Any EDI/API"),
+    ("not_configured", "Not configured"),
+    ("healthy", "Healthy"),
+    ("degraded", "Degraded"),
+    ("failing", "Failing"),
+];
+const DOCUMENT_STATE_FILTERS: &[(&str, &str)] = &[
+    ("", "Any documents"),
+    ("ready", "Ready"),
+    ("missing", "Missing"),
+    ("blocked", "Blocked"),
+];
+const RISK_STATE_FILTERS: &[(&str, &str)] = &[
+    ("", "Any risk"),
+    ("clear", "Clear"),
+    ("at_risk", "At risk"),
+    ("blocked", "Blocked"),
+];
 const SORT_OPTIONS: &[(&str, &str)] = &[
     ("name_asc", "Name A-Z"),
     ("name_desc", "Name Z-A"),
@@ -57,10 +141,1321 @@ const COLUMNS: &[&str] = &[
     "EDI/API",
     "Risk flags",
 ];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CustomerBrowserSupportCheck {
+    workflow: &'static str,
+    supported_browsers: &'static [&'static str],
+    desktop_expectation: &'static str,
+    mobile_expectation: &'static str,
+    unsupported_browser_behavior: &'static str,
+    overlap_prevention: &'static str,
+    release_blocker: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CustomerBrowserSupportReleaseBlocker {
+    workflow: &'static str,
+    owner: &'static str,
+    condition: &'static str,
+    response: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CustomerAccessibilityCheck {
+    check_key: &'static str,
+    wcag_target: &'static str,
+    surface: &'static str,
+    keyboard_expectation: &'static str,
+    focus_expectation: &'static str,
+    screen_reader_expectation: &'static str,
+    release_blocker: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CustomerAccessibilityReleaseBlocker {
+    check_key: &'static str,
+    owner: &'static str,
+    condition: &'static str,
+    response: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CustomerProductionRunbookSection {
+    incident_key: &'static str,
+    title: &'static str,
+    owner: &'static str,
+    diagnosis_steps: &'static [&'static str],
+    rollback_or_forward_fix_steps: &'static [&'static str],
+    smoke_checks: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CustomerPostDeploySmokeCheck {
+    check_key: &'static str,
+    route: &'static str,
+    owner: &'static str,
+    expectation: &'static str,
+    evidence: &'static str,
+    release_blocker: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CustomerReleaseBlocker {
+    blocker_key: &'static str,
+    owner: &'static str,
+    condition: &'static str,
+    required_evidence: &'static str,
+    signoff_role: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CustomerRouteDocumentationEntry {
+    route: &'static str,
+    route_kind: &'static str,
+    request_fields: &'static str,
+    response_fields: &'static str,
+    permissions: &'static str,
+    stable_errors: &'static str,
+    audit_requirement: &'static str,
+    dependencies: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(dead_code)]
+struct CustomerAcceptanceCriterion {
+    area: &'static str,
+    done_criteria: &'static str,
+    measurable_evidence: &'static str,
+    linked_tests: &'static str,
+    production_review: &'static str,
+}
+
+const CUSTOMER_SUPPORTED_BROWSERS: &[&str] = &[
+    "Chrome stable",
+    "Edge stable",
+    "Firefox ESR",
+    "Safari current",
+    "iOS Safari current",
+    "Android Chrome stable",
+];
+
+fn customer_browser_support_checks() -> &'static [CustomerBrowserSupportCheck] {
+    &[
+        CustomerBrowserSupportCheck {
+            workflow: "table_scrolling",
+            supported_browsers: CUSTOMER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Customer table keeps horizontal overflow inside .table-wrap with stable row height",
+            mobile_expectation:
+                "Customer table remains horizontally scrollable without trapping page scroll",
+            unsupported_browser_behavior:
+                "Render authenticated empty/error states only; do not expose demo rows or hidden actions",
+            overlap_prevention:
+                "Wide table cells must scroll or wrap inside the table container without covering controls",
+            release_blocker: true,
+        },
+        CustomerBrowserSupportCheck {
+            workflow: "inspector_scrolling",
+            supported_browsers: CUSTOMER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Customer inspector and detail sections own vertical scrolling for long profiles",
+            mobile_expectation:
+                "Inspector stacks below the table and remains reachable through normal page scroll",
+            unsupported_browser_behavior:
+                "Inspector may render reduced read-only fields but must not expose restricted values",
+            overlap_prevention:
+                "Inspector labels and values wrap without overlapping links, headers, or actions",
+            release_blocker: true,
+        },
+        CustomerBrowserSupportCheck {
+            workflow: "forms",
+            supported_browsers: CUSTOMER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Customer forms preserve CSRF and idempotency headers and keep errors visible",
+            mobile_expectation: "Form controls wrap to full-width rows and remain tappable",
+            unsupported_browser_behavior:
+                "Unsupported form capabilities fail closed with safe route errors",
+            overlap_prevention: "Labels, inputs, selects, and validation copy must not overlap",
+            release_blocker: true,
+        },
+        CustomerBrowserSupportCheck {
+            workflow: "modals",
+            supported_browsers: CUSTOMER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Customer confirmations and future modal bodies remain scroll-contained",
+            mobile_expectation:
+                "Modal-style confirmations become full-width scrollable sheets when needed",
+            unsupported_browser_behavior:
+                "Unsupported modal behavior must not leave destructive actions executable while hidden",
+            overlap_prevention: "Dialog text and buttons must wrap without covering each other",
+            release_blocker: true,
+        },
+        CustomerBrowserSupportCheck {
+            workflow: "filters",
+            supported_browsers: CUSTOMER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Customer filter bars preserve route-backed query state and keyboard order",
+            mobile_expectation: "Filters wrap into usable rows without horizontal page overflow",
+            unsupported_browser_behavior:
+                "Unsupported filter widgets fall back to safe route state or clear values",
+            overlap_prevention: "Filter labels, inputs, selects, and buttons must not overlap",
+            release_blocker: true,
+        },
+        CustomerBrowserSupportCheck {
+            workflow: "exports",
+            supported_browsers: CUSTOMER_SUPPORTED_BROWSERS,
+            desktop_expectation: "Export control remains permission-gated and reachable",
+            mobile_expectation: "Export control remains visible or safely disabled in wrapped tools",
+            unsupported_browser_behavior:
+                "Unsupported export behavior must not bypass permission or redaction gates",
+            overlap_prevention: "Export button must not overlap refresh, filters, or pagination",
+            release_blocker: true,
+        },
+        CustomerBrowserSupportCheck {
+            workflow: "mobile_usability",
+            supported_browsers: CUSTOMER_SUPPORTED_BROWSERS,
+            desktop_expectation: "Desktop layout keeps table and inspector side by side",
+            mobile_expectation:
+                "Mobile viewport keeps table, inspector, forms, filters, and export controls usable",
+            unsupported_browser_behavior:
+                "Unsupported mobile engines get safe read-only or unavailable states",
+            overlap_prevention:
+                "No customer text, buttons, tabs, filters, rows, or inspector content may overlap",
+            release_blocker: true,
+        },
+        CustomerBrowserSupportCheck {
+            workflow: "overlap_prevention",
+            supported_browsers: CUSTOMER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Long customer names, contacts, addresses, owner labels, and status text wrap or truncate safely",
+            mobile_expectation:
+                "Narrow widths keep controls stacked and text contained inside its parent",
+            unsupported_browser_behavior:
+                "Unsupported text layout must fail safe without hiding security or permission errors",
+            overlap_prevention:
+                "Text and controls must remain readable and non-overlapping at supported widths",
+            release_blocker: true,
+        },
+        CustomerBrowserSupportCheck {
+            workflow: "unsupported_browser_behavior",
+            supported_browsers: CUSTOMER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Supported browsers complete customer table, inspector, filters, forms, modals, and export checks",
+            mobile_expectation:
+                "Supported mobile browsers complete read, filter, inspector, and safe action checks",
+            unsupported_browser_behavior:
+                "Unsupported browsers must not show demo data, cross-company data, stack traces, credentials, or executable hidden mutations",
+            overlap_prevention:
+                "Unsupported fallback copy must remain contained and must not cover controls",
+            release_blocker: true,
+        },
+    ]
+}
+
+fn customer_browser_support_release_blockers() -> &'static [CustomerBrowserSupportReleaseBlocker] {
+    &[
+        CustomerBrowserSupportReleaseBlocker {
+            workflow: "table_scrolling",
+            owner: "frontend owner",
+            condition: "table scroll fails, traps page scroll, or overlaps controls in any supported browser",
+            response: "block release until table layout is fixed or the affected browser is explicitly removed from support",
+        },
+        CustomerBrowserSupportReleaseBlocker {
+            workflow: "inspector_scrolling",
+            owner: "frontend owner",
+            condition: "inspector content is unreachable, stale, overlapping, or not scroll-contained",
+            response: "block release until inspector scrolling and selection behavior are verified",
+        },
+        CustomerBrowserSupportReleaseBlocker {
+            workflow: "forms",
+            owner: "frontend owner",
+            condition: "customer form controls, errors, CSRF, or idempotency behavior fail in a supported browser",
+            response: "block release until form behavior is fixed and retested",
+        },
+        CustomerBrowserSupportReleaseBlocker {
+            workflow: "modals",
+            owner: "frontend owner",
+            condition: "modal or confirmation content hides actions, traps scroll, or allows hidden destructive actions",
+            response: "block release until modal behavior is scroll-contained and safe",
+        },
+        CustomerBrowserSupportReleaseBlocker {
+            workflow: "filters",
+            owner: "frontend owner",
+            condition: "filters are unreachable, lose route state, or overlap at supported widths",
+            response: "block release until filters preserve route state and wrap correctly",
+        },
+        CustomerBrowserSupportReleaseBlocker {
+            workflow: "exports",
+            owner: "operations owner",
+            condition: "export control is unreachable, unredacted, or permission bypass is possible",
+            response: "block release until export behavior is reachable, redacted, and permission-gated",
+        },
+        CustomerBrowserSupportReleaseBlocker {
+            workflow: "mobile_usability",
+            owner: "frontend owner",
+            condition: "mobile table, inspector, forms, filters, or export controls are unusable",
+            response: "block release until mobile checks pass or the browser is removed from support",
+        },
+        CustomerBrowserSupportReleaseBlocker {
+            workflow: "overlap_prevention",
+            owner: "frontend owner",
+            condition: "customer text, controls, tables, inspector values, or action rows overlap in any supported browser",
+            response: "block release until layout constraints, wrapping, or scroll containers prevent incoherent overlap",
+        },
+        CustomerBrowserSupportReleaseBlocker {
+            workflow: "unsupported_browser_behavior",
+            owner: "security owner",
+            condition: "unsupported browser fallback exposes unsafe data, stack traces, credentials, or hidden mutations",
+            response: "block release until fallback behavior fails closed",
+        },
+    ]
+}
+
+fn customer_accessibility_checks() -> &'static [CustomerAccessibilityCheck] {
+    &[
+        CustomerAccessibilityCheck {
+            check_key: "wcag_aa",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Customers workspace",
+            keyboard_expectation:
+                "All route-owned customer controls are reachable without pointer input",
+            focus_expectation:
+                "Visible focus states are required for tabs, filters, table rows, links, buttons, forms, and modals",
+            screen_reader_expectation:
+                "Page regions, table, inspector, errors, and disabled controls expose accessible names or text",
+            release_blocker: true,
+        },
+        CustomerAccessibilityCheck {
+            check_key: "keyboard_table_navigation",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Customer directory table",
+            keyboard_expectation:
+                "Rows expose grid semantics and focusable selected-row navigation through the customer link",
+            focus_expectation: "Focused rows and table links must have visible focus states",
+            screen_reader_expectation:
+                "Table has an accessible name, column headers, selected state, and empty/error row text",
+            release_blocker: true,
+        },
+        CustomerAccessibilityCheck {
+            check_key: "keyboard_filter_navigation",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Customer filters and pagination",
+            keyboard_expectation:
+                "Filter inputs, selects, clear, previous, next, sort, and rows controls follow DOM order",
+            focus_expectation:
+                "Each filter, select, and pagination button keeps a visible focus state",
+            screen_reader_expectation:
+                "Each filter control has visible label text and preserves route-backed state",
+            release_blocker: true,
+        },
+        CustomerAccessibilityCheck {
+            check_key: "keyboard_inspector_tabs",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Customer inspector tabs and related links",
+            keyboard_expectation:
+                "Inspector tabs and related links are keyboard reachable anchors with stable targets",
+            focus_expectation: "Focused inspector tab and related-record links remain visible",
+            screen_reader_expectation:
+                "Inspector navigation has an aria-label and section headings describe content",
+            release_blocker: true,
+        },
+        CustomerAccessibilityCheck {
+            check_key: "keyboard_forms",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Customer forms",
+            keyboard_expectation:
+                "Create, edit, restore, import validation, and rule forms remain keyboard reachable",
+            focus_expectation:
+                "Focused form controls and disabled controls have visible states and plain-English reasons",
+            screen_reader_expectation:
+                "Form labels, validation errors, and permission errors are screen-reader usable",
+            release_blocker: true,
+        },
+        CustomerAccessibilityCheck {
+            check_key: "keyboard_modals",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Customer confirmations and modal-style flows",
+            keyboard_expectation:
+                "Modal controls are reachable in order and destructive actions are not hidden from keyboard users",
+            focus_expectation: "Modal focus states remain visible in scroll-contained bodies",
+            screen_reader_expectation:
+                "Modal title, body, error, and action labels are available without relying on color alone",
+            release_blocker: true,
+        },
+        CustomerAccessibilityCheck {
+            check_key: "visible_focus_states",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Customers visual controls",
+            keyboard_expectation:
+                "Keyboard focus must be testable on tabs, filters, table rows, links, buttons, forms, and modals",
+            focus_expectation: "Focus rings must be visible and not depend on subtle color shifts alone",
+            screen_reader_expectation: "Focused controls must retain accessible names",
+            release_blocker: true,
+        },
+        CustomerAccessibilityCheck {
+            check_key: "screen_reader_labels",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Customer labels",
+            keyboard_expectation:
+                "Labels stay associated with inputs, selects, table headers, tabs, and inspector sections",
+            focus_expectation: "Label focus context remains visible near the active control",
+            screen_reader_expectation:
+                "Labels are visible text or aria labels, not placeholder-only names",
+            release_blocker: true,
+        },
+        CustomerAccessibilityCheck {
+            check_key: "screen_reader_errors",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Customer errors and validation",
+            keyboard_expectation:
+                "Errors remain reachable after failed detail, import, restore, and mutation workflows",
+            focus_expectation: "Error surfaces do not hide the focused control or next action",
+            screen_reader_expectation:
+                "Errors use plain English, stable labels, status text, and route-safe correlation context",
+            release_blocker: true,
+        },
+    ]
+}
+
+fn customer_accessibility_release_blockers() -> &'static [CustomerAccessibilityReleaseBlocker] {
+    &[
+        CustomerAccessibilityReleaseBlocker {
+            check_key: "wcag_aa",
+            owner: "frontend owner",
+            condition: "Customers workspace misses WCAG AA target evidence",
+            response: "block release until WCAG AA evidence is recorded or the failing workflow is removed from production scope",
+        },
+        CustomerAccessibilityReleaseBlocker {
+            check_key: "keyboard_table_navigation",
+            owner: "frontend owner",
+            condition: "table rows, links, selected state, or empty/error rows are not keyboard or screen-reader usable",
+            response: "block release until table semantics and focus behavior are verified",
+        },
+        CustomerAccessibilityReleaseBlocker {
+            check_key: "keyboard_filter_navigation",
+            owner: "frontend owner",
+            condition: "filters, sort, pagination, or clear controls are unreachable or lose accessible labels",
+            response: "block release until filters preserve keyboard order and labels",
+        },
+        CustomerAccessibilityReleaseBlocker {
+            check_key: "keyboard_inspector_tabs",
+            owner: "frontend owner",
+            condition: "inspector tabs, anchors, or related links are unreachable or unlabeled",
+            response: "block release until inspector navigation is keyboard and screen-reader usable",
+        },
+        CustomerAccessibilityReleaseBlocker {
+            check_key: "keyboard_forms",
+            owner: "frontend owner",
+            condition: "forms, permission errors, validation errors, disabled reasons, CSRF, or idempotency flows are not accessible",
+            response: "block release until form labels and errors are verified",
+        },
+        CustomerAccessibilityReleaseBlocker {
+            check_key: "keyboard_modals",
+            owner: "frontend owner",
+            condition: "modal-style flows trap focus, hide actions, or omit accessible title/error text",
+            response: "block release until modal controls and focus behavior are verified",
+        },
+        CustomerAccessibilityReleaseBlocker {
+            check_key: "visible_focus_states",
+            owner: "frontend owner",
+            condition: "focus states are missing or too subtle on route-owned controls",
+            response: "block release until visible focus states are restored",
+        },
+        CustomerAccessibilityReleaseBlocker {
+            check_key: "screen_reader_labels",
+            owner: "frontend owner",
+            condition: "labels rely on placeholders only or controls lack accessible names",
+            response: "block release until labels are screen-reader usable",
+        },
+        CustomerAccessibilityReleaseBlocker {
+            check_key: "screen_reader_errors",
+            owner: "frontend owner",
+            condition: "errors are not plain-English, reachable, or screen-reader usable",
+            response: "block release until error surfaces expose accessible text",
+        },
+    ]
+}
+
+fn customer_production_runbook_sections() -> &'static [CustomerProductionRunbookSection] {
+    &[
+        CustomerProductionRunbookSection {
+            incident_key: "customer_route_failures",
+            title: "Customer route failures",
+            owner: "backend owner",
+            diagnosis_steps: &[
+                "Check authentication, company scope, permission, CSRF, idempotency, and stable error code behavior",
+                "Group route observations by route, operation, correlation id, status, and company-safe label",
+                "Confirm whether list, detail, contacts, locations, billing, documents, service, tender, contract, audit, archive, or restore routes are affected",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Prefer forward-fix for isolated validation, permission, or query-shape regressions",
+                "Rollback only to a schema-compatible revision after confirming customer migrations remain compatible",
+                "Keep Customers unavailable actions disabled until auth, company scope, permissions, and audit evidence recover",
+            ],
+            smoke_checks: &[
+                "GET /api/auth/session returns an authenticated operator",
+                "GET /api/customers returns company-scoped rows or an empty customer list",
+                "GET /api/customers/:id returns detail for an in-company customer and not_found for a guessed id",
+            ],
+        },
+        CustomerProductionRunbookSection {
+            incident_key: "import_failures",
+            title: "Import failures",
+            owner: "operations owner",
+            diagnosis_steps: &[
+                "Review customer_import_failures_total, validation errors, parser errors, duplicate lookup errors, and audit failures",
+                "Confirm input format, row count, required fields, duplicate keys, and company scope",
+                "Check that validation-only routes report created_count zero before any approved import execution",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Do not retry bulk imports until validation-only smoke passes with the corrected file",
+                "Forward-fix parser, duplicate lookup, or row validation regressions before accepting another batch",
+                "Rollback only when the current application revision causes repeatable import failures and schema compatibility is confirmed",
+            ],
+            smoke_checks: &[
+                "POST /api/customers/import/validate rejects malformed rows with stable errors",
+                "POST /api/customers/import/validate accepts a minimal valid row set without creating records",
+                "Import audit evidence records route, actor, row counts, and correlation id",
+            ],
+        },
+        CustomerProductionRunbookSection {
+            incident_key: "export_failures",
+            title: "Export failures",
+            owner: "operations owner",
+            diagnosis_steps: &[
+                "Review customer_export_failures_total, export row counts, permission state, redaction policy, and audit errors",
+                "Confirm export filters are company-scoped and row volume is approved",
+                "Verify restricted contact, financial, credit, rate, portal, and identifier fields remain redacted when permission is missing",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Disable or permission-gate export while redaction, audit, or volume controls are suspect",
+                "Forward-fix export filters, redaction, or audit dependencies before retrying",
+                "Rollback only when export failures are revision-specific and current schema remains compatible",
+            ],
+            smoke_checks: &[
+                "GET /api/customers/export returns scoped CSV for a permitted operator",
+                "GET /api/customers/export is denied or redacted for an operator without export or restricted-field permission",
+                "Export audit evidence records actor, filters, row count, redacted fields, and correlation id",
+            ],
+        },
+        CustomerProductionRunbookSection {
+            incident_key: "duplicate_merge_issues",
+            title: "Duplicate merge issues",
+            owner: "data owner",
+            diagnosis_steps: &[
+                "Review duplicate detection counts, duplicate candidates, merge pair ids, review decisions, and audit evidence",
+                "Confirm primary and duplicate customers belong to the same company before any merge action",
+                "Check whether duplicate spike alerts correlate with import, search normalization, or address changes",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Pause merge actions until data owner validates candidate clusters",
+                "Forward-fix normalization, candidate scoring, or merge audit gaps before reopening merge workflows",
+                "Restore incorrectly merged records from audit snapshots only after database owner review",
+            ],
+            smoke_checks: &[
+                "GET /api/customers/duplicates returns company-scoped candidates only",
+                "POST /api/customers/merge rejects cross-company or missing merge pairs",
+                "Duplicate review and merge actions write before/after audit evidence",
+            ],
+        },
+        CustomerProductionRunbookSection {
+            incident_key: "credit_hold_issues",
+            title: "Credit hold issues",
+            owner: "finance owner",
+            diagnosis_steps: &[
+                "Check credit status, status reason, credit field permissions, billing rules, and New Load blocked state",
+                "Confirm users without credit permission cannot see restricted credit fields",
+                "Review audit evidence for credit limit, payment terms, blocked status, and hold reason changes",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Do not clear credit hold without authorized finance approval and audit reason",
+                "Forward-fix permission, redaction, or status mapping regressions before re-enabling credit actions",
+                "Rollback only after confirming no incompatible customer status or billing migration is involved",
+            ],
+            smoke_checks: &[
+                "GET /api/customers/:id redacts credit fields for non-permissioned operators",
+                "Credit hold customers show New Load blocked in the customer detail workflow",
+                "Authorized credit changes write customer audit evidence with actor, before/after state, and reason",
+            ],
+        },
+        CustomerProductionRunbookSection {
+            incident_key: "edi_api_profile_issues",
+            title: "EDI/API profile issues",
+            owner: "integrations owner",
+            diagnosis_steps: &[
+                "Review customer_edi_api_setup_failures_total, validation errors, partner id, endpoint, supported documents, and health state",
+                "Confirm EDI/API profile routes use customer permission, CSRF, idempotency, company scope, and audit evidence",
+                "Check whether failed setup is isolated to validation, persistence, audit, or downstream integration configuration",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Block customer go-live until EDI/API profile saves and audits successfully",
+                "Forward-fix profile validation, persistence, or audit failures before retrying setup",
+                "Rollback only when the failure is revision-specific and EDI/API profile migration compatibility is confirmed",
+            ],
+            smoke_checks: &[
+                "GET /api/customers/:id/edi-api-profile returns company-scoped profile or default state",
+                "PUT /api/customers/:id/edi-api-profile rejects invalid setup with stable validation errors",
+                "Successful EDI/API profile update writes audit evidence and does not expose credentials",
+            ],
+        },
+    ]
+}
+
+fn customer_post_deploy_smoke_checks() -> &'static [CustomerPostDeploySmokeCheck] {
+    &[
+        CustomerPostDeploySmokeCheck {
+            check_key: "authenticated_session",
+            route: "GET /api/auth/session",
+            owner: "qa owner",
+            expectation:
+                "authenticated operator session returns company scope and customer permissions",
+            evidence: "status, company-safe label, permission summary, and correlation id only",
+            release_blocker: true,
+        },
+        CustomerPostDeploySmokeCheck {
+            check_key: "customer_list",
+            route: "GET /api/customers",
+            owner: "qa owner",
+            expectation:
+                "customer list returns company-scoped rows or empty list without demo records or stack traces",
+            evidence: "status, row count, next cursor state, and no-placeholder confirmation",
+            release_blocker: true,
+        },
+        CustomerPostDeploySmokeCheck {
+            check_key: "customer_detail",
+            route: "GET /api/customers/:id",
+            owner: "qa owner",
+            expectation:
+                "customer detail hydrates selected in-company customer and rejects guessed cross-company ids",
+            evidence: "status, selected customer id, section availability, and not_found result for guessed id",
+            release_blocker: true,
+        },
+        CustomerPostDeploySmokeCheck {
+            check_key: "contacts_and_locations",
+            route: "GET /api/customers/:id/contacts, GET /api/customers/:id/locations",
+            owner: "qa owner",
+            expectation:
+                "detail response includes contacts and locations arrays without placeholder records",
+            evidence: "contacts count, locations count, and company-scope confirmation",
+            release_blocker: true,
+        },
+        CustomerPostDeploySmokeCheck {
+            check_key: "permission_gated_billing_and_credit_fields",
+            route: "GET /api/customers/:id",
+            owner: "finance owner",
+            expectation:
+                "billing and credit fields are visible only to permissioned operators and redacted otherwise",
+            evidence: "permission set, redacted-field list, and no restricted values in unpermissioned evidence",
+            release_blocker: true,
+        },
+    ]
+}
+
+fn customer_release_blockers() -> &'static [CustomerReleaseBlocker] {
+    &[
+        CustomerReleaseBlocker {
+            blocker_key: "failed_tests",
+            owner: "engineering owner",
+            condition: "customer unit, contract, formatting, smoke, accessibility, browser support, or production readiness checks fail",
+            required_evidence: "failing command, route or workflow, owner, remediation plan, rerun evidence, and correlation id when available",
+            signoff_role: "engineering owner",
+        },
+        CustomerReleaseBlocker {
+            blocker_key: "missing_route_docs",
+            owner: "engineering owner",
+            condition: "implemented customer browser or API route is missing from apiroutes.md with permissions, errors, audit, and dependency notes",
+            required_evidence: "updated apiroutes.md entry plus source route reference",
+            signoff_role: "engineering owner",
+        },
+        CustomerReleaseBlocker {
+            blocker_key: "broken_auth",
+            owner: "security owner",
+            condition: "authenticated session, CSRF, idempotency, permission, or stable authorization error behavior fails",
+            required_evidence: "GET /api/auth/session result, affected route, status, stable error code, and sanitized correlation evidence",
+            signoff_role: "security owner",
+        },
+        CustomerReleaseBlocker {
+            blocker_key: "tenant_isolation_failure",
+            owner: "security owner",
+            condition: "customer list, detail, contacts, locations, import, export, merge, audit, or profile route leaks cross-company data",
+            required_evidence: "company-scope check, attempted cross-company id or filter, stable error, and sanitized correlation evidence",
+            signoff_role: "security owner",
+        },
+        CustomerReleaseBlocker {
+            blocker_key: "unsafe_migrations",
+            owner: "database owner",
+            condition: "customer migration lacks manifest coverage, rollback classification, restore-point evidence, or compatibility review",
+            required_evidence: "migration manifest, rollback classification, restore-point note, and schema compatibility signoff",
+            signoff_role: "database owner",
+        },
+        CustomerReleaseBlocker {
+            blocker_key: "demo_data",
+            owner: "qa owner",
+            condition: "customer screens, API responses, imports, exports, or smoke evidence contain demo records, placeholder rows, or fake fallbacks",
+            required_evidence: "affected route, row count, no-placeholder rerun evidence, and owner remediation note",
+            signoff_role: "qa owner",
+        },
+        CustomerReleaseBlocker {
+            blocker_key: "missing_audit",
+            owner: "compliance owner",
+            condition: "customer create, update, archive, restore, import, export, merge, credit, billing, or EDI/API profile action lacks audit evidence",
+            required_evidence: "route, actor, company-safe label, before/after state where allowed, reason, and correlation id",
+            signoff_role: "compliance owner",
+        },
+        CustomerReleaseBlocker {
+            blocker_key: "broken_permissions",
+            owner: "security owner",
+            condition: "customer controls, API routes, billing fields, credit fields, export, merge, archive, restore, or profile actions ignore permissions",
+            required_evidence: "permission matrix row, visible control state, API status, stable error, and redaction evidence",
+            signoff_role: "security owner",
+        },
+        CustomerReleaseBlocker {
+            blocker_key: "broken_export_redaction",
+            owner: "finance owner",
+            condition: "customer export, detail, billing, or credit evidence exposes restricted financial, billing, or credit values without permission",
+            required_evidence: "permission set, redacted-field list, export route, row count, and no restricted values in sanitized evidence",
+            signoff_role: "finance owner",
+        },
+        CustomerReleaseBlocker {
+            blocker_key: "failed_smoke_checks",
+            owner: "qa owner",
+            condition: "post-deploy smoke fails authenticated session, customer list, customer detail, contacts and locations, or permission-gated billing and credit checks",
+            required_evidence: "scripts/customers-post-deploy-smoke.ps1 result, failed check key, route, status, role, and correlation evidence",
+            signoff_role: "qa owner",
+        },
+    ]
+}
+
+fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentationEntry] {
+    &[
+        CustomerRouteDocumentationEntry {
+            route: "/customers",
+            route_kind: "browser",
+            request_fields: "query filters status, owner, credit_status, setup_state, edi_state, document_state, risk_state, q, limit, cursor, sort",
+            response_fields: "customer directory, filters, pagination, inspector entry points, safe empty and unavailable states",
+            permissions: "authenticated session with search.network or customer permissions surfaced by GET /api/auth/session",
+            stable_errors: "not applicable for browser-owned route; API errors render customer_operator_error_message",
+            audit_requirement: "no audit for read-only browser navigation",
+            dependencies: "GET /api/auth/session, GET /api/customers, GET /api/customers/:id",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "/customers?selected_id={customer_id}",
+            route_kind: "browser",
+            request_fields: "selected_id plus directory filters",
+            response_fields: "selected customer detail tabs for profile, contacts, locations, billing, documents, service, tenders, contracts, activity, and audit",
+            permissions: "authenticated session with search.network and field-level billing or credit permissions",
+            stable_errors: "not_found, customer_permission_denied, customer_cross_company_forbidden, customer_query_failed",
+            audit_requirement: "no audit for read-only selection; mutations inside tabs audit their API route",
+            dependencies: "GET /api/customers, GET /api/customers/:id, tab-specific customer routes",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "/customers?status=archived",
+            route_kind: "browser",
+            request_fields: "status=archived plus directory filters",
+            response_fields: "Customer Archive list, blocked new-load state, restore action state",
+            permissions: "authenticated session with search.network; restore requires customers.admin or search.admin",
+            stable_errors: "not_found, customer_permission_denied, customer_query_failed",
+            audit_requirement: "restore action writes PATCH /api/customers/:id/restore audit evidence",
+            dependencies: "GET /api/customers, GET /api/customers/:id, PATCH /api/customers/:id/restore",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers",
+            route_kind: "api",
+            request_fields: "q, status, owner, credit_status, setup_state, edi_state, document_state, risk_state, limit, cursor, sort",
+            response_fields: "customers[], next_cursor, limit, sort, operational row fields, redacted billing and credit summaries where required",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, customer_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customers table, contacts, locations, billing, documents, service, tender, risk, and task summaries",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "customer, contacts, locations, hierarchy, portal_access, load_defaults, billing_rules, document_requirements, service_rules, tender_rules, contracts, activity, task_summary, risk_summary, data_quality_issues",
+            permissions: "authenticated session, company scope, search.network, field-level billing and credit permissions",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer profile tables and related customer-owned sections",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers",
+            route_kind: "api",
+            request_fields: "legal name, status, contacts, locations, billing, service, tender, contract, owner, setup profile, idempotency-key",
+            response_fields: "customer and changed_fields",
+            permissions: "customers.create, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "missing_customer_name, invalid_customer_status, duplicate_customer_name, customer_permission_denied, customer_cross_company_forbidden",
+            audit_requirement: "customer_create audit with actor, company, customer id, changed fields, idempotency key, and correlation id",
+            dependencies: "customers table, duplicate check, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PATCH /api/customers/:id",
+            route_kind: "api",
+            request_fields: "profile, status, owner, contact, billing-safe profile, service profile, idempotency-key",
+            response_fields: "customer and changed_fields",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_update_no_changes, invalid_customer_status, customer_permission_denied, customer_cross_company_forbidden",
+            audit_requirement: "customer_update audit with before and after values, changed fields, idempotency key, and correlation id",
+            dependencies: "customers table, company scope, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/contacts",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "contacts[]",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_contacts_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and contacts table",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/:id/contacts",
+            route_kind: "api",
+            request_fields: "name, email, phone, role, preferred_communication_method, inactive, do_not_contact, idempotency-key",
+            response_fields: "contact",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_contact, customer_permission_denied, customer_contact_create_failed, customer_contact_create_audit_failed",
+            audit_requirement: "customer_contact_create audit with contact profile flags, idempotency key, and correlation id",
+            dependencies: "customer existence check, contacts table, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PATCH /api/customers/:id/contacts/:contact_id",
+            route_kind: "api",
+            request_fields: "contact fields, inactive, do_not_contact, idempotency-key",
+            response_fields: "contact and changed_fields",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_contact, customer_permission_denied, customer_contact_update_failed, customer_contact_update_audit_failed",
+            audit_requirement: "customer_contact_update audit with before and after values",
+            dependencies: "customer existence check, contacts table, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/locations",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "locations[]",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_locations_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and customer locations",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/:id/locations",
+            route_kind: "api",
+            request_fields: "facility name, address, city, state, postal_code, country, timezone, contacts, instructions, idempotency-key",
+            response_fields: "location",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_address, customer_permission_denied, customer_location_create_failed, customer_location_create_audit_failed",
+            audit_requirement: "customer_location_create audit with location profile, idempotency key, and correlation id",
+            dependencies: "customer existence check, locations/customer locations, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PATCH /api/customers/:id/locations/:location_id",
+            route_kind: "api",
+            request_fields: "location profile fields, address fields, instructions, idempotency-key",
+            response_fields: "location and changed_fields",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_address, customer_permission_denied, customer_location_update_failed, customer_location_update_audit_failed",
+            audit_requirement: "customer_location_update audit with before and after values",
+            dependencies: "customer existence check, locations/customer locations, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/billing-rules",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "billing_rules with restricted values redacted without permission",
+            permissions: "customers.billing, customers.admin, or search.admin for restricted billing fields",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_billing_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and billing rules",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/billing-rules",
+            route_kind: "api",
+            request_fields: "payment terms, invoice delivery, billing contact, billing notes, idempotency-key",
+            response_fields: "billing_rules and changed_fields",
+            permissions: "customers.billing, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_billing_rule, customer_permission_denied, customer_billing_update_failed, customer_billing_update_audit_failed",
+            audit_requirement: "customer_billing_rules_update audit with redacted before and after values",
+            dependencies: "customer existence check, billing rules table, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/load-defaults",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "load_defaults with mode, equipment, commodity, temperature, reference, insurance, special-instruction, and override controls",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_load_defaults_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and customer_load_defaults",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/load-defaults",
+            route_kind: "api",
+            request_fields: "default mode, equipment, commodity, temperature range, reference requirements, insurance requirements, special instructions, override requirement, idempotency-key",
+            response_fields: "load_defaults and changed_fields",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_default_mode, invalid_customer_temperature_range, invalid_customer_load_reference_requirement, customer_permission_denied, customer_load_defaults_update_failed, customer_load_defaults_audit_failed",
+            audit_requirement: "customer_load_defaults_update audit with before and after values",
+            dependencies: "customer existence check, customer_load_defaults table, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/portal-access",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "portal users linked to the customer with visible loads, documents, invoices, tenders, and tracking flags",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_portal_access_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and customer_portal_users",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/portal-access",
+            route_kind: "api",
+            request_fields: "portal users with email, display name, status, visible loads, documents, invoices, tenders, tracking, notes, idempotency-key",
+            response_fields: "portal users",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_portal_user_email, duplicate_customer_portal_user_email, invalid_customer_portal_user_status, customer_permission_denied, customer_portal_access_update_failed, customer_portal_access_audit_failed",
+            audit_requirement: "customer_portal_access_update audit with before and after values",
+            dependencies: "customer existence check, customer_portal_users table, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/documents/requirements",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "document_requirements",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_documents_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and document requirements",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/documents/requirements",
+            route_kind: "api",
+            request_fields: "required document types, expiration rules, custom requirements, idempotency-key",
+            response_fields: "document_requirements and changed_fields",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_permission_denied, customer_document_requirements_update_failed, customer_document_requirements_audit_failed",
+            audit_requirement: "customer_document_requirements_update audit",
+            dependencies: "customer existence check, document requirements, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/service-rules",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "service_rules",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_service_rules_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and service rules",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/service-rules",
+            route_kind: "api",
+            request_fields: "service level, tracking cadence, appointment rules, instructions, idempotency-key",
+            response_fields: "service_rules and changed_fields",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_service_rule, customer_permission_denied, customer_service_rules_update_failed, customer_service_rules_audit_failed",
+            audit_requirement: "customer_service_rules_update audit",
+            dependencies: "customer existence check, service rules, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/tender-rules",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "tender_rules",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_tender_rules_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and tender rules",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/tender-rules",
+            route_kind: "api",
+            request_fields: "tender method, response SLA, required references, auto-accept controls, idempotency-key",
+            response_fields: "tender_rules and changed_fields",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_tender_rule, customer_permission_denied, customer_tender_rules_update_failed, customer_tender_rules_audit_failed",
+            audit_requirement: "customer_tender_rules_update audit",
+            dependencies: "customer existence check, tender rules, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/edi-api-profile",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "edi_api_profile or default setup state without credentials",
+            permissions: "authenticated session, company scope, search.network plus customer EDI/API permission for restricted setup",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_edi_api_profile_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and EDI/API profile",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/edi-api-profile",
+            route_kind: "api",
+            request_fields: "partner id, endpoint, supported documents, health state, credential reference, idempotency-key",
+            response_fields: "edi_api_profile and changed_fields without secrets",
+            permissions: "customers.admin or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_permission_denied, invalid_customer_edi_api_profile, customer_edi_api_profile_update_failed, customer_edi_api_profile_audit_failed",
+            audit_requirement: "customer_edi_api_profile_update audit without credentials",
+            dependencies: "customer existence check, EDI/API profile, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/contracts",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "contracts[]",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_contracts_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and contracts/rate agreements",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/rate-agreements",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "rate_agreements[]",
+            permissions: "authenticated session, company scope, search.network with financial redaction when required",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_rate_agreements_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and rate agreements",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/rate-agreements",
+            route_kind: "api",
+            request_fields: "rate agreement rows, lanes, effective dates, financial values, idempotency-key",
+            response_fields: "rate_agreements and changed_fields",
+            permissions: "customers.billing, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_contract, customer_permission_denied, customer_rate_agreements_update_failed, customer_rate_agreements_audit_failed",
+            audit_requirement: "customer_rate_agreements_update audit with restricted financial evidence redacted where required",
+            dependencies: "customer existence check, rate agreements, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/activity",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "activity[]",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_activity_query_failed",
+            audit_requirement: "read-only route; returns existing audit-derived activity only",
+            dependencies: "customer existence check and customer activity/audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PATCH /api/customers/:id/archive",
+            route_kind: "api",
+            request_fields: "reason, idempotency-key",
+            response_fields: "customer, archived state, changed_fields",
+            permissions: "customers.admin or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_permission_denied, customer_archive_failed, customer_archive_audit_failed",
+            audit_requirement: "customer_archive audit with reason, before and after status, idempotency key, and correlation id",
+            dependencies: "customer existence check, customers table, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PATCH /api/customers/:id/restore",
+            route_kind: "api",
+            request_fields: "reason, idempotency-key",
+            response_fields: "customer, restored state, changed_fields",
+            permissions: "customers.admin or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_permission_denied, customer_restore_failed, customer_restore_audit_failed",
+            audit_requirement: "customer_restore audit with reason, before and after status, idempotency key, and correlation id",
+            dependencies: "customer existence check, customers table, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/duplicates",
+            route_kind: "api",
+            request_fields: "q, status, limit, cursor",
+            response_fields: "duplicate candidates with scores and match reasons",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, customer_duplicates_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer duplicate detection and company-scoped customer rows",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/duplicates/reviews",
+            route_kind: "api",
+            request_fields: "primary_customer_id, duplicate_customer_id, decision, reason, idempotency-key",
+            response_fields: "duplicate review",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, duplicate_customer_required, invalid_duplicate_review_action, customer_permission_denied, customer_duplicate_review_failed, customer_duplicate_review_audit_failed",
+            audit_requirement: "customer_duplicate_review audit",
+            dependencies: "duplicate candidates, customers table, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/merge/preview",
+            route_kind: "api",
+            request_fields: "source_customer_id and target_customer_id",
+            response_fields: "merge impact preview for loads, tenders, documents, invoices, tasks, contacts, and locations",
+            permissions: "customers.admin or search.admin",
+            stable_errors: "not_found, customer_merge_duplicate_required, customer_merge_self_reference, customer_permission_denied, customer_merge_preview_failed",
+            audit_requirement: "preview may record route evidence when implementation requires review tracking",
+            dependencies: "customers table and linked records",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/merge",
+            route_kind: "api",
+            request_fields: "source_customer_id, target_customer_id, reason, confirm, idempotency-key",
+            response_fields: "merge record and impact summary",
+            permissions: "customers.admin or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_merge_duplicate_required, customer_merge_self_reference, customer_merge_reason_required, customer_permission_denied, customer_merge_failed, customer_merge_audit_failed",
+            audit_requirement: "customer_merge audit with irreversible evidence and impact summary",
+            dependencies: "customers table, linked records, customer audit, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/import/validate",
+            route_kind: "api",
+            request_fields: "CSV or structured import rows, validation_only=true",
+            response_fields: "accepted_count, rejected_count, warnings, errors, validation token",
+            permissions: "customers.create, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "invalid_customer_contact, invalid_customer_address, duplicate_customer_name, customer_import_validation_failed, customer_import_validation_audit_failed",
+            audit_requirement: "customer_import_validate audit with row counts and no created records",
+            dependencies: "import parser, duplicate check, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/import",
+            route_kind: "api",
+            request_fields: "validation_token, rows, idempotency-key",
+            response_fields: "imported_count, skipped_count, failed_count, customer_ids",
+            permissions: "customers.create, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "customer_import_failed, customer_import_validation_required, customer_permission_denied, customer_import_audit_failed",
+            audit_requirement: "customer_import_execute audit with counts, validation token, idempotency key, and correlation id",
+            dependencies: "validated import token, customers table, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/export",
+            route_kind: "api",
+            request_fields: "q, status, owner, limit, format",
+            response_fields: "CSV export with redacted restricted billing and credit fields unless permitted",
+            permissions: "customers.export, customers.admin, or search.admin; restricted fields require billing or credit permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, customer_export_failed, customer_export_audit_failed",
+            audit_requirement: "customer_export audit with actor, filters, row count, redacted_fields, and correlation id",
+            dependencies: "customers query, redaction policy, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/onboarding",
+            route_kind: "api",
+            request_fields: "q, status, owner, limit, cursor",
+            response_fields: "onboarding customers and setup blockers",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, customer_onboarding_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customers table, setup state, data quality checks",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PATCH /api/customers/:id/onboarding",
+            route_kind: "api",
+            request_fields: "setup state, completed steps, blockers, owner, idempotency-key",
+            response_fields: "customer onboarding state and changed_fields",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_permission_denied, customer_onboarding_update_failed, customer_onboarding_audit_failed",
+            audit_requirement: "customer_onboarding_update audit",
+            dependencies: "customer existence check, setup state, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/loads",
+            route_kind: "api",
+            request_fields: "customer id path parameter plus paging filters",
+            response_fields: "loads[] summary",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_loads_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and loads",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/tenders",
+            route_kind: "api",
+            request_fields: "customer id path parameter plus paging filters",
+            response_fields: "tenders[] summary",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_tenders_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and tenders",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/documents",
+            route_kind: "api",
+            request_fields: "customer id path parameter plus paging filters",
+            response_fields: "documents[] summary",
+            permissions: "authenticated session, company scope, search.network or search.documents where required",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_documents_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and documents",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/invoices",
+            route_kind: "api",
+            request_fields: "customer id path parameter plus paging filters",
+            response_fields: "invoices[] summary with financial redaction where required",
+            permissions: "authenticated session, company scope, billing or credit permissions for restricted values",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_invoices_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, invoices, redaction policy",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/notes",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "notes[] with sensitive notes permission-gated",
+            permissions: "authenticated session, company scope, search.network; sensitive notes require elevated permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_notes_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and notes",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/:id/notes",
+            route_kind: "api",
+            request_fields: "note_type, visibility, body, sensitive, task_id, load_id, idempotency-key",
+            response_fields: "note",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_permission_denied, customer_note_create_failed, customer_note_audit_failed",
+            audit_requirement: "customer_note_create audit",
+            dependencies: "customer existence check, notes, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PATCH /api/customers/:id/notes/:note_id",
+            route_kind: "api",
+            request_fields: "note fields and idempotency-key",
+            response_fields: "note and changed_fields",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_permission_denied, customer_note_update_failed, customer_note_audit_failed",
+            audit_requirement: "customer_note_update audit",
+            dependencies: "customer existence check, notes, customer audit",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/tasks",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "tasks[]",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_tasks_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and tasks",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/:id/tasks",
+            route_kind: "api",
+            request_fields: "title, status, task_type, queue, assigned_user_id, due_at, idempotency-key",
+            response_fields: "task",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_permission_denied, customer_task_create_failed, customer_task_audit_failed",
+            audit_requirement: "customer_task_create audit",
+            dependencies: "customer existence check, tasks, customer audit",
+        },
+    ]
+}
+
+#[allow(dead_code)]
+fn customer_acceptance_criteria() -> &'static [CustomerAcceptanceCriterion] {
+    &[
+        CustomerAcceptanceCriterion {
+            area: "directory",
+            done_criteria: "Customer directory renders real company-scoped rows, route-backed filters, pagination, sort order, safe empty states, and no demo records",
+            measurable_evidence: "GET /api/customers route evidence, row count, active filters, selected page limit, no-placeholder confirmation, and accessibility/browser support evidence",
+            linked_tests: "customer_directory_cells_map_shell_columns; customer_route_documentation_contract_covers_browser_and_api_routes; scripts/customers-route-documentation-check.ps1",
+            production_review: "QA owner reviews directory evidence before production release",
+        },
+        CustomerAcceptanceCriterion {
+            area: "profile",
+            done_criteria: "Customer profile detail hydrates the selected company-scoped customer and rejects missing, guessed, or cross-company ids",
+            measurable_evidence: "GET /api/customers/:id status, selected customer id, visible profile fields, stable not_found evidence, and correlation id",
+            linked_tests: "customer_frontend_api_types_deserialize_backend_envelopes_with_default_arrays; customer_post_deploy_smoke_contract_verifies_session_list_detail_contacts_locations_and_permissioned_fields",
+            production_review: "Engineering owner reviews detail and route evidence before production release",
+        },
+        CustomerAcceptanceCriterion {
+            area: "contacts",
+            done_criteria: "Customer contacts list, create, and update workflows validate contact fields, respect inactive and do-not-contact flags, and write audit evidence for mutations",
+            measurable_evidence: "GET/POST/PATCH contacts route status, contact count, validation error sample, mutation changed_fields, idempotency key, and audit route evidence",
+            linked_tests: "customer_route_documentation_contract_covers_browser_and_api_routes; customer_frontend_api_type_contract_covers_required_sections_and_errors",
+            production_review: "Operations owner reviews contact evidence before production release",
+        },
+        CustomerAcceptanceCriterion {
+            area: "locations",
+            done_criteria: "Customer locations list, create, and update workflows validate address fields, preserve company scope, and show no fake fallback facilities",
+            measurable_evidence: "GET/POST/PATCH locations route status, location count, address validation evidence, changed_fields, and customer audit evidence",
+            linked_tests: "customer_route_documentation_contract_covers_browser_and_api_routes; customer_post_deploy_smoke_contract_verifies_session_list_detail_contacts_locations_and_permissioned_fields",
+            production_review: "Operations owner reviews location evidence before production release",
+        },
+        CustomerAcceptanceCriterion {
+            area: "billing",
+            done_criteria: "Billing rules load, save, validate payment and invoice settings, redact restricted values without permission, and audit changes",
+            measurable_evidence: "GET/PUT billing route status, permission set, redacted-field list, changed_fields, and audit evidence",
+            linked_tests: "customer_permissions_gate_frontend_controls_and_sensitive_values; customer_release_blocker_contract_covers_required_blockers_checklist_and_signoff",
+            production_review: "Finance owner reviews billing and redaction evidence before production release",
+        },
+        CustomerAcceptanceCriterion {
+            area: "documents",
+            done_criteria: "Document requirements load and save required document types, expiration rules, custom requirements, and linked document summaries without cross-company data",
+            measurable_evidence: "GET/PUT document requirements route status, required document count, custom requirement count, changed_fields, and audit evidence",
+            linked_tests: "customer_frontend_api_type_contract_covers_required_sections_and_errors; customer_route_documentation_contract_covers_browser_and_api_routes",
+            production_review: "Compliance owner reviews document evidence before production release",
+        },
+        CustomerAcceptanceCriterion {
+            area: "service rules",
+            done_criteria: "Service rules load and save service level, tracking cadence, appointment rules, and customer instructions with stable validation errors",
+            measurable_evidence: "GET/PUT service rules route status, changed_fields, validation error sample, and audit evidence",
+            linked_tests: "customer_validation_errors_match_backend_contract; customer_route_documentation_contract_covers_browser_and_api_routes",
+            production_review: "Operations owner reviews service-rule evidence before production release",
+        },
+        CustomerAcceptanceCriterion {
+            area: "tender rules",
+            done_criteria: "Tender rules load and save tender method, response SLA, required references, and automation controls without unsafe auto-accept behavior",
+            measurable_evidence: "GET/PUT tender rules route status, reference count, automation state, changed_fields, and audit evidence",
+            linked_tests: "customer_validation_errors_match_backend_contract; customer_route_documentation_contract_covers_browser_and_api_routes",
+            production_review: "Operations owner reviews tender-rule evidence before production release",
+        },
+        CustomerAcceptanceCriterion {
+            area: "contracts",
+            done_criteria: "Contracts and rate agreements load with financial values permission-gated and rate updates audited with restricted evidence redacted",
+            measurable_evidence: "GET contracts, GET/PUT rate agreements route status, agreement count, permission set, redacted financial fields, and audit evidence",
+            linked_tests: "customer_route_documentation_contract_covers_browser_and_api_routes; customer_release_blocker_contract_covers_required_blockers_checklist_and_signoff",
+            production_review: "Finance owner and legal owner review contract evidence before production release",
+        },
+        CustomerAcceptanceCriterion {
+            area: "audit",
+            done_criteria: "Customer create, update, archive, restore, import, export, merge, contacts, locations, billing, documents, service, tender, notes, tasks, and EDI/API profile mutations write sanitized audit evidence",
+            measurable_evidence: "search_audit_log route, operation, actor, company-safe label, record id, changed_fields, idempotency key, and correlation id",
+            linked_tests: "customer_release_blocker_contract_covers_required_blockers_checklist_and_signoff; customer_route_documentation_contract_covers_browser_and_api_routes",
+            production_review: "Compliance owner reviews audit evidence before production release",
+        },
+        CustomerAcceptanceCriterion {
+            area: "permissions",
+            done_criteria: "Customer browser controls and API routes enforce create, update, export, billing, credit, admin, and search admin permissions consistently",
+            measurable_evidence: "permission matrix row, visible control state, API status, stable error code, redacted fields, and denied-action evidence",
+            linked_tests: "customer_permissions_gate_frontend_controls_and_sensitive_values; customer_release_blocker_contract_covers_required_blockers_checklist_and_signoff",
+            production_review: "Security owner reviews permission evidence before production release",
+        },
+        CustomerAcceptanceCriterion {
+            area: "import",
+            done_criteria: "Import validation reports accepted, rejected, warning, and error counts without creating records, and import execution requires a validated token",
+            measurable_evidence: "POST /api/customers/import/validate result, created_count=0, validation token state, POST /api/customers/import result, and audit evidence",
+            linked_tests: "customer_production_runbook_contract_covers_failures_diagnosis_fix_paths_and_smoke_checks; customer_route_documentation_contract_covers_browser_and_api_routes",
+            production_review: "Engineering owner reviews import evidence before production release",
+        },
+        CustomerAcceptanceCriterion {
+            area: "export",
+            done_criteria: "Export returns scoped CSV for permitted operators, redacts restricted billing and credit fields, caps row volume, and audits filters and row counts",
+            measurable_evidence: "GET /api/customers/export status, row count, active filters, redacted_fields, permission set, and customer_export audit evidence",
+            linked_tests: "customer_release_blocker_contract_covers_required_blockers_checklist_and_signoff; customer_route_documentation_contract_covers_browser_and_api_routes",
+            production_review: "Finance owner and security owner review export evidence before production release",
+        },
+        CustomerAcceptanceCriterion {
+            area: "monitoring",
+            done_criteria: "Customer production metrics, alerts, runbook, post-deploy smoke, route docs, release blockers, and acceptance criteria gates exist and have owners",
+            measurable_evidence: "monitoring alert owner, runbook section, smoke script result, release blocker result, route documentation result, acceptance criteria result, and correlation-safe evidence",
+            linked_tests: "customer_production_runbook_contract_covers_failures_diagnosis_fix_paths_and_smoke_checks; customer_post_deploy_smoke_contract_verifies_session_list_detail_contacts_locations_and_permissioned_fields",
+            production_review: "Engineering owner and QA owner review monitoring evidence before production release",
+        },
+    ]
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct CustomerListResponse {
     #[serde(default)]
     customers: Vec<CustomerRow>,
+    #[serde(default)]
+    next_cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    sort: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -128,6 +1523,8 @@ struct CustomerRow {
     load_creation_blocked: bool,
     #[serde(default)]
     setup_blockers: Vec<CustomerSetupBlocker>,
+    #[serde(default)]
+    data_quality_issues: Vec<CustomerDataQualityIssue>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
@@ -136,6 +1533,18 @@ struct CustomerSetupBlocker {
     label: String,
     section: String,
     link: String,
+    #[serde(default)]
+    blocks_production: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerDataQualityIssue {
+    code: String,
+    label: String,
+    severity: String,
+    owner: String,
+    section: String,
+    correction_link: String,
     #[serde(default)]
     blocks_production: bool,
 }
@@ -162,7 +1571,13 @@ enum CustomerShellState {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct CustomerFilters {
+    q: String,
     status: String,
+    credit_status: String,
+    setup_state: String,
+    edi_state: String,
+    document_state: String,
+    risk_state: String,
     missing_setup: bool,
     open_loads: bool,
     tenders: bool,
@@ -178,7 +1593,7 @@ struct CustomerFilters {
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 struct CustomerDetail {
     id: String,
     name: String,
@@ -194,6 +1609,483 @@ struct CustomerDetail {
     updated_at: String,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CustomerDetailResponse {
+    customer: CustomerDetail,
+    #[serde(default)]
+    contacts: Vec<CustomerContactRecord>,
+    #[serde(default)]
+    locations: Vec<CustomerLocationRecord>,
+    #[serde(default)]
+    hierarchy: CustomerHierarchyResponse,
+    #[serde(default)]
+    portal_access: Vec<CustomerPortalUserRecord>,
+    #[serde(default)]
+    load_defaults: CustomerLoadDefaultsRecord,
+    #[serde(default)]
+    billing_rules: CustomerBillingRulesRecord,
+    #[serde(default)]
+    document_requirements: CustomerDocumentRequirementsRecord,
+    #[serde(default)]
+    service_rules: CustomerServiceRulesRecord,
+    #[serde(default)]
+    tender_rules: CustomerTenderRulesRecord,
+    #[serde(default)]
+    contracts: Vec<CustomerContractRecord>,
+    #[serde(default)]
+    tasks: Vec<CustomerTaskRecord>,
+    #[serde(default)]
+    activity: Vec<CustomerActivityRecord>,
+    #[serde(default)]
+    audit_events: Vec<CustomerActivityRecord>,
+    #[serde(default)]
+    task_summary: CustomerTaskSummary,
+    #[serde(default)]
+    risk_summary: CustomerRiskSummary,
+    #[serde(default)]
+    data_quality_issues: Vec<CustomerDataQualityIssue>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CustomerHierarchyResponse {
+    #[serde(default)]
+    parent_accounts: Vec<CustomerHierarchyRecord>,
+    #[serde(default)]
+    child_accounts: Vec<CustomerHierarchyRecord>,
+    #[serde(default)]
+    divisions: Vec<CustomerHierarchyRecord>,
+    #[serde(default)]
+    bill_to_customers: Vec<CustomerHierarchyRecord>,
+    #[serde(default)]
+    shipper_relationships: Vec<CustomerHierarchyRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerHierarchyRecord {
+    id: String,
+    customer_id: String,
+    related_customer_id: String,
+    related_customer_name: String,
+    relationship_type: String,
+    #[serde(default)]
+    relationship_label: Option<String>,
+    #[serde(default)]
+    active: bool,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CustomerHierarchyValidationEdge {
+    customer_id: String,
+    related_customer_id: String,
+    relationship_type: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerPortalUserRecord {
+    id: String,
+    customer_id: String,
+    email: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    status: String,
+    #[serde(default)]
+    visible_loads: bool,
+    #[serde(default)]
+    visible_documents: bool,
+    #[serde(default)]
+    visible_invoices: bool,
+    #[serde(default)]
+    visible_tenders: bool,
+    #[serde(default)]
+    visible_tracking: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CustomerArchiveResponse {
+    customer: CustomerDetail,
+    #[serde(default)]
+    policy: Option<CustomerDeletionPolicyRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct CustomerDeletionPolicyRecord {
+    #[serde(default)]
+    loads: i64,
+    #[serde(default)]
+    tenders: i64,
+    #[serde(default)]
+    invoices: i64,
+    #[serde(default)]
+    documents: i64,
+    #[serde(default)]
+    tasks: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct CustomerArchiveRequest {
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct CustomerContactRecord {
+    id: String,
+    customer_id: String,
+    name: String,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    phone: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    preferred_communication_method: Option<String>,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    do_not_contact: bool,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct CustomerLocationRecord {
+    id: String,
+    customer_id: String,
+    facility_name: String,
+    location_type: String,
+    #[serde(default)]
+    address: Option<String>,
+    #[serde(default)]
+    original_address: Option<String>,
+    #[serde(default)]
+    normalized_address: Option<String>,
+    #[serde(default)]
+    city: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    postal_code: Option<String>,
+    #[serde(default)]
+    country: Option<String>,
+    #[serde(default)]
+    address_validation_state: Option<String>,
+    #[serde(default)]
+    address_correction_required: bool,
+    #[serde(default)]
+    address_validation_errors: Vec<String>,
+    #[serde(default)]
+    timezone: Option<String>,
+    #[serde(default)]
+    hours: Option<String>,
+    #[serde(default)]
+    appointment_rules: Option<String>,
+    #[serde(default)]
+    dock_rules: Option<String>,
+    #[serde(default)]
+    accessorial_defaults: Option<String>,
+    #[serde(default)]
+    facility_contact: Option<String>,
+    #[serde(default)]
+    latitude: Option<f64>,
+    #[serde(default)]
+    longitude: Option<f64>,
+    #[serde(default)]
+    geofence_radius_meters: Option<i32>,
+    #[serde(default)]
+    geofence_enabled: bool,
+    #[serde(default)]
+    geofence_source: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct CustomerBillingRulesRecord {
+    #[serde(default)]
+    id: Option<String>,
+    customer_id: String,
+    #[serde(default)]
+    payment_terms: Option<String>,
+    #[serde(default)]
+    invoice_delivery_method: Option<String>,
+    #[serde(default)]
+    billing_contact: Option<String>,
+    #[serde(default)]
+    po_reference_required: bool,
+    #[serde(default)]
+    reference_requirements: Option<String>,
+    #[serde(default)]
+    invoice_backup_requirements: Option<String>,
+    #[serde(default)]
+    consolidated_invoicing: bool,
+    #[serde(default)]
+    dispute_rules: Option<String>,
+    #[serde(default)]
+    accessorial_approval_required: bool,
+    #[serde(default)]
+    accessorial_approval_rules: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct CustomerLoadDefaultsRecord {
+    #[serde(default)]
+    id: Option<String>,
+    customer_id: String,
+    #[serde(default)]
+    default_mode: Option<String>,
+    #[serde(default)]
+    default_equipment_type: Option<String>,
+    #[serde(default)]
+    default_commodity: Option<String>,
+    #[serde(default)]
+    temperature_min_f: Option<String>,
+    #[serde(default)]
+    temperature_max_f: Option<String>,
+    #[serde(default)]
+    reference_requirements: Vec<String>,
+    #[serde(default)]
+    insurance_requirements: Option<String>,
+    #[serde(default)]
+    special_instructions: Option<String>,
+    #[serde(default = "customer_load_defaults_override_required")]
+    override_permission_required: bool,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+fn customer_load_defaults_override_required() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct CustomerDocumentRequirementsRecord {
+    #[serde(default)]
+    id: Option<String>,
+    customer_id: String,
+    #[serde(default)]
+    required_document_types: Vec<String>,
+    #[serde(default)]
+    custom_document_requirements: Vec<String>,
+    #[serde(default)]
+    closeout_blocking: bool,
+    #[serde(default)]
+    documents_integration_enabled: bool,
+    #[serde(default)]
+    loads_closeout_integration_enabled: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct CustomerServiceRulesRecord {
+    #[serde(default)]
+    id: Option<String>,
+    customer_id: String,
+    #[serde(default)]
+    check_call_frequency_minutes: Option<i32>,
+    #[serde(default)]
+    customer_update_sla_minutes: Option<i32>,
+    #[serde(default)]
+    tracking_visibility_required: bool,
+    #[serde(default)]
+    late_pickup_escalation_minutes: Option<i32>,
+    #[serde(default)]
+    late_delivery_escalation_minutes: Option<i32>,
+    #[serde(default)]
+    document_turnaround_sla_hours: Option<i32>,
+    #[serde(default)]
+    tender_response_sla_minutes: Option<i32>,
+    #[serde(default)]
+    after_hours_handling: Option<String>,
+    #[serde(default)]
+    tracking_integration_enabled: bool,
+    #[serde(default)]
+    tasks_integration_enabled: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct CustomerTenderRulesRecord {
+    #[serde(default)]
+    id: Option<String>,
+    customer_id: String,
+    #[serde(default)]
+    manual_tender_enabled: bool,
+    #[serde(default)]
+    edi_tender_enabled: bool,
+    #[serde(default)]
+    auto_accept_enabled: bool,
+    #[serde(default)]
+    auto_accept_rules: Option<String>,
+    #[serde(default)]
+    reject_rules: Option<String>,
+    #[serde(default)]
+    required_reference_types: Vec<String>,
+    #[serde(default)]
+    appointment_requirements: Option<String>,
+    #[serde(default)]
+    tender_timeout_sla_minutes: Option<i32>,
+    #[serde(default)]
+    tender_failure_queue: Option<String>,
+    #[serde(default)]
+    edi_tenders_integration_enabled: bool,
+    #[serde(default)]
+    loads_integration_enabled: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct CustomerContractRecord {
+    id: String,
+    customer_id: String,
+    #[serde(default)]
+    contract_number: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    effective_date: Option<String>,
+    #[serde(default)]
+    expiration_date: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    lane_count: i64,
+    #[serde(default)]
+    approval_state: Option<String>,
+    #[serde(default)]
+    document_links: Vec<String>,
+    #[serde(default)]
+    expired: bool,
+    #[serde(default)]
+    expiring_soon: bool,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct CustomerTaskRecord {
+    id: String,
+    customer_id: String,
+    title: String,
+    status: String,
+    task_type: String,
+    #[serde(default)]
+    queue: Option<String>,
+    #[serde(default)]
+    assigned_user_id: Option<String>,
+    #[serde(default)]
+    due_at: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct CustomerTaskSummary {
+    #[serde(default)]
+    total: i64,
+    #[serde(default)]
+    open: i64,
+    #[serde(default)]
+    overdue: i64,
+    #[serde(default)]
+    next_due_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct CustomerRiskSummary {
+    #[serde(default)]
+    flags: Vec<String>,
+    #[serde(default)]
+    risk_flags: Option<String>,
+    #[serde(default)]
+    blocked: bool,
+    #[serde(default)]
+    credit_hold: bool,
+    #[serde(default)]
+    missing_setup: bool,
+    #[serde(default)]
+    missing_documents: bool,
+    #[serde(default)]
+    overdue_tasks: i64,
+    #[serde(default)]
+    expired_contracts: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct CustomerActivityRecord {
+    id: String,
+    route: String,
+    operation: String,
+    #[serde(default)]
+    activity_type: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CustomerApiError {
+    error: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    validation_error: Option<String>,
+    #[serde(default)]
+    correlation_id: Option<String>,
+}
+
 #[component]
 pub fn CustomersPage() -> impl IntoView {
     let customers = create_rw_signal(Vec::<CustomerRow>::new());
@@ -204,11 +2096,12 @@ pub fn CustomersPage() -> impl IntoView {
     let permissions = create_rw_signal(Vec::<String>::new());
 
     create_effect(move |_| {
+        let route = customer_api_route_from_filters(&filters.get());
         state.set(CustomerShellState::Loading);
         customers.set(Vec::new());
 
         spawn_local(async move {
-            match Request::get(CUSTOMER_LIST_ROUTE).send().await {
+            match Request::get(&route).send().await {
                 Ok(response) if response.status() == 401 || response.status() == 403 => {
                     state.try_set(CustomerShellState::PermissionDenied);
                 }
@@ -312,7 +2205,29 @@ pub fn CustomersPage() -> impl IntoView {
                     <div class="grid-header">
                         <h2>{move || customer_queue_title(&filters.get())}</h2>
                         <div class="grid-tools">
-                            <button type="button">"Columns"</button>
+                            <button
+                                type="button"
+                                on:click={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |_| {
+                                        let current = query.get_untracked().to_query_string();
+                                        let next_refresh = if customer_query_value(&current, "refresh") == "1" {
+                                            "2"
+                                        } else {
+                                            "1"
+                                        };
+                                        let url = if current.trim().is_empty() {
+                                            format!("/customers?refresh={next_refresh}")
+                                        } else {
+                                            customer_filter_url_with(&current, "refresh", next_refresh)
+                                        };
+                                        navigate(&url, Default::default());
+                                    }
+                                }
+                            >
+                                "Refresh"
+                            </button>
                             <button
                                 type="button"
                                 disabled=move || !customer_can_export(&permissions.get())
@@ -323,6 +2238,23 @@ pub fn CustomersPage() -> impl IntoView {
                         </div>
                     </div>
                     <div class="filter-bar" aria-label="Customer filters">
+                        <label>
+                            <span>"Search"</span>
+                            <input
+                                type="search"
+                                placeholder="Name, DBA, contact, city, state, external ID"
+                                prop:value=move || filters.get().q
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        let url = customer_filter_url_with(&query.get_untracked().to_query_string(), "q", &value);
+                                        navigate(&url, Default::default());
+                                    }
+                                }
+                            />
+                        </label>
                         <label>
                             <span>"Status"</span>
                             <select
@@ -338,6 +2270,40 @@ pub fn CustomersPage() -> impl IntoView {
                                 }
                             >
                                 {STATUS_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
+                            <span>"Credit"</span>
+                            <select
+                                prop:value=move || filters.get().credit_status
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        let url = customer_filter_url_with(&query.get_untracked().to_query_string(), "credit_status", &value);
+                                        navigate(&url, Default::default());
+                                    }
+                                }
+                            >
+                                {CREDIT_STATUS_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
+                            <span>"Setup state"</span>
+                            <select
+                                prop:value=move || filters.get().setup_state
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        let url = customer_filter_url_with(&query.get_untracked().to_query_string(), "setup_state", &value);
+                                        navigate(&url, Default::default());
+                                    }
+                                }
+                            >
+                                {SETUP_STATE_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
                             </select>
                         </label>
                         <label>
@@ -393,6 +2359,23 @@ pub fn CustomersPage() -> impl IntoView {
                             </select>
                         </label>
                         <label>
+                            <span>"EDI/API state"</span>
+                            <select
+                                prop:value=move || filters.get().edi_state
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        let url = customer_filter_url_with(&query.get_untracked().to_query_string(), "edi_state", &value);
+                                        navigate(&url, Default::default());
+                                    }
+                                }
+                            >
+                                {EDI_STATE_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
                             <span>"EDI/API"</span>
                             <select
                                 prop:value=move || if filters.get().edi_enabled { "yes".to_string() } else { String::new() }
@@ -410,6 +2393,23 @@ pub fn CustomersPage() -> impl IntoView {
                             </select>
                         </label>
                         <label>
+                            <span>"Document state"</span>
+                            <select
+                                prop:value=move || filters.get().document_state
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        let url = customer_filter_url_with(&query.get_untracked().to_query_string(), "document_state", &value);
+                                        navigate(&url, Default::default());
+                                    }
+                                }
+                            >
+                                {DOCUMENT_STATE_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
                             <span>"Docs"</span>
                             <select
                                 prop:value=move || if filters.get().documents_missing { "yes".to_string() } else { String::new() }
@@ -424,6 +2424,23 @@ pub fn CustomersPage() -> impl IntoView {
                                 }
                             >
                                 {BOOLEAN_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
+                            <span>"Risk"</span>
+                            <select
+                                prop:value=move || filters.get().risk_state
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        let url = customer_filter_url_with(&query.get_untracked().to_query_string(), "risk_state", &value);
+                                        navigate(&url, Default::default());
+                                    }
+                                }
+                            >
+                                {RISK_STATE_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
                             </select>
                         </label>
                         <label>
@@ -568,10 +2585,10 @@ pub fn CustomersPage() -> impl IntoView {
                         </button>
                     </div>
                     <div class="table-wrap">
-                        <table>
+                        <table aria-label="Customers directory" role="grid">
                             <thead>
                                 <tr>
-                                    {COLUMNS.iter().map(|column| view! { <th>{*column}</th> }).collect_view()}
+                                    {COLUMNS.iter().map(|column| view! { <th scope="col">{*column}</th> }).collect_view()}
                                 </tr>
                             </thead>
                             <tbody>
@@ -605,8 +2622,11 @@ pub fn CustomerDetailPage() -> impl IntoView {
             .unwrap_or_else(|| "Unknown".to_string())
     });
     let detail = create_rw_signal(None::<CustomerDetail>);
+    let detail_response = create_rw_signal(None::<CustomerDetailResponse>);
     let loading = create_rw_signal(true);
     let error = create_rw_signal(None::<String>);
+    let permissions = create_rw_signal(Vec::<String>::new());
+    let restore_status = create_rw_signal(None::<String>);
     let auth_navigate = navigate.clone();
 
     create_effect(move |_| {
@@ -614,26 +2634,55 @@ pub fn CustomerDetailPage() -> impl IntoView {
         loading.set(true);
         error.set(None);
         detail.set(None);
+        detail_response.set(None);
         let auth_navigate = auth_navigate.clone();
 
         spawn_local(async move {
             match Request::get(&format!("/api/customers/{id}")).send().await {
-                Ok(response) if response.ok() => match response.json::<CustomerDetail>().await {
-                    Ok(record) => detail.set(Some(record)),
-                    Err(_) => error.set(Some("Customer unavailable".to_string())),
-                },
+                Ok(response) if response.ok() => {
+                    match response.json::<CustomerDetailResponse>().await {
+                        Ok(record) => {
+                            detail.set(Some(record.customer.clone()));
+                            detail_response.set(Some(record));
+                        }
+                        Err(_) => error.set(Some("Customer unavailable".to_string())),
+                    }
+                }
                 Ok(response) => {
                     let status = response.status();
                     if status == 401 || status == 403 {
                         auth_navigate("/login", Default::default());
                     } else {
-                        error.set(Some(detail_error_message(status, "Customer")));
+                        let message = match response.json::<CustomerApiError>().await {
+                            Ok(payload) => {
+                                customer_operator_error_message(status, "Customer", &payload)
+                            }
+                            Err(_) => detail_error_message(status, "Customer"),
+                        };
+                        error.set(Some(message));
                     }
                 }
                 Err(_) => error.set(Some("Customer unavailable".to_string())),
             }
 
             loading.set(false);
+        });
+    });
+
+    create_effect(move |_| {
+        spawn_local(async move {
+            if let Ok(response) = Request::get("/api/auth/session").send().await {
+                if response.ok() {
+                    if let Ok(session) = response.json::<CustomerSessionResponse>().await {
+                        permissions.try_set(
+                            session
+                                .user
+                                .map(|user| user.permissions)
+                                .unwrap_or_default(),
+                        );
+                    }
+                }
+            }
         });
     });
 
@@ -644,23 +2693,64 @@ pub fn CustomerDetailPage() -> impl IntoView {
                     <p class="eyebrow">"Network"</p>
                     <h1>{move || detail.get().map(|record| record.name).unwrap_or_else(|| "Customer".to_string())}</h1>
                 </div>
-                <button
-                    class="primary-action"
-                    type="button"
-                    disabled=move || detail.get().is_some_and(|record| record.load_creation_blocked)
-                    title=move || detail.get().map(customer_new_load_title).unwrap_or_default()
-                >
-                    {move || detail.get().map(customer_new_load_label).unwrap_or_else(|| "New Load".to_string())}
-                </button>
+                <div class="grid-tools">
+                    <button
+                        type="button"
+                        disabled=move || {
+                            detail
+                                .get()
+                                .as_ref()
+                                .map(|record| !customer_can_restore(record, &permissions.get()))
+                                .unwrap_or(true)
+                        }
+                        title=move || {
+                            detail
+                                .get()
+                                .as_ref()
+                                .map(|record| customer_restore_title(record, &permissions.get()))
+                                .unwrap_or_default()
+                        }
+                        on:click=move |_| {
+                            let Some(customer) = detail.get_untracked() else {
+                                return;
+                            };
+                            let id = customer.id.clone();
+                            let detail = detail;
+                            let detail_response = detail_response;
+                            let restore_status = restore_status;
+                            spawn_local(async move {
+                                restore_status.set(Some("Restoring customer".to_string()));
+                                match restore_customer_from_detail(&id).await {
+                                    Ok(restored) => {
+                                        detail.set(Some(restored.clone()));
+                                        if let Some(mut response) = detail_response.get_untracked() {
+                                            response.customer = restored;
+                                            detail_response.set(Some(response));
+                                        }
+                                        restore_status.set(Some("Customer restored to inactive".to_string()));
+                                    }
+                                    Err(message) => restore_status.set(Some(message)),
+                                }
+                            });
+                        }
+                    >
+                        "Restore"
+                    </button>
+                    <button
+                        class="primary-action"
+                        type="button"
+                        disabled=move || detail.get().is_some_and(|record| record.load_creation_blocked)
+                        title=move || detail.get().map(customer_new_load_title).unwrap_or_default()
+                    >
+                        {move || detail.get().map(customer_new_load_label).unwrap_or_else(|| "New Load".to_string())}
+                    </button>
+                </div>
             </header>
-            <nav class="detail-subnav" aria-label="Customer sections">
-                <a class="active" href="#">"Overview"</a>
-                <a href="#">"Loads"</a>
-                <a href="#">"Contacts"</a>
-                <a href="#">"Locations"</a>
-                <a href="#">"Credit"</a>
-            </nav>
+            {customer_detail_tabs_view()}
             <section class="work-area detail-shell">
+                {move || restore_status.get().map(|message| view! {
+                    <div class="search-alert">{message}</div>
+                })}
                 <div class="grid-header">
                     <h2>"Customer Overview"</h2>
                     <div class="grid-tools">
@@ -681,6 +2771,7 @@ pub fn CustomerDetailPage() -> impl IntoView {
                         ("ID".to_string(), record.id),
                     ]),
                 )}
+                {move || customer_detail_sections_view(loading.get(), error.get(), detail_response.get())}
             </section>
         </section>
     }
@@ -694,10 +2785,143 @@ fn detail_error_message(status: u16, label: &str) -> String {
     }
 }
 
+fn customer_operator_error_message(status: u16, label: &str, payload: &CustomerApiError) -> String {
+    let base = payload
+        .validation_error
+        .as_deref()
+        .map(customer_validation_error_label)
+        .or_else(|| {
+            payload
+                .code
+                .as_deref()
+                .or(Some(payload.error.as_str()))
+                .map(customer_validation_error_label)
+        })
+        .filter(|message| *message != "Customer validation failed")
+        .map(str::to_string)
+        .or_else(|| {
+            payload
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|message| customer_operator_error_text_safe(message))
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| detail_error_message(status, label));
+
+    payload
+        .correlation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|correlation_id| customer_correlation_id_safe(correlation_id))
+        .map(|correlation_id| format!("{base} (ref {correlation_id})"))
+        .unwrap_or(base)
+}
+
+fn customer_validation_error_label(code: &str) -> &'static str {
+    match customer_validation_error_category(code) {
+        "missing_customer_name" => "Customer name is required",
+        "invalid_customer_status" => "Customer status is invalid",
+        "duplicate_customer_name" => "Customer already exists",
+        "invalid_customer_contact" => "Customer contact is invalid",
+        "invalid_customer_address" => "Customer address is invalid",
+        "invalid_customer_billing_rule" => "Customer billing rule is invalid",
+        "invalid_customer_service_rule" => "Customer service rule is invalid",
+        "invalid_customer_tender_rule" => "Customer tender rule is invalid",
+        "invalid_customer_contract" => "Customer contract is invalid",
+        "invalid_customer_portal_user_email" => "Customer portal email is invalid",
+        "duplicate_customer_portal_user_email" => "Customer portal email is duplicated",
+        "invalid_customer_portal_user_status" => "Customer portal status is invalid",
+        "too_many_customer_portal_users" => "Too many customer portal users",
+        "customer_permission_denied" => "Customer permission required",
+        "customer_cross_company_forbidden" => "Customer is outside your company",
+        _ => "Customer validation failed",
+    }
+}
+
+fn customer_validation_error_category(code: &str) -> &str {
+    match code {
+        "missing_customer_legal_name" => "missing_customer_name",
+        "duplicate_customer" => "duplicate_customer_name",
+        "customer_contact_sensitive_forbidden"
+        | "customer_credit_fields_forbidden"
+        | "customer_rate_fields_forbidden"
+        | "customer_location_precise_coordinates_forbidden"
+        | "customer_note_customer_facing_forbidden"
+        | "customer_note_sensitive_forbidden"
+        | "forbidden" => "customer_permission_denied",
+        code if code.contains("contact") => "invalid_customer_contact",
+        code if code.contains("address") || code.contains("location") => "invalid_customer_address",
+        code if code.contains("billing") || code.contains("invoice") => {
+            "invalid_customer_billing_rule"
+        }
+        code if code.contains("service")
+            || code.contains("check_call")
+            || code.contains("customer_update_sla")
+            || code.contains("tracking_visibility")
+            || code.contains("late_pickup")
+            || code.contains("late_delivery")
+            || code.contains("document_turnaround") =>
+        {
+            "invalid_customer_service_rule"
+        }
+        code if code.contains("tender") => "invalid_customer_tender_rule",
+        code if code.contains("contract") || code.contains("rate") => "invalid_customer_contract",
+        code => code,
+    }
+}
+
+fn customer_operator_error_text_safe(message: &str) -> bool {
+    let normalized = message.to_ascii_lowercase();
+    !message.is_empty()
+        && message.len() <= 120
+        && ![
+            "secret",
+            "password",
+            "credential",
+            "stack",
+            "trace",
+            "sqlx",
+            "postgres",
+            "connection string",
+        ]
+        .iter()
+        .any(|blocked| normalized.contains(blocked))
+}
+
+fn customer_correlation_id_safe(correlation_id: &str) -> bool {
+    !correlation_id.is_empty()
+        && correlation_id.len() <= 80
+        && correlation_id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+}
+
 fn optional_value(value: Option<String>) -> String {
     value
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "-".to_string())
+}
+
+fn optional_trimmed_string(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn temperature_range_value(min: Option<String>, max: Option<String>) -> String {
+    match (
+        min.and_then(|value| optional_trimmed_string(&value)),
+        max.and_then(|value| optional_trimmed_string(&value)),
+    ) {
+        (Some(min), Some(max)) => format!("{min} to {max} F"),
+        (Some(min), None) => format!("Min {min} F"),
+        (None, Some(max)) => format!("Max {max} F"),
+        (None, None) => "-".to_string(),
+    }
 }
 
 fn customer_new_load_state(blocked: bool) -> String {
@@ -734,6 +2958,71 @@ fn customer_new_load_title(customer: CustomerDetail) -> String {
     }
 }
 
+fn customer_is_archived_status(status: &str) -> bool {
+    normalize_filter_value(status) == "archived"
+}
+
+fn customer_can_restore(customer: &CustomerDetail, permissions: &[String]) -> bool {
+    customer_is_archived_status(&customer.status)
+        && customer_permission_allowed(permissions, CUSTOMER_ADMIN_PERMISSION)
+}
+
+fn customer_restore_title(customer: &CustomerDetail, permissions: &[String]) -> String {
+    if !customer_is_archived_status(&customer.status) {
+        "Only archived customers can be restored".to_string()
+    } else if !customer_permission_allowed(permissions, CUSTOMER_ADMIN_PERMISSION) {
+        "Customer admin permission required".to_string()
+    } else {
+        "Restore customer to inactive".to_string()
+    }
+}
+
+async fn restore_customer_from_detail(id: &str) -> Result<CustomerDetail, String> {
+    let (csrf, idempotency) = customer_mutation_headers(&customer_restore_idempotency_key(id));
+    let request = CustomerArchiveRequest {
+        reason: "Restore from customer archive view".to_string(),
+    };
+    let url = format!("/api/customers/{}/restore", id);
+    let request = Request::patch(&url)
+        .header(csrf.0, csrf.1)
+        .header(idempotency.0, &idempotency.1)
+        .json(&request)
+        .map_err(|_| "Customer restore request could not be prepared".to_string())?;
+
+    match request.send().await {
+        Ok(response) if response.ok() => response
+            .json::<CustomerArchiveResponse>()
+            .await
+            .map(|payload| {
+                let _policy = payload.policy;
+                payload.customer
+            })
+            .map_err(|_| "Customer restore response was unreadable".to_string()),
+        Ok(response) => {
+            let status = response.status();
+            let message = response
+                .json::<CustomerApiError>()
+                .await
+                .ok()
+                .map(|payload| {
+                    customer_operator_error_message(status, "Customer restore", &payload)
+                })
+                .unwrap_or_else(|| detail_error_message(status, "Customer restore"));
+            Err(message)
+        }
+        Err(_) => Err("Customer restore unavailable".to_string()),
+    }
+}
+
+fn customer_restore_idempotency_key(customer_id: &str) -> String {
+    let timestamp = js_sys::Date::now() as i64;
+    let safe_id = normalize_filter_value(customer_id)
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || *character == '_')
+        .collect::<String>();
+    format!("customer-restore-{safe_id}-{timestamp}")
+}
+
 fn compact_date(value: &str) -> String {
     value
         .split_once('.')
@@ -763,6 +3052,511 @@ fn detail_panel(
         .into_view()
     } else {
         view! { <div class="preview-message">"No record"</div> }.into_view()
+    }
+}
+
+fn customer_detail_tabs_view() -> View {
+    view! {
+        <nav class="detail-subnav" aria-label="Customer sections">
+            {CUSTOMER_DETAIL_TABS.iter().map(|(id, label)| view! {
+                <a href=format!("#{id}")>{*label}</a>
+            }).collect_view()}
+        </nav>
+    }
+    .into_view()
+}
+
+fn customer_detail_sections_view(
+    loading: bool,
+    error: Option<String>,
+    detail: Option<CustomerDetailResponse>,
+) -> View {
+    if loading || error.is_some() || detail.is_none() {
+        return view! { <div class="preview-message" aria-hidden="true"></div> }.into_view();
+    }
+
+    let detail = detail.unwrap();
+    let sections = customer_detail_section_rows(&detail);
+    let contacts = customer_contact_table_rows(&detail.contacts);
+    let locations = customer_location_table_rows(&detail.locations);
+    let hierarchy = customer_hierarchy_table_rows(&detail.hierarchy);
+    let portal_access = customer_portal_access_table_rows(&detail.portal_access);
+    let contracts = customer_contract_table_rows(&detail.contracts);
+    let tasks = customer_task_table_rows(&detail.tasks);
+    let activity = customer_activity_table_rows(&detail.activity);
+    let audit_events = customer_activity_table_rows(&detail.audit_events);
+    let data_quality = customer_data_quality_table_rows(&detail.data_quality_issues);
+
+    view! {
+        <section class="detail-sections" aria-label="Customer inspector sections">
+            {sections.into_iter().map(|section| view! {
+                <section id=section.id class="detail-section">
+                    <div class="grid-header">
+                        <h3>{section.label}</h3>
+                    </div>
+                    <dl class="inspector-list">
+                        {section.rows.into_iter().map(|(label, value)| view! {
+                            <div><dt>{label}</dt><dd>{value}</dd></div>
+                        }).collect_view()}
+                    </dl>
+                </section>
+            }).collect_view()}
+            {customer_detail_records_table("contacts", "Contacts", &["Name", "Role", "Email", "Phone"], contacts)}
+            {customer_detail_records_table("locations", "Locations", &["Facility", "Type", "City", "Status"], locations)}
+            {customer_detail_records_table("hierarchy", "Hierarchy", &["Relationship", "Customer", "Label", "Status"], hierarchy)}
+            {customer_detail_records_table("portal-access", "Portal Access", &["User", "Status", "Visible Records", "Notes"], portal_access)}
+            {customer_detail_records_table("contracts", "Contracts", &["Contract", "Status", "Expiration", "Owner"], contracts)}
+            {customer_detail_records_table("activity", "Activity", &["When", "Operation", "Route", "Summary"], activity)}
+            {customer_detail_records_table("audit", "Audit", &["When", "Operation", "Route", "Summary"], audit_events)}
+            {customer_detail_records_table("tasks", "Tasks", &["Task", "Status", "Type", "Due"], tasks)}
+            {customer_detail_records_table("data-quality", "Data Quality", &["Issue", "Owner", "Severity", "Section", "Correction"], data_quality)}
+        </section>
+    }
+    .into_view()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CustomerDetailSectionRows {
+    id: &'static str,
+    label: &'static str,
+    rows: Vec<(String, String)>,
+}
+
+fn customer_detail_section_rows(detail: &CustomerDetailResponse) -> Vec<CustomerDetailSectionRows> {
+    vec![
+        CustomerDetailSectionRows {
+            id: "profile",
+            label: "Profile",
+            rows: vec![
+                ("Legal name".to_string(), detail.customer.name.clone()),
+                ("Status".to_string(), detail.customer.status.clone()),
+                (
+                    "Status reason".to_string(),
+                    optional_value(detail.customer.status_reason.clone()),
+                ),
+                (
+                    "External Ref".to_string(),
+                    optional_value(detail.customer.external_ref.clone()),
+                ),
+                (
+                    "Email".to_string(),
+                    optional_value(detail.customer.email.clone()),
+                ),
+                (
+                    "Phone".to_string(),
+                    optional_value(detail.customer.phone.clone()),
+                ),
+            ],
+        },
+        CustomerDetailSectionRows {
+            id: "billing",
+            label: "Billing",
+            rows: vec![
+                (
+                    "Payment terms".to_string(),
+                    optional_value(detail.billing_rules.payment_terms.clone()),
+                ),
+                (
+                    "Invoice delivery".to_string(),
+                    optional_value(detail.billing_rules.invoice_delivery_method.clone()),
+                ),
+                (
+                    "Billing contact".to_string(),
+                    optional_value(detail.billing_rules.billing_contact.clone()),
+                ),
+                (
+                    "PO required".to_string(),
+                    yes_no(detail.billing_rules.po_reference_required),
+                ),
+            ],
+        },
+        CustomerDetailSectionRows {
+            id: "load-defaults",
+            label: "Load Defaults",
+            rows: vec![
+                (
+                    "Mode".to_string(),
+                    optional_value(detail.load_defaults.default_mode.clone()),
+                ),
+                (
+                    "Equipment".to_string(),
+                    optional_value(detail.load_defaults.default_equipment_type.clone()),
+                ),
+                (
+                    "Commodity".to_string(),
+                    optional_value(detail.load_defaults.default_commodity.clone()),
+                ),
+                (
+                    "Temperature".to_string(),
+                    temperature_range_value(
+                        detail.load_defaults.temperature_min_f.clone(),
+                        detail.load_defaults.temperature_max_f.clone(),
+                    ),
+                ),
+                (
+                    "References".to_string(),
+                    list_or_dash(&detail.load_defaults.reference_requirements),
+                ),
+                (
+                    "Insurance".to_string(),
+                    optional_value(detail.load_defaults.insurance_requirements.clone()),
+                ),
+                (
+                    "Instructions".to_string(),
+                    optional_value(detail.load_defaults.special_instructions.clone()),
+                ),
+                (
+                    "Override approval".to_string(),
+                    yes_no(detail.load_defaults.override_permission_required),
+                ),
+            ],
+        },
+        CustomerDetailSectionRows {
+            id: "documents",
+            label: "Documents",
+            rows: vec![
+                (
+                    "Required".to_string(),
+                    list_or_dash(&detail.document_requirements.required_document_types),
+                ),
+                (
+                    "Custom".to_string(),
+                    list_or_dash(&detail.document_requirements.custom_document_requirements),
+                ),
+                (
+                    "Closeout blocking".to_string(),
+                    yes_no(detail.document_requirements.closeout_blocking),
+                ),
+            ],
+        },
+        CustomerDetailSectionRows {
+            id: "service",
+            label: "Service",
+            rows: vec![
+                (
+                    "Check call minutes".to_string(),
+                    optional_i32(detail.service_rules.check_call_frequency_minutes),
+                ),
+                (
+                    "Update SLA minutes".to_string(),
+                    optional_i32(detail.service_rules.customer_update_sla_minutes),
+                ),
+                (
+                    "Tracking visibility".to_string(),
+                    yes_no(detail.service_rules.tracking_visibility_required),
+                ),
+            ],
+        },
+        CustomerDetailSectionRows {
+            id: "tenders",
+            label: "Tenders",
+            rows: vec![
+                (
+                    "Manual tender".to_string(),
+                    yes_no(detail.tender_rules.manual_tender_enabled),
+                ),
+                (
+                    "EDI tender".to_string(),
+                    yes_no(detail.tender_rules.edi_tender_enabled),
+                ),
+                (
+                    "Required refs".to_string(),
+                    list_or_dash(&detail.tender_rules.required_reference_types),
+                ),
+            ],
+        },
+        CustomerDetailSectionRows {
+            id: "risk",
+            label: "Risk",
+            rows: vec![
+                (
+                    "Flags".to_string(),
+                    list_or_dash(&detail.risk_summary.flags),
+                ),
+                ("Blocked".to_string(), yes_no(detail.risk_summary.blocked)),
+                (
+                    "Overdue tasks".to_string(),
+                    detail.risk_summary.overdue_tasks.to_string(),
+                ),
+                (
+                    "Expired contracts".to_string(),
+                    detail.risk_summary.expired_contracts.to_string(),
+                ),
+                (
+                    "Data quality".to_string(),
+                    customer_data_quality_summary(&detail.data_quality_issues),
+                ),
+            ],
+        },
+    ]
+}
+
+fn customer_detail_records_table(
+    id: &'static str,
+    label: &'static str,
+    headers: &'static [&'static str],
+    rows: Vec<Vec<String>>,
+) -> View {
+    view! {
+        <section id=id class="detail-section">
+            <div class="grid-header">
+                <h3>{label}</h3>
+            </div>
+            <table class="data-grid compact-grid">
+                <thead>
+                    <tr>{headers.iter().map(|header| view! { <th>{*header}</th> }).collect_view()}</tr>
+                </thead>
+                <tbody>
+                    {if rows.is_empty() {
+                        view! { <tr><td colspan=headers.len().to_string()>"No records"</td></tr> }.into_view()
+                    } else {
+                        rows.into_iter().map(|row| view! {
+                            <tr>{row.into_iter().map(|cell| view! { <td>{cell}</td> }).collect_view()}</tr>
+                        }).collect_view().into_view()
+                    }}
+                </tbody>
+            </table>
+        </section>
+    }
+    .into_view()
+}
+
+fn customer_contact_table_rows(contacts: &[CustomerContactRecord]) -> Vec<Vec<String>> {
+    contacts
+        .iter()
+        .map(|contact| {
+            vec![
+                contact.name.clone(),
+                optional_value(contact.role.clone()),
+                optional_value(contact.email.clone()),
+                optional_value(contact.phone.clone()),
+            ]
+        })
+        .collect()
+}
+
+fn customer_location_table_rows(locations: &[CustomerLocationRecord]) -> Vec<Vec<String>> {
+    locations
+        .iter()
+        .map(|location| {
+            vec![
+                location.facility_name.clone(),
+                location.location_type.clone(),
+                optional_value(location.city.clone()),
+                optional_value(location.status.clone()),
+            ]
+        })
+        .collect()
+}
+
+fn customer_hierarchy_table_rows(hierarchy: &CustomerHierarchyResponse) -> Vec<Vec<String>> {
+    customer_hierarchy_records(hierarchy)
+        .into_iter()
+        .map(|relationship| {
+            vec![
+                customer_hierarchy_relationship_label(&relationship.relationship_type),
+                relationship.related_customer_name.clone(),
+                optional_value(relationship.relationship_label.clone()),
+                if relationship.active {
+                    "Active"
+                } else {
+                    "Inactive"
+                }
+                .to_string(),
+            ]
+        })
+        .collect()
+}
+
+fn customer_hierarchy_records(
+    hierarchy: &CustomerHierarchyResponse,
+) -> Vec<&CustomerHierarchyRecord> {
+    hierarchy
+        .parent_accounts
+        .iter()
+        .chain(hierarchy.child_accounts.iter())
+        .chain(hierarchy.divisions.iter())
+        .chain(hierarchy.bill_to_customers.iter())
+        .chain(hierarchy.shipper_relationships.iter())
+        .collect()
+}
+
+fn customer_hierarchy_relationship_label(relationship_type: &str) -> String {
+    match relationship_type {
+        "parent_account" => "Parent account",
+        "child_account" => "Child account",
+        "division" => "Division",
+        "bill_to" => "Bill-to customer",
+        "shipper" => "Shipper relationship",
+        _ => "Relationship",
+    }
+    .to_string()
+}
+
+fn customer_hierarchy_would_create_cycle(
+    existing_edges: &[CustomerHierarchyValidationEdge],
+    candidate: &CustomerHierarchyValidationEdge,
+) -> bool {
+    let mut edges = existing_edges
+        .iter()
+        .filter_map(customer_hierarchy_parent_edge)
+        .collect::<Vec<_>>();
+    if let Some(edge) = customer_hierarchy_parent_edge(candidate) {
+        edges.push(edge);
+    }
+
+    edges
+        .iter()
+        .any(|(child, parent)| customer_hierarchy_reaches(parent, child, &edges))
+}
+
+fn customer_hierarchy_parent_edge(
+    edge: &CustomerHierarchyValidationEdge,
+) -> Option<(String, String)> {
+    match edge.relationship_type.as_str() {
+        "parent_account" => Some((edge.customer_id.clone(), edge.related_customer_id.clone())),
+        "child_account" => Some((edge.related_customer_id.clone(), edge.customer_id.clone())),
+        "division" => Some((edge.related_customer_id.clone(), edge.customer_id.clone())),
+        _ => None,
+    }
+}
+
+fn customer_hierarchy_reaches(start: &str, target: &str, edges: &[(String, String)]) -> bool {
+    let mut stack = vec![start.to_string()];
+    let mut seen = Vec::<String>::new();
+    while let Some(current) = stack.pop() {
+        if current == target {
+            return true;
+        }
+        if seen.contains(&current) {
+            continue;
+        }
+        seen.push(current.clone());
+        for (_, parent) in edges.iter().filter(|(child, _)| child == &current) {
+            stack.push(parent.clone());
+        }
+    }
+    false
+}
+
+fn customer_portal_access_table_rows(users: &[CustomerPortalUserRecord]) -> Vec<Vec<String>> {
+    users
+        .iter()
+        .map(|user| {
+            vec![
+                optional_value(
+                    user.display_name
+                        .clone()
+                        .or_else(|| Some(user.email.clone())),
+                ),
+                user.status.clone(),
+                customer_portal_visible_records(user),
+                optional_value(user.notes.clone()),
+            ]
+        })
+        .collect()
+}
+
+fn customer_portal_visible_records(user: &CustomerPortalUserRecord) -> String {
+    let mut records = Vec::new();
+    if user.visible_loads {
+        records.push("loads");
+    }
+    if user.visible_documents {
+        records.push("documents");
+    }
+    if user.visible_invoices {
+        records.push("invoices");
+    }
+    if user.visible_tenders {
+        records.push("tenders");
+    }
+    if user.visible_tracking {
+        records.push("tracking");
+    }
+    if records.is_empty() {
+        "-".to_string()
+    } else {
+        records.join(", ")
+    }
+}
+
+fn customer_contract_table_rows(contracts: &[CustomerContractRecord]) -> Vec<Vec<String>> {
+    contracts
+        .iter()
+        .map(|contract| {
+            vec![
+                optional_value(contract.contract_number.clone()),
+                optional_value(contract.status.clone()),
+                optional_value(contract.expiration_date.clone()),
+                optional_value(contract.owner.clone()),
+            ]
+        })
+        .collect()
+}
+
+fn customer_task_table_rows(tasks: &[CustomerTaskRecord]) -> Vec<Vec<String>> {
+    tasks
+        .iter()
+        .map(|task| {
+            vec![
+                task.title.clone(),
+                task.status.clone(),
+                task.task_type.clone(),
+                optional_value(task.due_at.clone()),
+            ]
+        })
+        .collect()
+}
+
+fn customer_activity_table_rows(activity: &[CustomerActivityRecord]) -> Vec<Vec<String>> {
+    activity
+        .iter()
+        .map(|event| {
+            vec![
+                optional_value(event.created_at.clone()),
+                event.operation.clone(),
+                event.route.clone(),
+                optional_value(event.summary.clone()),
+            ]
+        })
+        .collect()
+}
+
+fn customer_data_quality_table_rows(issues: &[CustomerDataQualityIssue]) -> Vec<Vec<String>> {
+    issues
+        .iter()
+        .map(|issue| {
+            vec![
+                issue.label.clone(),
+                optional_or(Some(issue.owner.clone()), "Unassigned"),
+                issue.severity.clone(),
+                issue.section.clone(),
+                optional_or(Some(issue.correction_link.clone()), "-"),
+            ]
+        })
+        .collect()
+}
+
+fn list_or_dash(values: &[String]) -> String {
+    if values.is_empty() {
+        "-".to_string()
+    } else {
+        values.join(", ")
+    }
+}
+
+fn optional_i32(value: Option<i32>) -> String {
+    value
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn yes_no(value: bool) -> String {
+    if value {
+        "Yes".to_string()
+    } else {
+        "No".to_string()
     }
 }
 
@@ -812,7 +3606,10 @@ fn customer_profile_inspector(customer: Option<CustomerRow>, permissions: Vec<St
 fn customer_tab_active(tab: &str, filters: &CustomerFilters) -> bool {
     match tab {
         "Onboarding" => filters.status == "onboarding" || filters.missing_setup,
-        "Customers" => filters.status != "onboarding" && !filters.missing_setup,
+        "Archive" => filters.status == "archived",
+        "Customers" => {
+            filters.status != "onboarding" && filters.status != "archived" && !filters.missing_setup
+        }
         _ => false,
     }
 }
@@ -820,6 +3617,7 @@ fn customer_tab_active(tab: &str, filters: &CustomerFilters) -> bool {
 fn customer_tab_url(tab: &str) -> String {
     match tab {
         "Onboarding" => "/customers?status=onboarding&missing_setup=yes".to_string(),
+        "Archive" => "/customers?status=archived".to_string(),
         _ => "/customers".to_string(),
     }
 }
@@ -827,6 +3625,8 @@ fn customer_tab_url(tab: &str) -> String {
 fn customer_queue_title(filters: &CustomerFilters) -> String {
     if customer_tab_active("Onboarding", filters) {
         "Customer Onboarding".to_string()
+    } else if customer_tab_active("Archive", filters) {
+        "Customer Archive".to_string()
     } else {
         "Customers".to_string()
     }
@@ -851,6 +3651,7 @@ fn customer_profile_empty_rows() -> Vec<&'static str> {
         "AR balance",
         "Setup",
         "Setup blockers",
+        "Data quality",
         "Risk flags",
     ]
 }
@@ -914,6 +3715,10 @@ fn customer_profile_rows(customer: &CustomerRow, permissions: &[String]) -> Vec<
             customer_setup_blocker_summary(customer),
         ),
         (
+            "Data quality".to_string(),
+            customer_data_quality_summary(&customer.data_quality_issues),
+        ),
+        (
             "Risk flags".to_string(),
             optional_value(customer.risk_flags.clone()),
         ),
@@ -954,6 +3759,7 @@ fn customer_profile_links(customer: &CustomerRow) -> Vec<(String, String)> {
         ),
     ];
     links.extend(customer_setup_blocker_links(customer));
+    links.extend(customer_data_quality_links(&customer.data_quality_issues));
     links
 }
 
@@ -1003,6 +3809,38 @@ fn customer_setup_blocker_links(customer: &CustomerRow) -> Vec<(String, String)>
             (label, blocker.link.clone())
         })
         .collect()
+}
+
+fn customer_data_quality_links(issues: &[CustomerDataQualityIssue]) -> Vec<(String, String)> {
+    issues
+        .iter()
+        .filter(|issue| !issue.correction_link.trim().is_empty())
+        .map(|issue| {
+            (
+                format!(
+                    "Fix {}",
+                    optional_or(Some(issue.section.clone()), &issue.label)
+                ),
+                issue.correction_link.clone(),
+            )
+        })
+        .collect()
+}
+
+fn customer_data_quality_summary(issues: &[CustomerDataQualityIssue]) -> String {
+    if issues.is_empty() {
+        return "-".to_string();
+    }
+
+    let blocking = issues
+        .iter()
+        .filter(|issue| issue.blocks_production)
+        .count();
+    if blocking > 0 {
+        format!("{blocking} blocking / {} total", issues.len())
+    } else {
+        format!("{} total", issues.len())
+    }
 }
 
 fn customer_billing_value(value: Option<String>, permissions: &[String]) -> String {
@@ -1083,7 +3921,13 @@ fn customer_table_body(
                 let href = customer_selected_url(&customer.id);
                 let is_selected = selected_id.as_deref() == Some(customer.id.as_str());
                 view! {
-                    <tr class:active-row=is_selected aria-selected=is_selected.to_string() data-customer-id=customer.id>
+                    <tr
+                        class:active-row=is_selected
+                        aria-selected=is_selected.to_string()
+                        aria-label=format!("Customer {}", customer.name)
+                        tabindex="0"
+                        data-customer-id=customer.id
+                    >
                         {cells.into_iter().enumerate().map(|(index, value)| {
                             if index == 0 {
                                 view! { <td><a class="table-link" href=href.clone()>{value}</a></td> }.into_view()
@@ -1234,7 +4078,28 @@ fn customer_money_cents(value: Option<&str>) -> i64 {
 }
 
 fn customer_matches_filters(customer: &CustomerRow, filters: &CustomerFilters) -> bool {
+    if !customer_matches_search(customer, &filters.q) {
+        return false;
+    }
+    if filters.status.is_empty() && customer_is_archived_status(&customer.status) {
+        return false;
+    }
     if !filters.status.is_empty() && normalize_filter_value(&customer.status) != filters.status {
+        return false;
+    }
+    if !text_filter_matches(customer.credit_status.as_deref(), &filters.credit_status) {
+        return false;
+    }
+    if !customer_matches_setup_state(customer, &filters.setup_state) {
+        return false;
+    }
+    if !text_filter_matches(customer.edi_api_status.as_deref(), &filters.edi_state) {
+        return false;
+    }
+    if !customer_matches_document_state(customer, &filters.document_state) {
+        return false;
+    }
+    if !customer_matches_risk_state(customer, &filters.risk_state) {
         return false;
     }
     if filters.missing_setup && customer.missing_setup != Some(true) {
@@ -1263,6 +4128,82 @@ fn customer_matches_filters(customer: &CustomerRow, filters: &CustomerFilters) -
     }
 
     true
+}
+
+fn customer_matches_search(customer: &CustomerRow, query: &str) -> bool {
+    let query = normalize_filter_value(query);
+    if query.is_empty() {
+        return true;
+    }
+
+    [
+        Some(customer.name.as_str()),
+        customer.legal_name.as_deref(),
+        customer.dba_name.as_deref(),
+        customer.primary_contact.as_deref(),
+        customer.billing_contact.as_deref(),
+        customer.email.as_deref(),
+        customer.phone.as_deref(),
+        customer.external_ref.as_deref(),
+        customer.region.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| normalize_filter_value(value).contains(&query))
+}
+
+fn customer_matches_setup_state(customer: &CustomerRow, setup_state: &str) -> bool {
+    let setup_state = normalize_filter_value(setup_state);
+    if setup_state.is_empty() {
+        return true;
+    }
+    let current = customer
+        .setup_completeness
+        .as_deref()
+        .map(normalize_filter_value)
+        .unwrap_or_default();
+    match setup_state.as_str() {
+        "complete" => matches!(
+            current.as_str(),
+            "complete" | "completed" | "ready" | "100%"
+        ),
+        "incomplete" => customer.missing_setup == Some(true) || !current.is_empty(),
+        "blocked" => customer.load_creation_blocked,
+        _ => current == setup_state,
+    }
+}
+
+fn customer_matches_document_state(customer: &CustomerRow, document_state: &str) -> bool {
+    let document_state = normalize_filter_value(document_state);
+    if document_state.is_empty() {
+        return true;
+    }
+    match document_state.as_str() {
+        "missing" | "blocked" => customer_has_missing_documents(customer),
+        "ready" => !customer_has_missing_documents(customer),
+        _ => text_filter_matches(customer.missing_documents.as_deref(), &document_state),
+    }
+}
+
+fn customer_matches_risk_state(customer: &CustomerRow, risk_state: &str) -> bool {
+    let risk_state = normalize_filter_value(risk_state);
+    if risk_state.is_empty() {
+        return true;
+    }
+    let has_risk = customer
+        .risk_flags
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "-")
+        .is_some();
+    match risk_state.as_str() {
+        "clear" => !has_risk,
+        "at_risk" => has_risk,
+        "blocked" => {
+            customer.load_creation_blocked || normalize_filter_value(&customer.status) == "blocked"
+        }
+        _ => text_filter_matches(customer.risk_flags.as_deref(), &risk_state),
+    }
 }
 
 fn customer_has_enabled_edi_or_api(customer: &CustomerRow) -> bool {
@@ -1306,7 +4247,28 @@ fn text_filter_matches(value: Option<&str>, filter: &str) -> bool {
 
 fn customer_filters_from_query(query: &str) -> CustomerFilters {
     CustomerFilters {
+        q: customer_filter_text(&customer_query_value(query, "q")),
         status: normalize_customer_status_filter(&customer_query_value(query, "status")),
+        credit_status: customer_filter_token(
+            &customer_query_value(query, "credit_status"),
+            CREDIT_STATUS_FILTERS,
+        ),
+        setup_state: customer_filter_token(
+            &customer_query_value(query, "setup_state"),
+            SETUP_STATE_FILTERS,
+        ),
+        edi_state: customer_filter_token(
+            &customer_query_value(query, "edi_state"),
+            EDI_STATE_FILTERS,
+        ),
+        document_state: customer_filter_token(
+            &customer_query_value(query, "document_state"),
+            DOCUMENT_STATE_FILTERS,
+        ),
+        risk_state: customer_filter_token(
+            &customer_query_value(query, "risk_state"),
+            RISK_STATE_FILTERS,
+        ),
         missing_setup: customer_bool_filter(&customer_query_value(query, "missing_setup")),
         open_loads: customer_bool_filter(&customer_query_value(query, "open_loads")),
         tenders: customer_bool_filter(&customer_query_value(query, "tenders")),
@@ -1333,7 +4295,13 @@ fn customer_filter_url_with(query: &str, key: &str, value: &str) -> String {
                 || param_key == key
                 || !matches!(
                     param_key,
-                    "status"
+                    "q" | "refresh"
+                        | "credit_status"
+                        | "setup_state"
+                        | "edi_state"
+                        | "document_state"
+                        | "risk_state"
+                        | "status"
                         | "missing_setup"
                         | "open_loads"
                         | "tenders"
@@ -1358,7 +4326,13 @@ fn customer_filter_url_with(query: &str, key: &str, value: &str) -> String {
         .collect::<Vec<_>>();
 
     let appended = match key {
+        "q" => value,
         "status" => normalize_customer_status_filter(&value),
+        "credit_status" => customer_filter_token(&value, CREDIT_STATUS_FILTERS),
+        "setup_state" => customer_filter_token(&value, SETUP_STATE_FILTERS),
+        "edi_state" => customer_filter_token(&value, EDI_STATE_FILTERS),
+        "document_state" => customer_filter_token(&value, DOCUMENT_STATE_FILTERS),
+        "risk_state" => customer_filter_token(&value, RISK_STATE_FILTERS),
         "missing_setup" | "open_loads" | "tenders" | "edi_enabled" | "documents_missing" => {
             if customer_bool_filter(&value) {
                 "yes".to_string()
@@ -1370,6 +4344,7 @@ fn customer_filter_url_with(query: &str, key: &str, value: &str) -> String {
         "sort" => customer_sort_token(&value),
         "limit" => customer_page_limit(&value).to_string(),
         "cursor" => customer_cursor(&value).to_string(),
+        "refresh" => customer_refresh_token(&value),
         _ => String::new(),
     };
     if !appended.is_empty()
@@ -1390,7 +4365,13 @@ fn customer_filter_url_with(query: &str, key: &str, value: &str) -> String {
 
 fn customer_filters_clear_url(query: &str) -> String {
     let mut filters = customer_filters_from_query(query);
+    filters.q.clear();
     filters.status.clear();
+    filters.credit_status.clear();
+    filters.setup_state.clear();
+    filters.edi_state.clear();
+    filters.document_state.clear();
+    filters.risk_state.clear();
     filters.missing_setup = false;
     filters.open_loads = false;
     filters.tenders = false;
@@ -1405,7 +4386,13 @@ fn customer_filters_clear_url(query: &str) -> String {
 
 fn customer_filters_url(filters: &CustomerFilters) -> String {
     let mut params = Vec::new();
+    customer_push_query_param(&mut params, "q", &filters.q);
     customer_push_query_param(&mut params, "status", &filters.status);
+    customer_push_query_param(&mut params, "credit_status", &filters.credit_status);
+    customer_push_query_param(&mut params, "setup_state", &filters.setup_state);
+    customer_push_query_param(&mut params, "edi_state", &filters.edi_state);
+    customer_push_query_param(&mut params, "document_state", &filters.document_state);
+    customer_push_query_param(&mut params, "risk_state", &filters.risk_state);
     customer_push_bool_param(&mut params, "missing_setup", filters.missing_setup);
     customer_push_bool_param(&mut params, "open_loads", filters.open_loads);
     customer_push_bool_param(&mut params, "tenders", filters.tenders);
@@ -1430,6 +4417,24 @@ fn customer_filters_url(filters: &CustomerFilters) -> String {
     } else {
         format!("/customers?{}", params.join("&"))
     }
+}
+
+fn customer_api_route_from_filters(filters: &CustomerFilters) -> String {
+    let mut params = Vec::new();
+    customer_push_query_param(&mut params, "q", &filters.q);
+    customer_push_query_param(&mut params, "status", &filters.status);
+    customer_push_query_param(&mut params, "owner", &filters.owner);
+    customer_push_query_param(&mut params, "credit_status", &filters.credit_status);
+    customer_push_query_param(&mut params, "setup_state", &filters.setup_state);
+    customer_push_query_param(&mut params, "edi_state", &filters.edi_state);
+    customer_push_query_param(&mut params, "document_state", &filters.document_state);
+    customer_push_query_param(&mut params, "risk_state", &filters.risk_state);
+    if filters.sort != customer_default_sort() {
+        customer_push_query_param(&mut params, "sort", &filters.sort);
+    }
+    customer_push_query_param(&mut params, "limit", &filters.limit.to_string());
+
+    format!("/api/customers?{}", params.join("&"))
 }
 
 fn customer_push_query_param(params: &mut Vec<String>, key: &str, value: &str) {
@@ -1460,6 +4465,23 @@ fn customer_query_value(query: &str, key: &str) -> String {
 
 fn customer_filter_text(value: &str) -> String {
     value.trim().replace('+', " ")
+}
+
+fn customer_filter_token(value: &str, options: &[(&str, &str)]) -> String {
+    let value = normalize_filter_value(value);
+    if options.iter().any(|(token, _)| *token == value) {
+        value
+    } else {
+        String::new()
+    }
+}
+
+fn customer_refresh_token(value: &str) -> String {
+    match value.trim() {
+        "1" => "1".to_string(),
+        "2" => "2".to_string(),
+        _ => String::new(),
+    }
 }
 
 fn customer_bool_filter(value: &str) -> bool {
@@ -1521,6 +4543,7 @@ fn normalize_customer_status_filter(value: &str) -> String {
         "onboarding" => "onboarding".to_string(),
         "blocked" => "blocked".to_string(),
         "credit_hold" => "credit_hold".to_string(),
+        "archived" | "archive" => "archived".to_string(),
         _ => String::new(),
     }
 }
@@ -1602,6 +4625,960 @@ mod tests {
     }
 
     #[test]
+    fn customer_frontend_command_bar_contract_covers_backend_filters_url_state_and_permissions() {
+        let source = include_str!("customers.rs");
+
+        for required in [
+            "\"Search\"",
+            "\"Status\"",
+            "\"Owner\"",
+            "\"Credit\"",
+            "\"Setup state\"",
+            "\"EDI/API state\"",
+            "\"Document state\"",
+            "\"Risk\"",
+            "\"Sort\"",
+            "\"Refresh\"",
+            "\"Export\"",
+            "\"New Customer\"",
+            "customer_api_route_from_filters",
+            "customer_filter_url_with",
+            "disabled=move || !customer_can_export",
+            "disabled=move || !customer_can_create",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing frontend command bar contract {required}"
+            );
+        }
+
+        let filters = customer_filters_from_query(
+            "q=Acme&status=active&owner=Ops&credit_status=hold&setup_state=incomplete&edi_state=failing&document_state=missing&risk_state=at_risk&sort=updated_desc&limit=50",
+        );
+        assert_eq!(filters.q, "Acme");
+        assert_eq!(filters.status, "active");
+        assert_eq!(filters.owner, "Ops");
+        assert_eq!(filters.credit_status, "hold");
+        assert_eq!(filters.setup_state, "incomplete");
+        assert_eq!(filters.edi_state, "failing");
+        assert_eq!(filters.document_state, "missing");
+        assert_eq!(filters.risk_state, "at_risk");
+        assert_eq!(
+            customer_api_route_from_filters(&filters),
+            "/api/customers?q=Acme&status=active&owner=Ops&credit_status=hold&setup_state=incomplete&edi_state=failing&document_state=missing&risk_state=at_risk&sort=updated_desc&limit=50"
+        );
+        assert_eq!(
+            customer_filter_url_with("q=Acme&status=active&refresh=1", "refresh", "2"),
+            "/customers?q=Acme&status=active&refresh=2"
+        );
+    }
+
+    #[test]
+    fn customer_inspector_tabs_contract_covers_required_sections_dense_rendering_and_anchor_scroll()
+    {
+        let source = include_str!("customers.rs");
+
+        for required in [
+            "CUSTOMER_DETAIL_TABS",
+            "customer_detail_tabs_view",
+            "customer_detail_sections_view",
+            "customer_detail_section_rows",
+            "customer_detail_records_table",
+            "detail-sections",
+            "detail-section",
+            "inspector-list",
+            "compact-grid",
+            "activity: Vec<CustomerActivityRecord>",
+            "audit_events: Vec<CustomerActivityRecord>",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer inspector tab contract {required}"
+            );
+        }
+
+        assert_eq!(
+            CUSTOMER_DETAIL_TABS
+                .iter()
+                .map(|(_, label)| *label)
+                .collect::<Vec<_>>(),
+            vec![
+                "Profile",
+                "Contacts",
+                "Locations",
+                "Hierarchy",
+                "Portal Access",
+                "Billing",
+                "Load Defaults",
+                "Documents",
+                "Service",
+                "Tenders",
+                "Contracts",
+                "Activity",
+                "Audit"
+            ]
+        );
+
+        let detail = CustomerDetailResponse {
+            customer: CustomerDetail {
+                id: "customer-1".to_string(),
+                name: "Acme Foods".to_string(),
+                status: "active".to_string(),
+                created_at: "2026-05-23T01:00:00Z".to_string(),
+                updated_at: "2026-05-23T01:00:00Z".to_string(),
+                ..CustomerDetail::default()
+            },
+            contacts: vec![CustomerContactRecord {
+                name: "Maria Ops".to_string(),
+                role: Some("Ops".to_string()),
+                email: Some("ops@acme.test".to_string()),
+                phone: Some("555-0101".to_string()),
+                ..CustomerContactRecord::default()
+            }],
+            locations: vec![CustomerLocationRecord {
+                facility_name: "Dock 1".to_string(),
+                location_type: "shipper".to_string(),
+                city: Some("Dallas".to_string()),
+                status: Some("active".to_string()),
+                ..CustomerLocationRecord::default()
+            }],
+            portal_access: vec![CustomerPortalUserRecord {
+                id: "portal-1".to_string(),
+                customer_id: "customer-1".to_string(),
+                email: "portal@acme.test".to_string(),
+                display_name: Some("Portal Ops".to_string()),
+                status: "active".to_string(),
+                visible_loads: true,
+                visible_documents: true,
+                visible_invoices: false,
+                visible_tenders: true,
+                visible_tracking: true,
+                notes: Some("Customer admin".to_string()),
+                created_at: "2026-06-04T01:00:00Z".to_string(),
+                updated_at: "2026-06-04T01:00:00Z".to_string(),
+            }],
+            load_defaults: CustomerLoadDefaultsRecord {
+                default_mode: Some("truckload".to_string()),
+                default_equipment_type: Some("Reefer".to_string()),
+                default_commodity: Some("Frozen food".to_string()),
+                temperature_min_f: Some("-10".to_string()),
+                temperature_max_f: Some("34".to_string()),
+                reference_requirements: vec!["po".to_string(), "bol".to_string()],
+                insurance_requirements: Some("$250k cargo".to_string()),
+                special_instructions: Some("Food-grade trailer".to_string()),
+                override_permission_required: true,
+                ..CustomerLoadDefaultsRecord::default()
+            },
+            contracts: vec![CustomerContractRecord {
+                contract_number: Some("C-100".to_string()),
+                status: Some("active".to_string()),
+                expiration_date: Some("2026-12-31".to_string()),
+                owner: Some("Ops".to_string()),
+                ..CustomerContractRecord::default()
+            }],
+            activity: Vec::new(),
+            audit_events: Vec::new(),
+            ..CustomerDetailResponse::default()
+        };
+
+        let sections = customer_detail_section_rows(&detail);
+        assert!(sections.iter().any(|section| section.id == "profile"));
+        assert!(sections.iter().any(|section| section.id == "billing"));
+        let load_defaults = sections
+            .iter()
+            .find(|section| section.id == "load-defaults")
+            .expect("load defaults section");
+        assert!(load_defaults
+            .rows
+            .iter()
+            .any(|(label, value)| label == "Equipment" && value == "Reefer"));
+        assert!(load_defaults
+            .rows
+            .iter()
+            .any(|(label, value)| label == "Temperature" && value == "-10 to 34 F"));
+        assert_eq!(
+            customer_contact_table_rows(&detail.contacts)[0][0],
+            "Maria Ops"
+        );
+        assert_eq!(
+            customer_location_table_rows(&detail.locations)[0][2],
+            "Dallas"
+        );
+        assert_eq!(
+            customer_portal_access_table_rows(&detail.portal_access)[0][0],
+            "Portal Ops"
+        );
+        assert_eq!(
+            customer_portal_access_table_rows(&detail.portal_access)[0][2],
+            "loads, documents, tenders, tracking"
+        );
+        assert_eq!(
+            customer_contract_table_rows(&detail.contracts)[0][0],
+            "C-100"
+        );
+        assert!(customer_activity_table_rows(&detail.activity).is_empty());
+        assert!(source.contains("href=format!(\"#{id}\")"));
+    }
+
+    #[test]
+    fn customer_browser_support_contract_covers_scroll_forms_modals_filters_exports_mobile_and_unsupported_browsers(
+    ) {
+        let source = include_str!("customers.rs");
+        let checks = customer_browser_support_checks();
+        let workflows = checks
+            .iter()
+            .map(|check| check.workflow)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "table_scrolling",
+            "inspector_scrolling",
+            "forms",
+            "modals",
+            "filters",
+            "exports",
+            "mobile_usability",
+            "overlap_prevention",
+            "unsupported_browser_behavior",
+        ] {
+            assert!(
+                workflows.contains(&required),
+                "missing customer browser support workflow {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing customer browser support source token {required}"
+            );
+        }
+
+        for required in [
+            "CustomerBrowserSupportCheck",
+            "customer_browser_support_checks",
+            "CustomerBrowserSupportReleaseBlocker",
+            "customer_browser_support_release_blockers",
+            "Chrome stable",
+            "Edge stable",
+            "Firefox ESR",
+            "Safari current",
+            "iOS Safari current",
+            "Android Chrome stable",
+            "table-wrap",
+            "inspector",
+            "detail-sections",
+            "filter-bar",
+            "Export",
+            "customer_mutation_headers",
+            "customer_can_export",
+            "unsupported_browser_behavior",
+            "overlap_prevention",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer browser support contract {required}"
+            );
+        }
+
+        let blockers = customer_browser_support_release_blockers();
+        for check in checks {
+            assert_eq!(check.supported_browsers, CUSTOMER_SUPPORTED_BROWSERS);
+            assert!(!check.desktop_expectation.trim().is_empty());
+            assert!(!check.mobile_expectation.trim().is_empty());
+            assert!(!check.unsupported_browser_behavior.trim().is_empty());
+            assert!(!check.overlap_prevention.trim().is_empty());
+            assert!(check.release_blocker);
+            assert!(
+                blockers.iter().any(|blocker| {
+                    blocker.workflow == check.workflow
+                        && !blocker.owner.trim().is_empty()
+                        && !blocker.condition.trim().is_empty()
+                        && !blocker.response.trim().is_empty()
+                }),
+                "missing release blocker for {}",
+                check.workflow
+            );
+        }
+
+        assert!(CUSTOMER_SUPPORTED_BROWSERS.contains(&"Chrome stable"));
+        assert!(CUSTOMER_SUPPORTED_BROWSERS.contains(&"Edge stable"));
+        assert!(CUSTOMER_SUPPORTED_BROWSERS.contains(&"Firefox ESR"));
+        assert!(CUSTOMER_SUPPORTED_BROWSERS.contains(&"Safari current"));
+    }
+
+    #[test]
+    fn customer_accessibility_contract_targets_wcag_aa_keyboard_focus_labels_and_screen_reader_errors(
+    ) {
+        let source = include_str!("customers.rs");
+        let checks = customer_accessibility_checks();
+        let check_keys = checks
+            .iter()
+            .map(|check| check.check_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "wcag_aa",
+            "keyboard_table_navigation",
+            "keyboard_filter_navigation",
+            "keyboard_inspector_tabs",
+            "keyboard_forms",
+            "keyboard_modals",
+            "visible_focus_states",
+            "screen_reader_labels",
+            "screen_reader_errors",
+        ] {
+            assert!(
+                check_keys.contains(&required),
+                "missing customer accessibility check {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing customer accessibility source token {required}"
+            );
+        }
+
+        for required in [
+            "CustomerAccessibilityCheck",
+            "customer_accessibility_checks",
+            "CustomerAccessibilityReleaseBlocker",
+            "customer_accessibility_release_blockers",
+            "WCAG 2.2 AA",
+            "aria-label=\"Customers directory\"",
+            "role=\"grid\"",
+            "scope=\"col\"",
+            "tabindex=\"0\"",
+            "aria-selected",
+            "aria-label=\"Customer filters\"",
+            "aria-label=\"Customer sorting and pagination\"",
+            "aria-label=\"Customer sections\"",
+            "aria-label=\"Customer inspector sections\"",
+            "customer_operator_error_message",
+            "customer_validation_error_label",
+            "customer_permission_title",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer accessibility contract {required}"
+            );
+        }
+
+        let blockers = customer_accessibility_release_blockers();
+        for check in checks {
+            assert_eq!(check.wcag_target, "WCAG 2.2 AA");
+            assert!(!check.surface.trim().is_empty());
+            assert!(!check.keyboard_expectation.trim().is_empty());
+            assert!(!check.focus_expectation.trim().is_empty());
+            assert!(!check.screen_reader_expectation.trim().is_empty());
+            assert!(check.release_blocker);
+            assert!(
+                blockers.iter().any(|blocker| {
+                    blocker.check_key == check.check_key
+                        && !blocker.owner.trim().is_empty()
+                        && !blocker.condition.trim().is_empty()
+                        && !blocker.response.trim().is_empty()
+                }),
+                "missing accessibility release blocker for {}",
+                check.check_key
+            );
+        }
+    }
+
+    #[test]
+    fn customer_production_runbook_contract_covers_failures_diagnosis_fix_paths_and_smoke_checks() {
+        let source = include_str!("customers.rs");
+        let sections = customer_production_runbook_sections();
+        let incident_keys = sections
+            .iter()
+            .map(|section| section.incident_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "customer_route_failures",
+            "import_failures",
+            "export_failures",
+            "duplicate_merge_issues",
+            "credit_hold_issues",
+            "edi_api_profile_issues",
+        ] {
+            assert!(
+                incident_keys.contains(&required),
+                "missing customer production runbook incident {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing customer production runbook source token {required}"
+            );
+        }
+
+        for required in [
+            "CustomerProductionRunbookSection",
+            "customer_production_runbook_sections",
+            "diagnosis_steps",
+            "rollback_or_forward_fix_steps",
+            "smoke_checks",
+            "GET /api/customers",
+            "GET /api/customers/:id",
+            "POST /api/customers/import/validate",
+            "GET /api/customers/export",
+            "POST /api/customers/merge",
+            "GET /api/customers/:id/edi-api-profile",
+            "PUT /api/customers/:id/edi-api-profile",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer production runbook contract {required}"
+            );
+        }
+
+        for section in sections {
+            assert!(!section.title.trim().is_empty());
+            assert!(!section.owner.trim().is_empty());
+            assert!(!section.diagnosis_steps.is_empty());
+            assert!(!section.rollback_or_forward_fix_steps.is_empty());
+            assert!(!section.smoke_checks.is_empty());
+            assert!(section
+                .diagnosis_steps
+                .iter()
+                .all(|step| !step.trim().is_empty()));
+            assert!(section
+                .rollback_or_forward_fix_steps
+                .iter()
+                .all(|step| !step.trim().is_empty()));
+            assert!(section
+                .smoke_checks
+                .iter()
+                .all(|step| !step.trim().is_empty()));
+        }
+    }
+
+    #[test]
+    fn customer_post_deploy_smoke_contract_verifies_session_list_detail_contacts_locations_and_permissioned_fields(
+    ) {
+        let source = include_str!("customers.rs");
+        let checks = customer_post_deploy_smoke_checks();
+        let check_keys = checks
+            .iter()
+            .map(|check| check.check_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "authenticated_session",
+            "customer_list",
+            "customer_detail",
+            "contacts_and_locations",
+            "permission_gated_billing_and_credit_fields",
+        ] {
+            assert!(
+                check_keys.contains(&required),
+                "missing customer post-deploy smoke check {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing customer post-deploy smoke source token {required}"
+            );
+        }
+
+        for required in [
+            "CustomerPostDeploySmokeCheck",
+            "customer_post_deploy_smoke_checks",
+            "GET /api/auth/session",
+            "GET /api/customers",
+            "GET /api/customers/:id",
+            "GET /api/customers/:id/contacts",
+            "GET /api/customers/:id/locations",
+            "contacts",
+            "locations",
+            "billing",
+            "credit",
+            "redacted",
+            "release_blocker",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer post-deploy smoke contract {required}"
+            );
+        }
+
+        for check in checks {
+            assert!(!check.route.trim().is_empty());
+            assert!(!check.owner.trim().is_empty());
+            assert!(!check.expectation.trim().is_empty());
+            assert!(!check.evidence.trim().is_empty());
+            assert!(check.release_blocker);
+        }
+    }
+
+    #[test]
+    fn customer_release_blocker_contract_covers_required_blockers_checklist_and_signoff() {
+        let source = include_str!("customers.rs");
+        let blockers = customer_release_blockers();
+        let blocker_keys = blockers
+            .iter()
+            .map(|blocker| blocker.blocker_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "failed_tests",
+            "missing_route_docs",
+            "broken_auth",
+            "tenant_isolation_failure",
+            "unsafe_migrations",
+            "demo_data",
+            "missing_audit",
+            "broken_permissions",
+            "broken_export_redaction",
+            "failed_smoke_checks",
+        ] {
+            assert!(
+                blocker_keys.contains(&required),
+                "missing customer release blocker {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing customer release blocker source token {required}"
+            );
+        }
+
+        for required in [
+            "CustomerReleaseBlocker",
+            "customer_release_blockers",
+            "apiroutes.md",
+            "GET /api/auth/session",
+            "scripts/customers-post-deploy-smoke.ps1",
+            "CSRF",
+            "idempotency",
+            "tenant",
+            "redaction",
+            "audit",
+            "signoff_role",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer release blocker contract {required}"
+            );
+        }
+
+        for blocker in blockers {
+            assert!(!blocker.owner.trim().is_empty());
+            assert!(!blocker.condition.trim().is_empty());
+            assert!(!blocker.required_evidence.trim().is_empty());
+            assert!(!blocker.signoff_role.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn customer_route_documentation_contract_covers_browser_and_api_routes() {
+        let source = include_str!("customers.rs");
+        let entries = customer_route_documentation_entries();
+        let routes = entries.iter().map(|entry| entry.route).collect::<Vec<_>>();
+
+        for required in [
+            "/customers",
+            "/customers?selected_id={customer_id}",
+            "/customers?status=archived",
+            "GET /api/customers",
+            "GET /api/customers/:id",
+            "POST /api/customers",
+            "PATCH /api/customers/:id",
+            "GET /api/customers/:id/contacts",
+            "POST /api/customers/:id/contacts",
+            "PATCH /api/customers/:id/contacts/:contact_id",
+            "GET /api/customers/:id/locations",
+            "POST /api/customers/:id/locations",
+            "PATCH /api/customers/:id/locations/:location_id",
+            "GET /api/customers/:id/billing-rules",
+            "PUT /api/customers/:id/billing-rules",
+            "GET /api/customers/:id/load-defaults",
+            "PUT /api/customers/:id/load-defaults",
+            "GET /api/customers/:id/portal-access",
+            "PUT /api/customers/:id/portal-access",
+            "GET /api/customers/:id/documents/requirements",
+            "PUT /api/customers/:id/documents/requirements",
+            "GET /api/customers/:id/service-rules",
+            "PUT /api/customers/:id/service-rules",
+            "GET /api/customers/:id/tender-rules",
+            "PUT /api/customers/:id/tender-rules",
+            "GET /api/customers/:id/edi-api-profile",
+            "PUT /api/customers/:id/edi-api-profile",
+            "GET /api/customers/:id/contracts",
+            "GET /api/customers/:id/rate-agreements",
+            "PUT /api/customers/:id/rate-agreements",
+            "GET /api/customers/:id/activity",
+            "PATCH /api/customers/:id/archive",
+            "PATCH /api/customers/:id/restore",
+            "GET /api/customers/duplicates",
+            "POST /api/customers/duplicates/reviews",
+            "GET /api/customers/merge/preview",
+            "POST /api/customers/merge",
+            "POST /api/customers/import/validate",
+            "POST /api/customers/import",
+            "GET /api/customers/export",
+            "GET /api/customers/onboarding",
+            "PATCH /api/customers/:id/onboarding",
+            "GET /api/customers/:id/loads",
+            "GET /api/customers/:id/tenders",
+            "GET /api/customers/:id/documents",
+            "GET /api/customers/:id/invoices",
+            "GET /api/customers/:id/notes",
+            "POST /api/customers/:id/notes",
+            "PATCH /api/customers/:id/notes/:note_id",
+            "GET /api/customers/:id/tasks",
+            "POST /api/customers/:id/tasks",
+        ] {
+            assert!(
+                routes.contains(&required),
+                "missing customer route documentation entry {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing customer route documentation source token {required}"
+            );
+        }
+
+        for required in [
+            "CustomerRouteDocumentationEntry",
+            "customer_route_documentation_entries",
+            "request_fields",
+            "response_fields",
+            "permissions",
+            "stable_errors",
+            "audit_requirement",
+            "dependencies",
+            "apiroutes.md",
+            "docs/customers-route-documentation.md",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer route documentation contract {required}"
+            );
+        }
+
+        for entry in entries {
+            assert!(!entry.route.trim().is_empty());
+            assert!(["browser", "api"].contains(&entry.route_kind));
+            assert!(!entry.request_fields.trim().is_empty());
+            assert!(!entry.response_fields.trim().is_empty());
+            assert!(!entry.permissions.trim().is_empty());
+            assert!(!entry.stable_errors.trim().is_empty());
+            assert!(!entry.audit_requirement.trim().is_empty());
+            assert!(!entry.dependencies.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn customer_acceptance_criteria_contract_covers_required_done_areas() {
+        let source = include_str!("customers.rs");
+        let criteria = customer_acceptance_criteria();
+        let areas = criteria
+            .iter()
+            .map(|criterion| criterion.area)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "directory",
+            "profile",
+            "contacts",
+            "locations",
+            "billing",
+            "documents",
+            "service rules",
+            "tender rules",
+            "contracts",
+            "audit",
+            "permissions",
+            "import",
+            "export",
+            "monitoring",
+        ] {
+            assert!(
+                areas.contains(&required),
+                "missing customer acceptance criterion {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing customer acceptance criteria source token {required}"
+            );
+        }
+
+        for required in [
+            "CustomerAcceptanceCriterion",
+            "customer_acceptance_criteria",
+            "done_criteria",
+            "measurable_evidence",
+            "linked_tests",
+            "production_review",
+            "GET /api/customers",
+            "GET /api/customers/:id",
+            "POST /api/customers/import/validate",
+            "GET /api/customers/export",
+            "search_audit_log",
+            "redacted_fields",
+            "production release",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer acceptance criteria contract {required}"
+            );
+        }
+
+        for criterion in criteria {
+            assert!(!criterion.area.trim().is_empty());
+            assert!(!criterion.done_criteria.trim().is_empty());
+            assert!(!criterion.measurable_evidence.trim().is_empty());
+            assert!(!criterion.linked_tests.trim().is_empty());
+            assert!(!criterion.production_review.trim().is_empty());
+            assert!(
+                criterion
+                    .production_review
+                    .contains("before production release"),
+                "acceptance criterion {} must require review before production release",
+                criterion.area
+            );
+        }
+    }
+
+    #[test]
+    fn customer_frontend_api_types_deserialize_backend_envelopes_with_default_arrays() {
+        let list: CustomerListResponse = serde_json::from_value(serde_json::json!({
+            "customers": [{
+                "id": "customer-1",
+                "name": "Acme Foods",
+                "status": "active"
+            }],
+            "next_cursor": "customer-2",
+            "limit": 25,
+            "sort": "name_asc"
+        }))
+        .unwrap();
+        assert_eq!(list.customers.len(), 1);
+        assert_eq!(list.customers[0].setup_blockers.len(), 0);
+        assert_eq!(list.next_cursor.as_deref(), Some("customer-2"));
+        assert_eq!(list.limit, Some(25));
+        assert_eq!(list.sort.as_deref(), Some("name_asc"));
+
+        let detail: CustomerDetailResponse = serde_json::from_value(serde_json::json!({
+            "customer": {
+                "id": "customer-1",
+                "name": "Acme Foods",
+                "status": "active",
+                "external_ref": null,
+                "email": null,
+                "phone": null,
+                "created_at": "2026-05-23T01:00:00Z",
+                "updated_at": "2026-05-23T01:00:00Z"
+            },
+            "billing_rules": {
+                "customer_id": "customer-1",
+                "payment_terms": null
+            },
+            "document_requirements": {
+                "customer_id": "customer-1"
+            },
+            "service_rules": {
+                "customer_id": "customer-1"
+            },
+            "tender_rules": {
+                "customer_id": "customer-1"
+            },
+            "task_summary": {
+                "open": 2
+            },
+            "risk_summary": {
+                "risk_flags": null,
+                "flags": ["Missing setup"]
+            },
+            "data_quality_issues": [{
+                "code": "missing_billing_contact",
+                "label": "Missing billing contact",
+                "severity": "high",
+                "owner": "ops@saber.test",
+                "section": "Billing",
+                "correction_link": "/customers/customer-1#billing",
+                "blocks_production": true
+            }]
+        }))
+        .unwrap();
+
+        assert_eq!(detail.customer.name, "Acme Foods");
+        assert!(detail.customer.external_ref.is_none());
+        assert!(detail.contacts.is_empty());
+        assert!(detail.locations.is_empty());
+        assert!(detail.contracts.is_empty());
+        assert!(detail.tasks.is_empty());
+        assert!(detail
+            .document_requirements
+            .required_document_types
+            .is_empty());
+        assert!(detail
+            .document_requirements
+            .custom_document_requirements
+            .is_empty());
+        assert!(detail.tender_rules.required_reference_types.is_empty());
+        assert_eq!(detail.task_summary.open, 2);
+        assert_eq!(detail.risk_summary.flags, vec!["Missing setup".to_string()]);
+        assert!(detail.risk_summary.risk_flags.is_none());
+        assert_eq!(detail.data_quality_issues.len(), 1);
+        assert_eq!(
+            detail.data_quality_issues[0].code,
+            "missing_billing_contact"
+        );
+    }
+
+    #[test]
+    fn customer_frontend_api_type_contract_covers_required_sections_and_errors() {
+        let source = include_str!("customers.rs");
+
+        for required in [
+            "struct CustomerListResponse",
+            "struct CustomerDetailResponse",
+            "struct CustomerContactRecord",
+            "struct CustomerLocationRecord",
+            "struct CustomerHierarchyResponse",
+            "struct CustomerHierarchyRecord",
+            "struct CustomerBillingRulesRecord",
+            "struct CustomerDocumentRequirementsRecord",
+            "struct CustomerServiceRulesRecord",
+            "struct CustomerTenderRulesRecord",
+            "struct CustomerContractRecord",
+            "struct CustomerActivityRecord",
+            "struct CustomerApiError",
+            "struct CustomerDataQualityIssue",
+            "contacts: Vec<CustomerContactRecord>",
+            "locations: Vec<CustomerLocationRecord>",
+            "hierarchy: CustomerHierarchyResponse",
+            "required_document_types: Vec<String>",
+            "contracts: Vec<CustomerContractRecord>",
+            "data_quality_issues: Vec<CustomerDataQualityIssue>",
+            "next_cursor: Option<String>",
+            "response.json::<CustomerDetailResponse>()",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing frontend customer API type contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn customer_hierarchy_inspector_rows_and_validation_prevent_circular_relationships() {
+        let source = include_str!("customers.rs");
+        let hierarchy = CustomerHierarchyResponse {
+            parent_accounts: vec![CustomerHierarchyRecord {
+                id: "rel-parent".to_string(),
+                customer_id: "child".to_string(),
+                related_customer_id: "parent".to_string(),
+                related_customer_name: "Parent Foods".to_string(),
+                relationship_type: "parent_account".to_string(),
+                relationship_label: Some("Enterprise parent".to_string()),
+                active: true,
+                created_at: "2026-06-04T01:00:00Z".to_string(),
+                updated_at: "2026-06-04T01:00:00Z".to_string(),
+            }],
+            child_accounts: vec![CustomerHierarchyRecord {
+                id: "rel-child".to_string(),
+                customer_id: "parent".to_string(),
+                related_customer_id: "child".to_string(),
+                related_customer_name: "Child Foods".to_string(),
+                relationship_type: "child_account".to_string(),
+                relationship_label: None,
+                active: true,
+                created_at: "2026-06-04T01:00:00Z".to_string(),
+                updated_at: "2026-06-04T01:00:00Z".to_string(),
+            }],
+            divisions: vec![CustomerHierarchyRecord {
+                id: "rel-division".to_string(),
+                customer_id: "parent".to_string(),
+                related_customer_id: "division".to_string(),
+                related_customer_name: "North Division".to_string(),
+                relationship_type: "division".to_string(),
+                relationship_label: Some("North".to_string()),
+                active: true,
+                created_at: "2026-06-04T01:00:00Z".to_string(),
+                updated_at: "2026-06-04T01:00:00Z".to_string(),
+            }],
+            bill_to_customers: vec![CustomerHierarchyRecord {
+                id: "rel-bill-to".to_string(),
+                customer_id: "child".to_string(),
+                related_customer_id: "bill-to".to_string(),
+                related_customer_name: "Bill To Foods".to_string(),
+                relationship_type: "bill_to".to_string(),
+                relationship_label: None,
+                active: true,
+                created_at: "2026-06-04T01:00:00Z".to_string(),
+                updated_at: "2026-06-04T01:00:00Z".to_string(),
+            }],
+            shipper_relationships: vec![CustomerHierarchyRecord {
+                id: "rel-shipper".to_string(),
+                customer_id: "child".to_string(),
+                related_customer_id: "shipper".to_string(),
+                related_customer_name: "Shipper Foods".to_string(),
+                relationship_type: "shipper".to_string(),
+                relationship_label: None,
+                active: true,
+                created_at: "2026-06-04T01:00:00Z".to_string(),
+                updated_at: "2026-06-04T01:00:00Z".to_string(),
+            }],
+        };
+
+        let rows = customer_hierarchy_table_rows(&hierarchy);
+        assert_eq!(rows.len(), 5);
+        assert!(rows.iter().any(|row| row[0] == "Parent account"));
+        assert!(rows.iter().any(|row| row[0] == "Child account"));
+        assert!(rows.iter().any(|row| row[0] == "Division"));
+        assert!(rows.iter().any(|row| row[0] == "Bill-to customer"));
+        assert!(rows.iter().any(|row| row[0] == "Shipper relationship"));
+
+        let existing_edges = vec![
+            CustomerHierarchyValidationEdge {
+                customer_id: "division".to_string(),
+                related_customer_id: "child".to_string(),
+                relationship_type: "parent_account".to_string(),
+            },
+            CustomerHierarchyValidationEdge {
+                customer_id: "child".to_string(),
+                related_customer_id: "parent".to_string(),
+                relationship_type: "parent_account".to_string(),
+            },
+        ];
+        let circular_candidate = CustomerHierarchyValidationEdge {
+            customer_id: "parent".to_string(),
+            related_customer_id: "division".to_string(),
+            relationship_type: "parent_account".to_string(),
+        };
+        let bill_to_candidate = CustomerHierarchyValidationEdge {
+            customer_id: "parent".to_string(),
+            related_customer_id: "division".to_string(),
+            relationship_type: "bill_to".to_string(),
+        };
+
+        assert!(customer_hierarchy_would_create_cycle(
+            &existing_edges,
+            &circular_candidate
+        ));
+        assert!(!customer_hierarchy_would_create_cycle(
+            &existing_edges,
+            &bill_to_candidate
+        ));
+
+        for required in [
+            "CustomerHierarchyResponse",
+            "CustomerHierarchyRecord",
+            "CustomerHierarchyValidationEdge",
+            "customer_hierarchy_table_rows",
+            "customer_hierarchy_would_create_cycle",
+            "parent_account",
+            "child_account",
+            "division",
+            "bill_to",
+            "shipper",
+            "Hierarchy",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer hierarchy frontend contract {required}"
+            );
+        }
+    }
+
+    #[test]
     fn customer_directory_cells_map_shell_columns() {
         let customer = CustomerRow {
             id: "customer-1".to_string(),
@@ -1673,6 +5650,85 @@ mod tests {
             assert!(
                 source.contains(required),
                 "missing customer onboarding frontend contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn customer_archive_view_exposes_archived_only_restore_workflow_contract() {
+        let source = include_str!("customers.rs");
+        let archived_filters = customer_filters_from_query("status=archived");
+        let default_filters = customer_filters_from_query("");
+        let archived = CustomerRow {
+            id: "customer-archive-1".to_string(),
+            name: "Acme Archive".to_string(),
+            status: "archived".to_string(),
+            load_creation_blocked: true,
+            ..CustomerRow::default()
+        };
+        let active = CustomerRow {
+            id: "customer-active-1".to_string(),
+            name: "Acme Active".to_string(),
+            status: "active".to_string(),
+            load_creation_blocked: false,
+            ..CustomerRow::default()
+        };
+        let archived_detail = CustomerDetail {
+            id: archived.id.clone(),
+            name: archived.name.clone(),
+            status: archived.status.clone(),
+            load_creation_blocked: true,
+            created_at: "2026-06-04T01:00:00Z".to_string(),
+            updated_at: "2026-06-04T01:00:00Z".to_string(),
+            ..CustomerDetail::default()
+        };
+
+        assert!(STATUS_FILTERS.contains(&("archived", "Archived")));
+        assert!(TABS.contains(&"Archive"));
+        assert!(customer_tab_active("Archive", &archived_filters));
+        assert_eq!(customer_tab_url("Archive"), "/customers?status=archived");
+        assert_eq!(customer_queue_title(&archived_filters), "Customer Archive");
+        assert_eq!(
+            customer_api_route_from_filters(&archived_filters),
+            "/api/customers?status=archived&limit=25"
+        );
+        assert!(!customer_matches_filters(&archived, &default_filters));
+        assert!(customer_matches_filters(&archived, &archived_filters));
+        assert!(customer_matches_filters(&active, &default_filters));
+        assert_eq!(normalize_customer_status_filter("archive"), "archived");
+        assert_eq!(
+            customer_new_load_state(archived.load_creation_blocked),
+            "Blocked"
+        );
+        assert!(customer_can_restore(
+            &archived_detail,
+            &[CUSTOMER_ADMIN_PERMISSION.to_string()]
+        ));
+        assert!(!customer_can_restore(&archived_detail, &[]));
+        assert_eq!(
+            customer_restore_title(&archived_detail, &[]),
+            "Customer admin permission required"
+        );
+        assert!(customer_profile_links(&archived).contains(&(
+            "Loads".to_string(),
+            "/loads?customer=Acme%20Archive".to_string()
+        )));
+
+        for required in [
+            "CustomerArchiveResponse",
+            "CustomerArchiveRequest",
+            "fn customer_is_archived_status",
+            "fn customer_can_restore",
+            "restore_customer_from_detail",
+            "PATCH /api/customers/:id/restore",
+            "/api/customers/{}/restore",
+            "Restore from customer archive view",
+            "customer_mutation_headers",
+            "CUSTOMER_ADMIN_PERMISSION",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer archive frontend contract {required}"
             );
         }
     }
@@ -2025,6 +6081,61 @@ mod tests {
     }
 
     #[test]
+    fn customer_data_quality_frontend_contract_lists_issues_and_links_corrections() {
+        let source = include_str!("customers.rs");
+        let issues = vec![
+            CustomerDataQualityIssue {
+                code: "missing_billing_contact".to_string(),
+                label: "Missing billing contact".to_string(),
+                severity: "high".to_string(),
+                owner: "ops@saber.test".to_string(),
+                section: "Billing".to_string(),
+                correction_link: "/customers/customer-1#billing".to_string(),
+                blocks_production: true,
+            },
+            CustomerDataQualityIssue {
+                code: "duplicate_name".to_string(),
+                label: "Duplicate customer name".to_string(),
+                severity: "medium".to_string(),
+                owner: "ops@saber.test".to_string(),
+                section: "Profile".to_string(),
+                correction_link: "/customers/duplicates?primary_id=customer-1".to_string(),
+                blocks_production: false,
+            },
+        ];
+        let customer = CustomerRow {
+            id: "customer-1".to_string(),
+            name: "Acme Foods".to_string(),
+            data_quality_issues: issues.clone(),
+            ..CustomerRow::default()
+        };
+
+        assert!(source.contains("Data Quality"));
+        assert!(source.contains("customer_data_quality_table_rows"));
+        assert!(source.contains("data_quality_issues"));
+        assert_eq!(
+            customer_data_quality_summary(&issues),
+            "1 blocking / 2 total"
+        );
+        assert_eq!(
+            customer_data_quality_table_rows(&issues)[0][0],
+            "Missing billing contact"
+        );
+        assert!(customer_profile_rows(&customer, &[]).contains(&(
+            "Data quality".to_string(),
+            "1 blocking / 2 total".to_string()
+        )));
+        assert!(customer_profile_links(&customer).contains(&(
+            "Fix Billing".to_string(),
+            "/customers/customer-1#billing".to_string()
+        )));
+        assert!(customer_data_quality_links(&issues).contains(&(
+            "Fix Profile".to_string(),
+            "/customers/duplicates?primary_id=customer-1".to_string()
+        )));
+    }
+
+    #[test]
     fn customer_status_controls_surface_credit_hold_and_blocked_new_load_state() {
         let source = include_str!("customers.rs");
         let blocked = CustomerDetail {
@@ -2105,6 +6216,111 @@ mod tests {
         assert_eq!(
             detail_error_message(500, "Customer"),
             "Customer unavailable"
+        );
+    }
+
+    #[test]
+    fn customer_operator_error_message_uses_safe_backend_message_and_reference() {
+        let payload = CustomerApiError {
+            error: "customer_query_failed".to_string(),
+            code: Some("customer_query_failed".to_string()),
+            message: Some("Customer unavailable".to_string()),
+            validation_error: None,
+            correlation_id: Some("2b7c2f07-2c3b-410d-bd54-f4a9bb6b3baf".to_string()),
+        };
+
+        assert_eq!(
+            customer_operator_error_message(500, "Customer", &payload),
+            "Customer unavailable (ref 2b7c2f07-2c3b-410d-bd54-f4a9bb6b3baf)"
+        );
+    }
+
+    #[test]
+    fn customer_operator_error_message_filters_unsafe_backend_text() {
+        let payload = CustomerApiError {
+            error: "customer_error".to_string(),
+            code: Some("customer_error".to_string()),
+            message: Some("stack trace includes secret password".to_string()),
+            validation_error: None,
+            correlation_id: Some("unsafe/ref".to_string()),
+        };
+
+        assert_eq!(
+            customer_operator_error_message(404, "Customer", &payload),
+            "Customer not found"
+        );
+    }
+
+    #[test]
+    fn customer_mutation_headers_include_csrf_and_idempotency_contract() {
+        let source = include_str!("customers.rs");
+        let (csrf, idempotency) = customer_mutation_headers("customer-idem-1");
+
+        assert_eq!(csrf, ("x-sabertms-csrf", "customers.v1"));
+        assert_eq!(
+            idempotency,
+            ("idempotency-key", "customer-idem-1".to_string())
+        );
+        assert!(source.contains("const CUSTOMER_CSRF_HEADER"));
+        assert!(source.contains("customer_mutation_headers"));
+    }
+
+    #[test]
+    fn customer_validation_errors_match_backend_contract() {
+        for required in [
+            "missing_customer_name",
+            "invalid_customer_status",
+            "duplicate_customer_name",
+            "invalid_customer_contact",
+            "invalid_customer_address",
+            "invalid_customer_billing_rule",
+            "invalid_customer_service_rule",
+            "invalid_customer_tender_rule",
+            "invalid_customer_contract",
+            "customer_permission_denied",
+            "customer_cross_company_forbidden",
+        ] {
+            assert!(
+                CUSTOMER_VALIDATION_ERROR_CODES.contains(&required),
+                "missing frontend customer validation code {required}"
+            );
+            assert_ne!(
+                customer_validation_error_label(required),
+                "Customer validation failed"
+            );
+        }
+
+        assert_eq!(
+            customer_validation_error_category("missing_customer_legal_name"),
+            "missing_customer_name"
+        );
+        assert_eq!(
+            customer_validation_error_category("invalid_customer_contact_email"),
+            "invalid_customer_contact"
+        );
+        assert_eq!(
+            customer_validation_error_category("invalid_customer_location_latitude"),
+            "invalid_customer_address"
+        );
+        assert_eq!(
+            customer_validation_error_category("invalid_customer_invoice_delivery_method"),
+            "invalid_customer_billing_rule"
+        );
+        assert_eq!(
+            customer_validation_error_category("invalid_customer_check_call_frequency"),
+            "invalid_customer_service_rule"
+        );
+        assert_eq!(
+            customer_validation_error_category("invalid_customer_tender_reference_type"),
+            "invalid_customer_tender_rule"
+        );
+        assert_eq!(
+            customer_validation_error_category("invalid_customer_contract_lane"),
+            "invalid_customer_contract"
+        );
+        assert_eq!(
+            customer_validation_error_label("customer_permission_denied"),
+            "Customer permission required"
         );
     }
 }

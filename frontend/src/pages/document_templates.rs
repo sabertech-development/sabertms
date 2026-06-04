@@ -501,6 +501,7 @@ struct DocumentTemplateQualityCheckResult {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
 struct DocumentTemplateQualityIssue {
     code: String,
     message: String,
@@ -521,6 +522,7 @@ struct DocumentTemplateAppliedWatermark {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
 struct DocumentTemplateGeneratedDocumentMetadata {
     file_name: String,
     content_type: String,
@@ -538,6 +540,7 @@ struct DocumentTemplateGeneratedDocumentMetadata {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
 struct DocumentTemplateDocxExportResponse {
     file_name: String,
     content_type: String,

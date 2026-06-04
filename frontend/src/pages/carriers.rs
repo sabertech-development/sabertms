@@ -1203,6 +1203,7 @@ fn carrier_can_view_risk_notes(permissions: &[String]) -> bool {
     })
 }
 
+#[allow(dead_code)]
 fn detail_panel(
     loading: bool,
     error: Option<String>,

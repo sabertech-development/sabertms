@@ -201,6 +201,10 @@ fn sanitize_audit_text(value: &str) -> String {
 
 fn is_sensitive_text(value: &str) -> bool {
     let value = value.to_ascii_lowercase();
+    if value == "validation_token" {
+        return false;
+    }
+
     [
         "password",
         "passwd",

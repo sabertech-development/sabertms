@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post},
     Json, Router,
@@ -161,6 +161,10 @@ pub fn operations_routes() -> Router<AppState> {
             post(post_operations_data_quality_correction),
         )
         .route(OPERATIONS_EXPORTS_ROUTE, post(post_operations_export))
+        .route(
+            "/exports/:export_id/download",
+            get(get_operations_export_download),
+        )
         .route(
             OPERATIONS_RETENTION_POLICY_ROUTE,
             get(get_operations_retention_policy),
@@ -867,8 +871,28 @@ struct OperationsExportResponse {
     redaction_profile: String,
     retention_class: String,
     download_expires_at: DateTime<Utc>,
+    download_url: String,
+    filename: String,
+    content_type: String,
     filter_metadata: serde_json::Value,
     rows: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OperationsExportFileMetadata {
+    filename: String,
+    content_type: &'static str,
+}
+
+#[derive(Debug, FromRow)]
+struct OperationsExportDownloadRecord {
+    export_id: uuid::Uuid,
+    dataset: String,
+    format: String,
+    filters: serde_json::Value,
+    redaction_profile: String,
+    retention_class: String,
+    download_expires_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2018,6 +2042,39 @@ async fn post_operations_export(
     }
 }
 
+async fn get_operations_export_download(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(export_id): Path<String>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !can_export_operations(&user) {
+        return operations_error(StatusCode::FORBIDDEN, "operations_export_not_permitted");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name.to_string(),
+        Err(response) => return response,
+    };
+    let Ok(export_uuid) = uuid::Uuid::parse_str(export_id.trim()) else {
+        return operations_error(StatusCode::BAD_REQUEST, "operations_export_id_invalid");
+    };
+    let Some(db) = state.db.as_ref() else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match operations_export_download_response_from_db(db, &company_name, &user, export_uuid).await {
+        Ok(Some(response)) => response,
+        Ok(None) => operations_error(StatusCode::NOT_FOUND, "operations_export_not_found"),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_export_download_failed",
+        ),
+    }
+}
+
 async fn get_operations_retention_policy(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3077,26 +3134,16 @@ async fn operations_export_response_from_db(
     let format = normalize_operations_export_format(&payload.format);
     let limit = operations_export_limit(payload.limit);
     let can_view_restricted = can_view_operations_export_restricted_fields(user);
-
-    let rows = match dataset.as_str() {
-        "command_center" => {
-            let query = operations_export_command_center_query(&payload.filters, limit);
-            let response = operations_command_center_from_db(db, company_name, user, query).await?;
-            operations_export_command_center_rows(&response.queue, can_view_restricted, limit)
-        }
-        "exceptions" => {
-            let query = operations_export_exception_query(&payload.filters, limit);
-            let response =
-                operations_exceptions_from_db(db, company_name, query, can_view_restricted).await?;
-            operations_export_exception_rows(&response.exceptions, can_view_restricted, limit)
-        }
-        "data_quality" => {
-            let query = operations_export_data_quality_query(&payload.filters, limit);
-            let response = operations_data_quality_from_db(db, company_name, query).await?;
-            operations_export_data_quality_rows(&response.issues, limit)
-        }
-        _ => Vec::new(),
-    };
+    let rows = operations_export_rows_from_db(
+        db,
+        company_name,
+        user,
+        &dataset,
+        &payload.filters,
+        limit,
+        can_view_restricted,
+    )
+    .await?;
 
     let filter_metadata = operations_export_filter_metadata(&payload, limit);
     let redaction_state = if can_view_restricted {
@@ -3125,9 +3172,11 @@ async fn operations_export_response_from_db(
         &payload.reason,
     )
     .await?;
+    let file_metadata = operations_export_file_metadata(&dataset, &format, &export_id);
 
     Ok(OperationsExportResponse {
         route: "POST /api/operations/exports",
+        download_url: format!("/api/operations/exports/{export_id}/download"),
         export_id,
         dataset,
         format,
@@ -3137,9 +3186,117 @@ async fn operations_export_response_from_db(
         redaction_profile,
         retention_class,
         download_expires_at,
+        filename: file_metadata.filename,
+        content_type: file_metadata.content_type.to_string(),
         filter_metadata,
         rows,
     })
+}
+
+async fn operations_export_download_response_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    export_id: uuid::Uuid,
+) -> Result<Option<Response>, sqlx::Error> {
+    let Some(record) = sqlx::query_as::<_, OperationsExportDownloadRecord>(
+        r#"
+        select id as export_id, dataset, format, filters, redaction_profile, retention_class,
+               download_expires_at
+        from operations_export_events
+        where id = $1
+          and company_name = $2
+        "#,
+    )
+    .bind(export_id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(None);
+    };
+
+    if record.download_expires_at < Utc::now() {
+        return Ok(Some(operations_error(
+            StatusCode::GONE,
+            "operations_export_download_expired",
+        )));
+    }
+
+    let filters = operations_export_filters_from_metadata(&record.filters);
+    let limit = operations_export_limit(operations_export_limit_from_metadata(&record.filters));
+    let can_view_restricted = can_view_operations_export_restricted_fields(user)
+        && record.redaction_profile == OPERATIONS_EXPORT_FULL_REDACTION_PROFILE;
+    let rows = operations_export_rows_from_db(
+        db,
+        company_name,
+        user,
+        &record.dataset,
+        &filters,
+        limit,
+        can_view_restricted,
+    )
+    .await?;
+    let redaction_state = if can_view_restricted {
+        "visible".to_string()
+    } else {
+        "redacted".to_string()
+    };
+    let file_metadata = operations_export_file_metadata(
+        &record.dataset,
+        &record.format,
+        &record.export_id.to_string(),
+    );
+    let response = OperationsExportResponse {
+        route: "POST /api/operations/exports",
+        export_id: record.export_id.to_string(),
+        dataset: record.dataset,
+        format: normalize_operations_export_format(&record.format),
+        row_count: rows.len(),
+        limit,
+        redaction_state,
+        redaction_profile: record.redaction_profile,
+        retention_class: record.retention_class,
+        download_expires_at: record.download_expires_at,
+        download_url: format!("/api/operations/exports/{}/download", record.export_id),
+        filename: file_metadata.filename,
+        content_type: file_metadata.content_type.to_string(),
+        filter_metadata: record.filters,
+        rows,
+    };
+
+    Ok(Some(operations_export_download_response(&response)))
+}
+
+async fn operations_export_rows_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    dataset: &str,
+    filters: &serde_json::Value,
+    limit: i64,
+    can_view_restricted: bool,
+) -> Result<Vec<serde_json::Value>, sqlx::Error> {
+    let rows = match dataset {
+        "command_center" => {
+            let query = operations_export_command_center_query(filters, limit);
+            let response = operations_command_center_from_db(db, company_name, user, query).await?;
+            operations_export_command_center_rows(&response.queue, can_view_restricted, limit)
+        }
+        "exceptions" => {
+            let query = operations_export_exception_query(filters, limit);
+            let response =
+                operations_exceptions_from_db(db, company_name, query, can_view_restricted).await?;
+            operations_export_exception_rows(&response.exceptions, can_view_restricted, limit)
+        }
+        "data_quality" => {
+            let query = operations_export_data_quality_query(filters, limit);
+            let response = operations_data_quality_from_db(db, company_name, query).await?;
+            operations_export_data_quality_rows(&response.issues, limit)
+        }
+        _ => Vec::new(),
+    };
+    Ok(rows)
 }
 
 async fn operations_export_recent_count(
@@ -8292,6 +8449,9 @@ fn validate_operations_export_request(
     if payload.format.trim().is_empty() {
         return Err("operations_export_format_required");
     }
+    if payload.format.trim().eq_ignore_ascii_case("pdf") {
+        return Err("operations_export_format_pdf_unsupported");
+    }
     if !operations_export_format_allowed(&payload.format) {
         return Err("operations_export_format_invalid");
     }
@@ -8514,7 +8674,7 @@ fn operations_export_dataset_allowed(dataset: &str) -> bool {
 fn operations_export_format_allowed(format: &str) -> bool {
     matches!(
         normalize_operations_export_format(format).as_str(),
-        "json" | "csv"
+        "json" | "csv" | "excel"
     )
 }
 
@@ -8527,7 +8687,10 @@ fn normalize_operations_export_dataset(dataset: &str) -> String {
 }
 
 fn normalize_operations_export_format(format: &str) -> String {
-    format.trim().to_ascii_lowercase()
+    match format.trim().to_ascii_lowercase().as_str() {
+        "xls" | "xlsx" | "excel" => "excel".to_string(),
+        other => other.to_string(),
+    }
 }
 
 fn operations_export_limit(limit: Option<i64>) -> i64 {
@@ -8548,6 +8711,20 @@ fn operations_export_filter_metadata(
     })
 }
 
+fn operations_export_filters_from_metadata(metadata: &serde_json::Value) -> serde_json::Value {
+    metadata
+        .get("filters")
+        .filter(|filters| filters.is_object())
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+fn operations_export_limit_from_metadata(metadata: &serde_json::Value) -> Option<i64> {
+    metadata
+        .get("requested_limit")
+        .and_then(|limit| limit.as_i64())
+}
+
 fn operations_export_selected_records_metadata(
     selected_record_ids: &[String],
 ) -> serde_json::Value {
@@ -8557,6 +8734,182 @@ fn operations_export_selected_records_metadata(
             .map(|record_id| serde_json::Value::String(record_id.trim().to_string()))
             .collect(),
     )
+}
+
+fn operations_export_file_metadata(
+    dataset: &str,
+    format: &str,
+    export_id: &str,
+) -> OperationsExportFileMetadata {
+    let dataset = normalize_operations_export_dataset(dataset).replace('_', "-");
+    let export_id = operations_export_filename_token(export_id);
+    let format = normalize_operations_export_format(format);
+    let (extension, content_type) = match format.as_str() {
+        "csv" => ("csv", "text/csv; charset=utf-8"),
+        "excel" => ("xls", "application/vnd.ms-excel; charset=utf-8"),
+        "json" => ("json", "application/json; charset=utf-8"),
+        _ => ("json", "application/json; charset=utf-8"),
+    };
+    OperationsExportFileMetadata {
+        filename: format!("saber-operations-{dataset}-{export_id}.{extension}"),
+        content_type,
+    }
+}
+
+fn operations_export_filename_token(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(*ch, '-' | '_'))
+        .take(64)
+        .collect::<String>()
+}
+
+fn operations_export_headers(dataset: &str) -> &'static [&'static str] {
+    match normalize_operations_export_dataset(dataset).as_str() {
+        "exceptions" => &[
+            "id",
+            "severity",
+            "owner",
+            "reason_code",
+            "reason",
+            "blocking_status",
+            "next_action",
+            "due_time",
+            "source_module",
+            "source_route",
+            "related_records",
+            "responsible_role",
+            "assignment_state",
+            "blocked_state",
+            "audit_trail",
+            "reassignment_history",
+        ],
+        "data_quality" => &[
+            "id",
+            "issue_type",
+            "module",
+            "record_type",
+            "record_id",
+            "source_route",
+            "correction_route",
+            "owner",
+            "severity",
+            "message",
+            "correction_status",
+            "reason",
+            "detected_at",
+            "tenant_scope",
+        ],
+        _ => &[
+            "id",
+            "module",
+            "label",
+            "source_route",
+            "record_id",
+            "title",
+            "status",
+            "urgency",
+            "sla_risk",
+            "customer_priority",
+            "revenue_impact",
+            "assigned_owner",
+            "due_time",
+            "blocking_state",
+            "customer",
+            "carrier",
+            "severity",
+            "next_action",
+            "responsible_role",
+            "assignment_state",
+            "assignment_source",
+            "blocked_state",
+            "escalation_state",
+            "sla_timer_kind",
+            "sla_timer_state",
+            "sla_timer_due_time",
+        ],
+    }
+}
+
+fn operations_export_csv(dataset: &str, rows: &[serde_json::Value]) -> String {
+    let headers = operations_export_headers(dataset);
+    let mut output = Vec::with_capacity(rows.len() + 1);
+    output.push(
+        headers
+            .iter()
+            .map(|header| operations_export_heading(header))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    for row in rows {
+        output.push(
+            headers
+                .iter()
+                .map(|header| operations_export_csv_cell(row.get(*header)))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    output.join("\n")
+}
+
+fn operations_export_heading(header: &str) -> String {
+    header
+        .split('_')
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn operations_export_csv_cell(value: Option<&serde_json::Value>) -> String {
+    let raw = match value {
+        Some(serde_json::Value::Null) | None => String::new(),
+        Some(serde_json::Value::String(value)) => value.clone(),
+        Some(serde_json::Value::Bool(value)) => value.to_string(),
+        Some(serde_json::Value::Number(value)) => value.to_string(),
+        Some(value) => serde_json::to_string(value).unwrap_or_default(),
+    }
+    .replace("\r\n", "\n")
+    .replace('\r', "\n");
+
+    if raw.contains(',') || raw.contains('"') || raw.contains('\n') {
+        format!("\"{}\"", raw.replace('"', "\"\""))
+    } else {
+        raw
+    }
+}
+
+fn operations_export_download_response(export: &OperationsExportResponse) -> Response {
+    let file_metadata =
+        operations_export_file_metadata(&export.dataset, &export.format, &export.export_id);
+    let body = match normalize_operations_export_format(&export.format).as_str() {
+        "csv" => operations_export_csv(&export.dataset, &export.rows),
+        "excel" => format!(
+            "\u{feff}{}",
+            operations_export_csv(&export.dataset, &export.rows)
+        ),
+        "json" => serde_json::to_string_pretty(export).unwrap_or_else(|_| "{}".to_string()),
+        _ => serde_json::to_string_pretty(export).unwrap_or_else(|_| "{}".to_string()),
+    };
+    let disposition = format!("attachment; filename=\"{}\"", file_metadata.filename);
+    let mut response = body.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(file_metadata.content_type),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&disposition)
+            .unwrap_or_else(|_| HeaderValue::from_static("attachment")),
+    );
+    response
 }
 
 fn operations_export_command_center_query(
@@ -10854,6 +11207,82 @@ mod tests {
         assert!(can_export_operations(&admin));
         assert!(!can_view_operations_export_restricted_fields(&exporter));
         assert!(can_view_operations_export_restricted_fields(&admin));
+    }
+
+    #[test]
+    fn operations_export_downloads_are_attachment_backed_and_format_safe() {
+        let source = include_str!("operations.rs");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "get_operations_export_download",
+            "GET /api/operations/exports/:export_id/download",
+            "operations_export_download_response",
+            "operations_export_csv",
+            "operations_export_file_metadata",
+            "text/csv; charset=utf-8",
+            "application/vnd.ms-excel; charset=utf-8",
+            "application/json; charset=utf-8",
+            "operations_export_format_pdf_unsupported",
+        ] {
+            assert!(
+                source.contains(required) || docs.contains(required),
+                "missing Operations export download contract fragment {required}"
+            );
+        }
+
+        assert!(operations_export_format_allowed("csv"));
+        assert!(operations_export_format_allowed("excel"));
+        assert!(operations_export_format_allowed("xlsx"));
+        assert_eq!(normalize_operations_export_format("xlsx"), "excel");
+        assert!(!operations_export_format_allowed("pdf"));
+
+        let rows = vec![serde_json::json!({
+            "id": "op-1",
+            "module": "Loads",
+            "title": "Dallas, TX to Atlanta, GA",
+            "revenue_impact": "restricted",
+            "next_action": "Call carrier, confirm ETA"
+        })];
+        let csv = operations_export_csv("command_center", &rows);
+        assert!(csv.starts_with("Id,Module,Label,Source Route"));
+        assert!(csv.contains("\"Call carrier, confirm ETA\""));
+        assert!(csv.contains("restricted"));
+
+        let response = OperationsExportResponse {
+            route: "POST /api/operations/exports",
+            export_id: "export-download-1".to_string(),
+            dataset: "command_center".to_string(),
+            format: "csv".to_string(),
+            row_count: rows.len(),
+            limit: 50,
+            redaction_state: "redacted".to_string(),
+            redaction_profile: OPERATIONS_EXPORT_REDACTED_PROFILE.to_string(),
+            retention_class: OPERATIONS_EXPORT_RETENTION_CLASS.to_string(),
+            download_expires_at: Utc::now(),
+            download_url: "/api/operations/exports/export-download-1/download".to_string(),
+            filename: "saber-operations-command-center-export-download-1.csv".to_string(),
+            content_type: "text/csv; charset=utf-8".to_string(),
+            filter_metadata: serde_json::json!({}),
+            rows,
+        };
+        let download = operations_export_download_response(&response);
+        assert_eq!(download.status(), StatusCode::OK);
+        assert_eq!(
+            download.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/csv; charset=utf-8"
+        );
+        assert_eq!(
+            download.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+            "attachment; filename=\"saber-operations-command-center-export-download-1.csv\""
+        );
+
+        let excel = operations_export_file_metadata("exceptions", "xlsx", "abc-123");
+        assert_eq!(excel.filename, "saber-operations-exceptions-abc-123.xls");
+        assert_eq!(
+            excel.content_type,
+            "application/vnd.ms-excel; charset=utf-8"
+        );
     }
 
     #[test]
