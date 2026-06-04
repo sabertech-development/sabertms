@@ -5,7 +5,13 @@ use serde::Deserialize;
 use wasm_bindgen_futures::spawn_local;
 
 const CUSTOMER_LIST_ROUTE: &str = "/api/customers?limit=25";
-const TABS: &[&str] = &["Customers", "Contacts", "Credit", "Import"];
+const CUSTOMER_CREATE_PERMISSION: &str = "customers.create";
+const CUSTOMER_EXPORT_PERMISSION: &str = "customers.export";
+const CUSTOMER_BILLING_PERMISSION: &str = "customers.billing";
+const CUSTOMER_CREDIT_PERMISSION: &str = "customers.credit.read";
+const CUSTOMER_ADMIN_PERMISSION: &str = "customers.admin";
+const CUSTOMER_SEARCH_ADMIN_PERMISSION: &str = "search.admin";
+const TABS: &[&str] = &["Customers", "Onboarding", "Contacts", "Credit", "Import"];
 const STATUS_FILTERS: &[(&str, &str)] = &[
     ("", "All statuses"),
     ("active", "Active"),
@@ -40,6 +46,7 @@ const COLUMNS: &[&str] = &[
     "Primary contact",
     "Billing contact",
     "Open loads",
+    "Open tasks",
     "Active tenders",
     "AR balance",
     "Credit status",
@@ -73,6 +80,8 @@ struct CustomerRow {
     billing_contact: Option<String>,
     #[serde(default)]
     open_loads: Option<i64>,
+    #[serde(default)]
+    open_task_count: Option<i64>,
     #[serde(default)]
     active_tenders: Option<i64>,
     #[serde(default)]
@@ -117,6 +126,18 @@ struct CustomerRow {
     status_reason: Option<String>,
     #[serde(default)]
     load_creation_blocked: bool,
+    #[serde(default)]
+    setup_blockers: Vec<CustomerSetupBlocker>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerSetupBlocker {
+    key: String,
+    label: String,
+    section: String,
+    link: String,
+    #[serde(default)]
+    blocks_production: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -259,27 +280,46 @@ pub fn CustomersPage() -> impl IntoView {
                     <p class="eyebrow">"Network"</p>
                     <h1>"Customers"</h1>
                 </div>
-                <button class="primary-action" type="button">"New Customer"</button>
+                <button
+                    class="primary-action"
+                    type="button"
+                    disabled=move || !customer_can_create(&permissions.get())
+                    title=move || customer_permission_title(customer_can_create(&permissions.get()), "Create customers")
+                >
+                    "New Customer"
+                </button>
             </header>
 
             <section class="feature-layout">
                 <section class="work-area">
                     <nav class="queue-tabs" aria-label="Customer work queues">
-                        {TABS.iter().enumerate().map(|(index, tab)| view! {
+                        {TABS.iter().map(|tab| view! {
                             <button
-                                class:active=move || index == 0
+                                class:active=move || customer_tab_active(tab, &filters.get())
                                 type="button"
-                                aria-pressed=(index == 0).to_string()
+                                aria-pressed=move || customer_tab_active(tab, &filters.get()).to_string()
+                                on:click={
+                                    let navigate = navigate.clone();
+                                    move |_| {
+                                        navigate(&customer_tab_url(tab), Default::default());
+                                    }
+                                }
                             >
                                 {*tab}
                             </button>
                         }).collect_view()}
                     </nav>
                     <div class="grid-header">
-                        <h2>"Customers"</h2>
+                        <h2>{move || customer_queue_title(&filters.get())}</h2>
                         <div class="grid-tools">
                             <button type="button">"Columns"</button>
-                            <button type="button">"Export"</button>
+                            <button
+                                type="button"
+                                disabled=move || !customer_can_export(&permissions.get())
+                                title=move || customer_permission_title(customer_can_export(&permissions.get()), "Export customers")
+                            >
+                                "Export"
+                            </button>
                         </div>
                     </div>
                     <div class="filter-bar" aria-label="Customer filters">
@@ -769,6 +809,29 @@ fn customer_profile_inspector(customer: Option<CustomerRow>, permissions: Vec<St
     }
 }
 
+fn customer_tab_active(tab: &str, filters: &CustomerFilters) -> bool {
+    match tab {
+        "Onboarding" => filters.status == "onboarding" || filters.missing_setup,
+        "Customers" => filters.status != "onboarding" && !filters.missing_setup,
+        _ => false,
+    }
+}
+
+fn customer_tab_url(tab: &str) -> String {
+    match tab {
+        "Onboarding" => "/customers?status=onboarding&missing_setup=yes".to_string(),
+        _ => "/customers".to_string(),
+    }
+}
+
+fn customer_queue_title(filters: &CustomerFilters) -> String {
+    if customer_tab_active("Onboarding", filters) {
+        "Customer Onboarding".to_string()
+    } else {
+        "Customers".to_string()
+    }
+}
+
 fn customer_profile_empty_rows() -> Vec<&'static str> {
     vec![
         "Legal name",
@@ -787,6 +850,8 @@ fn customer_profile_empty_rows() -> Vec<&'static str> {
         "Credit limit",
         "AR balance",
         "Setup",
+        "Setup blockers",
+        "Risk flags",
     ]
 }
 
@@ -844,11 +909,19 @@ fn customer_profile_rows(customer: &CustomerRow, permissions: &[String]) -> Vec<
             customer_credit_value(customer.ar_balance.clone(), permissions),
         ),
         ("Setup".to_string(), customer_setup_completeness(customer)),
+        (
+            "Setup blockers".to_string(),
+            customer_setup_blocker_summary(customer),
+        ),
+        (
+            "Risk flags".to_string(),
+            optional_value(customer.risk_flags.clone()),
+        ),
     ]
 }
 
 fn customer_profile_links(customer: &CustomerRow) -> Vec<(String, String)> {
-    vec![
+    let mut links = vec![
         (
             "Loads".to_string(),
             format!("/loads?customer={}", customer_url_component(&customer.name)),
@@ -879,10 +952,16 @@ fn customer_profile_links(customer: &CustomerRow) -> Vec<(String, String)> {
             "Audit".to_string(),
             format!("/audit?entity_type=customer&entity_id={}", customer.id),
         ),
-    ]
+    ];
+    links.extend(customer_setup_blocker_links(customer));
+    links
 }
 
 fn customer_setup_completeness(customer: &CustomerRow) -> String {
+    if !customer.setup_blockers.is_empty() {
+        return "Incomplete".to_string();
+    }
+
     customer
         .setup_completeness
         .clone()
@@ -892,6 +971,38 @@ fn customer_setup_completeness(customer: &CustomerRow) -> String {
             None => None,
         })
         .unwrap_or_else(|| "-".to_string())
+}
+
+fn customer_setup_blocker_summary(customer: &CustomerRow) -> String {
+    let labels = customer
+        .setup_blockers
+        .iter()
+        .filter(|blocker| blocker.blocks_production)
+        .map(|blocker| blocker.label.trim())
+        .filter(|label| !label.is_empty())
+        .collect::<Vec<_>>();
+
+    if labels.is_empty() {
+        "-".to_string()
+    } else {
+        labels.join(", ")
+    }
+}
+
+fn customer_setup_blocker_links(customer: &CustomerRow) -> Vec<(String, String)> {
+    customer
+        .setup_blockers
+        .iter()
+        .filter(|blocker| blocker.blocks_production)
+        .map(|blocker| {
+            let label = if blocker.section.trim().is_empty() {
+                blocker.label.clone()
+            } else {
+                format!("Fix {}", blocker.section)
+            };
+            (label, blocker.link.clone())
+        })
+        .collect()
 }
 
 fn customer_billing_value(value: Option<String>, permissions: &[String]) -> String {
@@ -911,21 +1022,37 @@ fn customer_credit_value(value: Option<String>, permissions: &[String]) -> Strin
 }
 
 fn customer_can_view_billing(permissions: &[String]) -> bool {
-    permissions.iter().any(|permission| {
-        matches!(
-            permission.as_str(),
-            "customers.billing" | "customers.admin" | "search.admin"
-        )
-    })
+    customer_permission_allowed(permissions, CUSTOMER_BILLING_PERMISSION)
 }
 
 fn customer_can_view_credit(permissions: &[String]) -> bool {
+    customer_permission_allowed(permissions, CUSTOMER_CREDIT_PERMISSION)
+        || customer_permission_allowed(permissions, "customers.credit")
+}
+
+fn customer_can_create(permissions: &[String]) -> bool {
+    customer_permission_allowed(permissions, CUSTOMER_CREATE_PERMISSION)
+}
+
+fn customer_can_export(permissions: &[String]) -> bool {
+    customer_permission_allowed(permissions, CUSTOMER_EXPORT_PERMISSION)
+}
+
+fn customer_permission_allowed(permissions: &[String], required: &str) -> bool {
     permissions.iter().any(|permission| {
-        matches!(
-            permission.as_str(),
-            "customers.credit" | "customers.admin" | "search.admin"
-        )
+        let permission = permission.trim();
+        permission.eq_ignore_ascii_case(required)
+            || permission.eq_ignore_ascii_case(CUSTOMER_ADMIN_PERMISSION)
+            || permission.eq_ignore_ascii_case(CUSTOMER_SEARCH_ADMIN_PERMISSION)
     })
+}
+
+fn customer_permission_title(allowed: bool, label: &str) -> String {
+    if allowed {
+        label.to_string()
+    } else {
+        format!("{label} permission required")
+    }
 }
 
 fn optional_or(value: Option<String>, fallback: &str) -> String {
@@ -987,6 +1114,7 @@ fn customer_directory_cells(customer: &CustomerRow) -> Vec<String> {
         customer_primary_contact(customer),
         optional_value(customer.billing_contact.clone()),
         optional_number(customer.open_loads),
+        optional_number(customer.open_task_count),
         optional_number(customer.active_tenders),
         optional_value(customer.ar_balance.clone()),
         optional_value(customer.credit_status.clone()),
@@ -1426,6 +1554,54 @@ mod tests {
     }
 
     #[test]
+    fn customer_permissions_gate_frontend_controls_and_sensitive_values() {
+        let source = include_str!("customers.rs");
+
+        for required in [
+            "CUSTOMER_CREATE_PERMISSION",
+            "CUSTOMER_EXPORT_PERMISSION",
+            "CUSTOMER_BILLING_PERMISSION",
+            "CUSTOMER_CREDIT_PERMISSION",
+            "CUSTOMER_ADMIN_PERMISSION",
+            "customer_can_create",
+            "customer_can_export",
+            "customer_permission_allowed",
+            "customer_permission_title",
+            "disabled=move || !customer_can_create",
+            "disabled=move || !customer_can_export",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing frontend customer permission contract {required}"
+            );
+        }
+
+        assert!(customer_can_create(&[
+            CUSTOMER_CREATE_PERMISSION.to_string()
+        ]));
+        assert!(customer_can_export(&[
+            CUSTOMER_EXPORT_PERMISSION.to_string()
+        ]));
+        assert!(customer_can_view_billing(&[
+            CUSTOMER_BILLING_PERMISSION.to_string()
+        ]));
+        assert!(customer_can_view_credit(&[
+            CUSTOMER_CREDIT_PERMISSION.to_string()
+        ]));
+        assert!(customer_can_export(
+            &[CUSTOMER_ADMIN_PERMISSION.to_string()]
+        ));
+        assert!(customer_can_create(&[
+            CUSTOMER_SEARCH_ADMIN_PERMISSION.to_string()
+        ]));
+        assert!(!customer_can_export(&[]));
+        assert_eq!(
+            customer_permission_title(false, "Export customers"),
+            "Export customers permission required"
+        );
+    }
+
+    #[test]
     fn customer_directory_cells_map_shell_columns() {
         let customer = CustomerRow {
             id: "customer-1".to_string(),
@@ -1456,6 +1632,7 @@ mod tests {
                 "Primary contact",
                 "Billing contact",
                 "Open loads",
+                "Open tasks",
                 "Active tenders",
                 "AR balance",
                 "Credit status",
@@ -1470,6 +1647,37 @@ mod tests {
     }
 
     #[test]
+    fn customer_onboarding_tab_drives_onboarding_view_and_blocker_links() {
+        let source = include_str!("customers.rs");
+        let filters = customer_filters_from_query("status=onboarding&missing_setup=yes");
+
+        assert!(TABS.contains(&"Onboarding"));
+        assert!(customer_tab_active("Onboarding", &filters));
+        assert!(!customer_tab_active("Customers", &filters));
+        assert_eq!(
+            customer_tab_url("Onboarding"),
+            "/customers?status=onboarding&missing_setup=yes"
+        );
+        assert_eq!(customer_queue_title(&filters), "Customer Onboarding");
+
+        for required in [
+            "CustomerSetupBlocker",
+            "setup_blockers",
+            "customer_setup_blocker_summary",
+            "customer_setup_blocker_links",
+            "Fix Service",
+            "Fix Tender",
+            "Customer Onboarding",
+            "status=onboarding&missing_setup=yes",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer onboarding frontend contract {required}"
+            );
+        }
+    }
+
+    #[test]
     fn customer_directory_cells_map_required_operational_fields() {
         let customer = CustomerRow {
             id: "customer-1".to_string(),
@@ -1481,6 +1689,7 @@ mod tests {
             primary_contact: Some("Maria Ops".to_string()),
             billing_contact: Some("Nina AR".to_string()),
             open_loads: Some(7),
+            open_task_count: Some(3),
             active_tenders: Some(2),
             ar_balance: Some("$12,400.50".to_string()),
             credit_status: Some("Hold".to_string()),
@@ -1499,15 +1708,16 @@ mod tests {
         assert_eq!(cells[2], "Maria Ops");
         assert_eq!(cells[3], "Nina AR");
         assert_eq!(cells[4], "7");
-        assert_eq!(cells[5], "2");
-        assert_eq!(cells[6], "$12,400.50");
-        assert_eq!(cells[7], "Hold");
-        assert_eq!(cells[8], "Gold");
-        assert_eq!(cells[9], "2026-05-29");
-        assert_eq!(cells[10], "ops@saber.test");
-        assert_eq!(cells[11], "POD, W-9");
-        assert_eq!(cells[12], "EDI enabled");
-        assert_eq!(cells[13], "Credit hold");
+        assert_eq!(cells[5], "3");
+        assert_eq!(cells[6], "2");
+        assert_eq!(cells[7], "$12,400.50");
+        assert_eq!(cells[8], "Hold");
+        assert_eq!(cells[9], "Gold");
+        assert_eq!(cells[10], "2026-05-29");
+        assert_eq!(cells[11], "ops@saber.test");
+        assert_eq!(cells[12], "POD, W-9");
+        assert_eq!(cells[13], "EDI enabled");
+        assert_eq!(cells[14], "Credit hold");
     }
 
     #[test]
@@ -1711,6 +1921,23 @@ mod tests {
             credit_limit: Some("$100,000".to_string()),
             ar_balance: Some("$12,400.50".to_string()),
             setup_completeness: Some("92%".to_string()),
+            risk_flags: Some("Credit hold, Missing documents".to_string()),
+            setup_blockers: vec![
+                CustomerSetupBlocker {
+                    key: "billing".to_string(),
+                    label: "Complete billing setup".to_string(),
+                    section: "Billing".to_string(),
+                    link: "/customers/customer-1#billing".to_string(),
+                    blocks_production: true,
+                },
+                CustomerSetupBlocker {
+                    key: "documents".to_string(),
+                    label: "Upload required customer documents".to_string(),
+                    section: "Documents".to_string(),
+                    link: "/customers/customer-1#documents".to_string(),
+                    blocks_production: true,
+                },
+            ],
             ..CustomerRow::default()
         };
 
@@ -1724,7 +1951,15 @@ mod tests {
         assert!(restricted.contains(&("Credit status".to_string(), "Restricted".to_string())));
         assert!(restricted.contains(&("Credit limit".to_string(), "Restricted".to_string())));
         assert!(restricted.contains(&("AR balance".to_string(), "Restricted".to_string())));
-        assert!(restricted.contains(&("Setup".to_string(), "92%".to_string())));
+        assert!(restricted.contains(&("Setup".to_string(), "Incomplete".to_string())));
+        assert!(restricted.contains(&(
+            "Setup blockers".to_string(),
+            "Complete billing setup, Upload required customer documents".to_string()
+        )));
+        assert!(restricted.contains(&(
+            "Risk flags".to_string(),
+            "Credit hold, Missing documents".to_string()
+        )));
 
         let permitted = customer_profile_rows(
             &customer,
@@ -1738,6 +1973,55 @@ mod tests {
         assert!(permitted.contains(&("Credit status".to_string(), "Clear".to_string())));
         assert!(permitted.contains(&("Credit limit".to_string(), "$100,000".to_string())));
         assert!(permitted.contains(&("AR balance".to_string(), "$12,400.50".to_string())));
+    }
+
+    #[test]
+    fn customer_setup_blockers_render_summary_and_correction_links() {
+        let customer = CustomerRow {
+            id: "customer-1".to_string(),
+            name: "Acme Foods".to_string(),
+            setup_completeness: Some("100%".to_string()),
+            setup_blockers: vec![
+                CustomerSetupBlocker {
+                    key: "service".to_string(),
+                    label: "Configure service rules".to_string(),
+                    section: "Service".to_string(),
+                    link: "/customers/customer-1#service".to_string(),
+                    blocks_production: true,
+                },
+                CustomerSetupBlocker {
+                    key: "tender".to_string(),
+                    label: "Configure tender rules".to_string(),
+                    section: "Tender".to_string(),
+                    link: "/customers/customer-1#tender".to_string(),
+                    blocks_production: true,
+                },
+            ],
+            ..CustomerRow::default()
+        };
+
+        assert_eq!(customer_setup_completeness(&customer), "Incomplete");
+        assert_eq!(
+            customer_setup_blocker_summary(&customer),
+            "Configure service rules, Configure tender rules"
+        );
+        assert_eq!(
+            customer_setup_blocker_links(&customer),
+            vec![
+                (
+                    "Fix Service".to_string(),
+                    "/customers/customer-1#service".to_string()
+                ),
+                (
+                    "Fix Tender".to_string(),
+                    "/customers/customer-1#tender".to_string()
+                )
+            ]
+        );
+        assert!(customer_profile_links(&customer).contains(&(
+            "Fix Tender".to_string(),
+            "/customers/customer-1#tender".to_string()
+        )));
     }
 
     #[test]
