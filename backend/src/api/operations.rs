@@ -8869,21 +8869,32 @@ fn operations_export_heading(header: &str) -> String {
 }
 
 fn operations_export_csv_cell(value: Option<&serde_json::Value>) -> String {
-    let raw = match value {
-        Some(serde_json::Value::Null) | None => String::new(),
-        Some(serde_json::Value::String(value)) => value.clone(),
-        Some(serde_json::Value::Bool(value)) => value.to_string(),
-        Some(serde_json::Value::Number(value)) => value.to_string(),
-        Some(value) => serde_json::to_string(value).unwrap_or_default(),
+    let (mut raw, neutralize_formula) = match value {
+        Some(serde_json::Value::Null) | None => (String::new(), false),
+        Some(serde_json::Value::String(value)) => (value.clone(), true),
+        Some(serde_json::Value::Bool(true)) => ("Yes".to_string(), false),
+        Some(serde_json::Value::Bool(false)) => ("No".to_string(), false),
+        Some(serde_json::Value::Number(value)) => (value.to_string(), false),
+        Some(value) => (serde_json::to_string(value).unwrap_or_default(), true),
+    };
+    raw = raw.replace("\r\n", "\n").replace('\r', "\n");
+
+    if neutralize_formula && operations_export_formula_like_cell(&raw) {
+        raw = format!("'{raw}");
     }
-    .replace("\r\n", "\n")
-    .replace('\r', "\n");
 
     if raw.contains(',') || raw.contains('"') || raw.contains('\n') {
         format!("\"{}\"", raw.replace('"', "\"\""))
     } else {
         raw
     }
+}
+
+fn operations_export_formula_like_cell(value: &str) -> bool {
+    matches!(
+        value.trim_start().chars().next(),
+        Some('=' | '+' | '-' | '@')
+    )
 }
 
 fn operations_export_download_response(export: &OperationsExportResponse) -> Response {
@@ -11282,6 +11293,96 @@ mod tests {
         assert_eq!(
             excel.content_type,
             "application/vnd.ms-excel; charset=utf-8"
+        );
+    }
+
+    #[test]
+    fn operations_export_content_is_stable_formatted_and_redacted() {
+        let first = serde_json::json!({
+            "id": "op-001",
+            "module": "Loads",
+            "label": "Urgent",
+            "source_route": "/loads",
+            "record_id": "load-1",
+            "title": "=CMD|' /C calc'!A0",
+            "status": "in transit",
+            "urgency": "high",
+            "sla_risk": "watch",
+            "customer_priority": "standard",
+            "revenue_impact": "restricted",
+            "assigned_owner": "Dispatcher One",
+            "due_time": "2026-06-01T15:30:00Z",
+            "blocking_state": "blocked",
+            "customer": serde_json::Value::Null,
+            "carrier": "Blue Ridge",
+            "severity": "normal",
+            "next_action": "Call carrier, confirm ETA",
+            "responsible_role": "dispatch",
+            "assignment_state": "assigned",
+            "assignment_source": "manual",
+            "blocked_state": "blocked",
+            "escalation_state": "none",
+            "sla_timer_kind": "pickup",
+            "sla_timer_state": "watch",
+            "sla_timer_due_time": "2026-06-01T16:00:00Z",
+        });
+        let second = serde_json::json!({
+            "id": "op-002",
+            "module": "Tasks",
+            "label": "Normal",
+            "source_route": "/tasks",
+            "record_id": "task-1",
+            "title": "Confirm paperwork",
+            "status": "open",
+            "urgency": "normal",
+            "sla_risk": "normal",
+            "customer_priority": "standard",
+            "revenue_impact": "restricted",
+            "assigned_owner": "CSR One",
+            "due_time": "2026-06-01T17:30:00Z",
+            "blocking_state": "clear",
+            "customer": "Atlas",
+            "carrier": serde_json::Value::Null,
+            "severity": "normal",
+            "next_action": "Review",
+            "responsible_role": "customer_service",
+            "assignment_state": "assigned",
+            "assignment_source": "rule",
+            "blocked_state": "clear",
+            "escalation_state": "none",
+            "sla_timer_kind": "task",
+            "sla_timer_state": "normal",
+            "sla_timer_due_time": "2026-06-01T18:00:00Z",
+        });
+        let csv = operations_export_csv("command_center", &[first, second]);
+        let mut lines = csv.lines();
+
+        assert_eq!(
+            lines.next().unwrap_or_default(),
+            "Id,Module,Label,Source Route,Record Id,Title,Status,Urgency,Sla Risk,Customer Priority,Revenue Impact,Assigned Owner,Due Time,Blocking State,Customer,Carrier,Severity,Next Action,Responsible Role,Assignment State,Assignment Source,Blocked State,Escalation State,Sla Timer Kind,Sla Timer State,Sla Timer Due Time"
+        );
+        let first_row = lines.next().unwrap_or_default();
+        let second_row = lines.next().unwrap_or_default();
+        assert!(first_row.starts_with("op-001,Loads"));
+        assert!(second_row.starts_with("op-002,Tasks"));
+        assert!(first_row.contains("'=CMD|' /C calc'!A0"));
+        assert!(first_row.contains("2026-06-01T15:30:00Z"));
+        assert!(first_row.contains("restricted"));
+        assert!(!first_row.contains("900.00"));
+        assert!(first_row.contains(",,Blue Ridge,"));
+        assert!(second_row.contains(",Atlas,,"));
+
+        assert_eq!(
+            operations_export_csv("data_quality", &[]),
+            "Id,Issue Type,Module,Record Type,Record Id,Source Route,Correction Route,Owner,Severity,Message,Correction Status,Reason,Detected At,Tenant Scope"
+        );
+        assert_eq!(
+            operations_export_csv_cell(Some(&serde_json::json!(true))),
+            "Yes"
+        );
+        assert_eq!(
+            operations_export_csv_cell(Some(&serde_json::json!(false))),
+            "No"
         );
     }
 

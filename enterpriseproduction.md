@@ -1,14 +1,6 @@
 # Enterprise Production Operations Tasks
 
-1. [ ] Add authenticated post-deploy Operations smoke coverage.
-   - Create or update a credential-safe post-deploy smoke runner for the live Code Engine Operations section.
-   - Use only environment-provided credentials, cookies, or tokens; do not store secrets in repo.
-   - Verify `/operations` loads after authentication and does not redirect back to sign-in.
-   - Verify live `GET /api/operations/command-center` and `GET /api/operations/preferences` return expected authenticated responses.
-   - Verify any export, audit, activity, or admin smoke calls use a non-destructive test account or read-only checks.
-   - Record the post-deploy smoke route contract and command in `apiroutes.md`.
-
-2. [ ] Validate Operations export content.
+1. [ ] Validate Operations export content.
    - Verify exported row order is deterministic and matches the selected Operations sort/filter state.
    - Verify column names are stable, human-readable, and documented for each export dataset.
    - Verify redaction removes restricted fields for non-admin users and preserves permitted fields for admin/export roles.
@@ -17,7 +9,7 @@
    - Add automated tests for export content formatting and redaction.
    - Record export column and redaction behavior in `apiroutes.md`.
 
-3. [ ] Validate browser download behavior for Operations exports.
+2. [ ] Validate browser download behavior for Operations exports.
    - Verify Chrome and Edge download CSV, Excel, and PDF outputs with correct filenames.
    - Verify content types and `Content-Disposition` headers are correct for every supported export format.
    - Verify downloads are not blocked by popup behavior or raw-link navigation.
@@ -25,7 +17,7 @@
    - Add Playwright coverage for download events and filename/content-type assertions where practical.
    - Record browser download behavior in `apiroutes.md`.
 
-4. [ ] Harden role-based Operations UI visibility.
+3. [ ] Harden role-based Operations UI visibility.
    - Verify export, admin, bulk review, audit, retention, legal hold, saved view, SLA, reason code, handoff, supervisor review, and data-quality controls are hidden or disabled correctly by role.
    - Verify backend permission denials match frontend disabled or hidden states.
    - Verify disabled controls expose a concise reason when the operator needs to know why an action is unavailable.
@@ -33,7 +25,7 @@
    - Add role-based UI smoke or component coverage for permitted, denied, and admin users.
    - Update `apiroutes.md` with role visibility expectations for the Operations panel.
 
-5. [ ] Validate empty production account Operations behavior.
+4. [ ] Validate empty production account Operations behavior.
    - Register or simulate a non-demo company with no seeded operational records.
    - Verify `/operations` shows true empty states across command center, module summary, table, filters, and inspector.
    - Verify no demo data, placeholder records, fake customers, fake loads, fake carriers, or generated business rows appear.
@@ -41,7 +33,7 @@
    - Add smoke coverage for empty production account behavior.
    - Record the empty-account contract in `apiroutes.md`.
 
-6. [ ] Add large-data Operations scroll and interaction coverage.
+5. [ ] Add large-data Operations scroll and interaction coverage.
    - Seed or mock high-row-count Operations command-center data across multiple modules.
    - Verify table scrolling, sticky headers, horizontal scroll, cell ellipsis, selected-row state, and inspector selection remain stable.
    - Verify filters, queue tabs, sort, refresh, and next-page behavior still work under high row counts.
@@ -49,7 +41,7 @@
    - Add desktop and narrow viewport coverage for the high-row-count state.
    - Record high-volume UI expectations in `apiroutes.md`.
 
-7. [ ] Add an Operations route documentation drift gate.
+6. [ ] Add an Operations route documentation drift gate.
    - Add a script or test that inventories implemented `/api/operations/*` backend routes.
    - Compare implemented routes against `apiroutes.md`.
    - Fail when an implemented Operations route is missing from docs or a documented Operations route is no longer implemented.
@@ -57,42 +49,42 @@
    - Wire the drift gate into the Operations production readiness script.
    - Document the drift gate command in `apiroutes.md`.
 
-8. [ ] Review all Operations error copy.
+7. [ ] Review all Operations error copy.
    - Audit Operations UI and API failure paths for plain-English operator-safe language.
    - Remove raw SQL, stack traces, internal enum codes, private route names, restricted IDs, credentials, tokens, database URLs, provider payloads, private notes, margin, cost, and precise coordinate leakage.
    - Verify admin audit views can still access appropriate technical evidence when permission allows it.
    - Add tests or smoke assertions for auth failure, permission denial, database unavailable, export failure, rate limit, validation failure, and provider-degraded states.
    - Record the Operations error-copy contract in `apiroutes.md`.
 
-9. [ ] Record accepted Operations release gaps.
+8. [ ] Record accepted Operations release gaps.
    - Add a concise accepted-gaps section to the Operations production evidence package.
    - List any intentionally deferred Operations scope, such as unsupported export formats or admin-only subroutes not surfaced in the panel.
    - Include owner, reason, user impact, risk level, mitigation, and follow-up target for each accepted gap.
    - Block release when an accepted gap lacks an owner, mitigation, or approval.
    - Record the accepted-gaps policy in `apiroutes.md`.
 
-10. [ ] Verify Operations rollback smoke after deploy.
+9. [ ] Verify Operations rollback smoke after deploy.
    - Capture the active Code Engine revision, image tag, and image digest before deploy.
    - Verify the previous deployable revision or image can still be identified after deploy.
    - Run a non-destructive rollback-readiness smoke covering `/operations`, `GET /api/auth/session`, and `GET /api/operations/command-center`.
    - Confirm rollback evidence does not expose credentials, tokens, database URLs, private notes, margin, cost, or restricted customer data.
    - Record the rollback smoke command and evidence requirements in `apiroutes.md`.
 
-11. [ ] Add live Code Engine log review to Operations release signoff.
+10. [ ] Add live Code Engine log review to Operations release signoff.
    - After post-deploy Operations smoke, inspect Code Engine app logs for WASM panics, backend panics, 500s, auth loops, migration errors, export failures, and route permission failures.
    - Confirm any expected 401 or 403 checks are intentional and not repeated client-side loops.
    - Capture only sanitized log evidence with no credentials, cookies, tokens, database URLs, or restricted payloads.
    - Block release when live logs show unresolved Operations panics, repeated 500s, migration failures, or export failures.
    - Record the log-review command and release-blocking conditions in `apiroutes.md`.
 
-12. [ ] Add live browser-console Operations check.
+11. [ ] Add live browser-console Operations check.
    - Open the deployed `/operations` page in an authenticated browser session.
    - Confirm there are no uncaught browser errors, WASM panics, disposed-signal errors, failed-resource loops, raw 403 spam, or auth redirect loops.
    - Exercise refresh, queue tabs, filters, sort preference, row selection, inspector rendering, and export controls where available.
    - Capture sanitized console evidence and screenshots without credentials, cookies, tokens, private notes, margin, cost, or restricted customer data.
    - Record the browser-console check command or procedure in `apiroutes.md`.
 
-13. [ ] Record Operations migration dry-run evidence.
+12. [ ] Record Operations migration dry-run evidence.
    - Verify the database migration path from the current deployed revision to the candidate revision before production deploy.
    - Confirm all Operations-owned migrations are ordered, classified, manifest-verified, and compatible with the deployed application revision.
    - Confirm forward-only or compensating migrations have restore-point or recovery evidence.

@@ -1758,7 +1758,7 @@ fn new_load_intake_mode(value: &str) -> &'static str {
         .replace([' ', '-'], "_")
         .as_str()
     {
-        "customer_tender" | "tender" => "customer_tender",
+        "customer_tender" | "edi_tender" | "tender" => "customer_tender",
         "template" | "load_template" => "template",
         "recurring_template" | "recurring" | "recurring_lane_template" => "recurring_template",
         _ => "blank",
@@ -1821,6 +1821,47 @@ fn new_load_template_list_plan(
         route: NEW_LOAD_TEMPLATE_LIST_ROUTE.to_string(),
         method: "GET",
     })
+}
+
+fn new_load_source_choice_kind(kind: &str) -> &'static str {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "tender" | "customer_tender" | "edi_tender" => "tender",
+        _ => "template",
+    }
+}
+
+fn new_load_source_choice_noun(kind: &str) -> &'static str {
+    match new_load_source_choice_kind(kind) {
+        "tender" => "tender",
+        _ => "template",
+    }
+}
+
+fn new_load_source_choice_placeholder(kind: &str, state: &str) -> &'static str {
+    match (new_load_source_choice_kind(kind), state) {
+        ("tender", "empty") => "No tenders available",
+        ("tender", "unauthorized") => "Tender access unavailable",
+        ("tender", "loading") => "Loading tenders",
+        ("tender", "error" | "offline") => "Tenders unavailable",
+        ("tender", _) => "Select tender",
+        (_, "empty") => "No templates configured",
+        (_, "unauthorized") => "Template access unavailable",
+        (_, "loading") => "Loading templates",
+        (_, "error" | "offline") => "Templates unavailable",
+        _ => "Select template",
+    }
+}
+
+fn new_load_source_choice_status_label(kind: &str, state: &str, count: usize) -> String {
+    match state {
+        "ready" if count == 1 => format!("1 {} available", new_load_source_choice_noun(kind)),
+        "ready" => format!("{} {}s available", count, new_load_source_choice_noun(kind)),
+        "loading" => new_load_source_choice_placeholder(kind, "loading").to_string(),
+        "empty" => new_load_source_choice_placeholder(kind, "empty").to_string(),
+        "unauthorized" => new_load_source_choice_placeholder(kind, "unauthorized").to_string(),
+        "error" | "offline" => new_load_source_choice_placeholder(kind, state).to_string(),
+        _ => String::new(),
+    }
 }
 
 fn new_load_apply_template_selection(
@@ -13568,14 +13609,15 @@ pub fn NewLoadPage() -> impl IntoView {
                         </summary>
                         <div class="new-load-field-grid">
                             <label>"Mode"<select prop:value=move || draft.get().intake_mode on:change=move |event| draft.update(|next| next.intake_mode = event_target_value(&event))>
-                                <option value="blank">"Blank"</option>
+                                <option value="blank">"Manual entry"</option>
                                 <option value="customer_tender">"Customer tender"</option>
+                                <option value="edi_tender">"EDI tender"</option>
                                 <option value="template">"Template"</option>
                                 <option value="recurring_template">"Recurring template"</option>
                             </select></label>
                             <label>"Template"<select
                                 prop:value=move || draft.get().source_record_id
-                                disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load
+                                disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load || template_state.get() != "ready"
                                 on:change=move |event| {
                                     let template_id = event_target_value(&event);
                                     if template_id.trim().is_empty() {
@@ -13588,18 +13630,18 @@ pub fn NewLoadPage() -> impl IntoView {
                                     }
                                 }
                             >
-                                <option value="">"Select"</option>
+                                <option value="">{move || new_load_source_choice_placeholder("template", &template_state.get())}</option>
                                 {move || template_records.get().into_iter().map(|template| {
                                     let id = template.id.clone().unwrap_or_default();
                                     let name = template.name.clone().unwrap_or_else(|| id.clone());
                                     view! { <option value=id>{name}</option> }
                                 }).collect_view()}
                             </select>
-                                <span class="new-load-field-error">{move || template_state.get()}</span>
+                                <span class="new-load-field-hint">{move || new_load_source_choice_status_label("template", &template_state.get(), template_records.get().len())}</span>
                             </label>
                             <label>"Tender"<select
                                 prop:value=move || draft.get().source_record_id
-                                disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load
+                                disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load || tender_state.get() != "ready"
                                 on:change=move |event| {
                                     let tender_id = event_target_value(&event);
                                     if tender_id.trim().is_empty() {
@@ -13612,7 +13654,7 @@ pub fn NewLoadPage() -> impl IntoView {
                                     }
                                 }
                             >
-                                <option value="">"Select"</option>
+                                <option value="">{move || new_load_source_choice_placeholder("tender", &tender_state.get())}</option>
                                 {move || tender_records.get().into_iter().map(|tender| {
                                     let id = tender.id.clone().unwrap_or_default();
                                     let customer = tender.customer.clone().unwrap_or_else(|| id.clone());
@@ -13623,7 +13665,7 @@ pub fn NewLoadPage() -> impl IntoView {
                                     view! { <option value=id>{lane}</option> }
                                 }).collect_view()}
                             </select>
-                                <span class="new-load-field-error">{move || tender_state.get()}</span>
+                                <span class="new-load-field-hint">{move || new_load_source_choice_status_label("tender", &tender_state.get(), tender_records.get().len())}</span>
                             </label>
                             <label>"Source id"<input id="new-load-field-source-record-id" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "source_record_id") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "source_record_id").unwrap_or_default() prop:value=move || draft.get().source_record_id on:input=move |event| draft.update(|next| next.source_record_id = event_target_value(&event))/>
                                 <span id="new-load-error-source-record-id" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "source_record_id").unwrap_or("")}</span>
@@ -14567,6 +14609,48 @@ mod tests {
         assert!(contract.stloads_publication_separate);
         assert_eq!(contract.csrf_header, "x-sabertms-csrf: loads.v1");
         assert_eq!(contract.idempotency_header, "idempotency-key");
+    }
+
+    #[test]
+    fn new_load_intake_source_controls_use_plain_english_empty_states() {
+        assert_eq!(
+            new_load_source_choice_placeholder("template", "empty"),
+            "No templates configured"
+        );
+        assert_eq!(
+            new_load_source_choice_placeholder("tender", "empty"),
+            "No tenders available"
+        );
+        assert_eq!(
+            new_load_source_choice_status_label("template", "empty", 0),
+            "No templates configured"
+        );
+        assert_eq!(
+            new_load_source_choice_status_label("tender", "empty", 0),
+            "No tenders available"
+        );
+        assert_eq!(
+            new_load_source_choice_status_label("template", "error", 0),
+            "Templates unavailable"
+        );
+        assert_eq!(
+            new_load_source_choice_status_label("tender", "offline", 0),
+            "Tenders unavailable"
+        );
+        assert_eq!(
+            new_load_source_choice_status_label("template", "ready", 3),
+            "3 templates available"
+        );
+        assert_eq!(
+            new_load_source_choice_status_label("tender", "ready", 1),
+            "1 tender available"
+        );
+
+        for state in ["idle", "loading", "empty", "error", "offline", "unauthorized"] {
+            let label = new_load_source_choice_status_label("template", state, 0);
+            assert!(!label.to_ascii_lowercase().contains("error:"));
+            assert_ne!(label, state);
+        }
     }
 
     #[test]

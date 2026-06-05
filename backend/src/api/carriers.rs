@@ -2,7 +2,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch},
+    routing::{get, patch, post},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
@@ -39,6 +39,28 @@ pub fn carrier_routes() -> Router<AppState> {
             "/:id/packet",
             get(get_carrier_packet).put(update_carrier_packet),
         )
+        .route("/:id/onboarding", get(get_carrier_onboarding))
+        .route(
+            "/:id/onboarding/actions",
+            post(run_carrier_onboarding_action),
+        )
+        .route(
+            "/:id/approval",
+            get(get_carrier_approval).post(run_carrier_approval_action),
+        )
+        .route("/:id/block", get(get_carrier_block).post(block_carrier))
+        .route("/:id/block/restore", post(restore_carrier_block))
+        .route("/:id/restore", post(restore_carrier))
+        .route("/:id/load-history", get(get_carrier_load_history))
+        .route("/:id/tender-history", get(get_carrier_tender_history))
+        .route(
+            "/:id/communication-history",
+            get(get_carrier_communication_history),
+        )
+        .route(
+            "/:id/tasks",
+            get(list_carrier_tasks).post(create_carrier_task),
+        )
         .route(
             "/:id/documents",
             get(list_carrier_documents).post(upload_carrier_document),
@@ -57,9 +79,10 @@ pub fn carrier_routes() -> Router<AppState> {
             "/:id/claims-incidents",
             get(get_carrier_claims_incidents).put(put_carrier_claims_incidents),
         )
+        .route("/:id/rates", get(get_carrier_rates).put(put_carrier_rates))
 }
 
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct CarrierRecord {
     pub id: Uuid,
     pub name: String,
@@ -115,6 +138,9 @@ pub struct CarrierRecord {
     pub banking_profile: Option<String>,
     pub packet_state: Option<String>,
     pub onboarding_progress_percent: Option<i32>,
+    pub approval_state: Option<String>,
+    pub open_task_count: i64,
+    pub tasks_route: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -135,6 +161,55 @@ pub struct CarrierListQuery {
 #[derive(Debug, Serialize)]
 pub struct CarrierListResponse {
     pub carriers: Vec<CarrierRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierTaskListQuery {
+    pub limit: Option<i64>,
+    pub include_closed: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CarrierTaskCreateRequest {
+    pub title: String,
+    pub condition: String,
+    pub task_type: Option<String>,
+    pub priority: Option<String>,
+    pub queue: Option<String>,
+    pub assigned_user_id: Option<Uuid>,
+    pub due_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct CarrierTaskRecord {
+    pub task_id: Uuid,
+    pub title: String,
+    pub status: String,
+    pub task_type: Option<String>,
+    pub priority: Option<String>,
+    pub queue: Option<String>,
+    pub assigned_user_id: Option<Uuid>,
+    pub assigned_user_email: Option<String>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub condition: String,
+    pub route: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierTaskListResponse {
+    pub carrier_id: Uuid,
+    pub tasks: Vec<CarrierTaskRecord>,
+    pub open_task_count: i64,
+    pub task_create_route: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierTaskCreateResponse {
+    pub carrier_id: Uuid,
+    pub task: CarrierTaskRecord,
+    pub duplicate_blocked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -473,6 +548,86 @@ struct CarrierClaimIncidentValue {
     occurred_on: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq, Eq)]
+pub struct CarrierRateAgreementRecord {
+    pub id: Uuid,
+    pub carrier_id: Uuid,
+    pub agreement_type: String,
+    pub title: String,
+    pub lane: Option<String>,
+    pub effective_date: Option<String>,
+    pub expiration_date: Option<String>,
+    pub rate_cents: Option<i64>,
+    pub accessorial_terms: Option<String>,
+    pub fuel_expectation: Option<String>,
+    pub detention_terms: Option<String>,
+    pub layover_terms: Option<String>,
+    pub minimum_charge_cents: Option<i64>,
+    pub document_id: Option<Uuid>,
+    pub last_quote_load_id: Option<Uuid>,
+    pub notes: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub document_route: Option<String>,
+    pub last_quote_load_route: Option<String>,
+    pub rate_restricted: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierRateAgreementRequest {
+    pub id: Option<Uuid>,
+    pub agreement_type: Option<String>,
+    pub title: Option<String>,
+    pub lane: Option<String>,
+    pub effective_date: Option<String>,
+    pub expiration_date: Option<String>,
+    pub rate_cents: Option<i64>,
+    pub accessorial_terms: Option<String>,
+    pub fuel_expectation: Option<String>,
+    pub detention_terms: Option<String>,
+    pub layover_terms: Option<String>,
+    pub minimum_charge_cents: Option<i64>,
+    pub document_id: Option<Uuid>,
+    pub last_quote_load_id: Option<Uuid>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierRateAgreementsRequest {
+    #[serde(default)]
+    pub agreements: Vec<CarrierRateAgreementRequest>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierRateAgreementsResponse {
+    pub carrier_id: Uuid,
+    pub agreements: Vec<CarrierRateAgreementRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CarrierRateAgreementValues {
+    agreements: Vec<CarrierRateAgreementValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CarrierRateAgreementValue {
+    id: Uuid,
+    agreement_type: String,
+    title: String,
+    lane: Option<String>,
+    effective_date: Option<String>,
+    expiration_date: Option<String>,
+    rate_cents: Option<i64>,
+    accessorial_terms: Option<String>,
+    fuel_expectation: Option<String>,
+    detention_terms: Option<String>,
+    layover_terms: Option<String>,
+    minimum_charge_cents: Option<i64>,
+    document_id: Option<Uuid>,
+    last_quote_load_id: Option<Uuid>,
+    notes: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct CarrierComplianceSummary {
     pub carrier_id: Uuid,
@@ -746,6 +901,379 @@ pub struct CarrierPacketUpdateRequest {
 pub struct CarrierPacketUpdateResponse {
     pub packet: CarrierPacketSummary,
     pub changed_fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CarrierOnboardingChecklistItem {
+    pub key: String,
+    pub label: String,
+    pub state: String,
+    pub owner: Option<String>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub blocker_keys: Vec<String>,
+    pub document_routes: Vec<String>,
+    pub task_routes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CarrierOnboardingBlocker {
+    pub key: String,
+    pub label: String,
+    pub owner: Option<String>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub document_routes: Vec<String>,
+    pub task_routes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CarrierOnboardingDocument {
+    pub document_type: String,
+    pub document_id: Uuid,
+    pub route: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CarrierOnboardingApproval {
+    pub key: String,
+    pub label: String,
+    pub state: String,
+    pub owner: Option<String>,
+    pub due_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CarrierOnboardingTaskLink {
+    pub task_id: Uuid,
+    pub title: String,
+    pub status: String,
+    pub queue: Option<String>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub route: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CarrierOnboardingResponse {
+    pub carrier_id: Uuid,
+    pub carrier_name: String,
+    pub owner: Option<String>,
+    pub readiness_state: String,
+    pub onboarding_progress_percent: i32,
+    pub checklist: Vec<CarrierOnboardingChecklistItem>,
+    pub blockers: Vec<CarrierOnboardingBlocker>,
+    pub documents: Vec<CarrierOnboardingDocument>,
+    pub approvals: Vec<CarrierOnboardingApproval>,
+    pub tasks: Vec<CarrierOnboardingTaskLink>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierOnboardingActionRequest {
+    pub action: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierOnboardingActionResponse {
+    pub action: String,
+    pub status: String,
+    pub onboarding: CarrierOnboardingResponse,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct CarrierApprovalRecord {
+    pub carrier_id: Uuid,
+    pub approval_state: String,
+    pub approver_user_id: Option<Uuid>,
+    pub approver_email: Option<String>,
+    pub approval_reason: Option<String>,
+    pub rejection_reason: Option<String>,
+    pub approved_at: Option<DateTime<Utc>>,
+    pub rejected_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierApprovalActionRequest {
+    pub action: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierApprovalActionResponse {
+    pub approval: CarrierApprovalRecord,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct CarrierBlockRecord {
+    pub carrier_id: Uuid,
+    pub block_state: String,
+    pub reason: String,
+    pub owner: Option<String>,
+    pub effective_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub created_by_user_id: Option<Uuid>,
+    pub created_by_email: Option<String>,
+    pub restored_at: Option<DateTime<Utc>>,
+    pub restored_by_user_id: Option<Uuid>,
+    pub restored_by_email: Option<String>,
+    pub restore_reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierBlockReadResponse {
+    pub carrier_id: Uuid,
+    pub block: Option<CarrierBlockRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierBlockActionRequest {
+    pub block_state: Option<String>,
+    pub reason: Option<String>,
+    pub owner: Option<String>,
+    pub effective_at: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierBlockActionResponse {
+    pub block: CarrierBlockRecord,
+    pub status: String,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierBlockRestoreRequest {
+    pub reason: Option<String>,
+    pub restore_status: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierBlockRestoreResponse {
+    pub block: CarrierBlockRecord,
+    pub status: String,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CarrierBlockActionPlan {
+    block_state: String,
+    reason: String,
+    owner: Option<String>,
+    effective_at: DateTime<Utc>,
+    expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CarrierBlockRestorePlan {
+    reason: String,
+    restore_status: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct CarrierRestoreRecord {
+    pub id: Uuid,
+    pub carrier_id: Uuid,
+    pub previous_status: String,
+    pub restored_status: String,
+    pub reason: String,
+    pub readiness_state: String,
+    pub assignment_eligible: bool,
+    pub assignment_blockers: Vec<String>,
+    pub restored_by_user_id: Option<Uuid>,
+    pub restored_by_email: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierRestoreRequest {
+    pub reason: Option<String>,
+    pub restore_status: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierRestoreResponse {
+    pub restore: CarrierRestoreRecord,
+    pub carrier: CarrierRecord,
+    pub assignment: CarrierAssignmentEligibilitySummary,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CarrierAssignmentEligibilitySummary {
+    pub assignment_eligible: bool,
+    pub assignment_state: String,
+    pub blockers: Vec<String>,
+    pub warnings: Vec<String>,
+    pub override_allowed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CarrierRestorePlan {
+    reason: String,
+    restore_status: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CarrierRestoreReadinessDecision {
+    restore_status: String,
+    assignment: CarrierAssignmentEligibilityDecision,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierLoadHistoryQuery {
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct CarrierLoadHistoryRecord {
+    pub load_id: Uuid,
+    pub load_number: String,
+    pub load_route: String,
+    pub customer_id: Option<Uuid>,
+    pub customer_name: Option<String>,
+    pub lane: Option<String>,
+    pub origin: Option<String>,
+    pub destination: Option<String>,
+    pub pickup_at: Option<DateTime<Utc>>,
+    pub delivery_at: Option<DateTime<Utc>>,
+    pub status: Option<String>,
+    pub rate_cents: Option<i64>,
+    pub revenue_cents: Option<i64>,
+    pub cost_cents: Option<i64>,
+    pub rate_restricted: bool,
+    pub assigned_at: Option<DateTime<Utc>>,
+    pub unassigned_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierLoadHistoryResponse {
+    pub carrier_id: Uuid,
+    pub loads: Vec<CarrierLoadHistoryRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct CarrierTenderHistoryRecord {
+    pub tender_id: Option<Uuid>,
+    pub tender_route: Option<String>,
+    pub tender_events_route: Option<String>,
+    pub browser_edi_route: Option<String>,
+    pub load_id: Option<Uuid>,
+    pub load_number: Option<String>,
+    pub load_route: Option<String>,
+    pub customer_name: Option<String>,
+    pub trading_partner: Option<String>,
+    pub source: Option<String>,
+    pub lane: Option<String>,
+    pub origin: Option<String>,
+    pub destination: Option<String>,
+    pub pickup_at: Option<DateTime<Utc>>,
+    pub delivery_at: Option<DateTime<Utc>>,
+    pub state: String,
+    pub response_deadline_at: Option<DateTime<Utc>>,
+    pub sent_at: Option<DateTime<Utc>>,
+    pub responded_at: Option<DateTime<Utc>>,
+    pub tender_sla_missed: bool,
+    pub failure_reason: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierTenderHistoryResponse {
+    pub carrier_id: Uuid,
+    pub tenders: Vec<CarrierTenderHistoryRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct CarrierCommunicationHistoryRecord {
+    pub communication_id: Uuid,
+    pub source: String,
+    pub communication_type: String,
+    pub channel: String,
+    pub status: Option<String>,
+    pub direction: Option<String>,
+    pub subject: Option<String>,
+    pub body_snippet: Option<String>,
+    pub content_redacted: bool,
+    pub load_id: Option<Uuid>,
+    pub load_number: Option<String>,
+    pub load_route: Option<String>,
+    pub task_id: Option<Uuid>,
+    pub task_route: Option<String>,
+    pub task_routes: Vec<String>,
+    pub audit_route: Option<String>,
+    pub occurred_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierCommunicationHistoryResponse {
+    pub carrier_id: Uuid,
+    pub communications: Vec<CarrierCommunicationHistoryRecord>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CarrierApprovalAction {
+    Approve,
+    Reject,
+    RequestCorrection,
+}
+
+impl CarrierApprovalAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Reject => "reject",
+            Self::RequestCorrection => "request_correction",
+        }
+    }
+
+    fn state(self) -> &'static str {
+        match self {
+            Self::Approve => "approved",
+            Self::Reject => "rejected",
+            Self::RequestCorrection => "correction_requested",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CarrierOnboardingAction {
+    SendPacket,
+    MarkPacketReceived,
+    VerifyInsurance,
+    VerifyAuthority,
+    ApproveCompliance,
+    RequestCorrection,
+    ApproveCarrier,
+    RejectCarrier,
+}
+
+impl CarrierOnboardingAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SendPacket => "send_packet",
+            Self::MarkPacketReceived => "mark_packet_received",
+            Self::VerifyInsurance => "verify_insurance",
+            Self::VerifyAuthority => "verify_authority",
+            Self::ApproveCompliance => "approve_compliance",
+            Self::RequestCorrection => "request_correction",
+            Self::ApproveCarrier => "approve_carrier",
+            Self::RejectCarrier => "reject_carrier",
+        }
+    }
+}
+
+#[derive(Debug, FromRow)]
+struct CarrierOnboardingTaskRow {
+    id: Uuid,
+    title: String,
+    status: String,
+    queue: Option<String>,
+    due_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1193,7 +1721,10 @@ async fn list_carriers(
                tax_id,
                banking_profile,
                cp.packet_state,
-               cp.onboarding_progress_percent
+               cp.onboarding_progress_percent,
+               coalesce(ca.approval_state, 'pending') as approval_state,
+               coalesce(carrier_tasks.open_task_count, 0)::bigint as open_task_count,
+               '/carriers/' || c.id::text || '/tasks' as tasks_route
         from carriers c
         left join (
             select carrier_id,
@@ -1223,6 +1754,17 @@ async fn list_carriers(
             from carrier_packets
             where company_name = $1
         ) cp on cp.carrier_id = c.id
+        left join carrier_approval_workflows ca
+          on ca.company_name = c.company_name
+         and ca.carrier_id = c.id
+        left join lateral (
+            select count(*)::bigint as open_task_count
+            from tasks
+            where tasks.company_name = c.company_name
+              and tasks.entity_type = 'carrier'
+              and tasks.entity_id = c.id
+              and lower(coalesce(tasks.status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+        ) carrier_tasks on true
         where c.company_name = $1
           and (
               $2 = '%%'
@@ -1410,7 +1952,8 @@ async fn create_carrier(
                tax_id,
                banking_profile,
                null::text as packet_state,
-               null::int as onboarding_progress_percent
+               null::int as onboarding_progress_percent,
+               null::text as approval_state
         "#,
     )
     .bind(carrier_id)
@@ -1545,7 +2088,8 @@ async fn get_carrier(
                tax_id,
                banking_profile,
                null::text as packet_state,
-               null::int as onboarding_progress_percent
+               null::int as onboarding_progress_percent,
+               null::text as approval_state
         from carriers
         where company_name = $1
           and id = $2
@@ -2106,6 +2650,1153 @@ async fn get_carrier_packet(
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "carrier_packet_query_failed",
+        ),
+    }
+}
+
+async fn get_carrier_onboarding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let carrier = match fetch_carrier_record(db, company_name, id).await {
+        Ok(Some(carrier)) => carrier,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_onboarding_query_failed",
+            )
+        }
+    };
+
+    let packet = match fetch_carrier_packet_summary(db, company_name, id).await {
+        Ok(Some(packet)) => packet,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_onboarding_query_failed",
+            )
+        }
+    };
+
+    let tasks = match fetch_carrier_onboarding_task_links(db, company_name, id).await {
+        Ok(tasks) => tasks,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_onboarding_tasks_query_failed",
+            )
+        }
+    };
+
+    Json(carrier_onboarding_view_from_packet(
+        id,
+        &carrier.name,
+        carrier.owner.as_deref(),
+        Some(carrier.status.as_str()),
+        packet,
+        tasks,
+    ))
+    .into_response()
+}
+
+async fn list_carrier_tasks(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<CarrierTaskListQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_carrier_record(db, company_name, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_tasks_query_failed",
+            )
+        }
+    }
+
+    let include_closed = query.include_closed.unwrap_or(false);
+    let limit = query.limit.unwrap_or(25).clamp(1, 100);
+    let tasks = match fetch_carrier_tasks(db, company_name, id, limit, include_closed).await {
+        Ok(tasks) => tasks,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_tasks_query_failed",
+            )
+        }
+    };
+    let open_task_count = match count_open_carrier_tasks(db, company_name, id).await {
+        Ok(count) => count,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_tasks_query_failed",
+            )
+        }
+    };
+
+    Json(CarrierTaskListResponse {
+        carrier_id: id,
+        tasks,
+        open_task_count,
+        task_create_route: format!("/api/carriers/{id}/tasks"),
+    })
+    .into_response()
+}
+
+async fn create_carrier_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<CarrierTaskCreateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !carrier_task_create_allowed(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_carrier_record(db, company_name, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_tasks_query_failed",
+            )
+        }
+    }
+
+    let title = request.title.trim();
+    if title.is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "carrier_task_title_required");
+    }
+    let condition = match carrier_task_condition_token(&request.condition) {
+        Some(condition) => condition,
+        None => return api_error(StatusCode::BAD_REQUEST, "invalid_carrier_task_condition"),
+    };
+    let priority = match request.priority.as_deref() {
+        Some(value) => match carrier_task_priority_token(value) {
+            Some(priority) => priority,
+            None => return api_error(StatusCode::BAD_REQUEST, "invalid_carrier_task_priority"),
+        },
+        None => "normal",
+    };
+    let task_type = match request.task_type.as_deref() {
+        Some(value) => match carrier_task_type_token(value) {
+            Some(task_type) => task_type,
+            None => return api_error(StatusCode::BAD_REQUEST, "invalid_carrier_task_type"),
+        },
+        None => "carrier_call",
+    };
+    let queue = match request.queue.as_deref() {
+        Some(value) => match carrier_task_queue_token(value) {
+            Some(queue) => Some(queue),
+            None => return api_error(StatusCode::BAD_REQUEST, "invalid_carrier_task_queue"),
+        },
+        None => Some("carrier_operations"),
+    };
+
+    if let Some(assigned_user_id) = request.assigned_user_id {
+        match carrier_task_assignee_belongs_to_company(db, company_name, assigned_user_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return api_error(StatusCode::BAD_REQUEST, "invalid_carrier_task_assignee")
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "carrier_task_assignee_validation_failed",
+                )
+            }
+        }
+    }
+
+    let source_record_ref = carrier_task_source_record_ref(id, condition);
+    match fetch_duplicate_active_carrier_task(db, company_name, id, &source_record_ref).await {
+        Ok(Some(_)) => return api_error(StatusCode::CONFLICT, "duplicate_active_carrier_task"),
+        Ok(None) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_task_duplicate_detection_failed",
+            )
+        }
+    }
+
+    let task = match insert_carrier_task(
+        db,
+        company_name,
+        id,
+        &user,
+        title,
+        task_type,
+        priority,
+        queue,
+        request.assigned_user_id,
+        request.due_at,
+        &source_record_ref,
+    )
+    .await
+    {
+        Ok(task) => task,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_task_create_failed",
+            )
+        }
+    };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    if write_carrier_task_create_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        &task,
+        condition,
+        correlation_id.as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_task_create_audit_failed",
+        );
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(CarrierTaskCreateResponse {
+            carrier_id: id,
+            task,
+            duplicate_blocked: false,
+        }),
+    )
+        .into_response()
+}
+
+async fn run_carrier_onboarding_action(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<CarrierOnboardingActionRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let action = match validate_carrier_onboarding_action_request(&request) {
+        Ok(action) => action,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let reason = normalize_carrier_text(request.reason.as_deref());
+
+    let carrier = match fetch_carrier_record(db, company_name, id).await {
+        Ok(Some(carrier)) => carrier,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_onboarding_query_failed",
+            )
+        }
+    };
+
+    let Some(before) = (match fetch_carrier_packet_summary(db, company_name, id).await {
+        Ok(value) => value,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_onboarding_query_failed",
+            )
+        }
+    }) else {
+        return api_error(StatusCode::NOT_FOUND, "not_found");
+    };
+
+    let after = carrier_onboarding_packet_after_action(&before, action);
+    if action == CarrierOnboardingAction::ApproveCompliance
+        && ![
+            after.w9_received,
+            after.insurance_verified,
+            after.authority_verified,
+            after.agreement_signed,
+        ]
+        .into_iter()
+        .all(|complete| complete)
+    {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "carrier_onboarding_compliance_requirements_missing",
+        );
+    }
+
+    let changes = carrier_packet_record_changes(&before, &after);
+    let status_after = carrier_onboarding_status_after_action(action);
+    if changes.is_empty() && status_after.as_deref() == Some(carrier.status.as_str()) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "carrier_onboarding_action_no_changes",
+        );
+    }
+
+    if !changes.is_empty()
+        && persist_carrier_packet(db, company_name, id, &after)
+            .await
+            .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_onboarding_action_failed",
+        );
+    }
+
+    if let Some(status) = status_after.as_deref() {
+        if persist_carrier_onboarding_status(db, company_name, id, status, reason.as_deref())
+            .await
+            .is_err()
+        {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_onboarding_status_update_failed",
+            );
+        }
+    }
+
+    let final_status = status_after.as_deref().unwrap_or(carrier.status.as_str());
+    if write_carrier_onboarding_action_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        action.as_str(),
+        reason.as_deref(),
+        Some(carrier.status.as_str()),
+        Some(final_status),
+        &before,
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_onboarding_action_audit_failed",
+        );
+    }
+
+    let tasks = match fetch_carrier_onboarding_task_links(db, company_name, id).await {
+        Ok(tasks) => tasks,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_onboarding_tasks_query_failed",
+            )
+        }
+    };
+    let onboarding = carrier_onboarding_view_from_packet(
+        id,
+        &carrier.name,
+        carrier.owner.as_deref(),
+        Some(final_status),
+        after,
+        tasks,
+    );
+
+    Json(CarrierOnboardingActionResponse {
+        action: action.as_str().to_string(),
+        status: final_status.to_string(),
+        onboarding,
+        changed_fields: changes
+            .into_iter()
+            .map(|change| change.field.to_string())
+            .collect(),
+    })
+    .into_response()
+}
+
+async fn get_carrier_approval(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_carrier_approval_record(db, company_name, id).await {
+        Ok(Some(approval)) => Json(approval).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_approval_query_failed",
+        ),
+    }
+}
+
+async fn run_carrier_approval_action(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<CarrierApprovalActionRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let action = match validate_carrier_approval_action_request(&request) {
+        Ok(action) => action,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let reason = normalize_carrier_text(request.reason.as_deref()).unwrap_or_default();
+
+    let before = match fetch_carrier_approval_record(db, company_name, id).await {
+        Ok(Some(approval)) => approval,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_approval_query_failed",
+            )
+        }
+    };
+    if before.approval_state == action.state() {
+        return api_error(StatusCode::BAD_REQUEST, "carrier_approval_no_changes");
+    }
+
+    let after =
+        match persist_carrier_approval_action(db, company_name, id, action, &user, &reason).await {
+            Ok(approval) => approval,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "carrier_approval_update_failed",
+                )
+            }
+        };
+
+    let status = match action {
+        CarrierApprovalAction::Approve => "active",
+        CarrierApprovalAction::Reject => "do_not_use",
+        CarrierApprovalAction::RequestCorrection => "onboarding",
+    };
+    if persist_carrier_onboarding_status(db, company_name, id, status, Some(&reason))
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_approval_status_update_failed",
+        );
+    }
+
+    let changed_fields = carrier_approval_changed_fields(&before, &after);
+    if write_carrier_approval_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        action.as_str(),
+        &reason,
+        &before,
+        &after,
+        &changed_fields,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_approval_audit_failed",
+        );
+    }
+
+    Json(CarrierApprovalActionResponse {
+        approval: after,
+        changed_fields,
+    })
+    .into_response()
+}
+
+async fn get_carrier_block(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_carrier_block_record(db, company_name, id).await {
+        Ok(Some(block)) => Json(CarrierBlockReadResponse {
+            carrier_id: id,
+            block: Some(block),
+        })
+        .into_response(),
+        Ok(None) => {
+            if carrier_exists_for_company(db, company_name, id)
+                .await
+                .unwrap_or(false)
+            {
+                Json(CarrierBlockReadResponse {
+                    carrier_id: id,
+                    block: None,
+                })
+                .into_response()
+            } else {
+                api_error(StatusCode::NOT_FOUND, "not_found")
+            }
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_block_query_failed",
+        ),
+    }
+}
+
+async fn block_carrier(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<CarrierBlockActionRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let plan = match validate_carrier_block_action_request(&request) {
+        Ok(plan) => plan,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_carrier_block_record(db, company_name, id).await {
+        Ok(block) => block,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_block_query_failed",
+            )
+        }
+    };
+    if before.is_none()
+        && !carrier_exists_for_company(db, company_name, id)
+            .await
+            .unwrap_or(false)
+    {
+        return api_error(StatusCode::NOT_FOUND, "not_found");
+    }
+
+    let after = match persist_carrier_block_action(db, company_name, id, &plan, &user).await {
+        Ok(block) => block,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_block_failed"),
+    };
+    if persist_carrier_onboarding_status(
+        db,
+        company_name,
+        id,
+        &plan.block_state,
+        Some(&plan.reason),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_block_status_update_failed",
+        );
+    }
+
+    let changed_fields = carrier_block_changed_fields(before.as_ref(), &after);
+    if write_carrier_block_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        "carrier_block_action",
+        Some(&plan.reason),
+        before.as_ref(),
+        &after,
+        &changed_fields,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_block_audit_failed",
+        );
+    }
+
+    Json(CarrierBlockActionResponse {
+        block: after,
+        status: plan.block_state,
+        changed_fields,
+    })
+    .into_response()
+}
+
+async fn restore_carrier_block(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<CarrierBlockRestoreRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !carrier_block_restore_allowed(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let plan = match validate_carrier_block_restore_request(&request) {
+        Ok(plan) => plan,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_carrier_block_record(db, company_name, id).await {
+        Ok(Some(block)) if block.block_state != "restored" => block,
+        Ok(Some(_)) => return api_error(StatusCode::BAD_REQUEST, "carrier_block_not_active"),
+        Ok(None) => {
+            if carrier_exists_for_company(db, company_name, id)
+                .await
+                .unwrap_or(false)
+            {
+                return api_error(StatusCode::BAD_REQUEST, "carrier_block_not_active");
+            }
+            return api_error(StatusCode::NOT_FOUND, "not_found");
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_block_query_failed",
+            )
+        }
+    };
+
+    let after = match persist_carrier_block_restore(db, company_name, id, &plan, &user).await {
+        Ok(block) => block,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_block_restore_failed",
+            )
+        }
+    };
+    if persist_carrier_onboarding_status(
+        db,
+        company_name,
+        id,
+        &plan.restore_status,
+        Some(&plan.reason),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_block_restore_status_update_failed",
+        );
+    }
+
+    let changed_fields = carrier_block_changed_fields(Some(&before), &after);
+    if write_carrier_block_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        "carrier_block_restore",
+        Some(&plan.reason),
+        Some(&before),
+        &after,
+        &changed_fields,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_block_restore_audit_failed",
+        );
+    }
+
+    Json(CarrierBlockRestoreResponse {
+        block: after,
+        status: plan.restore_status,
+        changed_fields,
+    })
+    .into_response()
+}
+
+async fn restore_carrier(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<CarrierRestoreRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !carrier_restore_allowed(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let plan = match validate_carrier_restore_request(&request) {
+        Ok(plan) => plan,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let before = match fetch_carrier_record(db, company_name, id).await {
+        Ok(Some(carrier)) => carrier,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_restore_query_failed",
+            )
+        }
+    };
+    let readiness = match carrier_restore_readiness_decision(&before, &plan) {
+        Ok(decision) => decision,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    if persist_carrier_onboarding_status(
+        db,
+        company_name,
+        id,
+        &readiness.restore_status,
+        Some(&plan.reason),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_restore_status_update_failed",
+        );
+    }
+
+    let after = match fetch_carrier_record(db, company_name, id).await {
+        Ok(Some(carrier)) => carrier,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_restore_query_failed",
+            )
+        }
+    };
+    let assignment = carrier_assignment_eligibility_decision(
+        &after,
+        &CarrierAssignmentEligibilityRequest::default(),
+    );
+    let restore_record = match persist_carrier_restore(
+        db,
+        company_name,
+        id,
+        &before.status,
+        &after.status,
+        &plan.reason,
+        &assignment,
+        &user,
+    )
+    .await
+    {
+        Ok(record) => record,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_restore_failed"),
+    };
+
+    if write_carrier_restore_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &after,
+        &restore_record,
+        &assignment,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_restore_audit_failed",
+        );
+    }
+
+    Json(CarrierRestoreResponse {
+        restore: restore_record,
+        carrier: after,
+        assignment: CarrierAssignmentEligibilitySummary::from(assignment),
+    })
+    .into_response()
+}
+
+async fn get_carrier_load_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<CarrierLoadHistoryQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if !carrier_exists_for_company(db, company_name, id)
+        .await
+        .unwrap_or(false)
+    {
+        return api_error(StatusCode::NOT_FOUND, "not_found");
+    }
+
+    match fetch_carrier_load_history(
+        db,
+        company_name,
+        id,
+        clamp_carrier_history_limit(query.limit),
+        carrier_can_view_rate_fields(&user),
+    )
+    .await
+    {
+        Ok(loads) => Json(CarrierLoadHistoryResponse {
+            carrier_id: id,
+            loads,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_load_history_query_failed",
+        ),
+    }
+}
+
+async fn get_carrier_tender_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<CarrierLoadHistoryQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if !carrier_exists_for_company(db, company_name, id)
+        .await
+        .unwrap_or(false)
+    {
+        return api_error(StatusCode::NOT_FOUND, "not_found");
+    }
+
+    match fetch_carrier_tender_history(
+        db,
+        company_name,
+        id,
+        clamp_carrier_history_limit(query.limit),
+    )
+    .await
+    {
+        Ok(tenders) => Json(CarrierTenderHistoryResponse {
+            carrier_id: id,
+            tenders,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_tender_history_query_failed",
+        ),
+    }
+}
+
+async fn get_carrier_communication_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<CarrierLoadHistoryQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if !carrier_exists_for_company(db, company_name, id)
+        .await
+        .unwrap_or(false)
+    {
+        return api_error(StatusCode::NOT_FOUND, "not_found");
+    }
+
+    match fetch_carrier_communication_history(
+        db,
+        company_name,
+        id,
+        clamp_carrier_history_limit(query.limit),
+        carrier_can_view_communication_content(&user),
+    )
+    .await
+    {
+        Ok(communications) => Json(CarrierCommunicationHistoryResponse {
+            carrier_id: id,
+            communications,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_communication_history_query_failed",
         ),
     }
 }
@@ -2739,7 +4430,8 @@ async fn update_carrier(
                tax_id,
                banking_profile,
                null::text as packet_state,
-               null::int as onboarding_progress_percent
+               null::int as onboarding_progress_percent,
+               null::text as approval_state
         "#,
     )
     .bind(company_name)
@@ -3297,6 +4989,382 @@ async fn put_carrier_claims_incidents(
     .into_response()
 }
 
+async fn get_carrier_rates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match carrier_exists_for_company(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
+    }
+    match fetch_carrier_rate_agreements(db, company_name, id).await {
+        Ok(agreements) => Json(CarrierRateAgreementsResponse {
+            carrier_id: id,
+            agreements: redact_carrier_rate_agreement_fields(agreements, &user),
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_rates_query_failed",
+        ),
+    }
+}
+
+async fn put_carrier_rates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<CarrierRateAgreementsRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if request
+        .agreements
+        .iter()
+        .any(|agreement| agreement.rate_cents.is_some() || agreement.minimum_charge_cents.is_some())
+        && !carrier_can_view_rate_fields(&user)
+    {
+        return api_error(StatusCode::FORBIDDEN, "carrier_rates_forbidden");
+    }
+    let values = match validate_carrier_rate_agreements_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    match carrier_exists_for_company(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
+    }
+    let before = match fetch_carrier_rate_agreements(db, company_name, id).await {
+        Ok(agreements) => agreements,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_rates_query_failed",
+            )
+        }
+    };
+    let after = match replace_carrier_rate_agreements(db, company_name, id, &values).await {
+        Ok(agreements) => agreements,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_rates_update_failed",
+            )
+        }
+    };
+    if write_carrier_rates_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        &before,
+        &after,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_rates_audit_failed",
+        );
+    }
+    Json(CarrierRateAgreementsResponse {
+        carrier_id: id,
+        agreements: redact_carrier_rate_agreement_fields(after, &user),
+    })
+    .into_response()
+}
+
+fn validate_carrier_rate_agreements_request(
+    request: &CarrierRateAgreementsRequest,
+) -> Result<CarrierRateAgreementValues, &'static str> {
+    if request.agreements.len() > 200 {
+        return Err("too_many_carrier_rate_agreements");
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut agreements = Vec::with_capacity(request.agreements.len());
+    for agreement in &request.agreements {
+        let agreement_type =
+            normalize_carrier_rate_agreement_type(agreement.agreement_type.as_deref())
+                .ok_or("invalid_carrier_rate_agreement_type")?;
+        let title = normalize_carrier_text(agreement.title.as_deref())
+            .ok_or("carrier_rate_agreement_title_required")?;
+        for amount in [agreement.rate_cents, agreement.minimum_charge_cents]
+            .into_iter()
+            .flatten()
+        {
+            if amount < 0 {
+                return Err("invalid_carrier_rate_amount");
+            }
+        }
+        for linked_id in [agreement.document_id, agreement.last_quote_load_id]
+            .into_iter()
+            .flatten()
+        {
+            if linked_id.is_nil() {
+                return Err("invalid_carrier_rate_link");
+            }
+        }
+        let duplicate_key = (
+            agreement_type.clone(),
+            normalize_carrier_text(agreement.lane.as_deref())
+                .unwrap_or_else(|| title.to_ascii_lowercase()),
+        );
+        if !seen.insert(duplicate_key) {
+            return Err("duplicate_carrier_rate_agreement");
+        }
+        agreements.push(CarrierRateAgreementValue {
+            id: agreement.id.unwrap_or_else(Uuid::new_v4),
+            agreement_type,
+            title,
+            lane: normalize_carrier_text(agreement.lane.as_deref()),
+            effective_date: normalize_carrier_text(agreement.effective_date.as_deref()),
+            expiration_date: normalize_carrier_text(agreement.expiration_date.as_deref()),
+            rate_cents: agreement.rate_cents,
+            accessorial_terms: normalize_carrier_text(agreement.accessorial_terms.as_deref()),
+            fuel_expectation: normalize_carrier_text(agreement.fuel_expectation.as_deref()),
+            detention_terms: normalize_carrier_text(agreement.detention_terms.as_deref()),
+            layover_terms: normalize_carrier_text(agreement.layover_terms.as_deref()),
+            minimum_charge_cents: agreement.minimum_charge_cents,
+            document_id: agreement.document_id,
+            last_quote_load_id: agreement.last_quote_load_id,
+            notes: normalize_carrier_text(agreement.notes.as_deref()),
+        });
+    }
+    Ok(CarrierRateAgreementValues { agreements })
+}
+
+fn normalize_carrier_rate_agreement_type(value: Option<&str>) -> Option<String> {
+    let value = normalize_carrier_token(value)?;
+    match value.as_str() {
+        "rate_confirmation" | "rateconfirmation" => Some("rate_confirmation".to_string()),
+        "carrier_agreement" | "carrieragreement" => Some("carrier_agreement".to_string()),
+        "contract_lane" | "contractlane" => Some("contract_lane".to_string()),
+        "spot_quote" | "spotquote" => Some("spot_quote".to_string()),
+        "accessorial" | "accessorial_agreement" | "accessorialagreement" => {
+            Some("accessorial".to_string())
+        }
+        "fuel" | "fuel_expectation" | "fuelexpectation" => Some("fuel".to_string()),
+        "detention" => Some("detention".to_string()),
+        "layover" => Some("layover".to_string()),
+        "minimum_charge" | "minimumcharge" => Some("minimum_charge".to_string()),
+        _ => None,
+    }
+}
+
+fn carrier_can_view_rate_fields(user: &AuthUser) -> bool {
+    [
+        "carriers.rates",
+        "carriers.rates.sensitive",
+        "carriers.admin",
+        "search.accounting",
+        "search.admin",
+    ]
+    .iter()
+    .any(|permission| has_permission(user, permission))
+}
+
+fn redact_carrier_rate_agreement_fields(
+    mut agreements: Vec<CarrierRateAgreementRecord>,
+    user: &AuthUser,
+) -> Vec<CarrierRateAgreementRecord> {
+    if carrier_can_view_rate_fields(user) {
+        return agreements;
+    }
+    for agreement in &mut agreements {
+        agreement.rate_cents = None;
+        agreement.minimum_charge_cents = None;
+        agreement.rate_restricted = true;
+    }
+    agreements
+}
+
+async fn fetch_carrier_rate_agreements(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+) -> Result<Vec<CarrierRateAgreementRecord>, sqlx::Error> {
+    sqlx::query_as::<_, CarrierRateAgreementRecord>(
+        r#"
+        select id,
+               carrier_id,
+               agreement_type,
+               title,
+               lane,
+               effective_date,
+               expiration_date,
+               rate_cents,
+               accessorial_terms,
+               fuel_expectation,
+               detention_terms,
+               layover_terms,
+               minimum_charge_cents,
+               document_id,
+               last_quote_load_id,
+               notes,
+               created_at,
+               updated_at,
+               case when document_id is not null then '/documents/' || document_id::text else null end as document_route,
+               case when last_quote_load_id is not null then '/loads/' || last_quote_load_id::text else null end as last_quote_load_route,
+               false as rate_restricted
+        from carrier_rate_agreements
+        where company_name = $1
+          and carrier_id = $2
+        order by updated_at desc, id desc
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn replace_carrier_rate_agreements(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    values: &CarrierRateAgreementValues,
+) -> Result<Vec<CarrierRateAgreementRecord>, sqlx::Error> {
+    sqlx::query("delete from carrier_rate_agreements where company_name = $1 and carrier_id = $2")
+        .bind(company_name)
+        .bind(carrier_id)
+        .execute(db)
+        .await?;
+    for agreement in &values.agreements {
+        sqlx::query(
+            r#"
+            insert into carrier_rate_agreements (
+                id, company_name, carrier_id, agreement_type, title, lane, effective_date,
+                expiration_date, rate_cents, accessorial_terms, fuel_expectation,
+                detention_terms, layover_terms, minimum_charge_cents, document_id,
+                last_quote_load_id, notes
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+            "#,
+        )
+        .bind(agreement.id)
+        .bind(company_name)
+        .bind(carrier_id)
+        .bind(&agreement.agreement_type)
+        .bind(&agreement.title)
+        .bind(&agreement.lane)
+        .bind(&agreement.effective_date)
+        .bind(&agreement.expiration_date)
+        .bind(agreement.rate_cents)
+        .bind(&agreement.accessorial_terms)
+        .bind(&agreement.fuel_expectation)
+        .bind(&agreement.detention_terms)
+        .bind(&agreement.layover_terms)
+        .bind(agreement.minimum_charge_cents)
+        .bind(agreement.document_id)
+        .bind(agreement.last_quote_load_id)
+        .bind(&agreement.notes)
+        .execute(db)
+        .await?;
+    }
+    fetch_carrier_rate_agreements(db, company_name, carrier_id).await
+}
+
+async fn write_carrier_rates_audit(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    before: &[CarrierRateAgreementRecord],
+    after: &[CarrierRateAgreementRecord],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        SearchAuditEvent::new(
+            Some(user.id),
+            None,
+            "carriers",
+            json!({
+                "actor_email": user.email,
+                "company": company_name,
+                "carrier_id": carrier_id,
+                "before": carrier_rate_agreements_audit_snapshot(before),
+                "after": carrier_rate_agreements_audit_snapshot(after),
+                "changed_fields": [
+                    "agreement_type", "title", "lane", "effective_date", "expiration_date",
+                    "rate_cents", "accessorial_terms", "fuel_expectation", "detention_terms",
+                    "layover_terms", "minimum_charge_cents", "document_id", "last_quote_load_id",
+                    "notes"
+                ]
+            }),
+            after.len(),
+            0,
+        )
+        .for_company(Some(company_name))
+        .with_route("PUT /api/carriers/:id/rates")
+        .with_operation("carrier_rates_update")
+        .with_record(Some("carrier"), Some(&carrier_id.to_string()))
+        .with_correlation_id(correlation_id),
+    )
+    .await
+}
+
+fn carrier_rate_agreements_audit_snapshot(
+    agreements: &[CarrierRateAgreementRecord],
+) -> serde_json::Value {
+    json!(agreements
+        .iter()
+        .map(|agreement| {
+            json!({
+                "id": agreement.id,
+                "agreement_type": agreement.agreement_type,
+                "title": agreement.title,
+                "lane": agreement.lane,
+                "effective_date": agreement.effective_date,
+                "expiration_date": agreement.expiration_date,
+                "rate_present": agreement.rate_cents.is_some(),
+                "minimum_charge_present": agreement.minimum_charge_cents.is_some(),
+                "document_id": agreement.document_id,
+                "last_quote_load_id": agreement.last_quote_load_id,
+            })
+        })
+        .collect::<Vec<_>>())
+}
+
 fn validate_carrier_claims_incidents_request(
     request: &CarrierClaimsIncidentsRequest,
 ) -> Result<CarrierClaimIncidentValues, &'static str> {
@@ -3816,6 +5884,15 @@ fn carrier_assignment_eligibility_decision(
     if carrier_status_blocks_dispatch(&carrier.status) {
         blockers.push("carrier_status_blocked".to_string());
     }
+    if carrier
+        .approval_state
+        .as_deref()
+        .map(normalized_carrier_value)
+        .as_deref()
+        != Some("approved")
+    {
+        blockers.push("carrier_approval_incomplete".to_string());
+    }
     if request.carrier_do_not_use || normalized_carrier_value(&carrier.status) == "do_not_use" {
         blockers.push("carrier_do_not_use".to_string());
     }
@@ -4297,10 +6374,289 @@ fn validate_carrier_packet_update_request(
     Ok(())
 }
 
+fn validate_carrier_onboarding_action_request(
+    request: &CarrierOnboardingActionRequest,
+) -> Result<CarrierOnboardingAction, &'static str> {
+    let Some(action) = normalize_carrier_onboarding_action(Some(&request.action)) else {
+        return Err("invalid_carrier_onboarding_action");
+    };
+    if action == CarrierOnboardingAction::RejectCarrier
+        && normalize_carrier_text(request.reason.as_deref()).is_none()
+    {
+        return Err("carrier_onboarding_rejection_reason_required");
+    }
+    Ok(action)
+}
+
+fn validate_carrier_approval_action_request(
+    request: &CarrierApprovalActionRequest,
+) -> Result<CarrierApprovalAction, &'static str> {
+    let Some(action) = normalize_carrier_approval_action(Some(&request.action)) else {
+        return Err("invalid_carrier_approval_action");
+    };
+    if normalize_carrier_text(request.reason.as_deref()).is_none() {
+        return Err("carrier_approval_reason_required");
+    }
+    Ok(action)
+}
+
+fn normalize_carrier_approval_action(value: Option<&str>) -> Option<CarrierApprovalAction> {
+    match normalize_carrier_token(value).as_deref() {
+        Some("approve" | "approved" | "approve_carrier") => Some(CarrierApprovalAction::Approve),
+        Some("reject" | "rejected" | "reject_carrier") => Some(CarrierApprovalAction::Reject),
+        Some("request_correction" | "requestcorrection" | "correction_requested") => {
+            Some(CarrierApprovalAction::RequestCorrection)
+        }
+        _ => None,
+    }
+}
+
+fn validate_carrier_block_action_request(
+    request: &CarrierBlockActionRequest,
+) -> Result<CarrierBlockActionPlan, &'static str> {
+    let Some(block_state) = normalize_carrier_block_state(request.block_state.as_deref()) else {
+        return Err("invalid_carrier_block_state");
+    };
+    let Some(reason) = normalize_carrier_text(request.reason.as_deref()) else {
+        return Err("carrier_block_reason_required");
+    };
+    let owner = normalize_carrier_text(request.owner.as_deref());
+    let effective_at = match request.effective_at.as_deref() {
+        Some(value) => parse_carrier_block_timestamp(Some(value))
+            .ok_or("invalid_carrier_block_effective_at")?,
+        None => Utc::now(),
+    };
+    let expires_at = match request.expires_at.as_deref() {
+        Some(value) => Some(
+            parse_carrier_block_timestamp(Some(value)).ok_or("invalid_carrier_block_expires_at")?,
+        ),
+        None => None,
+    };
+    if expires_at.is_some_and(|expires_at| expires_at <= effective_at) {
+        return Err("carrier_block_expiration_before_effective");
+    }
+
+    Ok(CarrierBlockActionPlan {
+        block_state,
+        reason,
+        owner,
+        effective_at,
+        expires_at,
+    })
+}
+
+fn validate_carrier_block_restore_request(
+    request: &CarrierBlockRestoreRequest,
+) -> Result<CarrierBlockRestorePlan, &'static str> {
+    let Some(reason) = normalize_carrier_text(request.reason.as_deref()) else {
+        return Err("carrier_block_restore_reason_required");
+    };
+    let restore_status = match request.restore_status.as_deref() {
+        Some(value) => {
+            normalize_carrier_status(Some(value)).ok_or("invalid_carrier_restore_status")?
+        }
+        None => "active".to_string(),
+    };
+    if carrier_status_blocks_dispatch(&restore_status) || restore_status == "archived" {
+        return Err("invalid_carrier_restore_status");
+    }
+
+    Ok(CarrierBlockRestorePlan {
+        reason,
+        restore_status,
+    })
+}
+
+fn validate_carrier_restore_request(
+    request: &CarrierRestoreRequest,
+) -> Result<CarrierRestorePlan, &'static str> {
+    let Some(reason) = normalize_carrier_text(request.reason.as_deref()) else {
+        return Err("carrier_restore_reason_required");
+    };
+    let restore_status = match request.restore_status.as_deref() {
+        Some(value) => {
+            normalize_carrier_status(Some(value)).ok_or("invalid_carrier_restore_status")?
+        }
+        None => "active".to_string(),
+    };
+    if carrier_status_blocks_dispatch(&restore_status) || restore_status == "archived" {
+        return Err("invalid_carrier_restore_status");
+    }
+
+    Ok(CarrierRestorePlan {
+        reason,
+        restore_status,
+    })
+}
+
+fn carrier_restore_readiness_decision(
+    before: &CarrierRecord,
+    plan: &CarrierRestorePlan,
+) -> Result<CarrierRestoreReadinessDecision, &'static str> {
+    let Some(previous_status) = normalize_carrier_status(Some(&before.status)) else {
+        return Err("carrier_restore_state_not_allowed");
+    };
+    if !matches!(
+        previous_status.as_str(),
+        "inactive" | "blocked" | "do_not_use" | "compliance_hold"
+    ) {
+        return Err("carrier_restore_state_not_allowed");
+    }
+    if plan.restore_status == "active"
+        && before
+            .approval_state
+            .as_deref()
+            .map(normalized_carrier_value)
+            .as_deref()
+            != Some("approved")
+    {
+        return Err("carrier_restore_approval_required");
+    }
+
+    let mut restored = CarrierRecord {
+        status: plan.restore_status.clone(),
+        status_reason: Some(plan.reason.clone()),
+        ..before.clone()
+    };
+    if plan.restore_status == "active" {
+        restored.insurance_state = Some("clear".to_string());
+        restored.authority_state = Some("active".to_string());
+        restored.compliance_state = Some("eligible".to_string());
+    }
+    let assignment = carrier_assignment_eligibility_decision(
+        &restored,
+        &CarrierAssignmentEligibilityRequest::default(),
+    );
+
+    Ok(CarrierRestoreReadinessDecision {
+        restore_status: plan.restore_status.clone(),
+        assignment,
+    })
+}
+
+fn normalize_carrier_block_state(value: Option<&str>) -> Option<String> {
+    match normalize_carrier_status(value).as_deref() {
+        Some("blocked") => Some("blocked".to_string()),
+        Some("do_not_use") => Some("do_not_use".to_string()),
+        _ => None,
+    }
+}
+
+fn parse_carrier_block_timestamp(value: Option<&str>) -> Option<DateTime<Utc>> {
+    let value = value?.trim();
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|value| value.with_timezone(&Utc))
+}
+
+fn normalize_carrier_onboarding_action(value: Option<&str>) -> Option<CarrierOnboardingAction> {
+    match normalize_carrier_token(value).as_deref() {
+        Some("send_packet" | "sendpacket" | "packet_sent") => {
+            Some(CarrierOnboardingAction::SendPacket)
+        }
+        Some(
+            "mark_packet_received" | "markpacketreceived" | "packet_received" | "packet_completed",
+        ) => Some(CarrierOnboardingAction::MarkPacketReceived),
+        Some("verify_insurance" | "verifyinsurance" | "insurance_verified") => {
+            Some(CarrierOnboardingAction::VerifyInsurance)
+        }
+        Some("verify_authority" | "verifyauthority" | "authority_verified") => {
+            Some(CarrierOnboardingAction::VerifyAuthority)
+        }
+        Some("approve_compliance" | "approvecompliance" | "compliance_approved") => {
+            Some(CarrierOnboardingAction::ApproveCompliance)
+        }
+        Some("request_correction" | "requestcorrection" | "correction_requested") => {
+            Some(CarrierOnboardingAction::RequestCorrection)
+        }
+        Some("approve_carrier" | "approvecarrier" | "approved") => {
+            Some(CarrierOnboardingAction::ApproveCarrier)
+        }
+        Some("reject_carrier" | "rejectcarrier" | "rejected") => {
+            Some(CarrierOnboardingAction::RejectCarrier)
+        }
+        _ => None,
+    }
+}
+
 fn carrier_contact_sensitive_allowed(user: &AuthUser) -> bool {
     has_permission(user, "carriers.contacts.sensitive")
         || has_permission(user, "carriers.admin")
         || has_permission(user, "search.admin")
+}
+
+fn carrier_block_restore_allowed(user: &AuthUser) -> bool {
+    has_permission(user, "carriers.block.restore")
+        || has_permission(user, "carriers.block")
+        || has_permission(user, "carriers.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn carrier_restore_allowed(user: &AuthUser) -> bool {
+    has_permission(user, "carriers.restore")
+        || has_permission(user, "carriers.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn clamp_carrier_history_limit(limit: Option<i64>) -> i64 {
+    limit.unwrap_or(25).clamp(1, 100)
+}
+
+fn classify_carrier_tender_state(
+    raw_state: Option<&str>,
+    response_deadline_at: Option<DateTime<Utc>>,
+    responded_at: Option<DateTime<Utc>>,
+) -> String {
+    let normalized = raw_state
+        .map(|state| state.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let state = match normalized.as_str() {
+        "accepted" | "accept" | "carrier_accepted" | "tender_accepted" => "accepted",
+        "rejected" | "reject" | "declined" | "carrier_rejected" | "tender_rejected" => "rejected",
+        "expired" | "timeout" | "timed_out" | "tender_expired" => "expired",
+        "failed" | "failure" | "error" | "response_failed" | "send_failed" | "delivery_failed" => {
+            "failed"
+        }
+        "pending" | "received" | "review" | "sent" | "offered" | "tendered" | "queued" | "" => {
+            "pending"
+        }
+        _ if normalized.contains("accept") => "accepted",
+        _ if normalized.contains("reject") || normalized.contains("declin") => "rejected",
+        _ if normalized.contains("expir") || normalized.contains("timeout") => "expired",
+        _ if normalized.contains("fail") || normalized.contains("error") => "failed",
+        _ => "pending",
+    };
+
+    if state == "pending" {
+        if let Some(deadline) = response_deadline_at {
+            let comparison_time = responded_at.unwrap_or_else(Utc::now);
+            if comparison_time > deadline {
+                return "expired".to_string();
+            }
+        }
+    }
+
+    state.to_string()
+}
+
+fn carrier_can_view_communication_content(user: &AuthUser) -> bool {
+    has_permission(user, "carriers.communication")
+        || has_permission(user, "carriers.communication.sensitive")
+        || has_permission(user, "carriers.admin")
+        || has_permission(user, "search.admin")
+}
+
+impl From<CarrierAssignmentEligibilityDecision> for CarrierAssignmentEligibilitySummary {
+    fn from(decision: CarrierAssignmentEligibilityDecision) -> Self {
+        Self {
+            assignment_eligible: decision.assignment_eligible,
+            assignment_state: decision.assignment_state,
+            blockers: decision.blockers,
+            warnings: decision.warnings,
+            override_allowed: decision.override_allowed,
+        }
+    }
 }
 
 async fn carrier_duplicate_error(
@@ -4415,7 +6771,10 @@ async fn fetch_carrier_record(
                tax_id,
                banking_profile,
                cp.packet_state,
-               cp.onboarding_progress_percent
+               cp.onboarding_progress_percent,
+               coalesce(ca.approval_state, 'pending') as approval_state,
+               coalesce(carrier_tasks.open_task_count, 0)::bigint as open_task_count,
+               '/carriers/' || c.id::text || '/tasks' as tasks_route
         from carriers c
         left join (
             select carrier_id,
@@ -4445,6 +6804,17 @@ async fn fetch_carrier_record(
             from carrier_packets
             where company_name = $1
         ) cp on cp.carrier_id = c.id
+        left join carrier_approval_workflows ca
+          on ca.company_name = c.company_name
+         and ca.carrier_id = c.id
+        left join lateral (
+            select count(*)::bigint as open_task_count
+            from tasks
+            where tasks.company_name = c.company_name
+              and tasks.entity_type = 'carrier'
+              and tasks.entity_id = c.id
+              and lower(coalesce(tasks.status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+        ) carrier_tasks on true
         where c.company_name = $1
           and c.id = $2
         "#,
@@ -4453,6 +6823,321 @@ async fn fetch_carrier_record(
     .bind(id)
     .fetch_optional(db)
     .await
+}
+
+async fn fetch_carrier_tasks(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    limit: i64,
+    include_closed: bool,
+) -> Result<Vec<CarrierTaskRecord>, sqlx::Error> {
+    sqlx::query_as::<_, CarrierTaskRecord>(
+        r#"
+        select tasks.id as task_id,
+               tasks.title,
+               tasks.status,
+               tasks.task_type,
+               tasks.priority,
+               tasks.queue,
+               tasks.assigned_user_id,
+               assigned_user.email as assigned_user_email,
+               tasks.due_at,
+               case
+                   when split_part(coalesce(tasks.source_record_ref, ''), ':', 1) = $2::text
+                       then coalesce(nullif(split_part(tasks.source_record_ref, ':', 2), ''), 'general')
+                   when tasks.source = 'carrier_onboarding' then 'onboarding'
+                   else 'general'
+               end as condition,
+               '/tasks/' || tasks.id::text as route,
+               tasks.created_at,
+               tasks.updated_at
+        from tasks
+        left join users assigned_user
+          on assigned_user.id = tasks.assigned_user_id
+         and assigned_user.company_name = tasks.company_name
+        where tasks.company_name = $1
+          and tasks.entity_type = 'carrier'
+          and tasks.entity_id = $2
+          and (
+              $3::bool
+              or lower(coalesce(tasks.status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+          )
+        order by
+          case when lower(coalesce(tasks.status, '')) in ('done', 'closed', 'completed', 'cancelled', 'canceled') then 1 else 0 end asc,
+          tasks.due_at asc nulls last,
+          tasks.updated_at desc,
+          tasks.id asc
+        limit $4
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .bind(include_closed)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+async fn count_open_carrier_tasks(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from tasks
+        where company_name = $1
+          and entity_type = 'carrier'
+          and entity_id = $2
+          and lower(coalesce(status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_duplicate_active_carrier_task(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    source_record_ref: &str,
+) -> Result<Option<CarrierTaskRecord>, sqlx::Error> {
+    sqlx::query_as::<_, CarrierTaskRecord>(
+        r#"
+        select tasks.id as task_id,
+               tasks.title,
+               tasks.status,
+               tasks.task_type,
+               tasks.priority,
+               tasks.queue,
+               tasks.assigned_user_id,
+               assigned_user.email as assigned_user_email,
+               tasks.due_at,
+               coalesce(nullif(split_part(tasks.source_record_ref, ':', 2), ''), 'general') as condition,
+               '/tasks/' || tasks.id::text as route,
+               tasks.created_at,
+               tasks.updated_at
+        from tasks
+        left join users assigned_user
+          on assigned_user.id = tasks.assigned_user_id
+         and assigned_user.company_name = tasks.company_name
+        where tasks.company_name = $1
+          and tasks.entity_type = 'carrier'
+          and tasks.entity_id = $2
+          and tasks.source = 'carrier_inspector'
+          and tasks.source_record_ref = $3
+          and lower(coalesce(tasks.status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+        order by tasks.created_at asc, tasks.id asc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .bind(source_record_ref)
+    .fetch_optional(db)
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_carrier_task(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    user: &AuthUser,
+    title: &str,
+    task_type: &str,
+    priority: &str,
+    queue: Option<&str>,
+    assigned_user_id: Option<Uuid>,
+    due_at: Option<DateTime<Utc>>,
+    source_record_ref: &str,
+) -> Result<CarrierTaskRecord, sqlx::Error> {
+    sqlx::query_as::<_, CarrierTaskRecord>(
+        r#"
+        with inserted as (
+            insert into tasks (
+                id, company_name, entity_type, entity_id, title, status, task_type, priority,
+                queue, assigned_user_id, due_at, source_record_ref, source, created_by_user_id
+            )
+            values ($1, $2, 'carrier', $3, $4, 'open', $5, $6, $7, $8, $9, $10, 'carrier_inspector', $11)
+            returning id, company_name, title, status, task_type, priority, queue, assigned_user_id,
+                      due_at, source_record_ref, created_at, updated_at
+        )
+        select inserted.id as task_id,
+               inserted.title,
+               inserted.status,
+               inserted.task_type,
+               inserted.priority,
+               inserted.queue,
+               inserted.assigned_user_id,
+               assigned_user.email as assigned_user_email,
+               inserted.due_at,
+               coalesce(nullif(split_part(inserted.source_record_ref, ':', 2), ''), 'general') as condition,
+               '/tasks/' || inserted.id::text as route,
+               inserted.created_at,
+               inserted.updated_at
+        from inserted
+        left join users assigned_user
+          on assigned_user.id = inserted.assigned_user_id
+         and assigned_user.company_name = inserted.company_name
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(carrier_id)
+    .bind(title)
+    .bind(task_type)
+    .bind(priority)
+    .bind(queue)
+    .bind(assigned_user_id)
+    .bind(due_at)
+    .bind(source_record_ref)
+    .bind(user.id)
+    .fetch_one(db)
+    .await
+}
+
+async fn carrier_task_assignee_belongs_to_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    assigned_user_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists(
+            select 1
+            from users
+            where id = $1
+              and company_name = $2
+        )
+        "#,
+    )
+    .bind(assigned_user_id)
+    .bind(company_name)
+    .fetch_one(db)
+    .await
+}
+
+async fn write_carrier_task_create_audit(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    task: &CarrierTaskRecord,
+    condition: &str,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        SearchAuditEvent::new(
+            Some(user.id),
+            None,
+            "carriers",
+            json!({
+                "actor_email": user.email,
+                "company": company_name,
+                "carrier_id": carrier_id,
+                "task_id": task.task_id,
+                "title": task.title,
+                "condition": condition,
+                "task_type": task.task_type,
+                "priority": task.priority,
+                "queue": task.queue,
+                "assigned_user_id": task.assigned_user_id,
+                "due_at": task.due_at,
+                "duplicate_rule": "active carrier_inspector task per carrier condition"
+            }),
+            1,
+            0,
+        )
+        .for_company(Some(company_name))
+        .with_route("POST /api/carriers/:id/tasks")
+        .with_operation("carrier_task_create")
+        .with_record(Some("task"), Some(&task.task_id.to_string()))
+        .with_correlation_id(correlation_id),
+    )
+    .await
+}
+
+fn carrier_task_create_allowed(user: &AuthUser) -> bool {
+    has_permission(user, "tasks.create")
+        || has_permission(user, "tasks.admin")
+        || has_permission(user, "carriers.tasks")
+        || has_permission(user, "carriers.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn carrier_task_condition_token(value: &str) -> Option<&'static str> {
+    match carrier_task_token(value).as_str() {
+        "onboarding" | "setup" | "packet" => Some("onboarding"),
+        "compliance" | "compliance_hold" => Some("compliance"),
+        "insurance" | "insurance_expired" | "insurance_hold" => Some("insurance"),
+        "authority" | "operating_authority" => Some("authority"),
+        "documents" | "missing_documents" | "paperwork" => Some("documents"),
+        "poor_tracking" | "tracking" | "check_call" => Some("poor_tracking"),
+        "claims" | "claim" | "incident" => Some("claims"),
+        "billing_dispute" | "billing" | "accounting" => Some("billing_dispute"),
+        "rate_confirmation" | "rate" | "rates" => Some("rate_confirmation"),
+        "communication_follow_up" | "communication" | "call" => Some("communication_follow_up"),
+        "general" | "follow_up" => Some("general"),
+        _ => None,
+    }
+}
+
+fn carrier_task_type_token(value: &str) -> Option<&'static str> {
+    match carrier_task_token(value).as_str() {
+        "carrier_call" | "carrier_follow_up" | "follow_up" => Some("carrier_call"),
+        "document_request" | "documents" => Some("document_request"),
+        "billing_review" | "billing" => Some("billing_review"),
+        "claim_osd_follow_up" | "claims" | "claim" => Some("claim_osd_follow_up"),
+        "rate_confirmation" | "rate" => Some("rate_confirmation"),
+        "exception_resolution" | "compliance" | "insurance" | "authority" => {
+            Some("exception_resolution")
+        }
+        _ => None,
+    }
+}
+
+fn carrier_task_priority_token(value: &str) -> Option<&'static str> {
+    match carrier_task_token(value).as_str() {
+        "low" => Some("low"),
+        "normal" | "medium" => Some("normal"),
+        "high" => Some("high"),
+        "urgent" => Some("urgent"),
+        _ => None,
+    }
+}
+
+fn carrier_task_queue_token(value: &str) -> Option<&'static str> {
+    match carrier_task_token(value).as_str() {
+        "carrier_operations" | "carrier_ops" | "carriers" => Some("carrier_operations"),
+        "compliance" | "carrier_compliance" => Some("carrier_compliance"),
+        "documents" | "carrier_documents" => Some("carrier_documents"),
+        "billing" | "accounting" => Some("billing"),
+        "tracking" | "tracking_ops" => Some("tracking_ops"),
+        _ => None,
+    }
+}
+
+fn carrier_task_source_record_ref(carrier_id: Uuid, condition: &str) -> String {
+    format!("{carrier_id}:{condition}")
+}
+
+fn carrier_task_token(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .replace("do not use", "do_not_use")
+        .replace("follow-up", "follow_up")
+        .replace(|ch: char| !ch.is_ascii_alphanumeric(), "_")
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
 }
 
 async fn carrier_update_duplicate_error(
@@ -5640,6 +8325,56 @@ async fn fetch_carrier_packet_summary(
     }))
 }
 
+async fn fetch_carrier_onboarding_task_links(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+) -> Result<Vec<CarrierOnboardingTaskLink>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, CarrierOnboardingTaskRow>(
+        r#"
+        select id, title, status, queue, due_at
+        from tasks
+        where company_name = $1
+          and entity_type = 'carrier'
+          and entity_id = $2
+          and status not in ('completed', 'cancelled', 'closed', 'done')
+          and (
+              lower(coalesce(source, '')) like '%onboarding%'
+              or lower(coalesce(task_type, '')) like '%onboarding%'
+              or lower(coalesce(queue, '')) like '%onboarding%'
+              or lower(title) like '%onboarding%'
+              or lower(title) like '%packet%'
+              or lower(title) like '%authority%'
+              or lower(title) like '%insurance%'
+              or lower(title) like '%w-9%'
+              or lower(title) like '%w9%'
+              or lower(title) like '%agreement%'
+              or lower(title) like '%payment%'
+              or lower(title) like '%tracking%'
+              or lower(title) like '%compliance%'
+          )
+        order by due_at asc nulls last, updated_at desc, id
+        limit 50
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| CarrierOnboardingTaskLink {
+            task_id: row.id,
+            title: row.title,
+            status: row.status,
+            queue: row.queue,
+            due_at: row.due_at,
+            route: format!("/tasks/{}", row.id),
+        })
+        .collect())
+}
+
 async fn persist_carrier_packet(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -5697,6 +8432,764 @@ async fn persist_carrier_packet(
     .await?;
 
     Ok(())
+}
+
+async fn persist_carrier_onboarding_status(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    status: &str,
+    reason: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update carriers
+        set status = $3,
+            status_reason = $4,
+            updated_at = now()
+        where id = $1 and company_name = $2
+        "#,
+    )
+    .bind(carrier_id)
+    .bind(company_name)
+    .bind(status)
+    .bind(reason)
+    .execute(db)
+    .await?;
+
+    Ok(())
+}
+
+async fn fetch_carrier_approval_record(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+) -> Result<Option<CarrierApprovalRecord>, sqlx::Error> {
+    if !carrier_exists_for_company(db, company_name, carrier_id).await? {
+        return Ok(None);
+    }
+
+    let approval = sqlx::query_as::<_, CarrierApprovalRecord>(
+        r#"
+        select carrier_id, approval_state, approver_user_id, approver_email,
+               approval_reason, rejection_reason, approved_at, rejected_at,
+               created_at, updated_at
+        from carrier_approval_workflows
+        where company_name = $1 and carrier_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(Some(approval.unwrap_or_else(|| {
+        let now = Utc::now();
+        CarrierApprovalRecord {
+            carrier_id,
+            approval_state: "pending".to_string(),
+            approver_user_id: None,
+            approver_email: None,
+            approval_reason: None,
+            rejection_reason: None,
+            approved_at: None,
+            rejected_at: None,
+            created_at: now,
+            updated_at: now,
+        }
+    })))
+}
+
+async fn persist_carrier_approval_action(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    action: CarrierApprovalAction,
+    actor: &AuthUser,
+    reason: &str,
+) -> Result<CarrierApprovalRecord, sqlx::Error> {
+    sqlx::query_as::<_, CarrierApprovalRecord>(
+        r#"
+        insert into carrier_approval_workflows (
+            carrier_id, company_name, approval_state, approver_user_id, approver_email,
+            approval_reason, rejection_reason, approved_at, rejected_at
+        )
+        values (
+            $1, $2, $3, $4, $5,
+            case when $3 = 'approved' then $6 else null end,
+            case when $3 in ('rejected', 'correction_requested') then $6 else null end,
+            case when $3 = 'approved' then now() else null end,
+            case when $3 = 'rejected' then now() else null end
+        )
+        on conflict (carrier_id) do update
+        set company_name = excluded.company_name,
+            approval_state = excluded.approval_state,
+            approver_user_id = excluded.approver_user_id,
+            approver_email = excluded.approver_email,
+            approval_reason = excluded.approval_reason,
+            rejection_reason = excluded.rejection_reason,
+            approved_at = excluded.approved_at,
+            rejected_at = excluded.rejected_at,
+            updated_at = now()
+        returning carrier_id, approval_state, approver_user_id, approver_email,
+                  approval_reason, rejection_reason, approved_at, rejected_at,
+                  created_at, updated_at
+        "#,
+    )
+    .bind(carrier_id)
+    .bind(company_name)
+    .bind(action.state())
+    .bind(actor.id)
+    .bind(&actor.email)
+    .bind(reason)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_carrier_block_record(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+) -> Result<Option<CarrierBlockRecord>, sqlx::Error> {
+    sqlx::query_as::<_, CarrierBlockRecord>(
+        r#"
+        select carrier_id,
+               block_state,
+               reason,
+               owner,
+               effective_at,
+               expires_at,
+               created_by_user_id,
+               created_by_email,
+               restored_at,
+               restored_by_user_id,
+               restored_by_email,
+               restore_reason,
+               created_at,
+               updated_at
+        from carrier_block_workflows
+        where company_name = $1 and carrier_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn persist_carrier_block_action(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    plan: &CarrierBlockActionPlan,
+    actor: &AuthUser,
+) -> Result<CarrierBlockRecord, sqlx::Error> {
+    sqlx::query_as::<_, CarrierBlockRecord>(
+        r#"
+        insert into carrier_block_workflows (
+            carrier_id, company_name, block_state, reason, owner, effective_at,
+            expires_at, created_by_user_id, created_by_email
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        on conflict (carrier_id) do update
+        set company_name = excluded.company_name,
+            block_state = excluded.block_state,
+            reason = excluded.reason,
+            owner = excluded.owner,
+            effective_at = excluded.effective_at,
+            expires_at = excluded.expires_at,
+            created_by_user_id = excluded.created_by_user_id,
+            created_by_email = excluded.created_by_email,
+            restored_at = null,
+            restored_by_user_id = null,
+            restored_by_email = null,
+            restore_reason = null,
+            updated_at = now()
+        returning carrier_id, block_state, reason, owner, effective_at, expires_at,
+                  created_by_user_id, created_by_email, restored_at, restored_by_user_id,
+                  restored_by_email, restore_reason, created_at, updated_at
+        "#,
+    )
+    .bind(carrier_id)
+    .bind(company_name)
+    .bind(&plan.block_state)
+    .bind(&plan.reason)
+    .bind(&plan.owner)
+    .bind(plan.effective_at)
+    .bind(plan.expires_at)
+    .bind(actor.id)
+    .bind(&actor.email)
+    .fetch_one(db)
+    .await
+}
+
+async fn persist_carrier_block_restore(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    plan: &CarrierBlockRestorePlan,
+    actor: &AuthUser,
+) -> Result<CarrierBlockRecord, sqlx::Error> {
+    sqlx::query_as::<_, CarrierBlockRecord>(
+        r#"
+        update carrier_block_workflows
+        set block_state = 'restored',
+            restored_at = now(),
+            restored_by_user_id = $3,
+            restored_by_email = $4,
+            restore_reason = $5,
+            expires_at = null,
+            updated_at = now()
+        where company_name = $1
+          and carrier_id = $2
+          and block_state in ('blocked', 'do_not_use')
+        returning carrier_id, block_state, reason, owner, effective_at, expires_at,
+                  created_by_user_id, created_by_email, restored_at, restored_by_user_id,
+                  restored_by_email, restore_reason, created_at, updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .bind(actor.id)
+    .bind(&actor.email)
+    .bind(&plan.reason)
+    .fetch_one(db)
+    .await
+}
+
+async fn persist_carrier_restore(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    previous_status: &str,
+    restored_status: &str,
+    reason: &str,
+    assignment: &CarrierAssignmentEligibilityDecision,
+    actor: &AuthUser,
+) -> Result<CarrierRestoreRecord, sqlx::Error> {
+    sqlx::query_as::<_, CarrierRestoreRecord>(
+        r#"
+        insert into carrier_restore_workflows (
+            carrier_id, company_name, previous_status, restored_status, reason,
+            readiness_state, assignment_eligible, assignment_blockers,
+            restored_by_user_id, restored_by_email
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        returning id, carrier_id, previous_status, restored_status, reason,
+                  readiness_state, assignment_eligible, assignment_blockers,
+                  restored_by_user_id, restored_by_email, created_at
+        "#,
+    )
+    .bind(carrier_id)
+    .bind(company_name)
+    .bind(previous_status)
+    .bind(restored_status)
+    .bind(reason)
+    .bind(&assignment.assignment_state)
+    .bind(assignment.assignment_eligible)
+    .bind(&assignment.blockers)
+    .bind(actor.id)
+    .bind(&actor.email)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_carrier_load_history(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    limit: i64,
+    can_view_rates: bool,
+) -> Result<Vec<CarrierLoadHistoryRecord>, sqlx::Error> {
+    let mut rows = sqlx::query_as::<_, CarrierLoadHistoryRecord>(
+        r#"
+        with selected_carrier as (
+            select id, name
+            from carriers
+            where company_name = $1
+              and id = $2
+        ),
+        carrier_events as (
+            select l.id as load_id,
+                   min(le.created_at) filter (
+                       where lower(coalesce(le.event_type, '')) in (
+                           'carrier_assigned', 'carrier_assignment_created', 'tender_accepted'
+                       )
+                   ) as assigned_at,
+                   max(le.created_at) filter (
+                       where lower(coalesce(le.event_type, '')) in (
+                           'carrier_unassigned', 'carrier_removed', 'carrier_fall_off', 'fall_off'
+                       )
+                   ) as unassigned_at,
+                   max(case
+                       when coalesce(le.event_data->>'rate_cents', le.event_data->>'carrier_rate_cents', '') ~ '^-?[0-9]+$'
+                       then coalesce(le.event_data->>'rate_cents', le.event_data->>'carrier_rate_cents')::bigint
+                       else null
+                   end) as rate_cents,
+                   max(case
+                       when coalesce(le.event_data->>'revenue_cents', le.event_data->>'customer_rate_cents', '') ~ '^-?[0-9]+$'
+                       then coalesce(le.event_data->>'revenue_cents', le.event_data->>'customer_rate_cents')::bigint
+                       else null
+                   end) as revenue_cents,
+                   max(case
+                       when coalesce(le.event_data->>'cost_cents', le.event_data->>'carrier_cost_cents', '') ~ '^-?[0-9]+$'
+                       then coalesce(le.event_data->>'cost_cents', le.event_data->>'carrier_cost_cents')::bigint
+                       else null
+                   end) as cost_cents,
+                   max(nullif(coalesce(le.event_data->>'customer', le.event_data->>'customer_name'), '')) as event_customer_name
+            from selected_carrier c
+            join loads l on l.company_name = $1
+            join load_events le
+              on le.load_id = l.id
+             and (
+                 lower(coalesce(le.event_data->>'carrier_id', '')) = lower($2::text)
+                 or lower(coalesce(le.event_data->>'carrier', le.event_data->>'carrier_name', '')) = lower(c.name)
+             )
+            group by l.id
+        )
+        select l.id as load_id,
+               coalesce(nullif(l.load_number, ''), l.id::text) as load_number,
+               '/loads/' || l.id::text as load_route,
+               l.customer_id,
+               coalesce(c.name, ce.event_customer_name) as customer_name,
+               nullif(trim(concat_ws(' -> ', nullif(origin_l.name, ''), nullif(destination_l.name, ''))), '') as lane,
+               origin_l.name as origin,
+               destination_l.name as destination,
+               schedule_event.pickup_at,
+               schedule_event.delivery_at,
+               l.status,
+               case when $4 then ce.rate_cents else null end as rate_cents,
+               case when $4 then ce.revenue_cents else null end as revenue_cents,
+               case when $4 then ce.cost_cents else null end as cost_cents,
+               (not $4) as rate_restricted,
+               ce.assigned_at,
+               ce.unassigned_at,
+               l.updated_at
+        from carrier_events ce
+        join loads l on l.company_name = $1 and l.id = ce.load_id
+        left join customers c on c.company_name = l.company_name and c.id = l.customer_id
+        left join lateral (
+            select coalesce(locations.city || ', ' || locations.state, locations.name) as name
+            from locations
+            where locations.id = l.origin_location_id
+            limit 1
+        ) origin_l on true
+        left join lateral (
+            select coalesce(locations.city || ', ' || locations.state, locations.name) as name
+            from locations
+            where locations.id = l.destination_location_id
+            limit 1
+        ) destination_l on true
+        left join lateral (
+            select
+                case
+                    when coalesce(le.event_data->>'pickup_at', le.event_data->>'pickup', le.event_data->>'pickup_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(le.event_data->>'pickup_at', le.event_data->>'pickup', le.event_data->>'pickup_window_start')::timestamptz
+                    else null::timestamptz
+                end as pickup_at,
+                case
+                    when coalesce(le.event_data->>'delivery_at', le.event_data->>'delivery', le.event_data->>'delivery_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(le.event_data->>'delivery_at', le.event_data->>'delivery', le.event_data->>'delivery_window_start')::timestamptz
+                    else null::timestamptz
+                end as delivery_at
+            from load_events le
+            where le.load_id = l.id
+              and (
+                  le.event_data ? 'pickup_at'
+                  or le.event_data ? 'pickup'
+                  or le.event_data ? 'pickup_window_start'
+                  or le.event_data ? 'delivery_at'
+                  or le.event_data ? 'delivery'
+                  or le.event_data ? 'delivery_window_start'
+              )
+            order by le.created_at desc
+            limit 1
+        ) schedule_event on true
+        order by coalesce(ce.assigned_at, l.updated_at) desc, l.id desc
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .bind(limit)
+    .bind(can_view_rates)
+    .fetch_all(db)
+    .await?;
+
+    if can_view_rates {
+        for row in &mut rows {
+            row.rate_restricted = false;
+        }
+    }
+
+    Ok(rows)
+}
+
+async fn fetch_carrier_tender_history(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    limit: i64,
+) -> Result<Vec<CarrierTenderHistoryRecord>, sqlx::Error> {
+    let mut rows = sqlx::query_as::<_, CarrierTenderHistoryRecord>(
+        r#"
+        with selected_carrier as (
+            select id, name
+            from carriers
+            where company_name = $1
+              and id = $2
+        ),
+        carrier_tender_events as (
+            select l.id as load_id,
+                   l.load_number,
+                   case
+                       when coalesce(le.event_data->>'tender_id', le.event_data->>'customer_tender_id', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                       then coalesce(le.event_data->>'tender_id', le.event_data->>'customer_tender_id')::uuid
+                       else null::uuid
+                   end as tender_id,
+                   lower(coalesce(
+                       le.event_data->>'tender_state',
+                       le.event_data->>'carrier_response',
+                       le.event_data->>'response_state',
+                       le.event_data->>'state',
+                       le.event_type
+                   )) as event_state,
+                   le.created_at,
+                   le.event_data
+            from selected_carrier c
+            join loads l on l.company_name = $1
+            join load_events le
+              on le.load_id = l.id
+             and (
+                 lower(coalesce(le.event_data->>'carrier_id', '')) = lower($2::text)
+                 or lower(coalesce(le.event_data->>'carrier', le.event_data->>'carrier_name', '')) = lower(c.name)
+             )
+            where lower(coalesce(le.event_type, '')) like '%tender%'
+               or le.event_data ? 'tender_id'
+               or le.event_data ? 'customer_tender_id'
+               or le.event_data ? 'tender_state'
+               or le.event_data ? 'carrier_response'
+               or le.event_data ? 'response_state'
+        ),
+        aggregated_events as (
+            select load_id,
+                   max(load_number) as load_number,
+                   tender_id,
+                   min(created_at) as sent_at,
+                   max(created_at) filter (
+                       where event_state like '%accept%'
+                          or event_state like '%reject%'
+                          or event_state like '%declin%'
+                          or event_state like '%fail%'
+                          or event_state like '%error%'
+                   ) as responded_at,
+                   bool_or(event_state like '%accept%') as accepted,
+                   bool_or(event_state like '%reject%' or event_state like '%declin%') as rejected,
+                   bool_or(event_state like '%expir%' or event_state like '%timeout%') as expired,
+                   bool_or(event_state like '%fail%' or event_state like '%error%') as failed,
+                   max(nullif(coalesce(event_data->>'failure_reason', event_data->>'error', event_data->>'message', event_data->>'reason'), '')) as failure_reason,
+                   max(nullif(coalesce(event_data->>'customer', event_data->>'customer_name'), '')) as event_customer_name,
+                   max(nullif(coalesce(event_data->>'origin', event_data->>'origin_name'), '')) as event_origin,
+                   max(nullif(coalesce(event_data->>'destination', event_data->>'destination_name'), '')) as event_destination,
+                   max(nullif(coalesce(event_data->>'source', event_data->>'tender_source'), '')) as event_source,
+                   max(nullif(coalesce(event_data->>'trading_partner', event_data->>'partner'), '')) as event_trading_partner,
+                   max(case
+                       when coalesce(event_data->>'response_deadline_at', event_data->>'response_deadline', '') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                       then coalesce(event_data->>'response_deadline_at', event_data->>'response_deadline')::timestamptz
+                       else null::timestamptz
+                   end) as event_response_deadline_at
+            from carrier_tender_events
+            group by load_id, tender_id
+        )
+        select coalesce(t.id, ae.tender_id) as tender_id,
+               case when coalesce(t.id, ae.tender_id) is not null
+                    then '/api/loadboard/loads/tenders/' || coalesce(t.id, ae.tender_id)::text
+                    else null::text
+               end as tender_route,
+               case when coalesce(t.id, ae.tender_id) is not null
+                    then '/api/loadboard/loads/tenders/' || coalesce(t.id, ae.tender_id)::text || '/events'
+                    else null::text
+               end as tender_events_route,
+               case when coalesce(t.id, ae.tender_id) is not null
+                    then '/edi?selected_tender_id=' || coalesce(t.id, ae.tender_id)::text
+                    else '/edi?carrier_id=' || $2::text
+               end as browser_edi_route,
+               ae.load_id,
+               ae.load_number,
+               case when ae.load_id is not null then '/loads/' || ae.load_id::text else null::text end as load_route,
+               coalesce(t.customer, c.name, ae.event_customer_name) as customer_name,
+               coalesce(t.trading_partner, ae.event_trading_partner) as trading_partner,
+               coalesce(t.source, ae.event_source) as source,
+               nullif(trim(concat_ws(' -> ',
+                   nullif(coalesce(t.origin, ae.event_origin, origin_l.name), ''),
+                   nullif(coalesce(t.destination, ae.event_destination, destination_l.name), '')
+               )), '') as lane,
+               coalesce(t.origin, ae.event_origin, origin_l.name) as origin,
+               coalesce(t.destination, ae.event_destination, destination_l.name) as destination,
+               coalesce(t.pickup_at, schedule_event.pickup_at) as pickup_at,
+               coalesce(t.delivery_at, schedule_event.delivery_at) as delivery_at,
+               case
+                   when lower(coalesce(t.state, '')) in ('accepted', 'accept') or ae.accepted then 'accepted'
+                   when lower(coalesce(t.state, '')) in ('rejected', 'reject', 'declined') or ae.rejected then 'rejected'
+                   when lower(coalesce(t.state, '')) in ('expired', 'timeout', 'timed_out') or ae.expired then 'expired'
+                   when lower(coalesce(t.state, '')) in ('failed', 'failure', 'error', 'response_failed') or ae.failed then 'failed'
+                   else 'pending'
+               end as state,
+               coalesce(t.response_deadline_at, ae.event_response_deadline_at) as response_deadline_at,
+               ae.sent_at,
+               ae.responded_at,
+               (
+                   coalesce(t.response_deadline_at, ae.event_response_deadline_at) is not null
+                   and coalesce(ae.responded_at, now()) > coalesce(t.response_deadline_at, ae.event_response_deadline_at)
+                   and not (lower(coalesce(t.state, '')) in ('canceled', 'cancelled', 'duplicate', 'closed', 'archived'))
+               ) as tender_sla_missed,
+               ae.failure_reason,
+               greatest(coalesce(t.updated_at, ae.sent_at), ae.sent_at) as updated_at
+        from aggregated_events ae
+        join selected_carrier sc on true
+        join loads l on l.company_name = $1 and l.id = ae.load_id
+        left join customers c on c.company_name = l.company_name and c.id = l.customer_id
+        left join lateral (
+            select *
+            from customer_tenders tender
+            where tender.company_name = $1
+              and (
+                  tender.id = ae.tender_id
+                  or (ae.tender_id is null and tender.load_id = ae.load_id)
+              )
+            order by tender.updated_at desc, tender.id desc
+            limit 1
+        ) t on true
+        left join lateral (
+            select coalesce(locations.city || ', ' || locations.state, locations.name) as name
+            from locations
+            where locations.id = l.origin_location_id
+            limit 1
+        ) origin_l on true
+        left join lateral (
+            select coalesce(locations.city || ', ' || locations.state, locations.name) as name
+            from locations
+            where locations.id = l.destination_location_id
+            limit 1
+        ) destination_l on true
+        left join lateral (
+            select
+                case
+                    when coalesce(le.event_data->>'pickup_at', le.event_data->>'pickup', le.event_data->>'pickup_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(le.event_data->>'pickup_at', le.event_data->>'pickup', le.event_data->>'pickup_window_start')::timestamptz
+                    else null::timestamptz
+                end as pickup_at,
+                case
+                    when coalesce(le.event_data->>'delivery_at', le.event_data->>'delivery', le.event_data->>'delivery_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(le.event_data->>'delivery_at', le.event_data->>'delivery', le.event_data->>'delivery_window_start')::timestamptz
+                    else null::timestamptz
+                end as delivery_at
+            from load_events le
+            where le.load_id = l.id
+              and (
+                  le.event_data ? 'pickup_at'
+                  or le.event_data ? 'pickup'
+                  or le.event_data ? 'pickup_window_start'
+                  or le.event_data ? 'delivery_at'
+                  or le.event_data ? 'delivery'
+                  or le.event_data ? 'delivery_window_start'
+              )
+            order by le.created_at desc
+            limit 1
+        ) schedule_event on true
+        order by greatest(coalesce(t.updated_at, ae.sent_at), ae.sent_at) desc, ae.load_id desc
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+
+    for row in &mut rows {
+        row.state = classify_carrier_tender_state(
+            Some(row.state.as_str()),
+            row.response_deadline_at.clone(),
+            row.responded_at.clone(),
+        );
+    }
+
+    Ok(rows)
+}
+
+async fn fetch_carrier_communication_history(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    limit: i64,
+    can_view_content: bool,
+) -> Result<Vec<CarrierCommunicationHistoryRecord>, sqlx::Error> {
+    sqlx::query_as::<_, CarrierCommunicationHistoryRecord>(
+        r#"
+        with selected_carrier as (
+            select id, name
+            from carriers
+            where company_name = $1
+              and id = $2
+        ),
+        carrier_loads as (
+            select distinct l.id, l.load_number
+            from selected_carrier c
+            join loads l on l.company_name = $1
+            join load_events le on le.load_id = l.id
+             and (
+                 lower(coalesce(le.event_data->>'carrier_id', '')) = lower($2::text)
+                 or lower(coalesce(le.event_data->>'carrier', le.event_data->>'carrier_name', '')) = lower(c.name)
+             )
+        ),
+        message_rows as (
+            select m.id as communication_id,
+                   'messages'::text as source,
+                   case
+                       when lower(coalesce(m.channel, '')) = 'sms' then 'sms_notice'
+                       when lower(coalesce(m.channel, '')) = 'portal' then 'portal_message'
+                       when lower(coalesce(m.subject, '')) like '%check call%' then 'check_call'
+                       when lower(coalesce(m.subject, '')) like '%update%' then 'carrier_update_request'
+                       else 'email'
+                   end as communication_type,
+                   lower(coalesce(nullif(m.channel, ''), 'message')) as channel,
+                   m.status,
+                   null::text as direction,
+                   case when $4 then m.subject else null::text end as subject,
+                   case when $4 then left(m.body, 240) else null::text end as body_snippet,
+                   (not $4) as content_redacted,
+                   cl.id as load_id,
+                   cl.load_number,
+                   case when cl.id is not null then '/loads/' || cl.id::text else null::text end as load_route,
+                   null::uuid as task_id,
+                   null::text as task_route,
+                   m.id::text as source_ref,
+                   null::text as audit_route,
+                   m.created_at as occurred_at,
+                   m.updated_at
+            from selected_carrier c
+            join messages m on m.company_name = $1
+             and (
+                 (m.entity_type = 'carrier' and m.entity_id = c.id)
+                 or (m.entity_type = 'load' and exists (
+                     select 1 from carrier_loads cl_match where cl_match.id = m.entity_id
+                 ))
+             )
+            left join carrier_loads cl on m.entity_type = 'load' and cl.id = m.entity_id
+        ),
+        event_rows as (
+            select le.id as communication_id,
+                   'load_events'::text as source,
+                   case
+                       when lower(coalesce(le.event_type, '')) like '%check_call%' then 'check_call'
+                       when lower(coalesce(le.event_type, '')) like '%carrier_update%' or le.event_data ? 'carrier_update_request' then 'carrier_update_request'
+                       when lower(coalesce(le.event_type, '')) like '%sms%' then 'sms_notice'
+                       when lower(coalesce(le.event_type, '')) like '%email%' then 'email'
+                       when lower(coalesce(le.event_type, '')) like '%portal%' then 'portal_message'
+                       when lower(coalesce(le.event_type, '')) like '%tracking%' then 'tracking_event'
+                       else 'carrier_communication'
+                   end as communication_type,
+                   lower(coalesce(
+                       nullif(le.event_data->>'channel', ''),
+                       case
+                           when lower(coalesce(le.event_type, '')) like '%sms%' then 'sms'
+                           when lower(coalesce(le.event_type, '')) like '%email%' then 'email'
+                           when lower(coalesce(le.event_type, '')) like '%portal%' then 'portal'
+                           when lower(coalesce(le.event_type, '')) like '%check_call%' then 'phone'
+                           else 'event'
+                       end
+                   )) as channel,
+                   coalesce(le.event_data->>'status', le.event_data->>'state', le.event_data->>'response_state') as status,
+                   coalesce(le.event_data->>'direction', le.event_data->>'message_direction') as direction,
+                   case when $4 then nullif(coalesce(le.event_data->>'subject', le.event_data->>'title'), '') else null::text end as subject,
+                   case when $4 then left(nullif(coalesce(le.event_data->>'body', le.event_data->>'message', le.event_data->>'note', le.event_data->>'description'), ''), 240) else null::text end as body_snippet,
+                   (not $4 and (
+                       le.event_data ? 'subject'
+                       or le.event_data ? 'title'
+                       or le.event_data ? 'body'
+                       or le.event_data ? 'message'
+                       or le.event_data ? 'note'
+                       or le.event_data ? 'description'
+                   )) as content_redacted,
+                   cl.id as load_id,
+                   cl.load_number,
+                   '/loads/' || cl.id::text as load_route,
+                   case
+                       when coalesce(le.event_data->>'task_id', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                       then (le.event_data->>'task_id')::uuid
+                       else null::uuid
+                   end as task_id,
+                   case
+                       when coalesce(le.event_data->>'task_id', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                       then '/tasks/' || (le.event_data->>'task_id')
+                       else null::text
+                   end as task_route,
+                   le.id::text as source_ref,
+                   '/api/loadboard/loads/' || cl.id::text || '/events' as audit_route,
+                   le.created_at as occurred_at,
+                   le.created_at as updated_at
+            from selected_carrier c
+            join carrier_loads cl on true
+            join load_events le on le.load_id = cl.id
+             and (
+                 lower(coalesce(le.event_data->>'carrier_id', '')) = lower($2::text)
+                 or lower(coalesce(le.event_data->>'carrier', le.event_data->>'carrier_name', '')) = lower(c.name)
+                 or lower(coalesce(le.event_type, '')) like '%carrier%'
+             )
+            where lower(coalesce(le.event_type, '')) like '%carrier_update%'
+               or lower(coalesce(le.event_type, '')) like '%check_call%'
+               or lower(coalesce(le.event_type, '')) like '%email%'
+               or lower(coalesce(le.event_type, '')) like '%sms%'
+               or lower(coalesce(le.event_type, '')) like '%portal%'
+               or lower(coalesce(le.event_type, '')) like '%tracking%'
+               or le.event_data ? 'carrier_update_request'
+               or le.event_data ? 'message'
+               or le.event_data ? 'communication_channel'
+        ),
+        communication_rows as (
+            select * from message_rows
+            union all
+            select * from event_rows
+        )
+        select cr.communication_id,
+               cr.source,
+               cr.communication_type,
+               cr.channel,
+               cr.status,
+               cr.direction,
+               cr.subject,
+               cr.body_snippet,
+               cr.content_redacted,
+               cr.load_id,
+               cr.load_number,
+               cr.load_route,
+               cr.task_id,
+               cr.task_route,
+               coalesce(task_links.task_routes, array[]::text[]) as task_routes,
+               cr.audit_route,
+               cr.occurred_at,
+               cr.updated_at
+        from communication_rows cr
+        left join lateral (
+            select array_agg('/tasks/' || t.id::text order by t.updated_at desc, t.id desc) as task_routes
+            from tasks t
+            where t.company_name = $1
+              and (
+                  (cr.load_id is not null and t.entity_type = 'load' and t.entity_id = cr.load_id)
+                  or coalesce(t.source_record_ref, '') = cr.source_ref
+              )
+        ) task_links on true
+        order by cr.occurred_at desc, cr.communication_id desc
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .bind(limit)
+    .bind(can_view_content)
+    .fetch_all(db)
+    .await
 }
 
 async fn write_carrier_create_audit(
@@ -6274,6 +9767,414 @@ fn carrier_packet_missing_steps(summary: &CarrierPacketSummary) -> Vec<String> {
     .collect()
 }
 
+fn carrier_onboarding_view_from_packet(
+    carrier_id: Uuid,
+    carrier_name: &str,
+    owner: Option<&str>,
+    carrier_status: Option<&str>,
+    packet: CarrierPacketSummary,
+    tasks: Vec<CarrierOnboardingTaskLink>,
+) -> CarrierOnboardingResponse {
+    let owner = normalize_carrier_text(owner);
+    let documents = packet
+        .document_links
+        .iter()
+        .map(|link| CarrierOnboardingDocument {
+            document_type: link.document_type.clone(),
+            document_id: link.document_id,
+            route: format!("/documents/{}", link.document_id),
+        })
+        .collect::<Vec<_>>();
+    let checklist = carrier_onboarding_checklist_items(&packet, owner.as_deref(), &tasks);
+    let approvals = carrier_onboarding_approvals(&packet, owner.as_deref(), &tasks);
+    let blockers = carrier_onboarding_blockers(&checklist);
+    let status_blocked = carrier_status
+        .and_then(|status| normalize_carrier_token(Some(status)))
+        .is_some_and(|status| {
+            matches!(
+                status.as_str(),
+                "blocked" | "compliance_hold" | "insurance_hold" | "do_not_use" | "archived"
+            )
+        });
+    let readiness_state = if status_blocked || !blockers.is_empty() {
+        "blocked"
+    } else if packet.onboarding_progress_percent == 100 {
+        "ready"
+    } else {
+        "in_progress"
+    }
+    .to_string();
+
+    CarrierOnboardingResponse {
+        carrier_id,
+        carrier_name: carrier_name.to_string(),
+        owner,
+        readiness_state,
+        onboarding_progress_percent: packet.onboarding_progress_percent,
+        checklist,
+        blockers,
+        documents,
+        approvals,
+        tasks,
+    }
+}
+
+fn carrier_onboarding_checklist_items(
+    packet: &CarrierPacketSummary,
+    owner: Option<&str>,
+    tasks: &[CarrierOnboardingTaskLink],
+) -> Vec<CarrierOnboardingChecklistItem> {
+    carrier_onboarding_step_specs(packet)
+        .into_iter()
+        .map(|(key, label, complete, document_type)| {
+            let matching_tasks = carrier_onboarding_matching_tasks(key, tasks);
+            let document_routes = document_type
+                .into_iter()
+                .flat_map(|document_type| {
+                    packet
+                        .document_links
+                        .iter()
+                        .filter(move |link| link.document_type == document_type)
+                        .map(|link| format!("/documents/{}", link.document_id))
+                })
+                .collect::<Vec<_>>();
+            let task_routes = matching_tasks
+                .iter()
+                .map(|task| task.route.clone())
+                .collect::<Vec<_>>();
+            let due_at = matching_tasks.iter().filter_map(|task| task.due_at).min();
+            let state = if complete {
+                "complete"
+            } else if !task_routes.is_empty() {
+                "blocked"
+            } else {
+                "missing"
+            }
+            .to_string();
+
+            CarrierOnboardingChecklistItem {
+                key: key.to_string(),
+                label: label.to_string(),
+                state: state.clone(),
+                owner: owner.map(str::to_string),
+                due_at,
+                blocker_keys: (state != "complete")
+                    .then(|| key.to_string())
+                    .into_iter()
+                    .collect(),
+                document_routes,
+                task_routes,
+            }
+        })
+        .collect()
+}
+
+fn carrier_onboarding_blockers(
+    checklist: &[CarrierOnboardingChecklistItem],
+) -> Vec<CarrierOnboardingBlocker> {
+    checklist
+        .iter()
+        .filter(|item| item.state != "complete")
+        .map(|item| CarrierOnboardingBlocker {
+            key: item.key.clone(),
+            label: item.label.clone(),
+            owner: item.owner.clone(),
+            due_at: item.due_at,
+            document_routes: item.document_routes.clone(),
+            task_routes: item.task_routes.clone(),
+        })
+        .collect()
+}
+
+fn carrier_onboarding_approvals(
+    packet: &CarrierPacketSummary,
+    owner: Option<&str>,
+    tasks: &[CarrierOnboardingTaskLink],
+) -> Vec<CarrierOnboardingApproval> {
+    [
+        (
+            "compliance_approved",
+            "Compliance Approved",
+            packet.compliance_approved,
+        ),
+        (
+            "payment_setup_complete",
+            "Payment Setup Complete",
+            packet.payment_setup_complete,
+        ),
+        (
+            "tracking_setup_complete",
+            "Tracking Setup Complete",
+            packet.tracking_setup_complete,
+        ),
+    ]
+    .into_iter()
+    .map(|(key, label, complete)| {
+        let matching_tasks = carrier_onboarding_matching_tasks(key, tasks);
+        CarrierOnboardingApproval {
+            key: key.to_string(),
+            label: label.to_string(),
+            state: if complete { "approved" } else { "blocked" }.to_string(),
+            owner: owner.map(str::to_string),
+            due_at: matching_tasks.iter().filter_map(|task| task.due_at).min(),
+        }
+    })
+    .collect()
+}
+
+fn carrier_onboarding_matching_tasks<'a>(
+    key: &str,
+    tasks: &'a [CarrierOnboardingTaskLink],
+) -> Vec<&'a CarrierOnboardingTaskLink> {
+    let keywords = match key {
+        "packet_sent" | "packet_completed" => &["packet", "onboarding"][..],
+        "w9_received" => &["w-9", "w9"][..],
+        "insurance_verified" => &["insurance"][..],
+        "authority_verified" => &["authority"][..],
+        "agreement_signed" => &["agreement"][..],
+        "compliance_approved" => &["compliance"][..],
+        "payment_setup_complete" => &["payment", "remittance", "banking"][..],
+        "tracking_setup_complete" => &["tracking"][..],
+        "owner_assigned" => &["owner", "assign"][..],
+        _ => &[][..],
+    };
+
+    tasks
+        .iter()
+        .filter(|task| {
+            let haystack = format!(
+                "{} {}",
+                task.title.to_ascii_lowercase(),
+                task.queue.clone().unwrap_or_default().to_ascii_lowercase()
+            );
+            keywords.iter().any(|keyword| haystack.contains(keyword))
+        })
+        .collect()
+}
+
+fn carrier_onboarding_step_specs(
+    packet: &CarrierPacketSummary,
+) -> Vec<(&'static str, &'static str, bool, Option<&'static str>)> {
+    vec![
+        (
+            "owner_assigned",
+            "Owner Assigned",
+            packet.owner_assigned,
+            None,
+        ),
+        (
+            "packet_sent",
+            "Packet Sent",
+            packet.packet_sent,
+            Some("carrier_packet"),
+        ),
+        (
+            "packet_completed",
+            "Packet Completed",
+            packet.packet_completed,
+            Some("carrier_packet"),
+        ),
+        (
+            "w9_received",
+            "W-9 Received",
+            packet.w9_received,
+            Some("w_9"),
+        ),
+        (
+            "insurance_verified",
+            "Insurance Verified",
+            packet.insurance_verified,
+            Some("insurance_certificate"),
+        ),
+        (
+            "authority_verified",
+            "Authority Verified",
+            packet.authority_verified,
+            Some("operating_authority"),
+        ),
+        (
+            "agreement_signed",
+            "Agreement Signed",
+            packet.agreement_signed,
+            Some("carrier_agreement"),
+        ),
+        (
+            "compliance_approved",
+            "Compliance Approved",
+            packet.compliance_approved,
+            None,
+        ),
+        (
+            "payment_setup_complete",
+            "Payment Setup Complete",
+            packet.payment_setup_complete,
+            None,
+        ),
+        (
+            "tracking_setup_complete",
+            "Tracking Setup Complete",
+            packet.tracking_setup_complete,
+            None,
+        ),
+    ]
+}
+
+fn carrier_onboarding_packet_after_action(
+    before: &CarrierPacketSummary,
+    action: CarrierOnboardingAction,
+) -> CarrierPacketSummary {
+    let mut state = CarrierPacketState {
+        packet_sent: before.packet_sent,
+        packet_completed: before.packet_completed,
+        w9_received: before.w9_received,
+        insurance_verified: before.insurance_verified,
+        authority_verified: before.authority_verified,
+        agreement_signed: before.agreement_signed,
+        compliance_approved: before.compliance_approved,
+        payment_setup_complete: before.payment_setup_complete,
+        tracking_setup_complete: before.tracking_setup_complete,
+        owner_assigned: before.owner_assigned,
+        packet_document_id: before.packet_document_id,
+        w9_document_id: before.w9_document_id,
+        insurance_certificate_document_id: before.insurance_certificate_document_id,
+        authority_document_id: before.authority_document_id,
+        carrier_agreement_document_id: before.carrier_agreement_document_id,
+    };
+
+    match action {
+        CarrierOnboardingAction::SendPacket => state.packet_sent = true,
+        CarrierOnboardingAction::MarkPacketReceived => {
+            state.packet_sent = true;
+            state.packet_completed = true;
+        }
+        CarrierOnboardingAction::VerifyInsurance => state.insurance_verified = true,
+        CarrierOnboardingAction::VerifyAuthority => state.authority_verified = true,
+        CarrierOnboardingAction::ApproveCompliance => state.compliance_approved = true,
+        CarrierOnboardingAction::ApproveCarrier => {
+            state.packet_sent = true;
+            state.packet_completed = true;
+            state.w9_received = true;
+            state.insurance_verified = true;
+            state.authority_verified = true;
+            state.agreement_signed = true;
+            state.compliance_approved = true;
+            state.payment_setup_complete = true;
+            state.tracking_setup_complete = true;
+            state.owner_assigned = true;
+        }
+        CarrierOnboardingAction::RequestCorrection | CarrierOnboardingAction::RejectCarrier => {}
+    }
+
+    carrier_packet_summary_from_state(before.carrier_id, state)
+}
+
+fn carrier_onboarding_status_after_action(action: CarrierOnboardingAction) -> Option<String> {
+    match action {
+        CarrierOnboardingAction::RequestCorrection => Some("onboarding".to_string()),
+        CarrierOnboardingAction::RejectCarrier => Some("do_not_use".to_string()),
+        _ => None,
+    }
+}
+
+fn carrier_approval_changed_fields(
+    before: &CarrierApprovalRecord,
+    after: &CarrierApprovalRecord,
+) -> Vec<String> {
+    [
+        (
+            "approval_state",
+            json!(before.approval_state),
+            json!(after.approval_state),
+        ),
+        (
+            "approver_user_id",
+            json!(before.approver_user_id),
+            json!(after.approver_user_id),
+        ),
+        (
+            "approver_email",
+            json!(before.approver_email),
+            json!(after.approver_email),
+        ),
+        (
+            "approval_reason",
+            json!(before.approval_reason),
+            json!(after.approval_reason),
+        ),
+        (
+            "rejection_reason",
+            json!(before.rejection_reason),
+            json!(after.rejection_reason),
+        ),
+        (
+            "approved_at",
+            json!(before.approved_at),
+            json!(after.approved_at),
+        ),
+        (
+            "rejected_at",
+            json!(before.rejected_at),
+            json!(after.rejected_at),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(field, before, after)| (before != after).then(|| field.to_string()))
+    .collect()
+}
+
+fn carrier_block_changed_fields(
+    before: Option<&CarrierBlockRecord>,
+    after: &CarrierBlockRecord,
+) -> Vec<String> {
+    let Some(before) = before else {
+        return vec![
+            "block_state".to_string(),
+            "reason".to_string(),
+            "owner".to_string(),
+            "effective_at".to_string(),
+            "expires_at".to_string(),
+        ];
+    };
+
+    [
+        (
+            "block_state",
+            json!(before.block_state),
+            json!(after.block_state),
+        ),
+        ("reason", json!(before.reason), json!(after.reason)),
+        ("owner", json!(before.owner), json!(after.owner)),
+        (
+            "effective_at",
+            json!(before.effective_at),
+            json!(after.effective_at),
+        ),
+        (
+            "expires_at",
+            json!(before.expires_at),
+            json!(after.expires_at),
+        ),
+        (
+            "restored_at",
+            json!(before.restored_at),
+            json!(after.restored_at),
+        ),
+        (
+            "restored_by_email",
+            json!(before.restored_by_email),
+            json!(after.restored_by_email),
+        ),
+        (
+            "restore_reason",
+            json!(before.restore_reason),
+            json!(after.restore_reason),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(field, before, after)| (before != after).then(|| field.to_string()))
+    .collect()
+}
+
 fn carrier_packet_apply_update(
     before: &CarrierPacketSummary,
     request: &CarrierPacketUpdateRequest,
@@ -6821,6 +10722,122 @@ async fn write_carrier_packet_update_audit(
     .await
 }
 
+async fn write_carrier_onboarding_action_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    action: &str,
+    reason: Option<&str>,
+    status_before: Option<&str>,
+    status_after: Option<&str>,
+    before: &CarrierPacketSummary,
+    after: &CarrierPacketSummary,
+    changes: &[CarrierPacketFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        carrier_onboarding_action_audit_event(
+            actor,
+            company_name,
+            carrier_id,
+            action,
+            reason,
+            status_before,
+            status_after,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_carrier_approval_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    action: &str,
+    reason: &str,
+    before: &CarrierApprovalRecord,
+    after: &CarrierApprovalRecord,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        carrier_approval_audit_event(
+            actor,
+            company_name,
+            carrier_id,
+            action,
+            reason,
+            before,
+            after,
+            changed_fields,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_carrier_block_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    operation: &str,
+    reason: Option<&str>,
+    before: Option<&CarrierBlockRecord>,
+    after: &CarrierBlockRecord,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        carrier_block_audit_event(
+            actor,
+            company_name,
+            carrier_id,
+            operation,
+            reason,
+            before,
+            after,
+            changed_fields,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_carrier_restore_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &CarrierRecord,
+    after: &CarrierRecord,
+    restore: &CarrierRestoreRecord,
+    assignment: &CarrierAssignmentEligibilityDecision,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        carrier_restore_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            restore,
+            assignment,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
 async fn write_carrier_document_upload_audit(
     db: &sqlx::PgPool,
     actor: &AuthUser,
@@ -7069,6 +11086,214 @@ fn carrier_packet_update_audit_event(
     .with_operation("carrier_packet_update")
     .with_record(Some("carrier_packet"), Some(&carrier_id.to_string()))
     .with_correlation_id(correlation_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn carrier_onboarding_action_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    action: &str,
+    reason: Option<&str>,
+    status_before: Option<&str>,
+    status_after: Option<&str>,
+    before: &CarrierPacketSummary,
+    after: &CarrierPacketSummary,
+    changes: &[CarrierPacketFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "carriers",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/carriers/:id/onboarding/actions",
+            "operation": "carrier_onboarding_action",
+            "carrier_id": carrier_id,
+            "action": action,
+            "reason": reason,
+            "status_before": status_before,
+            "status_after": status_after,
+            "before": carrier_packet_audit_snapshot(before),
+            "after": carrier_packet_audit_snapshot(after),
+            "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+            "changes": carrier_packet_change_audit_map(changes),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/carriers/:id/onboarding/actions")
+    .with_operation("carrier_onboarding_action")
+    .with_record(Some("carrier_onboarding"), Some(&carrier_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn carrier_approval_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    action: &str,
+    reason: &str,
+    before: &CarrierApprovalRecord,
+    after: &CarrierApprovalRecord,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "carriers",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/carriers/:id/approval",
+            "operation": "carrier_approval_action",
+            "carrier_id": carrier_id,
+            "action": action,
+            "reason": reason,
+            "before": carrier_approval_audit_snapshot(before),
+            "after": carrier_approval_audit_snapshot(after),
+            "changed_fields": changed_fields,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/carriers/:id/approval")
+    .with_operation("carrier_approval_action")
+    .with_record(Some("carrier_approval"), Some(&carrier_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn carrier_approval_audit_snapshot(approval: &CarrierApprovalRecord) -> serde_json::Value {
+    json!({
+        "carrier_id": approval.carrier_id,
+        "approval_state": approval.approval_state,
+        "approver_user_id": approval.approver_user_id,
+        "approver_email": approval.approver_email,
+        "approval_reason_present": approval.approval_reason.is_some(),
+        "rejection_reason_present": approval.rejection_reason.is_some(),
+        "approved_at": approval.approved_at,
+        "rejected_at": approval.rejected_at,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn carrier_block_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    operation: &str,
+    reason: Option<&str>,
+    before: Option<&CarrierBlockRecord>,
+    after: &CarrierBlockRecord,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let route = if operation == "carrier_block_restore" {
+        "POST /api/carriers/:id/block/restore"
+    } else {
+        "POST /api/carriers/:id/block"
+    };
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "carriers",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": route,
+            "operation": operation,
+            "carrier_id": carrier_id,
+            "reason": reason,
+            "before": before.map(carrier_block_audit_snapshot),
+            "after": carrier_block_audit_snapshot(after),
+            "changed_fields": changed_fields,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route(route)
+    .with_operation(operation)
+    .with_record(Some("carrier_block"), Some(&carrier_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn carrier_block_audit_snapshot(block: &CarrierBlockRecord) -> serde_json::Value {
+    json!({
+        "carrier_id": block.carrier_id,
+        "block_state": block.block_state,
+        "reason_present": !block.reason.trim().is_empty(),
+        "owner": block.owner,
+        "effective_at": block.effective_at,
+        "expires_at": block.expires_at,
+        "created_by_user_id": block.created_by_user_id,
+        "created_by_email": block.created_by_email,
+        "restored_at": block.restored_at,
+        "restored_by_user_id": block.restored_by_user_id,
+        "restored_by_email": block.restored_by_email,
+        "restore_reason_present": block.restore_reason.is_some(),
+    })
+}
+
+fn carrier_restore_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &CarrierRecord,
+    after: &CarrierRecord,
+    restore: &CarrierRestoreRecord,
+    assignment: &CarrierAssignmentEligibilityDecision,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "carriers",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/carriers/:id/restore",
+            "operation": "carrier_restore_action",
+            "carrier_id": after.id,
+            "restore_id": restore.id,
+            "reason_present": !restore.reason.trim().is_empty(),
+            "previous_status": restore.previous_status,
+            "restored_status": restore.restored_status,
+            "before": carrier_restore_carrier_snapshot(before),
+            "after": carrier_restore_carrier_snapshot(after),
+            "assignment": {
+                "assignment_eligible": assignment.assignment_eligible,
+                "assignment_state": assignment.assignment_state,
+                "blockers": assignment.blockers,
+                "warnings": assignment.warnings,
+                "override_allowed": assignment.override_allowed,
+            },
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/carriers/:id/restore")
+    .with_operation("carrier_restore_action")
+    .with_record(Some("carrier_restore"), Some(&restore.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn carrier_restore_carrier_snapshot(carrier: &CarrierRecord) -> serde_json::Value {
+    json!({
+        "carrier_id": carrier.id,
+        "status": carrier.status,
+        "status_reason_present": carrier.status_reason.is_some(),
+        "approval_state": carrier.approval_state,
+        "assignment_eligible": carrier.assignment_eligible,
+        "assignment_state": carrier.assignment_state,
+        "assignment_blockers": carrier.assignment_blockers,
+    })
 }
 
 fn carrier_packet_audit_snapshot(summary: &CarrierPacketSummary) -> serde_json::Value {
@@ -8896,6 +13121,9 @@ mod tests {
             banking_profile: None,
             packet_state: None,
             onboarding_progress_percent: None,
+            approval_state: Some("approved".to_string()),
+            open_task_count: 0,
+            tasks_route: Some("/carriers/00000000-0000-0000-0000-000000000002/tasks".to_string()),
         };
 
         assert_eq!(record.mc_number.as_deref(), Some("123"));
@@ -9149,6 +13377,74 @@ mod tests {
     }
 
     #[test]
+    fn carrier_rates_route_contract_validates_permissioned_rate_fields_and_audits() {
+        let source = include_str!("carriers.rs");
+        let migration = include_str!("../../migrations/0210_carrier_rate_agreements.sql");
+
+        for required in [
+            "\"/:id/rates\"",
+            "get(get_carrier_rates).put(put_carrier_rates)",
+            "CarrierRateAgreementRecord",
+            "CarrierRateAgreementsRequest",
+            "validate_carrier_rate_agreements_request",
+            "redact_carrier_rate_agreement_fields",
+            "write_carrier_rates_audit",
+            "carrier_rates_update",
+            "carrier_rates_query_failed",
+            "carrier_rates_update_failed",
+            "carrier_rates_audit_failed",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier rates contract {required}"
+            );
+        }
+        for required in [
+            "create table if not exists carrier_rate_agreements",
+            "agreement_type in ('rate_confirmation', 'carrier_agreement', 'contract_lane', 'spot_quote', 'accessorial', 'fuel', 'detention', 'layover', 'minimum_charge')",
+            "carrier_rate_agreements_company_carrier_idx",
+        ] {
+            assert!(migration.contains(required), "missing carrier rates migration {required}");
+        }
+    }
+
+    #[test]
+    fn carrier_rate_agreements_validation_normalizes_types_and_rejects_bad_amounts() {
+        let request = CarrierRateAgreementsRequest {
+            agreements: vec![CarrierRateAgreementRequest {
+                agreement_type: Some(" Contract Lane ".to_string()),
+                title: Some(" TX-GA reefer ".to_string()),
+                lane: Some("TX-GA".to_string()),
+                effective_date: Some("2026-06-01".to_string()),
+                expiration_date: Some("2026-12-31".to_string()),
+                rate_cents: Some(225_000),
+                fuel_expectation: Some("weekly DOE".to_string()),
+                detention_terms: Some("2 hours free".to_string()),
+                layover_terms: Some("$250/day".to_string()),
+                minimum_charge_cents: Some(75_000),
+                ..Default::default()
+            }],
+        };
+        let values = validate_carrier_rate_agreements_request(&request).unwrap();
+        assert_eq!(values.agreements[0].agreement_type, "contract_lane");
+        assert_eq!(values.agreements[0].title, "TX-GA reefer");
+        assert_eq!(values.agreements[0].rate_cents, Some(225_000));
+
+        let invalid = CarrierRateAgreementsRequest {
+            agreements: vec![CarrierRateAgreementRequest {
+                agreement_type: Some("spot quote".to_string()),
+                title: Some("Bad quote".to_string()),
+                rate_cents: Some(-1),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            validate_carrier_rate_agreements_request(&invalid).unwrap_err(),
+            "invalid_carrier_rate_amount"
+        );
+    }
+
+    #[test]
     fn carrier_routes_mount_lookup_and_scope_detail_by_company() {
         let source = include_str!("carriers.rs");
 
@@ -9306,6 +13602,9 @@ mod tests {
             banking_profile: None,
             packet_state: None,
             onboarding_progress_percent: None,
+            approval_state: Some("pending".to_string()),
+            open_task_count: 0,
+            tasks_route: Some("/carriers/00000000-0000-0000-0000-000000000064/tasks".to_string()),
         };
 
         let event = carrier_create_audit_event(&user, "Saber Logistics", &record, Some("corr-1"));
@@ -10375,6 +14674,805 @@ mod tests {
     }
 
     #[test]
+    fn carrier_onboarding_view_builds_checklist_blockers_documents_and_readiness() {
+        let carrier_id = Uuid::from_u128(100);
+        let packet = carrier_packet_summary_from_state(
+            carrier_id,
+            CarrierPacketState {
+                packet_sent: true,
+                packet_completed: true,
+                w9_received: true,
+                insurance_verified: true,
+                authority_verified: false,
+                agreement_signed: true,
+                compliance_approved: false,
+                payment_setup_complete: false,
+                tracking_setup_complete: false,
+                owner_assigned: true,
+                packet_document_id: Some(Uuid::from_u128(901)),
+                w9_document_id: Some(Uuid::from_u128(902)),
+                insurance_certificate_document_id: Some(Uuid::from_u128(903)),
+                authority_document_id: None,
+                carrier_agreement_document_id: Some(Uuid::from_u128(904)),
+            },
+        );
+        let tasks = vec![CarrierOnboardingTaskLink {
+            task_id: Uuid::from_u128(801),
+            title: "Verify authority".to_string(),
+            status: "open".to_string(),
+            queue: Some("compliance".to_string()),
+            due_at: None,
+            route: "/tasks/00000000-0000-0000-0000-000000000321".to_string(),
+        }];
+
+        let view = carrier_onboarding_view_from_packet(
+            carrier_id,
+            "Blue Line",
+            Some("Ops"),
+            Some("onboarding"),
+            packet,
+            tasks,
+        );
+
+        assert_eq!(view.readiness_state, "blocked");
+        assert_eq!(view.owner.as_deref(), Some("Ops"));
+        assert!(view
+            .checklist
+            .iter()
+            .any(|item| item.key == "authority_verified" && item.state == "blocked"));
+        assert!(view
+            .blockers
+            .iter()
+            .any(|blocker| blocker.key == "authority_verified"
+                && blocker
+                    .task_routes
+                    .contains(&"/tasks/00000000-0000-0000-0000-000000000321".to_string())));
+        assert!(view
+            .documents
+            .iter()
+            .any(|document| document.document_type == "carrier_agreement"));
+        assert!(view.approvals.iter().any(|approval| {
+            approval.key == "compliance_approved" && approval.state == "blocked"
+        }));
+    }
+
+    #[test]
+    fn carrier_onboarding_route_contract_lists_dependencies_and_errors() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/onboarding\"",
+            "get(get_carrier_onboarding)",
+            "CarrierOnboardingResponse",
+            "CarrierOnboardingChecklistItem",
+            "CarrierOnboardingBlocker",
+            "CarrierOnboardingTaskLink",
+            "fetch_carrier_onboarding_task_links",
+            "carrier_onboarding_view_from_packet",
+            "carrier_onboarding_query_failed",
+            "carrier_onboarding_tasks_query_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier onboarding source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET /api/carriers/:id/onboarding",
+            "Carrier onboarding view",
+            "checklist",
+            "owner",
+            "due dates",
+            "blockers",
+            "documents",
+            "approvals",
+            "readiness_state",
+            "GET /api/tasks?related_type=carrier",
+            "browser `/tasks/:task_id`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier onboarding route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_onboarding_actions_validate_rejection_reason_and_apply_packet_state() {
+        let before = carrier_test_packet_summary();
+        let request = CarrierOnboardingActionRequest {
+            action: "verify authority".to_string(),
+            reason: None,
+        };
+        let action = validate_carrier_onboarding_action_request(&request).unwrap();
+        let after = carrier_onboarding_packet_after_action(&before, action);
+
+        assert!(after.authority_verified);
+        assert_eq!(after.onboarding_progress_percent, 10);
+
+        let submit_for_approval = CarrierOnboardingActionRequest {
+            action: "approve_carrier".to_string(),
+            reason: Some("Checklist complete".to_string()),
+        };
+        let action = validate_carrier_onboarding_action_request(&submit_for_approval).unwrap();
+        let after = carrier_onboarding_packet_after_action(&before, action);
+
+        assert_eq!(after.packet_state, "complete");
+        assert_eq!(after.onboarding_progress_percent, 100);
+        assert_eq!(carrier_onboarding_status_after_action(action), None);
+
+        let reject_without_reason = CarrierOnboardingActionRequest {
+            action: "reject_carrier".to_string(),
+            reason: None,
+        };
+        assert_eq!(
+            validate_carrier_onboarding_action_request(&reject_without_reason).unwrap_err(),
+            "carrier_onboarding_rejection_reason_required"
+        );
+
+        let unsupported = CarrierOnboardingActionRequest {
+            action: "delete carrier".to_string(),
+            reason: Some("bad input".to_string()),
+        };
+        assert_eq!(
+            validate_carrier_onboarding_action_request(&unsupported).unwrap_err(),
+            "invalid_carrier_onboarding_action"
+        );
+    }
+
+    #[test]
+    fn carrier_onboarding_action_audit_records_action_reason_status_and_packet_changes() {
+        let user = crate::api::auth::AuthUser {
+            id: Uuid::from_u128(118),
+            email: "onboarding@saber.test".to_string(),
+            display_name: "Onboarding".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let before = carrier_test_packet_summary();
+        let mut after = carrier_test_packet_summary();
+        after.packet_sent = true;
+        after.packet_state = "in_progress".to_string();
+        after.onboarding_progress_percent = 10;
+        after.completed_steps = 1;
+        after.missing_steps = carrier_packet_missing_steps(&after);
+        let changes = carrier_packet_record_changes(&before, &after);
+
+        let event = carrier_onboarding_action_audit_event(
+            &user,
+            "Saber Logistics",
+            Uuid::from_u128(100),
+            "send_packet",
+            Some("Operator requested packet"),
+            Some("onboarding"),
+            Some("onboarding"),
+            &before,
+            &after,
+            &changes,
+            Some("corr-12"),
+        );
+
+        assert_eq!(event.route, "POST /api/carriers/:id/onboarding/actions");
+        assert_eq!(event.operation, "carrier_onboarding_action");
+        assert_eq!(event.filters["action"], "send_packet");
+        assert_eq!(event.filters["reason"], "Operator requested packet");
+        assert_eq!(
+            event.filters["changed_fields"],
+            json!([
+                "packet_sent",
+                "packet_state",
+                "onboarding_progress_percent",
+                "completed_steps",
+                "missing_steps"
+            ])
+        );
+    }
+
+    #[test]
+    fn carrier_onboarding_actions_route_contract_documents_supported_actions_and_audit() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/onboarding/actions\"",
+            "post(run_carrier_onboarding_action)",
+            "CarrierOnboardingActionRequest",
+            "CarrierOnboardingActionResponse",
+            "validate_carrier_onboarding_action_request",
+            "carrier_onboarding_packet_after_action",
+            "persist_carrier_onboarding_status",
+            "write_carrier_onboarding_action_audit",
+            "carrier_onboarding_action_audit_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier onboarding action source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "POST /api/carriers/:id/onboarding/actions",
+            "send_packet",
+            "mark_packet_received",
+            "verify_insurance",
+            "verify_authority",
+            "approve_compliance",
+            "request_correction",
+            "approve_carrier",
+            "reject_carrier",
+            "carrier_onboarding_rejection_reason_required",
+            "carrier_onboarding_action",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier onboarding action route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_approval_workflow_requires_reason_tracks_state_and_blocks_assignment() {
+        let request = CarrierApprovalActionRequest {
+            action: "approve".to_string(),
+            reason: None,
+        };
+        assert_eq!(
+            validate_carrier_approval_action_request(&request).unwrap_err(),
+            "carrier_approval_reason_required"
+        );
+
+        let request = CarrierApprovalActionRequest {
+            action: "reject".to_string(),
+            reason: Some("Insurance mismatch".to_string()),
+        };
+        let action = validate_carrier_approval_action_request(&request).unwrap();
+        assert_eq!(action, CarrierApprovalAction::Reject);
+
+        let mut carrier = carrier_test_record();
+        carrier.status = "active".to_string();
+        carrier.insurance_state = Some("clear".to_string());
+        carrier.authority_state = Some("active".to_string());
+        carrier.compliance_state = Some("eligible".to_string());
+        carrier.approval_state = Some("pending".to_string());
+        let decision = carrier_assignment_eligibility_decision(
+            &carrier,
+            &CarrierAssignmentEligibilityRequest::default(),
+        );
+
+        assert!(!decision.assignment_eligible);
+        assert!(decision
+            .blockers
+            .contains(&"carrier_approval_incomplete".to_string()));
+
+        carrier.approval_state = Some("approved".to_string());
+        let approved = carrier_assignment_eligibility_decision(
+            &carrier,
+            &CarrierAssignmentEligibilityRequest::default(),
+        );
+        assert!(approved.assignment_eligible);
+    }
+
+    #[test]
+    fn carrier_approval_workflow_route_contract_migration_and_audit_are_documented() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration = include_str!("../../migrations/0219_carrier_approval_workflow.sql");
+
+        for expected in [
+            "\"/:id/approval\"",
+            "get(get_carrier_approval).post(run_carrier_approval_action)",
+            "CarrierApprovalRecord",
+            "CarrierApprovalActionRequest",
+            "validate_carrier_approval_action_request",
+            "fetch_carrier_approval_record",
+            "persist_carrier_approval_action",
+            "write_carrier_approval_audit",
+            "carrier_approval_audit_failed",
+            "carrier_approval_incomplete",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier approval source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET /api/carriers/:id/approval",
+            "POST /api/carriers/:id/approval",
+            "carrier approval workflow",
+            "approval_state",
+            "approver",
+            "approved_at",
+            "carrier_approval_reason_required",
+            "carrier_approval_incomplete",
+            "carrier_approval_action",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier approval route doc {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists carrier_approval_workflows",
+            "approval_state in ('pending', 'approved', 'rejected', 'correction_requested')",
+            "carrier_approval_workflows_company_state_idx",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing carrier approval migration {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_block_workflow_requires_reason_tracks_state_and_blocks_assignment() {
+        let missing_reason = CarrierBlockActionRequest {
+            block_state: Some("blocked".to_string()),
+            reason: None,
+            owner: Some("Compliance".to_string()),
+            effective_at: Some("2026-06-05T12:00:00Z".to_string()),
+            expires_at: None,
+        };
+
+        assert_eq!(
+            validate_carrier_block_action_request(&missing_reason).unwrap_err(),
+            "carrier_block_reason_required"
+        );
+
+        let invalid_expiration = CarrierBlockActionRequest {
+            block_state: Some("do_not_use".to_string()),
+            reason: Some("Fraud review".to_string()),
+            owner: Some("Compliance".to_string()),
+            effective_at: Some("2026-06-05T12:00:00Z".to_string()),
+            expires_at: Some("2026-06-04T12:00:00Z".to_string()),
+        };
+
+        assert_eq!(
+            validate_carrier_block_action_request(&invalid_expiration).unwrap_err(),
+            "carrier_block_expiration_before_effective"
+        );
+
+        let request = CarrierBlockActionRequest {
+            block_state: Some("do-not-use".to_string()),
+            reason: Some("Failed fraud screening".to_string()),
+            owner: Some("Compliance".to_string()),
+            effective_at: Some("2026-06-05T12:00:00Z".to_string()),
+            expires_at: Some("2026-07-05T12:00:00Z".to_string()),
+        };
+        let plan = validate_carrier_block_action_request(&request).unwrap();
+
+        assert_eq!(plan.block_state, "do_not_use");
+        assert_eq!(plan.reason, "Failed fraud screening");
+        assert_eq!(plan.owner.as_deref(), Some("Compliance"));
+        assert!(plan.expires_at.is_some());
+
+        let mut carrier = carrier_test_record();
+        carrier.status = "do_not_use".to_string();
+        carrier.status_reason = Some(plan.reason.clone());
+
+        let decision = carrier_assignment_eligibility_decision(
+            &carrier,
+            &CarrierAssignmentEligibilityRequest::default(),
+        );
+
+        assert!(!decision.assignment_eligible);
+        assert!(decision
+            .blockers
+            .contains(&"carrier_do_not_use".to_string()));
+
+        let restore_without_reason = CarrierBlockRestoreRequest {
+            reason: None,
+            restore_status: Some("active".to_string()),
+        };
+
+        assert_eq!(
+            validate_carrier_block_restore_request(&restore_without_reason).unwrap_err(),
+            "carrier_block_restore_reason_required"
+        );
+
+        let restore = CarrierBlockRestoreRequest {
+            reason: Some("Compliance cleared".to_string()),
+            restore_status: Some("active".to_string()),
+        };
+        let restore_plan = validate_carrier_block_restore_request(&restore).unwrap();
+
+        assert_eq!(restore_plan.restore_status, "active");
+        assert_eq!(restore_plan.reason, "Compliance cleared");
+    }
+
+    #[test]
+    fn carrier_block_workflow_route_contract_migration_and_audit_are_documented() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration = include_str!("../../migrations/0223_carrier_block_workflow.sql");
+
+        for expected in [
+            "\"/:id/block\"",
+            "get(get_carrier_block).post(block_carrier)",
+            "\"/:id/block/restore\"",
+            "CarrierBlockRecord",
+            "CarrierBlockActionRequest",
+            "CarrierBlockRestoreRequest",
+            "validate_carrier_block_action_request",
+            "validate_carrier_block_restore_request",
+            "fetch_carrier_block_record",
+            "persist_carrier_block_action",
+            "persist_carrier_block_restore",
+            "write_carrier_block_audit",
+            "carrier_block_audit_failed",
+            "carrier_block_restore_audit_failed",
+            "carrier_do_not_use",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier block source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET /api/carriers/:id/block",
+            "POST /api/carriers/:id/block",
+            "POST /api/carriers/:id/block/restore",
+            "carrier block and do-not-use workflow",
+            "block_state",
+            "reason",
+            "owner",
+            "effective_at",
+            "expires_at",
+            "carrier_block_reason_required",
+            "carrier_block_restore_reason_required",
+            "carrier_block_action",
+            "carrier_block_restore",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier block route doc {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists carrier_block_workflows",
+            "block_state in ('blocked', 'do_not_use', 'restored')",
+            "carrier_block_workflows_company_state_idx",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing carrier block migration {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_restore_workflow_requires_reason_policy_and_recalculates_assignment() {
+        let missing_reason = CarrierRestoreRequest {
+            reason: None,
+            restore_status: Some("active".to_string()),
+        };
+
+        assert_eq!(
+            validate_carrier_restore_request(&missing_reason).unwrap_err(),
+            "carrier_restore_reason_required"
+        );
+
+        let before = CarrierRecord {
+            status: "active".to_string(),
+            ..carrier_test_record()
+        };
+        let request = CarrierRestoreRequest {
+            reason: Some("Carrier requested reactivation".to_string()),
+            restore_status: Some("active".to_string()),
+        };
+        let plan = validate_carrier_restore_request(&request).unwrap();
+
+        assert_eq!(
+            carrier_restore_readiness_decision(&before, &plan).unwrap_err(),
+            "carrier_restore_state_not_allowed"
+        );
+
+        let pending_approval = CarrierRecord {
+            status: "inactive".to_string(),
+            approval_state: Some("pending".to_string()),
+            ..carrier_test_record()
+        };
+
+        assert_eq!(
+            carrier_restore_readiness_decision(&pending_approval, &plan).unwrap_err(),
+            "carrier_restore_approval_required"
+        );
+
+        let before = CarrierRecord {
+            status: "do_not_use".to_string(),
+            approval_state: Some("approved".to_string()),
+            ..carrier_test_record()
+        };
+        let decision = carrier_restore_readiness_decision(&before, &plan).unwrap();
+
+        assert_eq!(decision.restore_status, "active");
+        assert!(decision.assignment.assignment_eligible);
+        assert!(decision.assignment.blockers.is_empty());
+    }
+
+    #[test]
+    fn carrier_restore_workflow_route_contract_migration_and_audit_are_documented() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration = include_str!("../../migrations/0225_carrier_restore_workflow.sql");
+
+        for expected in [
+            "\"/:id/restore\"",
+            "post(restore_carrier)",
+            "CarrierRestoreRecord",
+            "CarrierRestoreRequest",
+            "CarrierRestoreResponse",
+            "validate_carrier_restore_request",
+            "carrier_restore_readiness_decision",
+            "persist_carrier_restore",
+            "write_carrier_restore_audit",
+            "carrier_restore_audit_failed",
+            "carrier_restore_approval_required",
+            "carrier_restore_action",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier restore source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "POST /api/carriers/:id/restore",
+            "carrier restore workflow",
+            "restore_status",
+            "readiness check",
+            "assignment eligibility",
+            "carrier_restore_reason_required",
+            "carrier_restore_state_not_allowed",
+            "carrier_restore_approval_required",
+            "carrier_restore_action",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier restore route doc {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists carrier_restore_workflows",
+            "previous_status in ('inactive', 'blocked', 'do_not_use', 'compliance_hold')",
+            "carrier_restore_workflows_company_status_idx",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing carrier restore migration {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_load_history_route_contract_lists_company_scoped_loads_and_redacts_rates() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/load-history\"",
+            "get(get_carrier_load_history)",
+            "CarrierLoadHistoryRecord",
+            "CarrierLoadHistoryResponse",
+            "fetch_carrier_load_history",
+            "carrier_can_view_rate_fields(&user)",
+            "carrier_load_history_query_failed",
+            "load_route",
+            "'/loads/' || l.id::text",
+            "l.company_name = $1",
+            "rate_restricted",
+            "clamp_carrier_history_limit",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier load history source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET /api/carriers/:id/load-history",
+            "carrier load history",
+            "load_number",
+            "customer",
+            "lane",
+            "pickup_at",
+            "delivery_at",
+            "status",
+            "rate_restricted",
+            "assigned_at",
+            "GET /api/loadboard/loads/:id",
+            "browser `/loads/:load_id`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier load history route doc {expected}"
+            );
+        }
+
+        assert_eq!(clamp_carrier_history_limit(None), 25);
+        assert_eq!(clamp_carrier_history_limit(Some(0)), 1);
+        assert_eq!(clamp_carrier_history_limit(Some(250)), 100);
+    }
+
+    #[test]
+    fn carrier_tender_history_route_contract_lists_states_sla_and_tender_links() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/tender-history\"",
+            "get(get_carrier_tender_history)",
+            "CarrierTenderHistoryRecord",
+            "CarrierTenderHistoryResponse",
+            "fetch_carrier_tender_history",
+            "carrier_tender_history_query_failed",
+            "classify_carrier_tender_state",
+            "tender_sla_missed",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "browser_edi_route",
+            "l.company_name = $1",
+            "customer_tenders",
+            "load_events",
+            "clamp_carrier_history_limit",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier tender history source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET /api/carriers/:id/tender-history",
+            "carrier tender history",
+            "accepted, rejected, expired, failed, and pending",
+            "tender_sla_missed",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "browser `/edi`",
+            "browser `/loads/:load_id`",
+            "carrier_tender_history_query_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier tender history route doc {expected}"
+            );
+        }
+
+        assert_eq!(
+            classify_carrier_tender_state(Some("accepted"), None, None),
+            "accepted"
+        );
+        assert_eq!(
+            classify_carrier_tender_state(Some("reject"), None, None),
+            "rejected"
+        );
+        assert_eq!(
+            classify_carrier_tender_state(Some("response_failed"), None, None),
+            "failed"
+        );
+        assert_eq!(
+            classify_carrier_tender_state(Some("received"), None, None),
+            "pending"
+        );
+    }
+
+    #[test]
+    fn carrier_communication_history_route_contract_redacts_links_and_audits_state_changes() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/communication-history\"",
+            "get(get_carrier_communication_history)",
+            "CarrierCommunicationHistoryRecord",
+            "CarrierCommunicationHistoryResponse",
+            "fetch_carrier_communication_history",
+            "carrier_can_view_communication_content",
+            "carrier_communication_history_query_failed",
+            "content_redacted",
+            "body_snippet",
+            "carrier_update_request",
+            "check_call",
+            "sms_notice",
+            "portal_message",
+            "tracking_event",
+            "messages",
+            "load_events",
+            "task_routes",
+            "'/loads/' || cl.id::text",
+            "'/tasks/' || t.id::text",
+            "'/api/loadboard/loads/' || cl.id::text || '/events'",
+            "m.company_name = $1",
+            "t.company_name = $1",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier communication history source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET /api/carriers/:id/communication-history",
+            "Carrier communication history",
+            "carrier update requests, check calls, emails, portal messages, SMS notices, or tracking events",
+            "content_redacted=true",
+            "GET /api/loadboard/loads/:id/events",
+            "GET /api/tasks",
+            "browser `/loads/:load_id`",
+            "browser `/tasks/:task_id`",
+            "carrier_communication_history_query_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier communication history route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_tasks_route_contract_links_open_tasks_and_blocks_duplicate_conditions() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/tasks\"",
+            "get(list_carrier_tasks).post(create_carrier_task)",
+            "CarrierTaskRecord",
+            "CarrierTaskListResponse",
+            "CarrierTaskCreateRequest",
+            "CarrierTaskCreateResponse",
+            "fetch_carrier_tasks",
+            "count_open_carrier_tasks",
+            "fetch_duplicate_active_carrier_task",
+            "insert_carrier_task",
+            "carrier_task_source_record_ref",
+            "carrier_task_create_allowed",
+            "open_task_count",
+            "tasks_route",
+            "entity_type = 'carrier'",
+            "source = 'carrier_inspector'",
+            "source_record_ref",
+            "duplicate_active_carrier_task",
+            "carrier_task_create_audit_failed",
+            "POST /api/carriers/:id/tasks",
+            "GET /api/carriers/:id/tasks",
+            "'/tasks/' || tasks.id::text",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier tasks source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET /api/carriers/:id/tasks",
+            "POST /api/carriers/:id/tasks",
+            "Carrier tasks integration",
+            "open_task_count",
+            "tasks_route",
+            "duplicate_active_carrier_task",
+            "source_record_ref=`carrier_id:condition`",
+            "GET /api/tasks",
+            "POST /api/tasks",
+            "browser `/carriers/:carrier_id`",
+            "browser `/tasks/:task_id`",
+            "carrier_task_create_audit_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier tasks route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn carrier_document_classification_supports_requested_types_and_sensitive_gate() {
         let supported = [
             ("carrier packet", "carrier_packet", false),
@@ -11183,6 +16281,9 @@ mod tests {
             banking_profile: Some("ACH verified".to_string()),
             packet_state: Some("in_progress".to_string()),
             onboarding_progress_percent: Some(40),
+            approval_state: Some("approved".to_string()),
+            open_task_count: 0,
+            tasks_route: Some("/carriers/00000000-0000-0000-0000-000000000064/tasks".to_string()),
         }
     }
 

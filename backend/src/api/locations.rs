@@ -9,11 +9,12 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::FromRow;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 use crate::{
     api::auth::{api_error, require_user, AuthUser},
-    api::permissions::{has_permission, require_permission, SEARCH_NETWORK},
+    api::permissions::{has_permission, require_permission, SEARCH_DOCUMENTS, SEARCH_NETWORK},
     search::audit::{correlation_id_from_headers, write_search_audit, SearchAuditEvent},
     state::AppState,
 };
@@ -34,6 +35,24 @@ pub fn location_routes() -> Router<AppState> {
             post(review_location_duplicate_candidate),
         )
         .route("/:id/merge", post(merge_location))
+        .route(
+            "/:id/customers",
+            get(list_location_customers).put(update_location_customers),
+        )
+        .route(
+            "/:id/carriers",
+            get(list_location_carriers).put(update_location_carriers),
+        )
+        .route("/:id/load-history", get(list_location_load_history))
+        .route("/:id/open-loads", get(list_location_open_loads))
+        .route(
+            "/:id/documents",
+            get(list_location_documents).put(update_location_documents),
+        )
+        .route(
+            "/:id/instructions",
+            get(get_location_instructions).put(update_location_instructions),
+        )
         .route(
             "/:id/contacts",
             get(list_location_contacts).post(create_location_contact),
@@ -158,6 +177,232 @@ pub struct LocationAddressCorrectionResponse {
 pub struct LocationDetailResponse {
     pub location: LocationRecord,
     pub geocode: serde_json::Value,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationLoadHistoryQuery {
+    pub limit: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow)]
+pub struct LocationLoadHistoryRecord {
+    pub load_id: Uuid,
+    pub load_number: String,
+    pub load_route: String,
+    pub activity_type: String,
+    pub customer_id: Option<Uuid>,
+    pub customer: Option<String>,
+    pub carrier_id: Option<Uuid>,
+    pub carrier: Option<String>,
+    pub appointment_id: Option<Uuid>,
+    pub appointment_state: Option<String>,
+    pub appointment_start_at: Option<DateTime<Utc>>,
+    pub appointment_end_at: Option<DateTime<Utc>>,
+    pub arrival_at: Option<DateTime<Utc>>,
+    pub departure_at: Option<DateTime<Utc>>,
+    pub dwell_minutes: Option<i64>,
+    pub detention_state: Option<String>,
+    pub status: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationLoadHistoryResponse {
+    pub location_id: Uuid,
+    pub load_history: Vec<LocationLoadHistoryRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationOpenLoadsQuery {
+    pub activity: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow)]
+pub struct LocationOpenLoadRecord {
+    pub load_id: Uuid,
+    pub load_number: String,
+    pub load_route: String,
+    pub tracking_route: String,
+    pub activity_type: String,
+    pub customer_id: Option<Uuid>,
+    pub customer: Option<String>,
+    pub carrier_id: Option<Uuid>,
+    pub carrier: Option<String>,
+    pub appointment_id: Option<Uuid>,
+    pub appointment_state: Option<String>,
+    pub appointment_start_at: Option<DateTime<Utc>>,
+    pub appointment_end_at: Option<DateTime<Utc>>,
+    pub tracking_state: Option<String>,
+    pub next_check_call_due_at: Option<DateTime<Utc>>,
+    pub status: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationOpenLoadsResponse {
+    pub location_id: Uuid,
+    pub open_loads: Vec<LocationOpenLoadRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow)]
+pub struct LocationDocumentRecord {
+    pub link_id: Uuid,
+    pub location_id: Uuid,
+    pub document_id: Uuid,
+    pub file_name: String,
+    pub document_type: String,
+    pub location_document_type: String,
+    pub status: String,
+    pub virus_scan_status: String,
+    pub blocked_state: Option<String>,
+    pub source: String,
+    pub received_at: Option<DateTime<Utc>>,
+    pub notes: Option<String>,
+    pub document_created_at: DateTime<Utc>,
+    pub document_updated_at: DateTime<Utc>,
+    pub linked_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationDocumentsResponse {
+    pub location_id: Uuid,
+    pub documents: Vec<LocationDocumentRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationDocumentsUpdateRequest {
+    pub documents: Vec<LocationDocumentLinkUpdateItem>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationDocumentLinkUpdateItem {
+    pub document_id: Uuid,
+    pub location_document_type: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationDocumentsUpdateResponse {
+    pub location_id: Uuid,
+    pub documents: Vec<LocationDocumentRecord>,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedLocationDocumentLink {
+    document_id: Uuid,
+    location_document_type: String,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow)]
+pub struct LocationCustomerLinkRecord {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub customer_id: Uuid,
+    pub customer_name: String,
+    pub relationship_type: String,
+    pub active: bool,
+    pub appointment_rules: serde_json::Value,
+    pub access_rules: serde_json::Value,
+    pub notes: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationCustomerLinkResponse {
+    pub location_id: Uuid,
+    pub customers: Vec<LocationCustomerLinkRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationCustomerLinksUpdateRequest {
+    pub customers: Vec<LocationCustomerLinkUpdateItem>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationCustomerLinkUpdateItem {
+    pub customer_id: Uuid,
+    pub relationship_type: Option<String>,
+    pub active: Option<bool>,
+    pub appointment_rules: Option<serde_json::Value>,
+    pub access_rules: Option<serde_json::Value>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationCustomerLinksUpdateResponse {
+    pub location_id: Uuid,
+    pub customers: Vec<LocationCustomerLinkRecord>,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedLocationCustomerLink {
+    customer_id: Uuid,
+    relationship_type: String,
+    active: bool,
+    appointment_rules: serde_json::Value,
+    access_rules: serde_json::Value,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow)]
+pub struct LocationCarrierLinkRecord {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub carrier_id: Uuid,
+    pub carrier_name: String,
+    pub relationship_type: String,
+    pub active: bool,
+    pub terminal_rules: serde_json::Value,
+    pub yard_rules: serde_json::Value,
+    pub shop_rules: serde_json::Value,
+    pub notes: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationCarrierLinkResponse {
+    pub location_id: Uuid,
+    pub carriers: Vec<LocationCarrierLinkRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationCarrierLinksUpdateRequest {
+    pub carriers: Vec<LocationCarrierLinkUpdateItem>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationCarrierLinkUpdateItem {
+    pub carrier_id: Uuid,
+    pub relationship_type: Option<String>,
+    pub active: Option<bool>,
+    pub terminal_rules: Option<serde_json::Value>,
+    pub yard_rules: Option<serde_json::Value>,
+    pub shop_rules: Option<serde_json::Value>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationCarrierLinksUpdateResponse {
+    pub location_id: Uuid,
+    pub carriers: Vec<LocationCarrierLinkRecord>,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedLocationCarrierLink {
+    carrier_id: Uuid,
+    relationship_type: String,
+    active: bool,
+    terminal_rules: serde_json::Value,
+    yard_rules: serde_json::Value,
+    shop_rules: serde_json::Value,
+    notes: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -626,6 +871,69 @@ struct NormalizedLocationRestrictedInstructionsUpdate {
     restricted_routing_notes: Option<String>,
     sensitive_facility_instructions: Option<String>,
     reason: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LocationInstructionsRecord {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub internal_dispatch_instructions: Option<String>,
+    pub driver_facing_instructions: Option<String>,
+    pub restricted_instructions: Option<String>,
+    pub restricted_fields_redacted: bool,
+    pub redaction_reason: Option<&'static str>,
+    pub link_to_loads: bool,
+    pub link_to_new_load: bool,
+    pub loads_route: String,
+    pub new_load_route: String,
+    pub last_update_reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, FromRow)]
+struct LocationInstructionsRow {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub internal_dispatch_instructions: Option<String>,
+    pub driver_facing_instructions: Option<String>,
+    pub restricted_instructions: Option<String>,
+    pub link_to_loads: bool,
+    pub link_to_new_load: bool,
+    pub last_update_reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationInstructionsResponse {
+    pub instructions: Option<LocationInstructionsRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationInstructionsUpdateRequest {
+    pub internal_dispatch_instructions: Option<String>,
+    pub driver_facing_instructions: Option<String>,
+    pub restricted_instructions: Option<String>,
+    pub link_to_loads: Option<bool>,
+    pub link_to_new_load: Option<bool>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationInstructionsUpdateResponse {
+    pub instructions: LocationInstructionsRecord,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct NormalizedLocationInstructionsUpdate {
+    internal_dispatch_instructions: Option<String>,
+    driver_facing_instructions: Option<String>,
+    restricted_instructions: Option<String>,
+    link_to_loads: Option<bool>,
+    link_to_new_load: Option<bool>,
+    reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1906,6 +2214,835 @@ async fn merge_location(
         merge_state: "committed",
         irreversible: true,
         impact,
+    })
+    .into_response()
+}
+
+async fn list_location_customers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    let customers = match fetch_location_customer_links(db, company_name, id).await {
+        Ok(customers) => customers,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_customers_query_failed",
+            )
+        }
+    };
+
+    Json(LocationCustomerLinkResponse {
+        location_id: id,
+        customers,
+    })
+    .into_response()
+}
+
+async fn update_location_customers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationCustomerLinksUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let location = match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+    let links = match validate_location_customer_links_update(&request) {
+        Ok(links) => links,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    if let Err(error) = validate_location_customer_company_scope(db, company_name, &links).await {
+        return match error {
+            LocationCustomerScopeError::NotFound => {
+                api_error(StatusCode::NOT_FOUND, "location_customer_not_found")
+            }
+            LocationCustomerScopeError::QueryFailed => api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_customer_scope_query_failed",
+            ),
+        };
+    }
+
+    let before = match fetch_location_customer_links(db, company_name, id).await {
+        Ok(customers) => customers,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_customers_query_failed",
+            )
+        }
+    };
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
+    };
+    if sqlx::query(
+        "delete from location_customer_links where company_name = $1 and location_id = $2",
+    )
+    .bind(company_name)
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_customers_update_failed",
+        );
+    }
+    for link in &links {
+        if sqlx::query(
+            r#"
+            insert into location_customer_links (
+                id, company_name, location_id, customer_id, relationship_type,
+                active, appointment_rules, access_rules, notes, created_by, updated_by
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(id)
+        .bind(link.customer_id)
+        .bind(&link.relationship_type)
+        .bind(link.active)
+        .bind(&link.appointment_rules)
+        .bind(&link.access_rules)
+        .bind(link.notes.as_deref())
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+        {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_customers_update_failed",
+            );
+        }
+    }
+    let linked_customer_ids = links
+        .iter()
+        .map(|link| link.customer_id)
+        .collect::<Vec<_>>();
+    if sqlx::query(
+        r#"
+        update locations
+        set linked_customer_ids = $3,
+            updated_at = now()
+        where id = $1 and company_name = $2
+        "#,
+    )
+    .bind(id)
+    .bind(company_name)
+    .bind(&linked_customer_ids)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_customers_update_failed",
+        );
+    }
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "transaction_commit_failed",
+        );
+    }
+
+    let after = match fetch_location_customer_links(db, company_name, id).await {
+        Ok(customers) => customers,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_customers_query_failed",
+            )
+        }
+    };
+    let changes = location_customer_link_changes(&before, &after);
+    if write_location_customers_update_audit(
+        db,
+        &user,
+        company_name,
+        &location,
+        &before,
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_customers_audit_failed",
+        );
+    }
+
+    Json(LocationCustomerLinksUpdateResponse {
+        location_id: id,
+        customers: after,
+        changed_fields: changes,
+    })
+    .into_response()
+}
+
+async fn list_location_carriers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    let carriers = match fetch_location_carrier_links(db, company_name, id).await {
+        Ok(carriers) => carriers,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_carriers_query_failed",
+            )
+        }
+    };
+
+    Json(LocationCarrierLinkResponse {
+        location_id: id,
+        carriers,
+    })
+    .into_response()
+}
+
+async fn update_location_carriers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationCarrierLinksUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let location = match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+    let links = match validate_location_carrier_links_update(&request) {
+        Ok(links) => links,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    if let Err(error) = validate_location_carrier_company_scope(db, company_name, &links).await {
+        return match error {
+            LocationCarrierScopeError::NotFound => {
+                api_error(StatusCode::NOT_FOUND, "location_carrier_not_found")
+            }
+            LocationCarrierScopeError::QueryFailed => api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_carrier_scope_query_failed",
+            ),
+        };
+    }
+
+    let before = match fetch_location_carrier_links(db, company_name, id).await {
+        Ok(carriers) => carriers,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_carriers_query_failed",
+            )
+        }
+    };
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
+    };
+    if sqlx::query(
+        "delete from location_carrier_links where company_name = $1 and location_id = $2",
+    )
+    .bind(company_name)
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_carriers_update_failed",
+        );
+    }
+    for link in &links {
+        if sqlx::query(
+            r#"
+            insert into location_carrier_links (
+                id, company_name, location_id, carrier_id, relationship_type,
+                active, terminal_rules, yard_rules, shop_rules, notes, created_by, updated_by
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(id)
+        .bind(link.carrier_id)
+        .bind(&link.relationship_type)
+        .bind(link.active)
+        .bind(&link.terminal_rules)
+        .bind(&link.yard_rules)
+        .bind(&link.shop_rules)
+        .bind(link.notes.as_deref())
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+        {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_carriers_update_failed",
+            );
+        }
+    }
+    let linked_carrier_ids = links.iter().map(|link| link.carrier_id).collect::<Vec<_>>();
+    if sqlx::query(
+        r#"
+        update locations
+        set linked_carrier_ids = $3,
+            updated_at = now()
+        where id = $1 and company_name = $2
+        "#,
+    )
+    .bind(id)
+    .bind(company_name)
+    .bind(&linked_carrier_ids)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_carriers_update_failed",
+        );
+    }
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "transaction_commit_failed",
+        );
+    }
+
+    let after = match fetch_location_carrier_links(db, company_name, id).await {
+        Ok(carriers) => carriers,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_carriers_query_failed",
+            )
+        }
+    };
+    let changes = location_carrier_link_changes(&before, &after);
+    if write_location_carriers_update_audit(
+        db,
+        &user,
+        company_name,
+        &location,
+        &before,
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_carriers_audit_failed",
+        );
+    }
+
+    Json(LocationCarrierLinksUpdateResponse {
+        location_id: id,
+        carriers: after,
+        changed_fields: changes,
+    })
+    .into_response()
+}
+
+async fn list_location_load_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<LocationLoadHistoryQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    let load_history = match fetch_location_load_history(
+        db,
+        company_name,
+        id,
+        location_load_history_limit(query.limit),
+    )
+    .await
+    {
+        Ok(load_history) => load_history,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_load_history_query_failed",
+            )
+        }
+    };
+
+    Json(LocationLoadHistoryResponse {
+        location_id: id,
+        load_history,
+    })
+    .into_response()
+}
+
+async fn list_location_open_loads(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<LocationOpenLoadsQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let activity = match normalize_location_open_load_activity(query.activity.as_deref()) {
+        Ok(activity) => activity,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    let open_loads = match fetch_location_open_loads(
+        db,
+        company_name,
+        id,
+        activity.as_deref(),
+        location_open_loads_limit(query.limit),
+    )
+    .await
+    {
+        Ok(open_loads) => open_loads,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_open_loads_query_failed",
+            )
+        }
+    };
+
+    Json(LocationOpenLoadsResponse {
+        location_id: id,
+        open_loads,
+    })
+    .into_response()
+}
+
+async fn list_location_documents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !location_documents_allowed(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    match fetch_location_documents(db, company_name, id).await {
+        Ok(documents) => Json(LocationDocumentsResponse {
+            location_id: id,
+            documents,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_documents_query_failed",
+        ),
+    }
+}
+
+async fn update_location_documents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationDocumentsUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !location_documents_allowed(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let links = match validate_location_documents_update(&request) {
+        Ok(links) => links,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let location = match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    if let Err(error) = validate_location_document_company_scope(db, company_name, &links).await {
+        return match error {
+            LocationDocumentScopeError::NotFound => {
+                api_error(StatusCode::NOT_FOUND, "location_document_not_found")
+            }
+            LocationDocumentScopeError::QueryFailed => api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_document_scope_query_failed",
+            ),
+        };
+    }
+
+    let before = match fetch_location_documents(db, company_name, id).await {
+        Ok(documents) => documents,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_documents_query_failed",
+            )
+        }
+    };
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
+    };
+
+    if sqlx::query(
+        "delete from location_document_links where company_name = $1 and location_id = $2",
+    )
+    .bind(company_name)
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_documents_update_failed",
+        );
+    }
+
+    if sqlx::query(
+        r#"
+        update document_links
+        set removed_at = now(),
+            removed_by_user_id = $3,
+            remove_reason = 'location_documents_replaced',
+            updated_at = now()
+        where company_name = $1
+          and linked_record_type = 'location'
+          and linked_record_id = $2
+          and removed_at is null
+        "#,
+    )
+    .bind(company_name)
+    .bind(id)
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_documents_update_failed",
+        );
+    }
+
+    for link in &links {
+        if sqlx::query(
+            r#"
+            insert into location_document_links (
+                id, company_name, location_id, document_id, location_document_type,
+                notes, linked_by_user_id
+            )
+            values ($1, $2, $3, $4, $5, $6, $7)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(id)
+        .bind(link.document_id)
+        .bind(&link.location_document_type)
+        .bind(link.notes.as_deref())
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+        {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_documents_update_failed",
+            );
+        }
+
+        if sqlx::query(
+            r#"
+            insert into document_links (
+                id, company_name, document_id, linked_record_type, linked_record_id,
+                linked_by_user_id, reason
+            )
+            values ($1, $2, $3, 'location', $4, $5, $6)
+            on conflict (company_name, document_id, linked_record_type, linked_record_id)
+            where removed_at is null
+            do update set
+                reason = excluded.reason,
+                updated_at = now()
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(link.document_id)
+        .bind(id)
+        .bind(user.id)
+        .bind(&link.location_document_type)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+        {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_documents_update_failed",
+            );
+        }
+    }
+
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "transaction_commit_failed",
+        );
+    }
+
+    let after = match fetch_location_documents(db, company_name, id).await {
+        Ok(documents) => documents,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_documents_query_failed",
+            )
+        }
+    };
+    let changes = location_document_link_changes(&before, &after);
+    if write_location_documents_update_audit(
+        db,
+        &user,
+        company_name,
+        &location,
+        &before,
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_documents_audit_failed",
+        );
+    }
+
+    Json(LocationDocumentsUpdateResponse {
+        location_id: id,
+        documents: after,
+        changed_fields: changes,
     })
     .into_response()
 }
@@ -3647,6 +4784,223 @@ async fn update_location_restricted_instructions(
     .into_response()
 }
 
+async fn get_location_instructions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    match fetch_location_instructions_for_company(db, company_name, id).await {
+        Ok(Some(row)) => Json(LocationInstructionsResponse {
+            instructions: Some(location_instructions_response_record(&row, &user)),
+        })
+        .into_response(),
+        Ok(None) => Json(LocationInstructionsResponse { instructions: None }).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_instructions_query_failed",
+        ),
+    }
+}
+
+async fn update_location_instructions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationInstructionsUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if request.restricted_instructions.is_some() && !location_restricted_instructions_allowed(&user)
+    {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "location_restricted_instructions_forbidden",
+        );
+    }
+
+    let normalized = match validate_location_instructions_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let location = match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    let before = match fetch_location_instructions_for_company(db, company_name, id).await {
+        Ok(row) => row,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_instructions_query_failed",
+            )
+        }
+    };
+
+    if let Some(existing) = &before {
+        let projected = location_instructions_project_update(existing, &normalized);
+        if location_instructions_record_changes(Some(existing), &projected).is_empty() {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "location_instructions_update_no_changes",
+            );
+        }
+    }
+
+    let instruction_id = before
+        .as_ref()
+        .map(|record| record.id)
+        .unwrap_or_else(Uuid::new_v4);
+    let updated = sqlx::query_as::<_, LocationInstructionsRow>(
+        r#"
+        insert into location_instructions (
+            id,
+            company_name,
+            location_id,
+            internal_dispatch_instructions,
+            driver_facing_instructions,
+            restricted_instructions,
+            link_to_loads,
+            link_to_new_load,
+            last_update_reason,
+            updated_by_user_id
+        )
+        values ($1, $2, $3, $4, $5, $6, coalesce($7, true), coalesce($8, true), $9, $10)
+        on conflict (company_name, location_id) do update
+        set internal_dispatch_instructions = case when $11 then excluded.internal_dispatch_instructions else location_instructions.internal_dispatch_instructions end,
+            driver_facing_instructions = case when $12 then excluded.driver_facing_instructions else location_instructions.driver_facing_instructions end,
+            restricted_instructions = case when $13 then excluded.restricted_instructions else location_instructions.restricted_instructions end,
+            link_to_loads = case when $14 then excluded.link_to_loads else location_instructions.link_to_loads end,
+            link_to_new_load = case when $15 then excluded.link_to_new_load else location_instructions.link_to_new_load end,
+            last_update_reason = excluded.last_update_reason,
+            updated_by_user_id = excluded.updated_by_user_id,
+            updated_at = now()
+        returning id,
+                  location_id,
+                  internal_dispatch_instructions,
+                  driver_facing_instructions,
+                  restricted_instructions,
+                  link_to_loads,
+                  link_to_new_load,
+                  last_update_reason,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(instruction_id)
+    .bind(company_name)
+    .bind(id)
+    .bind(&normalized.internal_dispatch_instructions)
+    .bind(&normalized.driver_facing_instructions)
+    .bind(&normalized.restricted_instructions)
+    .bind(normalized.link_to_loads)
+    .bind(normalized.link_to_new_load)
+    .bind(normalized.reason.as_deref())
+    .bind(user.id)
+    .bind(normalized.internal_dispatch_instructions.is_some())
+    .bind(normalized.driver_facing_instructions.is_some())
+    .bind(normalized.restricted_instructions.is_some())
+    .bind(normalized.link_to_loads.is_some())
+    .bind(normalized.link_to_new_load.is_some())
+    .fetch_one(db)
+    .await;
+
+    let after = match updated {
+        Ok(row) => row,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_instructions_update_failed",
+            )
+        }
+    };
+    let changes = location_instructions_record_changes(before.as_ref(), &after);
+    if changes.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "location_instructions_update_no_changes",
+        );
+    }
+
+    if write_location_instructions_update_audit(
+        db,
+        &user,
+        company_name,
+        &location,
+        before.as_ref(),
+        &after,
+        &changes,
+        normalized.reason.as_deref(),
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_instructions_audit_failed",
+        );
+    }
+
+    Json(LocationInstructionsUpdateResponse {
+        instructions: location_instructions_response_record(&after, &user),
+        changed_fields: changes
+            .into_iter()
+            .map(|change| change.field.to_string())
+            .collect(),
+    })
+    .into_response()
+}
+
 async fn list_locations(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3821,6 +5175,487 @@ async fn fetch_location_contact_for_company(
     .bind(location_id)
     .bind(contact_id)
     .fetch_optional(db)
+    .await
+}
+
+async fn fetch_location_customer_links(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Vec<LocationCustomerLinkRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationCustomerLinkRecord>(
+        r#"
+        select link.id,
+               link.location_id,
+               link.customer_id,
+               customers.name as customer_name,
+               link.relationship_type,
+               link.active,
+               link.appointment_rules,
+               link.access_rules,
+               link.notes,
+               link.created_at,
+               link.updated_at
+        from location_customer_links link
+        join customers
+          on customers.id = link.customer_id
+         and customers.company_name = link.company_name
+        where link.company_name = $1 and link.location_id = $2
+        order by link.active desc, lower(customers.name), link.customer_id
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_location_carrier_links(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Vec<LocationCarrierLinkRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationCarrierLinkRecord>(
+        r#"
+        select link.id,
+               link.location_id,
+               link.carrier_id,
+               carriers.name as carrier_name,
+               link.relationship_type,
+               link.active,
+               link.terminal_rules,
+               link.yard_rules,
+               link.shop_rules,
+               link.notes,
+               link.created_at,
+               link.updated_at
+        from location_carrier_links link
+        join carriers
+          on carriers.id = link.carrier_id
+         and carriers.company_name = link.company_name
+        where link.company_name = $1 and link.location_id = $2
+        order by link.active desc, lower(carriers.name), link.carrier_id
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_location_load_history(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    limit: i64,
+) -> Result<Vec<LocationLoadHistoryRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationLoadHistoryRecord>(
+        r#"
+        with matched_stops as (
+            select loads.id as load_id,
+                   'pickup'::text as activity_type,
+                   loads.updated_at as activity_updated_at
+            from loads
+            where loads.company_name = $1
+              and loads.origin_location_id = $2
+
+            union all
+
+            select loads.id as load_id,
+                   'delivery'::text as activity_type,
+                   loads.updated_at as activity_updated_at
+            from loads
+            where loads.company_name = $1
+              and loads.destination_location_id = $2
+
+            union all
+
+            select loads.id as load_id,
+                   lower(geofences.geofence_type) as activity_type,
+                   max(load_events.created_at) as activity_updated_at
+            from loads
+            join load_events
+              on load_events.load_id = loads.id
+            join tracking_geofence_configurations geofences
+              on geofences.company_name = loads.company_name
+             and geofences.location_id = $2
+             and geofences.geofence_id::text = load_events.event_data->>'geofence_id'
+            where loads.company_name = $1
+              and lower(geofences.geofence_type) in ('pickup', 'delivery', 'yard', 'terminal', 'shop')
+            group by loads.id, lower(geofences.geofence_type)
+        ),
+        ranked_stops as (
+            select distinct on (load_id, activity_type)
+                   load_id,
+                   activity_type,
+                   activity_updated_at
+            from matched_stops
+            order by load_id, activity_type, activity_updated_at desc
+        )
+        select loads.id as load_id,
+               loads.load_number,
+               '/loads/' || loads.id::text as load_route,
+               ranked_stops.activity_type,
+               loads.customer_id,
+               customers.name as customer,
+               carrier_event.carrier_id,
+               carrier_event.carrier,
+               appointment_event.appointment_id,
+               appointment_event.appointment_state,
+               appointment_event.appointment_start_at,
+               appointment_event.appointment_end_at,
+               arrival_event.arrival_at,
+               departure_event.departure_at,
+               detention_event.dwell_minutes,
+               detention_event.detention_state,
+               loads.status,
+               loads.updated_at
+        from ranked_stops
+        join loads
+          on loads.id = ranked_stops.load_id
+         and loads.company_name = $1
+        left join customers
+          on customers.id = loads.customer_id
+         and customers.company_name = loads.company_name
+        left join lateral (
+            select carrier_identity.carrier_id,
+                   coalesce(carriers.name, carrier_identity.carrier_name) as carrier
+            from (
+                select
+                    case
+                        when coalesce(load_events.event_data->>'carrier_id', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                        then (load_events.event_data->>'carrier_id')::uuid
+                        else null::uuid
+                    end as carrier_id,
+                    nullif(coalesce(load_events.event_data->>'carrier', load_events.event_data->>'carrier_name'), '') as carrier_name
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'carrier_id'
+                      or load_events.event_data ? 'carrier'
+                      or load_events.event_data ? 'carrier_name'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) carrier_identity
+            left join carriers
+              on carriers.id = carrier_identity.carrier_id
+             and carriers.company_name = loads.company_name
+        ) carrier_event on true
+        left join lateral (
+            select load_appointments.id as appointment_id,
+                   load_appointments.state as appointment_state,
+                   coalesce(load_appointments.confirmed_start_at, load_appointments.requested_start_at) as appointment_start_at,
+                   coalesce(load_appointments.confirmed_end_at, load_appointments.requested_end_at) as appointment_end_at
+            from load_appointments
+            where load_appointments.company_name = loads.company_name
+              and load_appointments.load_id = loads.id
+              and load_appointments.stop_type = ranked_stops.activity_type
+              and ranked_stops.activity_type in ('pickup', 'delivery')
+            order by
+                case load_appointments.state
+                    when 'confirmed' then 1
+                    when 'changed' then 2
+                    when 'requested' then 3
+                    else 4
+                end,
+                coalesce(load_appointments.confirmed_start_at, load_appointments.requested_start_at) desc nulls last,
+                load_appointments.updated_at desc
+            limit 1
+        ) appointment_event on true
+        left join lateral (
+            select
+                case
+                    when coalesce(load_events.event_data->>'occurred_at', load_events.event_data->>'arrival_at', '') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'occurred_at', load_events.event_data->>'arrival_at')::timestamptz
+                    else load_events.created_at
+                end as arrival_at
+            from load_events
+            left join tracking_geofence_configurations geofences
+              on geofences.company_name = loads.company_name
+             and geofences.geofence_id::text = load_events.event_data->>'geofence_id'
+            where load_events.load_id = loads.id
+              and (
+                  geofences.location_id = $2
+                  or load_events.event_data->>'location_id' = $2::text
+              )
+              and (
+                  load_events.event_data ? 'arrival_at'
+                  or coalesce(load_events.event_data->>'geofence_boundary_action', '') = 'enter'
+                  or coalesce(load_events.event_data->>'geofence_event_type', '') in ('enter', 'entry', 'arrival_candidate', 'yard_arrival', 'detention_start_candidate')
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) arrival_event on true
+        left join lateral (
+            select
+                case
+                    when coalesce(load_events.event_data->>'occurred_at', load_events.event_data->>'departure_at', '') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'occurred_at', load_events.event_data->>'departure_at')::timestamptz
+                    else load_events.created_at
+                end as departure_at
+            from load_events
+            left join tracking_geofence_configurations geofences
+              on geofences.company_name = loads.company_name
+             and geofences.geofence_id::text = load_events.event_data->>'geofence_id'
+            where load_events.load_id = loads.id
+              and (
+                  geofences.location_id = $2
+                  or load_events.event_data->>'location_id' = $2::text
+              )
+              and (
+                  load_events.event_data ? 'departure_at'
+                  or coalesce(load_events.event_data->>'geofence_boundary_action', '') = 'exit'
+                  or coalesce(load_events.event_data->>'geofence_event_type', '') in ('exit', 'departure_candidate', 'yard_departure')
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) departure_event on true
+        left join lateral (
+            select load_detention_events.dwell_minutes,
+                   load_detention_events.detention_state
+            from load_detention_events
+            where load_detention_events.company_name = loads.company_name
+              and load_detention_events.load_id = loads.id
+              and load_detention_events.stop_type = ranked_stops.activity_type
+              and ranked_stops.activity_type in ('pickup', 'delivery')
+            order by load_detention_events.updated_at desc
+            limit 1
+        ) detention_event on true
+        order by coalesce(
+                     departure_event.departure_at,
+                     arrival_event.arrival_at,
+                     appointment_event.appointment_start_at,
+                     ranked_stops.activity_updated_at,
+                     loads.updated_at
+                 ) desc,
+                 loads.updated_at desc,
+                 loads.id
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_location_open_loads(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    activity: Option<&str>,
+    limit: i64,
+) -> Result<Vec<LocationOpenLoadRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationOpenLoadRecord>(
+        r#"
+        with matched_stops as (
+            select loads.id as load_id,
+                   'pickup'::text as activity_type,
+                   loads.updated_at as activity_updated_at
+            from loads
+            where loads.company_name = $1
+              and loads.origin_location_id = $2
+              and lower(loads.status) not in ('delivered', 'closed', 'cancelled', 'canceled', 'archived')
+
+            union all
+
+            select loads.id as load_id,
+                   'delivery'::text as activity_type,
+                   loads.updated_at as activity_updated_at
+            from loads
+            where loads.company_name = $1
+              and loads.destination_location_id = $2
+              and lower(loads.status) not in ('delivered', 'closed', 'cancelled', 'canceled', 'archived')
+
+            union all
+
+            select loads.id as load_id,
+                   lower(geofences.geofence_type) as activity_type,
+                   max(load_events.created_at) as activity_updated_at
+            from loads
+            join load_events
+              on load_events.load_id = loads.id
+            join tracking_geofence_configurations geofences
+              on geofences.company_name = loads.company_name
+             and geofences.location_id = $2
+             and geofences.geofence_id::text = load_events.event_data->>'geofence_id'
+            where loads.company_name = $1
+              and lower(loads.status) not in ('delivered', 'closed', 'cancelled', 'canceled', 'archived')
+              and lower(geofences.geofence_type) in ('yard', 'terminal')
+            group by loads.id, lower(geofences.geofence_type)
+        ),
+        ranked_stops as (
+            select distinct on (load_id, activity_type)
+                   load_id,
+                   activity_type,
+                   activity_updated_at
+            from matched_stops
+            order by load_id, activity_type, activity_updated_at desc
+        )
+        select loads.id as load_id,
+               loads.load_number,
+               '/loads/' || loads.id::text as load_route,
+               '/tracking?selected_id=' || loads.id::text as tracking_route,
+               ranked_stops.activity_type,
+               loads.customer_id,
+               customers.name as customer,
+               carrier_event.carrier_id,
+               carrier_event.carrier,
+               appointment_event.appointment_id,
+               appointment_event.appointment_state,
+               appointment_event.appointment_start_at,
+               appointment_event.appointment_end_at,
+               tracking_event.tracking_state,
+               tracking_event.next_check_call_due_at,
+               loads.status,
+               loads.updated_at
+        from ranked_stops
+        join loads
+          on loads.id = ranked_stops.load_id
+         and loads.company_name = $1
+        left join customers
+          on customers.id = loads.customer_id
+         and customers.company_name = loads.company_name
+        left join lateral (
+            select carrier_identity.carrier_id,
+                   coalesce(carriers.name, carrier_identity.carrier_name) as carrier
+            from (
+                select
+                    case
+                        when coalesce(load_events.event_data->>'carrier_id', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                        then (load_events.event_data->>'carrier_id')::uuid
+                        else null::uuid
+                    end as carrier_id,
+                    nullif(coalesce(load_events.event_data->>'carrier', load_events.event_data->>'carrier_name'), '') as carrier_name
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'carrier_id'
+                      or load_events.event_data ? 'carrier'
+                      or load_events.event_data ? 'carrier_name'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) carrier_identity
+            left join carriers
+              on carriers.id = carrier_identity.carrier_id
+             and carriers.company_name = loads.company_name
+        ) carrier_event on true
+        left join lateral (
+            select load_appointments.id as appointment_id,
+                   load_appointments.state as appointment_state,
+                   coalesce(load_appointments.confirmed_start_at, load_appointments.requested_start_at) as appointment_start_at,
+                   coalesce(load_appointments.confirmed_end_at, load_appointments.requested_end_at) as appointment_end_at
+            from load_appointments
+            where load_appointments.company_name = loads.company_name
+              and load_appointments.load_id = loads.id
+              and load_appointments.stop_type = ranked_stops.activity_type
+              and ranked_stops.activity_type in ('pickup', 'delivery')
+            order by
+                case load_appointments.state
+                    when 'confirmed' then 1
+                    when 'changed' then 2
+                    when 'requested' then 3
+                    else 4
+                end,
+                coalesce(load_appointments.confirmed_start_at, load_appointments.requested_start_at) asc nulls last,
+                load_appointments.updated_at desc
+            limit 1
+        ) appointment_event on true
+        left join lateral (
+            select nullif(coalesce(load_events.event_data->>'tracking_state', load_events.event_data->>'status'), '') as tracking_state,
+                   case
+                       when coalesce(load_events.event_data->>'next_check_call_due_at', '') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                       then (load_events.event_data->>'next_check_call_due_at')::timestamptz
+                       else null::timestamptz
+                   end as next_check_call_due_at
+            from load_events
+            where load_events.load_id = loads.id
+              and (
+                  load_events.event_type ilike '%tracking%'
+                  or load_events.event_data ? 'tracking_state'
+                  or load_events.event_data ? 'next_check_call_due_at'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) tracking_event on true
+        where (
+            $3::text is null
+            or ranked_stops.activity_type = $3
+            or ($3::text = 'appointment' and appointment_event.appointment_id is not null)
+        )
+        order by coalesce(
+                     appointment_event.appointment_start_at,
+                     tracking_event.next_check_call_due_at,
+                     ranked_stops.activity_updated_at,
+                     loads.updated_at
+                 ) asc nulls last,
+                 loads.updated_at desc,
+                 loads.id
+        limit $4
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(activity)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_location_documents(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Vec<LocationDocumentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationDocumentRecord>(
+        r#"
+        select link.id as link_id,
+               link.location_id,
+               documents.id as document_id,
+               documents.file_name,
+               documents.document_type,
+               link.location_document_type,
+               documents.status,
+               coalesce(nullif(documents.virus_scan_status, ''), 'pending') as virus_scan_status,
+               case
+                   when lower(coalesce(nullif(documents.virus_scan_status, ''), 'pending')) in ('failed', 'infected') then 'scan_failed'
+                   when lower(coalesce(nullif(documents.virus_scan_status, ''), 'pending')) <> 'clean' then 'scan_pending'
+                   when lower(documents.status) in ('rejected', 'deleted', 'purged', 'archived', 'legal_hold') then 'blocked_status'
+                   else null::text
+               end as blocked_state,
+               coalesce(nullif(documents.source, ''), 'upload') as source,
+               documents.received_at,
+               link.notes,
+               documents.created_at as document_created_at,
+               documents.updated_at as document_updated_at,
+               link.created_at as linked_at
+        from location_document_links link
+        join documents
+          on documents.id = link.document_id
+         and documents.company_name = link.company_name
+        where link.company_name = $1
+          and link.location_id = $2
+        order by
+            case link.location_document_type
+                when 'facility_instructions' then 1
+                when 'routing_guide' then 2
+                when 'security_procedure' then 3
+                when 'dock_map' then 4
+                when 'appointment_instructions' then 5
+                when 'permit' then 6
+                when 'photo' then 7
+                else 8
+            end,
+            documents.updated_at desc,
+            documents.id
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_all(db)
     .await
 }
 
@@ -4308,6 +6143,33 @@ async fn fetch_location_restricted_instructions_for_company(
     .await
 }
 
+async fn fetch_location_instructions_for_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Option<LocationInstructionsRow>, sqlx::Error> {
+    sqlx::query_as::<_, LocationInstructionsRow>(
+        r#"
+        select id,
+               location_id,
+               internal_dispatch_instructions,
+               driver_facing_instructions,
+               restricted_instructions,
+               link_to_loads,
+               link_to_new_load,
+               last_update_reason,
+               created_at,
+               updated_at
+        from location_instructions
+        where company_name = $1 and location_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_optional(db)
+    .await
+}
+
 fn location_restricted_instructions_record_from_row(
     row: LocationRestrictedInstructionsRow,
 ) -> LocationRestrictedInstructionsRecord {
@@ -4324,6 +6186,62 @@ fn location_restricted_instructions_record_from_row(
         created_at: row.created_at,
         updated_at: row.updated_at,
     }
+}
+
+fn location_instructions_response_record(
+    row: &LocationInstructionsRow,
+    user: &AuthUser,
+) -> LocationInstructionsRecord {
+    let restricted_allowed = location_restricted_instructions_allowed(user);
+    LocationInstructionsRecord {
+        id: row.id,
+        location_id: row.location_id,
+        internal_dispatch_instructions: row.internal_dispatch_instructions.clone(),
+        driver_facing_instructions: row.driver_facing_instructions.clone(),
+        restricted_instructions: if restricted_allowed {
+            row.restricted_instructions.clone()
+        } else {
+            row.restricted_instructions
+                .as_ref()
+                .map(|_| "[restricted]".to_string())
+        },
+        restricted_fields_redacted: !restricted_allowed && row.restricted_instructions.is_some(),
+        redaction_reason: (!restricted_allowed && row.restricted_instructions.is_some())
+            .then_some("location_restricted_instructions_permission_required"),
+        link_to_loads: row.link_to_loads,
+        link_to_new_load: row.link_to_new_load,
+        loads_route: format!("/loads?location_id={}", row.location_id),
+        new_load_route: format!("/loads/new?location_id={}", row.location_id),
+        last_update_reason: row.last_update_reason.clone(),
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }
+}
+
+fn location_instructions_project_update(
+    existing: &LocationInstructionsRow,
+    update: &NormalizedLocationInstructionsUpdate,
+) -> LocationInstructionsRow {
+    let mut projected = existing.clone();
+    if update.internal_dispatch_instructions.is_some() {
+        projected.internal_dispatch_instructions = update.internal_dispatch_instructions.clone();
+    }
+    if update.driver_facing_instructions.is_some() {
+        projected.driver_facing_instructions = update.driver_facing_instructions.clone();
+    }
+    if update.restricted_instructions.is_some() {
+        projected.restricted_instructions = update.restricted_instructions.clone();
+    }
+    if let Some(value) = update.link_to_loads {
+        projected.link_to_loads = value;
+    }
+    if let Some(value) = update.link_to_new_load {
+        projected.link_to_new_load = value;
+    }
+    if update.reason.is_some() {
+        projected.last_update_reason = update.reason.clone();
+    }
+    projected
 }
 
 fn location_restricted_instructions_response_record(
@@ -5418,6 +7336,62 @@ fn validate_location_restricted_instructions_update_request(
         || normalized.sensitive_facility_instructions.is_some();
     if !has_update {
         return Err("missing_location_restricted_instructions_update_fields");
+    }
+
+    Ok(normalized)
+}
+
+fn validate_location_instructions_update_request(
+    request: &LocationInstructionsUpdateRequest,
+) -> Result<NormalizedLocationInstructionsUpdate, &'static str> {
+    let internal_dispatch_instructions =
+        normalize_location_text(request.internal_dispatch_instructions.as_deref());
+    let driver_facing_instructions =
+        normalize_location_text(request.driver_facing_instructions.as_deref());
+    let restricted_instructions =
+        normalize_location_text(request.restricted_instructions.as_deref());
+    let reason = normalize_location_text(request.reason.as_deref());
+
+    for (supplied, normalized_value, error) in [
+        (
+            request.internal_dispatch_instructions.is_some(),
+            internal_dispatch_instructions.as_deref(),
+            "missing_location_internal_dispatch_instructions",
+        ),
+        (
+            request.driver_facing_instructions.is_some(),
+            driver_facing_instructions.as_deref(),
+            "missing_location_driver_facing_instructions",
+        ),
+        (
+            request.restricted_instructions.is_some(),
+            restricted_instructions.as_deref(),
+            "missing_location_restricted_instructions",
+        ),
+    ] {
+        if supplied && normalized_value.is_none() {
+            return Err(error);
+        }
+    }
+    if request.restricted_instructions.is_some() && reason.is_none() {
+        return Err("location_restricted_instructions_reason_required");
+    }
+
+    let normalized = NormalizedLocationInstructionsUpdate {
+        internal_dispatch_instructions,
+        driver_facing_instructions,
+        restricted_instructions,
+        link_to_loads: request.link_to_loads,
+        link_to_new_load: request.link_to_new_load,
+        reason,
+    };
+    let has_update = normalized.internal_dispatch_instructions.is_some()
+        || normalized.driver_facing_instructions.is_some()
+        || normalized.restricted_instructions.is_some()
+        || normalized.link_to_loads.is_some()
+        || normalized.link_to_new_load.is_some();
+    if !has_update {
+        return Err("missing_location_instructions_update_fields");
     }
 
     Ok(normalized)
@@ -6528,6 +8502,81 @@ async fn write_location_contact_update_audit(
     .await
 }
 
+async fn write_location_customers_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    location: &LocationRecord,
+    before: &[LocationCustomerLinkRecord],
+    after: &[LocationCustomerLinkRecord],
+    changes: &[&'static str],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_customers_update_audit_event(
+            actor,
+            company_name,
+            location,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_location_carriers_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    location: &LocationRecord,
+    before: &[LocationCarrierLinkRecord],
+    after: &[LocationCarrierLinkRecord],
+    changes: &[&'static str],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_carriers_update_audit_event(
+            actor,
+            company_name,
+            location,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_location_documents_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    location: &LocationRecord,
+    before: &[LocationDocumentRecord],
+    after: &[LocationDocumentRecord],
+    changes: &[&'static str],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_documents_update_audit_event(
+            actor,
+            company_name,
+            location,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
 async fn write_location_hours_update_audit(
     db: &sqlx::PgPool,
     actor: &AuthUser,
@@ -6645,6 +8694,33 @@ async fn write_location_restricted_instructions_update_audit(
             actor,
             company_name,
             location_id,
+            before,
+            after,
+            changes,
+            reason,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_location_instructions_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    location: &LocationRecord,
+    before: Option<&LocationInstructionsRow>,
+    after: &LocationInstructionsRow,
+    changes: &[LocationFieldChange],
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_instructions_update_audit_event(
+            actor,
+            company_name,
+            location,
             before,
             after,
             changes,
@@ -7307,6 +9383,44 @@ fn location_restricted_instructions_update_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+fn location_instructions_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    location: &LocationRecord,
+    before: Option<&LocationInstructionsRow>,
+    after: &LocationInstructionsRow,
+    changes: &[LocationFieldChange],
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "PUT /api/locations/:id/instructions",
+            "operation": "location_instructions_update",
+            "location_id": location.id,
+            "location_name": location.name,
+            "instructions_id": after.id,
+            "reason": reason,
+            "before": before.map(location_instructions_audit_snapshot),
+            "after": location_instructions_audit_snapshot(after),
+            "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+            "changes": location_instructions_change_audit_map(changes),
+        }),
+        1,
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/locations/:id/instructions")
+    .with_operation("location_instructions_update")
+    .with_record(Some("location_instructions"), Some(&after.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
 fn location_contact_audit_snapshot(contact: &LocationContactRecord) -> serde_json::Value {
     json!({
         "id": contact.id,
@@ -7334,6 +9448,166 @@ fn location_contact_change_audit_map(changes: &[LocationFieldChange]) -> serde_j
         );
     }
     serde_json::Value::Object(values)
+}
+
+fn location_customers_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    location: &LocationRecord,
+    before: &[LocationCustomerLinkRecord],
+    after: &[LocationCustomerLinkRecord],
+    changes: &[&'static str],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "PUT /api/locations/:id/customers",
+            "operation": "location_customers_update",
+            "location_id": location.id,
+            "location_name": location.name,
+            "before": location_customer_link_audit_snapshot(before),
+            "after": location_customer_link_audit_snapshot(after),
+            "changed_fields": changes,
+        }),
+        after.len(),
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/locations/:id/customers")
+    .with_operation("location_customers_update")
+    .with_record(Some("location"), Some(&location.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_customer_link_audit_snapshot(
+    links: &[LocationCustomerLinkRecord],
+) -> serde_json::Value {
+    json!(
+        links
+            .iter()
+            .map(|link| {
+                json!({
+                    "customer_id": link.customer_id,
+                    "customer_name": link.customer_name,
+                    "relationship_type": link.relationship_type,
+                    "active": link.active,
+                    "appointment_rules_present": link.appointment_rules.as_object().is_some_and(|value| !value.is_empty()),
+                    "access_rules_present": link.access_rules.as_object().is_some_and(|value| !value.is_empty()),
+                    "notes_present": link.notes.is_some(),
+                })
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+fn location_carriers_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    location: &LocationRecord,
+    before: &[LocationCarrierLinkRecord],
+    after: &[LocationCarrierLinkRecord],
+    changes: &[&'static str],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "PUT /api/locations/:id/carriers",
+            "operation": "location_carriers_update",
+            "location_id": location.id,
+            "location_name": location.name,
+            "before": location_carrier_link_audit_snapshot(before),
+            "after": location_carrier_link_audit_snapshot(after),
+            "changed_fields": changes,
+        }),
+        after.len(),
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/locations/:id/carriers")
+    .with_operation("location_carriers_update")
+    .with_record(Some("location"), Some(&location.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_carrier_link_audit_snapshot(links: &[LocationCarrierLinkRecord]) -> serde_json::Value {
+    json!(
+        links
+            .iter()
+            .map(|link| {
+                json!({
+                    "carrier_id": link.carrier_id,
+                    "carrier_name": link.carrier_name,
+                    "relationship_type": link.relationship_type,
+                    "active": link.active,
+                    "terminal_rules_present": link.terminal_rules.as_object().is_some_and(|value| !value.is_empty()),
+                    "yard_rules_present": link.yard_rules.as_object().is_some_and(|value| !value.is_empty()),
+                    "shop_rules_present": link.shop_rules.as_object().is_some_and(|value| !value.is_empty()),
+                    "notes_present": link.notes.is_some(),
+                })
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+fn location_documents_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    location: &LocationRecord,
+    before: &[LocationDocumentRecord],
+    after: &[LocationDocumentRecord],
+    changes: &[&'static str],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "PUT /api/locations/:id/documents",
+            "operation": "location_documents_update",
+            "location_id": location.id,
+            "location_name": location.name,
+            "before": location_document_link_audit_snapshot(before),
+            "after": location_document_link_audit_snapshot(after),
+            "changed_fields": changes,
+        }),
+        after.len(),
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/locations/:id/documents")
+    .with_operation("location_documents_update")
+    .with_record(Some("location"), Some(&location.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_document_link_audit_snapshot(links: &[LocationDocumentRecord]) -> serde_json::Value {
+    json!(links
+        .iter()
+        .map(|link| {
+            json!({
+                "document_id": link.document_id,
+                "document_type": link.document_type,
+                "location_document_type": link.location_document_type,
+                "status": link.status,
+                "virus_scan_status": link.virus_scan_status,
+                "blocked_state": link.blocked_state,
+                "notes_present": link.notes.is_some(),
+            })
+        })
+        .collect::<Vec<_>>())
 }
 
 fn location_hours_audit_snapshot(hours: &LocationHoursRecord) -> serde_json::Value {
@@ -7484,6 +9758,39 @@ fn location_change_audit_map(changes: &[LocationFieldChange]) -> serde_json::Val
             json!({
                 "before": before,
                 "after": after,
+            }),
+        );
+    }
+    serde_json::Value::Object(values)
+}
+
+fn location_instructions_audit_snapshot(row: &LocationInstructionsRow) -> serde_json::Value {
+    json!({
+        "id": row.id,
+        "location_id": row.location_id,
+        "internal_dispatch_instructions_present": row.internal_dispatch_instructions.is_some(),
+        "driver_facing_instructions_present": row.driver_facing_instructions.is_some(),
+        "restricted_instructions_present": row.restricted_instructions.is_some(),
+        "link_to_loads": row.link_to_loads,
+        "link_to_new_load": row.link_to_new_load,
+        "last_update_reason_present": row.last_update_reason.is_some(),
+    })
+}
+
+fn location_instructions_change_audit_map(changes: &[LocationFieldChange]) -> serde_json::Value {
+    let mut values = serde_json::Map::new();
+    for change in changes {
+        let redacted = matches!(
+            change.field,
+            "internal_dispatch_instructions"
+                | "driver_facing_instructions"
+                | "restricted_instructions"
+        );
+        values.insert(
+            change.field.to_string(),
+            json!({
+                "before": if redacted { change.before.as_ref().map(|_| "[redacted]".to_string()) } else { change.before.clone() },
+                "after": if redacted { change.after.as_ref().map(|_| "[redacted]".to_string()) } else { change.after.clone() },
             }),
         );
     }
@@ -7882,6 +10189,44 @@ fn location_restricted_instructions_record_changes(
     changes
 }
 
+fn location_instructions_record_changes(
+    before: Option<&LocationInstructionsRow>,
+    after: &LocationInstructionsRow,
+) -> Vec<LocationFieldChange> {
+    let mut changes = Vec::new();
+    push_location_record_change(
+        &mut changes,
+        "internal_dispatch_instructions",
+        before.and_then(|record| record.internal_dispatch_instructions.clone()),
+        after.internal_dispatch_instructions.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "driver_facing_instructions",
+        before.and_then(|record| record.driver_facing_instructions.clone()),
+        after.driver_facing_instructions.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "restricted_instructions",
+        before.and_then(|record| record.restricted_instructions.clone()),
+        after.restricted_instructions.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "link_to_loads",
+        before.map(|record| record.link_to_loads.to_string()),
+        Some(after.link_to_loads.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "link_to_new_load",
+        before.map(|record| record.link_to_new_load.to_string()),
+        Some(after.link_to_new_load.to_string()),
+    );
+    changes
+}
+
 fn push_location_json_change(
     changes: &mut Vec<LocationFieldChange>,
     field: &'static str,
@@ -8070,6 +10415,353 @@ fn location_update_changes(
         request.linked_carrier_ids.as_ref().map(location_uuid_list),
     );
     changes
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LocationCustomerScopeError {
+    NotFound,
+    QueryFailed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LocationCarrierScopeError {
+    NotFound,
+    QueryFailed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LocationDocumentScopeError {
+    NotFound,
+    QueryFailed,
+}
+
+fn validate_location_customer_links_update(
+    request: &LocationCustomerLinksUpdateRequest,
+) -> Result<Vec<NormalizedLocationCustomerLink>, &'static str> {
+    if request.customers.len() > 100 {
+        return Err("location_customer_link_limit_exceeded");
+    }
+    let mut seen = HashSet::new();
+    let mut links = Vec::with_capacity(request.customers.len());
+    for item in &request.customers {
+        if item.customer_id == Uuid::nil() {
+            return Err("invalid_location_customer_id");
+        }
+        if !seen.insert(item.customer_id) {
+            return Err("duplicate_location_customer_link");
+        }
+        let relationship_type =
+            validate_location_customer_relationship(item.relationship_type.as_deref())?;
+        let appointment_rules = validate_location_customer_rules(
+            item.appointment_rules.as_ref(),
+            "invalid_location_customer_appointment_rules",
+        )?;
+        let access_rules = validate_location_customer_rules(
+            item.access_rules.as_ref(),
+            "invalid_location_customer_access_rules",
+        )?;
+        let notes = normalize_location_text(item.notes.as_deref());
+        links.push(NormalizedLocationCustomerLink {
+            customer_id: item.customer_id,
+            relationship_type,
+            active: item.active.unwrap_or(true),
+            appointment_rules,
+            access_rules,
+            notes,
+        });
+    }
+    Ok(links)
+}
+
+fn validate_location_customer_relationship(value: Option<&str>) -> Result<String, &'static str> {
+    let relationship = normalize_location_token(value).unwrap_or_else(|| "facility".to_string());
+    match relationship.as_str() {
+        "facility" | "shipper" | "receiver" | "bill_to" | "consignee" | "third_party"
+        | "preferred" | "restricted" => Ok(relationship),
+        _ => Err("invalid_location_customer_relationship"),
+    }
+}
+
+fn validate_location_customer_rules(
+    value: Option<&serde_json::Value>,
+    code: &'static str,
+) -> Result<serde_json::Value, &'static str> {
+    let Some(value) = value else {
+        return Ok(json!({}));
+    };
+    if !value.is_object() {
+        return Err(code);
+    }
+    Ok(value.clone())
+}
+
+async fn validate_location_customer_company_scope(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    links: &[NormalizedLocationCustomerLink],
+) -> Result<(), LocationCustomerScopeError> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    let customer_ids = links
+        .iter()
+        .map(|link| link.customer_id)
+        .collect::<Vec<_>>();
+    let count = sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from customers
+        where company_name = $1 and id = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(&customer_ids)
+    .fetch_one(db)
+    .await
+    .map_err(|_| LocationCustomerScopeError::QueryFailed)?;
+    if count == customer_ids.len() as i64 {
+        Ok(())
+    } else {
+        Err(LocationCustomerScopeError::NotFound)
+    }
+}
+
+fn location_customer_link_changes(
+    before: &[LocationCustomerLinkRecord],
+    after: &[LocationCustomerLinkRecord],
+) -> Vec<&'static str> {
+    if location_customer_link_audit_snapshot(before) == location_customer_link_audit_snapshot(after)
+    {
+        Vec::new()
+    } else {
+        vec!["linked_customers"]
+    }
+}
+
+fn validate_location_carrier_links_update(
+    request: &LocationCarrierLinksUpdateRequest,
+) -> Result<Vec<NormalizedLocationCarrierLink>, &'static str> {
+    if request.carriers.len() > 100 {
+        return Err("location_carrier_link_limit_exceeded");
+    }
+    let mut seen = HashSet::new();
+    let mut links = Vec::with_capacity(request.carriers.len());
+    for item in &request.carriers {
+        if item.carrier_id == Uuid::nil() {
+            return Err("invalid_location_carrier_id");
+        }
+        if !seen.insert(item.carrier_id) {
+            return Err("duplicate_location_carrier_link");
+        }
+        let relationship_type =
+            validate_location_carrier_relationship(item.relationship_type.as_deref())?;
+        let terminal_rules = validate_location_carrier_rules(
+            item.terminal_rules.as_ref(),
+            "invalid_location_carrier_terminal_rules",
+        )?;
+        let yard_rules = validate_location_carrier_rules(
+            item.yard_rules.as_ref(),
+            "invalid_location_carrier_yard_rules",
+        )?;
+        let shop_rules = validate_location_carrier_rules(
+            item.shop_rules.as_ref(),
+            "invalid_location_carrier_shop_rules",
+        )?;
+        let notes = normalize_location_text(item.notes.as_deref());
+        links.push(NormalizedLocationCarrierLink {
+            carrier_id: item.carrier_id,
+            relationship_type,
+            active: item.active.unwrap_or(true),
+            terminal_rules,
+            yard_rules,
+            shop_rules,
+            notes,
+        });
+    }
+    Ok(links)
+}
+
+fn validate_location_carrier_relationship(value: Option<&str>) -> Result<String, &'static str> {
+    let relationship = normalize_location_token(value).unwrap_or_else(|| "terminal".to_string());
+    match relationship.as_str() {
+        "terminal" | "yard" | "shop" | "home_terminal" | "maintenance_shop" | "drop_yard"
+        | "preferred" | "restricted" | "facility" => Ok(relationship),
+        _ => Err("invalid_location_carrier_relationship"),
+    }
+}
+
+fn validate_location_carrier_rules(
+    value: Option<&serde_json::Value>,
+    code: &'static str,
+) -> Result<serde_json::Value, &'static str> {
+    let Some(value) = value else {
+        return Ok(json!({}));
+    };
+    if !value.is_object() {
+        return Err(code);
+    }
+    Ok(value.clone())
+}
+
+async fn validate_location_carrier_company_scope(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    links: &[NormalizedLocationCarrierLink],
+) -> Result<(), LocationCarrierScopeError> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    let carrier_ids = links.iter().map(|link| link.carrier_id).collect::<Vec<_>>();
+    let count = sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from carriers
+        where company_name = $1 and id = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(&carrier_ids)
+    .fetch_one(db)
+    .await
+    .map_err(|_| LocationCarrierScopeError::QueryFailed)?;
+    if count == carrier_ids.len() as i64 {
+        Ok(())
+    } else {
+        Err(LocationCarrierScopeError::NotFound)
+    }
+}
+
+fn location_carrier_link_changes(
+    before: &[LocationCarrierLinkRecord],
+    after: &[LocationCarrierLinkRecord],
+) -> Vec<&'static str> {
+    if location_carrier_link_audit_snapshot(before) == location_carrier_link_audit_snapshot(after) {
+        Vec::new()
+    } else {
+        vec!["linked_carriers"]
+    }
+}
+
+fn validate_location_documents_update(
+    request: &LocationDocumentsUpdateRequest,
+) -> Result<Vec<NormalizedLocationDocumentLink>, &'static str> {
+    if request.documents.len() > 100 {
+        return Err("location_document_link_limit_exceeded");
+    }
+    let mut seen = HashSet::new();
+    let mut links = Vec::with_capacity(request.documents.len());
+    for item in &request.documents {
+        if item.document_id == Uuid::nil() {
+            return Err("invalid_location_document_id");
+        }
+        if !seen.insert(item.document_id) {
+            return Err("duplicate_location_document_link");
+        }
+        let location_document_type =
+            validate_location_document_type(item.location_document_type.as_deref())?;
+        links.push(NormalizedLocationDocumentLink {
+            document_id: item.document_id,
+            location_document_type,
+            notes: normalize_location_text(item.notes.as_deref()),
+        });
+    }
+    Ok(links)
+}
+
+fn validate_location_document_type(value: Option<&str>) -> Result<String, &'static str> {
+    let document_type =
+        normalize_location_token(value).unwrap_or_else(|| "facility_instructions".to_string());
+    match document_type.as_str() {
+        "facility_instructions"
+        | "routing_guide"
+        | "security_procedure"
+        | "dock_map"
+        | "appointment_instructions"
+        | "photo"
+        | "permit"
+        | "custom" => Ok(document_type),
+        _ => Err("invalid_location_document_type"),
+    }
+}
+
+async fn validate_location_document_company_scope(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    links: &[NormalizedLocationDocumentLink],
+) -> Result<(), LocationDocumentScopeError> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    let document_ids = links
+        .iter()
+        .map(|link| link.document_id)
+        .collect::<Vec<_>>();
+    let count = sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from documents
+        where company_name = $1 and id = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(&document_ids)
+    .fetch_one(db)
+    .await
+    .map_err(|_| LocationDocumentScopeError::QueryFailed)?;
+    if count == document_ids.len() as i64 {
+        Ok(())
+    } else {
+        Err(LocationDocumentScopeError::NotFound)
+    }
+}
+
+fn location_document_link_changes(
+    before: &[LocationDocumentRecord],
+    after: &[LocationDocumentRecord],
+) -> Vec<&'static str> {
+    if location_document_link_audit_snapshot(before) == location_document_link_audit_snapshot(after)
+    {
+        Vec::new()
+    } else {
+        vec!["linked_documents"]
+    }
+}
+
+fn location_documents_allowed(user: &AuthUser) -> bool {
+    has_permission(user, SEARCH_DOCUMENTS)
+        || has_permission(user, "documents.view")
+        || has_permission(user, "documents.link")
+        || has_permission(user, "documents.admin")
+        || has_permission(user, "locations.documents")
+        || has_permission(user, "locations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn location_load_history_limit(limit: Option<i64>) -> i64 {
+    match limit {
+        Some(value) if value > 0 => value.min(100),
+        _ => 25,
+    }
+}
+
+fn location_open_loads_limit(limit: Option<i64>) -> i64 {
+    match limit {
+        Some(value) if value > 0 => value.min(100),
+        _ => 25,
+    }
+}
+
+fn normalize_location_open_load_activity(
+    value: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    let Some(activity) = normalize_location_token(value) else {
+        return Ok(None);
+    };
+    match activity.as_str() {
+        "all" => Ok(None),
+        "pickup" | "delivery" | "yard" | "terminal" | "appointment" => Ok(Some(activity)),
+        _ => Err("invalid_location_open_load_activity"),
+    }
 }
 
 fn push_location_change(
@@ -8954,6 +11646,492 @@ mod tests {
         assert!(source.contains("location_contact_update"));
         assert!(source.contains("PATCH /api/locations/:id/contacts/:contact_id"));
         assert!(source.contains("location_contact_update_audit_failed"));
+    }
+
+    #[test]
+    fn location_customer_links_are_route_owned_scoped_rule_aware_and_audited() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration =
+            include_str!("../../../backend/migrations/0211_location_customer_links.sql");
+
+        for expected in [
+            "\"/:id/customers\"",
+            "get(list_location_customers).put(update_location_customers)",
+            "struct LocationCustomerLinkRecord",
+            "struct LocationCustomerLinksUpdateRequest",
+            "location_customer_links",
+            "validate_location_customer_company_scope",
+            "location_customer_not_found",
+            "appointment_rules",
+            "access_rules",
+            "linked_customer_ids = $3",
+            "location_customers_update",
+            "PUT /api/locations/:id/customers",
+            "location_customers_audit_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location customer link contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/locations/:id/customers",
+            "PUT  /api/locations/:id/customers",
+            "Location linked customers",
+            "location_customer_links",
+            "location_customer_not_found",
+            "backend/migrations/0211_location_customer_links.sql",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location customer route doc {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists location_customer_links",
+            "location_id uuid not null references locations(id) on delete cascade",
+            "customer_id uuid not null references customers(id) on delete cascade",
+            "location_customer_links_unique_idx",
+            "location_customer_links_location_idx",
+            "location_customer_links_customer_idx",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing location customer migration contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_customer_link_validation_rejects_duplicates_bad_rules_and_relationships() {
+        let customer_id = Uuid::from_u128(901);
+        let valid = LocationCustomerLinksUpdateRequest {
+            customers: vec![LocationCustomerLinkUpdateItem {
+                customer_id,
+                relationship_type: Some("preferred".to_string()),
+                active: Some(true),
+                appointment_rules: Some(json!({"appointment_required": true})),
+                access_rules: Some(json!({"gate": "north"})),
+                notes: Some("Customer-specific gate".to_string()),
+            }],
+        };
+        let normalized = validate_location_customer_links_update(&valid).expect("valid links");
+        assert_eq!(normalized.len(), 1);
+        assert_eq!(normalized[0].relationship_type, "preferred");
+        assert_eq!(
+            normalized[0].notes.as_deref(),
+            Some("Customer-specific gate")
+        );
+
+        let duplicate = LocationCustomerLinksUpdateRequest {
+            customers: vec![
+                LocationCustomerLinkUpdateItem {
+                    customer_id,
+                    ..Default::default()
+                },
+                LocationCustomerLinkUpdateItem {
+                    customer_id,
+                    ..Default::default()
+                },
+            ],
+        };
+        assert_eq!(
+            validate_location_customer_links_update(&duplicate).unwrap_err(),
+            "duplicate_location_customer_link"
+        );
+
+        let bad_relationship = LocationCustomerLinksUpdateRequest {
+            customers: vec![LocationCustomerLinkUpdateItem {
+                customer_id,
+                relationship_type: Some("mystery".to_string()),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            validate_location_customer_links_update(&bad_relationship).unwrap_err(),
+            "invalid_location_customer_relationship"
+        );
+
+        let bad_rules = LocationCustomerLinksUpdateRequest {
+            customers: vec![LocationCustomerLinkUpdateItem {
+                customer_id,
+                appointment_rules: Some(json!(["not", "object"])),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            validate_location_customer_links_update(&bad_rules).unwrap_err(),
+            "invalid_location_customer_appointment_rules"
+        );
+    }
+
+    #[test]
+    fn location_carrier_links_are_route_owned_scoped_rule_aware_and_audited() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration = include_str!("../../../backend/migrations/0216_location_carrier_links.sql");
+
+        for expected in [
+            "\"/:id/carriers\"",
+            "get(list_location_carriers).put(update_location_carriers)",
+            "struct LocationCarrierLinkRecord",
+            "struct LocationCarrierLinksUpdateRequest",
+            "location_carrier_links",
+            "validate_location_carrier_company_scope",
+            "location_carrier_not_found",
+            "terminal_rules",
+            "yard_rules",
+            "shop_rules",
+            "linked_carrier_ids = $3",
+            "location_carriers_update",
+            "PUT /api/locations/:id/carriers",
+            "location_carriers_audit_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location carrier link contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/locations/:id/carriers",
+            "PUT  /api/locations/:id/carriers",
+            "Location linked carriers",
+            "location_carrier_links",
+            "location_carrier_not_found",
+            "backend/migrations/0216_location_carrier_links.sql",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location carrier route doc {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists location_carrier_links",
+            "location_id uuid not null references locations(id) on delete cascade",
+            "carrier_id uuid not null references carriers(id) on delete cascade",
+            "terminal_rules jsonb not null default '{}'::jsonb",
+            "yard_rules jsonb not null default '{}'::jsonb",
+            "shop_rules jsonb not null default '{}'::jsonb",
+            "location_carrier_links_unique_idx",
+            "location_carrier_links_location_idx",
+            "location_carrier_links_carrier_idx",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing location carrier migration contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_carrier_link_validation_rejects_duplicates_bad_rules_and_relationships() {
+        let carrier_id = Uuid::from_u128(951);
+        let valid = LocationCarrierLinksUpdateRequest {
+            carriers: vec![LocationCarrierLinkUpdateItem {
+                carrier_id,
+                relationship_type: Some("maintenance shop".to_string()),
+                active: Some(true),
+                terminal_rules: Some(json!({"dispatch_window": "24x7"})),
+                yard_rules: Some(json!({"drop_trailer_allowed": true})),
+                shop_rules: Some(json!({"pm_slots": true})),
+                notes: Some("Carrier-specific terminal".to_string()),
+            }],
+        };
+        let normalized = validate_location_carrier_links_update(&valid).expect("valid links");
+        assert_eq!(normalized.len(), 1);
+        assert_eq!(normalized[0].relationship_type, "maintenance_shop");
+        assert_eq!(
+            normalized[0].notes.as_deref(),
+            Some("Carrier-specific terminal")
+        );
+
+        let duplicate = LocationCarrierLinksUpdateRequest {
+            carriers: vec![
+                LocationCarrierLinkUpdateItem {
+                    carrier_id,
+                    ..Default::default()
+                },
+                LocationCarrierLinkUpdateItem {
+                    carrier_id,
+                    ..Default::default()
+                },
+            ],
+        };
+        assert_eq!(
+            validate_location_carrier_links_update(&duplicate).unwrap_err(),
+            "duplicate_location_carrier_link"
+        );
+
+        let bad_relationship = LocationCarrierLinksUpdateRequest {
+            carriers: vec![LocationCarrierLinkUpdateItem {
+                carrier_id,
+                relationship_type: Some("mystery".to_string()),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            validate_location_carrier_links_update(&bad_relationship).unwrap_err(),
+            "invalid_location_carrier_relationship"
+        );
+
+        let bad_rules = LocationCarrierLinksUpdateRequest {
+            carriers: vec![LocationCarrierLinkUpdateItem {
+                carrier_id,
+                shop_rules: Some(json!(["not", "object"])),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            validate_location_carrier_links_update(&bad_rules).unwrap_err(),
+            "invalid_location_carrier_shop_rules"
+        );
+    }
+
+    #[test]
+    fn location_load_history_is_bounded_route_owned_and_documented() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/load-history\"",
+            "get(list_location_load_history)",
+            "struct LocationLoadHistoryRecord",
+            "struct LocationLoadHistoryQuery",
+            "fetch_location_load_history",
+            "origin_location_id = $2",
+            "destination_location_id = $2",
+            "tracking_geofence_configurations",
+            "load_appointments",
+            "load_detention_events",
+            "dwell_minutes",
+            "load_history_limit",
+            "\"/loads/\" || loads.id::text as load_route",
+            "location_load_history_query_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location load history contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/locations/:id/load-history",
+            "GET /api/locations/:id/load-history",
+            "Location load history",
+            "pickup, delivery, yard, terminal, and shop",
+            "load_history_limit",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location load history route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_load_history_limit_is_clamped_for_bounded_rows() {
+        assert_eq!(location_load_history_limit(None), 25);
+        assert_eq!(location_load_history_limit(Some(0)), 25);
+        assert_eq!(location_load_history_limit(Some(10)), 10);
+        assert_eq!(location_load_history_limit(Some(500)), 100);
+    }
+
+    #[test]
+    fn location_open_loads_are_bounded_filtered_route_owned_and_documented() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/open-loads\"",
+            "get(list_location_open_loads)",
+            "struct LocationOpenLoadRecord",
+            "struct LocationOpenLoadsQuery",
+            "fetch_location_open_loads",
+            "normalize_location_open_load_activity",
+            "location_open_loads_limit",
+            "not in ('delivered', 'closed', 'cancelled', 'canceled', 'archived')",
+            "ranked_stops.activity_type = $3",
+            "$3::text = 'appointment'",
+            "\"/loads/\" || loads.id::text as load_route",
+            "\"/tracking?selected_id=\" || loads.id::text as tracking_route",
+            "location_open_loads_query_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location open loads contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/locations/:id/open-loads",
+            "GET /api/locations/:id/open-loads",
+            "Location open loads",
+            "activity={pickup|delivery|yard|terminal|appointment|all}",
+            "tracking_route",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location open loads route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_open_load_filters_and_limits_are_normalized() {
+        assert_eq!(location_open_loads_limit(None), 25);
+        assert_eq!(location_open_loads_limit(Some(-3)), 25);
+        assert_eq!(location_open_loads_limit(Some(75)), 75);
+        assert_eq!(location_open_loads_limit(Some(250)), 100);
+        assert_eq!(
+            normalize_location_open_load_activity(Some(" Pickup ")).unwrap(),
+            Some("pickup".to_string())
+        );
+        assert_eq!(
+            normalize_location_open_load_activity(Some("all")).unwrap(),
+            None
+        );
+        assert_eq!(
+            normalize_location_open_load_activity(Some("appointment")).unwrap(),
+            Some("appointment".to_string())
+        );
+        assert_eq!(
+            normalize_location_open_load_activity(Some("shop")).unwrap_err(),
+            "invalid_location_open_load_activity"
+        );
+    }
+
+    #[test]
+    fn location_documents_are_route_owned_scan_aware_permissioned_and_audited() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let documents_source = include_str!("documents.rs");
+        let migration =
+            include_str!("../../../backend/migrations/0220_location_document_links.sql");
+
+        for expected in [
+            "\"/:id/documents\"",
+            "get(list_location_documents).put(update_location_documents)",
+            "struct LocationDocumentRecord",
+            "struct LocationDocumentsUpdateRequest",
+            "location_document_links",
+            "document_links",
+            "linked_record_type = 'location'",
+            "location_documents_allowed",
+            "SEARCH_DOCUMENTS",
+            "virus_scan_status",
+            "blocked_state",
+            "scan_pending",
+            "scan_failed",
+            "validate_location_document_company_scope",
+            "location_document_not_found",
+            "location_documents_update",
+            "PUT /api/locations/:id/documents",
+            "location_documents_audit_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location document contract {expected}"
+            );
+        }
+
+        for expected in [
+            "\"location\"",
+            "from locations where company_name = $1 and id = $2",
+            "\"load\" | \"carrier\" | \"customer\" | \"location\"",
+        ] {
+            assert!(
+                documents_source.contains(expected),
+                "missing generic document location support {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/locations/:id/documents",
+            "PUT  /api/locations/:id/documents",
+            "Location documents",
+            "facility_instructions",
+            "location_documents_update",
+            "backend/migrations/0220_location_document_links.sql",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location document route doc {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists location_document_links",
+            "'location'",
+            "location_document_links_unique_idx",
+            "location_document_links_location_idx",
+            "location_document_links_document_idx",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing location document migration contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_document_validation_rejects_duplicates_bad_types_and_nil_ids() {
+        let document_id = Uuid::from_u128(971);
+        let valid = LocationDocumentsUpdateRequest {
+            documents: vec![LocationDocumentLinkUpdateItem {
+                document_id,
+                location_document_type: Some("routing guide".to_string()),
+                notes: Some("Use for north gate".to_string()),
+            }],
+        };
+        let normalized = validate_location_documents_update(&valid).expect("valid document links");
+        assert_eq!(normalized.len(), 1);
+        assert_eq!(normalized[0].location_document_type, "routing_guide");
+        assert_eq!(normalized[0].notes.as_deref(), Some("Use for north gate"));
+
+        let duplicate = LocationDocumentsUpdateRequest {
+            documents: vec![
+                LocationDocumentLinkUpdateItem {
+                    document_id,
+                    ..Default::default()
+                },
+                LocationDocumentLinkUpdateItem {
+                    document_id,
+                    ..Default::default()
+                },
+            ],
+        };
+        assert_eq!(
+            validate_location_documents_update(&duplicate).unwrap_err(),
+            "duplicate_location_document_link"
+        );
+
+        let bad_type = LocationDocumentsUpdateRequest {
+            documents: vec![LocationDocumentLinkUpdateItem {
+                document_id,
+                location_document_type: Some("menu".to_string()),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            validate_location_documents_update(&bad_type).unwrap_err(),
+            "invalid_location_document_type"
+        );
+
+        let nil_id = LocationDocumentsUpdateRequest {
+            documents: vec![LocationDocumentLinkUpdateItem {
+                document_id: Uuid::nil(),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            validate_location_documents_update(&nil_id).unwrap_err(),
+            "invalid_location_document_id"
+        );
     }
 
     #[test]
@@ -9968,6 +13146,203 @@ mod tests {
         assert_eq!(event.filters["after"]["gate_code_present"], true);
         assert_eq!(event.filters["changes"]["gate_code"]["after"], "[redacted]");
         assert_eq!(event.filters["reason"], "New security packet");
+    }
+
+    #[test]
+    fn location_instruction_management_validation_requires_fields_and_reasons() {
+        let request = LocationInstructionsUpdateRequest {
+            internal_dispatch_instructions: Some("Call dispatch before arrival".to_string()),
+            driver_facing_instructions: Some("Use door 12".to_string()),
+            restricted_instructions: Some("Security escort required".to_string()),
+            link_to_loads: Some(true),
+            link_to_new_load: Some(false),
+            reason: Some("Facility policy update".to_string()),
+        };
+        let normalized =
+            validate_location_instructions_update_request(&request).expect("valid instructions");
+
+        assert_eq!(
+            normalized.internal_dispatch_instructions.as_deref(),
+            Some("Call dispatch before arrival")
+        );
+        assert_eq!(
+            normalized.driver_facing_instructions.as_deref(),
+            Some("Use door 12")
+        );
+        assert_eq!(
+            normalized.restricted_instructions.as_deref(),
+            Some("Security escort required")
+        );
+        assert_eq!(normalized.link_to_loads, Some(true));
+        assert_eq!(normalized.link_to_new_load, Some(false));
+        assert_eq!(normalized.reason.as_deref(), Some("Facility policy update"));
+
+        let missing_reason = LocationInstructionsUpdateRequest {
+            restricted_instructions: Some("Security escort required".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_instructions_update_request(&missing_reason).unwrap_err(),
+            "location_restricted_instructions_reason_required"
+        );
+
+        let missing_field = LocationInstructionsUpdateRequest::default();
+        assert_eq!(
+            validate_location_instructions_update_request(&missing_field).unwrap_err(),
+            "missing_location_instructions_update_fields"
+        );
+
+        let blank_driver = LocationInstructionsUpdateRequest {
+            driver_facing_instructions: Some(" ".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_instructions_update_request(&blank_driver).unwrap_err(),
+            "missing_location_driver_facing_instructions"
+        );
+    }
+
+    #[test]
+    fn location_instruction_management_routes_persist_link_and_audit_contract() {
+        let source = include_str!("locations.rs");
+        let routes = include_str!("../../../apiroutes.md");
+        let migration = include_str!("../../migrations/0223_location_instructions.sql");
+
+        assert!(source.contains("\"/:id/instructions\""));
+        assert!(source.contains("get(get_location_instructions).put(update_location_instructions)"));
+        assert!(source.contains("struct LocationInstructionsRecord"));
+        assert!(source.contains("struct LocationInstructionsUpdateRequest"));
+        assert!(source.contains("location_instructions_update"));
+        assert!(source.contains("PUT /api/locations/:id/instructions"));
+        assert!(source.contains("location_restricted_instructions_allowed(&user)"));
+        assert!(source.contains("location_restricted_instructions_forbidden"));
+        assert!(source.contains("location_restricted_instructions_reason_required"));
+        assert!(source.contains("location_instructions_record_changes"));
+        assert!(source.contains("location_instructions_change_audit_map"));
+        assert!(source.contains("location_instructions_audit_failed"));
+        assert!(source.contains("loads_route: format!(\"/loads?location_id={}\", row.location_id)"));
+        assert!(source
+            .contains("new_load_route: format!(\"/loads/new?location_id={}\", row.location_id)"));
+        assert!(source.contains("case when $14 then excluded.link_to_loads"));
+        assert!(source.contains("case when $15 then excluded.link_to_new_load"));
+
+        for token in [
+            "internal_dispatch_instructions",
+            "driver_facing_instructions",
+            "restricted_instructions",
+            "link_to_loads",
+            "link_to_new_load",
+            "last_update_reason",
+        ] {
+            assert!(source.contains(token), "missing source token {token}");
+            assert!(migration.contains(token), "missing migration token {token}");
+        }
+
+        assert!(migration.contains("create table if not exists location_instructions"));
+        assert!(migration.contains("location_instructions_company_location_idx"));
+        assert!(migration.contains("location_instructions_restricted_reason_required"));
+
+        assert!(routes.contains("GET  /api/locations/:id/instructions"));
+        assert!(routes.contains("PUT  /api/locations/:id/instructions"));
+        assert!(routes.contains("Location instruction management uses"));
+        assert!(routes.contains("backend/migrations/0223_location_instructions.sql"));
+        assert!(routes.contains("/loads?location_id=:id"));
+        assert!(routes.contains("/loads/new?location_id=:id"));
+    }
+
+    #[test]
+    fn location_instruction_management_response_and_audit_redact_restricted_values() {
+        let restricted = crate::api::auth::AuthUser {
+            id: Uuid::from_u128(901),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let allowed = crate::api::auth::AuthUser {
+            permissions: vec!["locations.restricted_instructions".to_string()],
+            ..restricted.clone()
+        };
+        let record = LocationInstructionsRow {
+            id: Uuid::from_u128(902),
+            location_id: Uuid::from_u128(903),
+            internal_dispatch_instructions: Some("Call dispatch before arrival".to_string()),
+            driver_facing_instructions: Some("Use door 12".to_string()),
+            restricted_instructions: Some("Security escort required".to_string()),
+            link_to_loads: true,
+            link_to_new_load: false,
+            last_update_reason: Some("Facility policy update".to_string()),
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+        };
+
+        let redacted = location_instructions_response_record(&record, &restricted);
+        assert_eq!(
+            redacted.internal_dispatch_instructions.as_deref(),
+            Some("Call dispatch before arrival")
+        );
+        assert_eq!(
+            redacted.restricted_instructions.as_deref(),
+            Some("[restricted]")
+        );
+        assert!(redacted.restricted_fields_redacted);
+        assert_eq!(
+            redacted.redaction_reason,
+            Some("location_restricted_instructions_permission_required")
+        );
+        assert_eq!(
+            redacted.loads_route,
+            format!("/loads?location_id={}", record.location_id)
+        );
+        assert_eq!(
+            redacted.new_load_route,
+            format!("/loads/new?location_id={}", record.location_id)
+        );
+
+        let visible = location_instructions_response_record(&record, &allowed);
+        assert_eq!(
+            visible.restricted_instructions.as_deref(),
+            Some("Security escort required")
+        );
+        assert!(!visible.restricted_fields_redacted);
+
+        let changes = location_instructions_record_changes(None, &record);
+        let location = LocationRecord {
+            id: record.location_id,
+            name: "Dock 9".to_string(),
+            city: Some("Dallas".to_string()),
+            state: Some("TX".to_string()),
+            postal_code: Some("75001".to_string()),
+            country: "US".to_string(),
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 5, 23, 1, 0, 0).unwrap(),
+        };
+        let event = location_instructions_update_audit_event(
+            &allowed,
+            "Saber Logistics",
+            &location,
+            None,
+            &record,
+            &changes,
+            None,
+            Some("corr-location-instructions"),
+        );
+
+        assert_eq!(event.route, "PUT /api/locations/:id/instructions");
+        assert_eq!(event.operation, "location_instructions_update");
+        assert_eq!(event.result_type.as_deref(), Some("location_instructions"));
+        assert_eq!(
+            event.filters["after"]["restricted_instructions_present"],
+            true
+        );
+        assert_eq!(
+            event.filters["changes"]["restricted_instructions"]["after"],
+            "[redacted]"
+        );
+        assert_eq!(
+            event.correlation_id.as_deref(),
+            Some("corr-location-instructions")
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgPool, Postgres};
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
@@ -1429,7 +1429,53 @@ struct TrackingGeofenceEventResponse {
     event_id: Uuid,
     provider_event_id: String,
     event_type: String,
+    event_classification: String,
+    boundary_action: Option<String>,
     milestone: String,
+    route: &'static str,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct TrackingArrivalCandidateDecisionRequest {
+    reason: String,
+}
+
+#[derive(Clone, Debug, FromRow, Serialize)]
+struct TrackingArrivalCandidateRow {
+    candidate_id: Uuid,
+    load_id: Uuid,
+    tracking_event_id: Uuid,
+    geofence_id: Option<Uuid>,
+    candidate_type: String,
+    candidate_state: String,
+    source: String,
+    confidence: Option<f64>,
+    occurred_at: DateTime<Utc>,
+    location_id: Option<Uuid>,
+    facility_name: Option<String>,
+    reason: Option<String>,
+    decision_reason: Option<String>,
+    decided_by: Option<Uuid>,
+    decided_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct TrackingArrivalCandidateListResponse {
+    contract_version: String,
+    load_id: Uuid,
+    candidates: Vec<TrackingArrivalCandidateRow>,
+    route: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct TrackingArrivalCandidateDecisionResponse {
+    contract_version: String,
+    load_id: Uuid,
+    candidate: TrackingArrivalCandidateRow,
+    decision_event_id: Uuid,
+    decision: String,
     route: &'static str,
 }
 
@@ -2055,6 +2101,27 @@ fn tracking_backend_route_contracts() -> &'static [TrackingBackendRouteContract]
         },
         TrackingBackendRouteContract {
             method: "GET",
+            path: "/loads/:id/tracking/arrival-candidates",
+            handler: "list_tracking_arrival_candidates",
+            operation: "tracking_arrival_candidate_query",
+            writes_event: false,
+        },
+        TrackingBackendRouteContract {
+            method: "POST",
+            path: "/loads/:id/tracking/arrival-candidates/:candidate_id/confirm",
+            handler: "confirm_tracking_arrival_candidate",
+            operation: "tracking_arrival_candidate_confirmed",
+            writes_event: true,
+        },
+        TrackingBackendRouteContract {
+            method: "POST",
+            path: "/loads/:id/tracking/arrival-candidates/:candidate_id/reject",
+            handler: "reject_tracking_arrival_candidate",
+            operation: "tracking_arrival_candidate_rejected",
+            writes_event: true,
+        },
+        TrackingBackendRouteContract {
+            method: "GET",
             path: "/loads/tracking/manual-overrides",
             handler: "list_tracking_manual_overrides",
             operation: "tracking_manual_override_query",
@@ -2660,6 +2727,10 @@ pub fn loadboard_routes() -> Router<AppState> {
             "/loads/:id/appointments/:appointment_id/confirm",
             post(confirm_load_appointment),
         )
+        .route(
+            "/loads/:id/detention",
+            get(get_load_detention).post(evaluate_load_detention),
+        )
         .route("/loads", get(list_loads).post(create_load))
         .route("/loads/:id/events", get(get_load_events))
         .route(
@@ -2709,6 +2780,18 @@ pub fn loadboard_routes() -> Router<AppState> {
         .route(
             "/loads/:id/tracking/geofence-events",
             post(create_tracking_geofence_event),
+        )
+        .route(
+            "/loads/:id/tracking/arrival-candidates",
+            get(list_tracking_arrival_candidates),
+        )
+        .route(
+            "/loads/:id/tracking/arrival-candidates/:candidate_id/confirm",
+            post(confirm_tracking_arrival_candidate),
+        )
+        .route(
+            "/loads/:id/tracking/arrival-candidates/:candidate_id/reject",
+            post(reject_tracking_arrival_candidate),
         )
         .route(
             "/loads/:id/tracking/check-calls",
@@ -3955,6 +4038,72 @@ pub struct LoadAppointmentMutationResponse {
     pub state: String,
     pub event_id: Uuid,
     pub route: &'static str,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct LoadDetentionEvaluateRequest {
+    pub stop_type: Option<String>,
+    pub grace_minutes: Option<i64>,
+    pub billable_after_minutes: Option<i64>,
+    pub accessorial_amount: Option<String>,
+    pub create_accessorial: Option<bool>,
+    pub note: Option<String>,
+    pub expected_updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow, PartialEq)]
+pub struct LoadDetentionRecord {
+    pub detention_id: Uuid,
+    pub load_id: Uuid,
+    pub stop_type: String,
+    pub detention_state: String,
+    pub dwell_minutes: i64,
+    pub billable_minutes: i64,
+    pub grace_minutes: i64,
+    pub appointment_id: Option<Uuid>,
+    pub appointment_start_at: Option<DateTime<Utc>>,
+    pub appointment_end_at: Option<DateTime<Utc>>,
+    pub arrival_event_id: Option<Uuid>,
+    pub departure_event_id: Option<Uuid>,
+    pub detention_start_at: Option<DateTime<Utc>>,
+    pub detention_end_at: Option<DateTime<Utc>>,
+    pub accessorial_event_id: Option<Uuid>,
+    pub accounting_route: Option<String>,
+    pub note: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct LoadDetentionResponse {
+    pub load_id: Uuid,
+    pub records: Vec<LoadDetentionRecord>,
+    pub risk_state: String,
+    pub route: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct LoadDetentionMutationResponse {
+    pub load_id: Uuid,
+    pub detention: LoadDetentionRecord,
+    pub event_id: Uuid,
+    pub accessorial_event_id: Option<Uuid>,
+    pub route: &'static str,
+}
+
+#[derive(Debug, FromRow)]
+struct LoadDetentionAppointmentEvidence {
+    id: Uuid,
+    confirmed_start_at: Option<DateTime<Utc>>,
+    confirmed_end_at: Option<DateTime<Utc>>,
+    requested_start_at: Option<DateTime<Utc>>,
+    requested_end_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, FromRow)]
+struct LoadDetentionTrackingEvidence {
+    event_id: Uuid,
+    occurred_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -18807,6 +18956,11 @@ async fn create_tracking_geofence_event(
         Ok(value) => value,
         Err(response) => return response,
     };
+    let event_classification = tracking_geofence_event_classification(&event_type).to_string();
+    let boundary_action = tracking_geofence_boundary_action(&event_type).map(str::to_string);
+    let arrival_candidate_type = tracking_geofence_arrival_candidate_type(&event_type);
+    let arrival_candidate_id = arrival_candidate_type.map(|_| Uuid::new_v4());
+    let tracking_state = tracking_geofence_tracking_state(&event_type);
     let occurred_at = match optional_tracking_timestamp(
         Some(&request.occurred_at),
         "invalid_tracking_geofence_occurred_at",
@@ -18931,12 +19085,25 @@ async fn create_tracking_geofence_event(
             from load_events
             where load_id = $1
               and event_type = 'tracking_geofence_event'
-              and event_data->>'provider_event_id' = $2
+              and (
+                  event_data->>'provider_event_id' = $2
+                  or (
+                      event_data->>'geofence_id' = $3
+                      and event_data->>'geofence_event_type' = $4
+                      and coalesce(event_data->>'geofence_boundary_action', '') = coalesce($5, '')
+                      and created_at >= $6::timestamptz - interval '5 minutes'
+                      and created_at <= $6::timestamptz + interval '5 minutes'
+                  )
+              )
         )
         "#,
     )
     .bind(id)
     .bind(&provider_event_id)
+    .bind(request.geofence_id.to_string())
+    .bind(&event_type)
+    .bind(boundary_action.as_deref())
+    .bind(&occurred_at)
     .fetch_one(&mut *tx)
     .await
     {
@@ -18951,13 +19118,28 @@ async fn create_tracking_geofence_event(
     if duplicate {
         return api_error(StatusCode::CONFLICT, "tracking_geofence_event_duplicate");
     }
-    let last_event_type = match sqlx::query_scalar::<_, String>(
+    let last_boundary_action = match sqlx::query_scalar::<_, String>(
         r#"
-        select event_data->>'geofence_event_type'
+        select coalesce(
+            event_data->>'geofence_boundary_action',
+            case
+                when event_data->>'geofence_event_type' in ('enter', 'entry', 'arrival_candidate', 'yard_arrival', 'detention_start_candidate') then 'enter'
+                when event_data->>'geofence_event_type' in ('exit', 'departure_candidate', 'yard_departure') then 'exit'
+                else null
+            end
+        )
         from load_events
         where load_id = $1
           and event_type = 'tracking_geofence_event'
           and event_data->>'geofence_id' = $2
+          and coalesce(
+              event_data->>'geofence_boundary_action',
+              case
+                  when event_data->>'geofence_event_type' in ('enter', 'entry', 'arrival_candidate', 'yard_arrival', 'detention_start_candidate') then 'enter'
+                  when event_data->>'geofence_event_type' in ('exit', 'departure_candidate', 'yard_departure') then 'exit'
+                  else null
+              end
+          ) is not null
         order by created_at desc, id desc
         limit 1
         "#,
@@ -18975,8 +19157,10 @@ async fn create_tracking_geofence_event(
             )
         }
     };
-    if (event_type == "exit" && last_event_type.as_deref() != Some("enter"))
-        || (event_type == "enter" && last_event_type.as_deref() == Some("enter"))
+    if (boundary_action.as_deref() == Some("exit")
+        && last_boundary_action.as_deref() != Some("enter"))
+        || (boundary_action.as_deref() == Some("enter")
+            && last_boundary_action.as_deref() == Some("enter"))
     {
         return api_error(StatusCode::CONFLICT, "tracking_geofence_event_impossible");
     }
@@ -18985,10 +19169,16 @@ async fn create_tracking_geofence_event(
     let milestone = tracking_geofence_milestone(&geofence.geofence_type, &event_type);
     let event_data = serde_json::json!({
         "operation": "tracking_geofence_event",
+        "load_id": id,
+        "tracking_event_id": event_id,
+        "linked_record_type": "tracking_event",
+        "linked_record_id": event_id,
         "geofence_id": request.geofence_id,
         "geofence_type": geofence.geofence_type,
         "facility_name": geofence.facility_name,
         "geofence_event_type": event_type,
+        "event_classification": event_classification,
+        "geofence_boundary_action": boundary_action,
         "provider_event_id": provider_event_id,
         "occurred_at": occurred_at,
         "source": source,
@@ -18996,7 +19186,10 @@ async fn create_tracking_geofence_event(
         "longitude": request.longitude,
         "accuracy_meters": request.accuracy_meters,
         "milestone": milestone,
-        "tracking_state": "current",
+        "tracking_state": tracking_state,
+        "arrival_candidate_id": arrival_candidate_id,
+        "arrival_candidate_type": arrival_candidate_type,
+        "arrival_candidate_state": arrival_candidate_id.map(|_| "pending"),
         "expected_updated_at": expected_updated_at,
         "correlation_id": correlation_id_from_headers(&headers)
     });
@@ -19033,6 +19226,49 @@ async fn create_tracking_geofence_event(
             "tracking_geofence_event_write_failed",
         );
     }
+    if let (Some(candidate_id), Some(candidate_type)) =
+        (arrival_candidate_id, arrival_candidate_type)
+    {
+        let reason = format!(
+            "{} geofence {} from {}",
+            geofence.geofence_type, event_type, source
+        );
+        if sqlx::query(
+            r#"
+            insert into tracking_arrival_candidates (
+                candidate_id, company_name, load_id, tracking_event_id, geofence_id,
+                candidate_type, candidate_state, source, confidence, occurred_at,
+                location_id, facility_name, reason
+            )
+            values ($1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9::timestamptz, $10, $11, $12)
+            on conflict (company_name, load_id, tracking_event_id) do nothing
+            "#,
+        )
+        .bind(candidate_id)
+        .bind(company_name)
+        .bind(id)
+        .bind(event_id)
+        .bind(request.geofence_id)
+        .bind(candidate_type)
+        .bind(&source)
+        .bind(Some(tracking_geofence_candidate_confidence(
+            &event_type,
+            request.accuracy_meters,
+        )))
+        .bind(&occurred_at)
+        .bind(geofence.location_id)
+        .bind(&geofence.facility_name)
+        .bind(reason)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+        {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tracking_arrival_candidate_write_failed",
+            );
+        }
+    }
     if tx.commit().await.is_err() {
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -19068,6 +19304,8 @@ async fn create_tracking_geofence_event(
         event_id,
         provider_event_id,
         event_type,
+        event_classification,
+        boundary_action,
         milestone,
         route: "POST /api/loadboard/loads/:id/tracking/geofence-events",
     };
@@ -19081,6 +19319,364 @@ async fn create_tracking_geofence_event(
         );
     }
     (StatusCode::CREATED, Json(response)).into_response()
+}
+
+async fn list_tracking_arrival_candidates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let route = "GET /api/loadboard/loads/:id/tracking/arrival-candidates";
+    if let Err(response) = load_require_permission(&user, route) {
+        return response;
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match load_tenant_access_for_company(db, id, company_name).await {
+        Ok(LoadTenantAccess::Allowed) => {}
+        Ok(LoadTenantAccess::Missing) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Ok(LoadTenantAccess::CrossCompany) => {
+            return api_error(StatusCode::FORBIDDEN, "company_scope_required")
+        }
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+
+    let candidates = match sqlx::query_as::<_, TrackingArrivalCandidateRow>(
+        r#"
+        select candidate_id, load_id, tracking_event_id, geofence_id, candidate_type,
+               candidate_state, source, confidence, occurred_at, location_id, facility_name,
+               reason, decision_reason, decided_by, decided_at, created_at, updated_at
+        from tracking_arrival_candidates
+        where company_name = $1 and load_id = $2
+        order by
+            case candidate_state when 'pending' then 0 when 'confirmed' then 1 else 2 end,
+            occurred_at desc,
+            created_at desc
+        limit 100
+        "#,
+    )
+    .bind(company_name)
+    .bind(id)
+    .fetch_all(db)
+    .await
+    {
+        Ok(candidates) => candidates,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tracking_arrival_candidate_query_failed",
+            )
+        }
+    };
+
+    if write_search_audit(
+        db,
+        load_read_audit_event(
+            &user,
+            &headers,
+            route,
+            "tracking_arrival_candidate_query",
+            Some(id),
+            candidates.len(),
+            started,
+            true,
+            serde_json::json!({
+                "load_id": id,
+                "candidate_count": candidates.len()
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "tracking_arrival_candidate_audit_failed",
+        );
+    }
+
+    Json(TrackingArrivalCandidateListResponse {
+        contract_version: tracking_api_contract_version_string(),
+        load_id: id,
+        candidates,
+        route,
+    })
+    .into_response()
+}
+
+async fn confirm_tracking_arrival_candidate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, candidate_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<TrackingArrivalCandidateDecisionRequest>,
+) -> Response {
+    decide_tracking_arrival_candidate(
+        state,
+        headers,
+        id,
+        candidate_id,
+        request,
+        "confirm",
+        "POST /api/loadboard/loads/:id/tracking/arrival-candidates/:candidate_id/confirm",
+        "tracking_arrival_candidate_confirmed",
+    )
+    .await
+}
+
+async fn reject_tracking_arrival_candidate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, candidate_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<TrackingArrivalCandidateDecisionRequest>,
+) -> Response {
+    decide_tracking_arrival_candidate(
+        state,
+        headers,
+        id,
+        candidate_id,
+        request,
+        "reject",
+        "POST /api/loadboard/loads/:id/tracking/arrival-candidates/:candidate_id/reject",
+        "tracking_arrival_candidate_rejected",
+    )
+    .await
+}
+
+async fn decide_tracking_arrival_candidate(
+    state: AppState,
+    headers: HeaderMap,
+    id: Uuid,
+    candidate_id: Uuid,
+    request: TrackingArrivalCandidateDecisionRequest,
+    decision: &'static str,
+    route: &'static str,
+    operation: &'static str,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = load_require_permission(&user, route) {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::TrackingWrite).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let reason = match optional_clean_tracking_text(
+        Some(&request.reason),
+        240,
+        "invalid_tracking_arrival_candidate_reason",
+    ) {
+        Ok(Some(reason)) => reason,
+        Ok(None) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "tracking_arrival_candidate_reason_required",
+            )
+        }
+        Err(response) => return response,
+    };
+    let idempotency_payload = serde_json::json!({
+        "load_id": id,
+        "candidate_id": candidate_id,
+        "decision": decision,
+        "reason": reason
+    });
+    let idempotency =
+        match loads_idempotency_claim(db, &user, &headers, route, &idempotency_payload).await {
+            Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+            Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
+    };
+    let candidate = match sqlx::query_as::<_, TrackingArrivalCandidateRow>(
+        r#"
+        select candidate_id, load_id, tracking_event_id, geofence_id, candidate_type,
+               candidate_state, source, confidence, occurred_at, location_id, facility_name,
+               reason, decision_reason, decided_by, decided_at, created_at, updated_at
+        from tracking_arrival_candidates
+        where candidate_id = $1 and company_name = $2 and load_id = $3
+        for update
+        "#,
+    )
+    .bind(candidate_id)
+    .bind(company_name)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(Some(candidate)) => candidate,
+        Ok(None) => {
+            return api_error(
+                StatusCode::NOT_FOUND,
+                "tracking_arrival_candidate_not_found",
+            )
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tracking_arrival_candidate_query_failed",
+            )
+        }
+    };
+    if candidate.candidate_state != "pending" {
+        return api_error(
+            StatusCode::CONFLICT,
+            "tracking_arrival_candidate_already_decided",
+        );
+    }
+    let new_state = if decision == "confirm" {
+        "confirmed"
+    } else {
+        "rejected"
+    };
+    let candidate = match sqlx::query_as::<_, TrackingArrivalCandidateRow>(
+        r#"
+        update tracking_arrival_candidates
+        set candidate_state = $4,
+            decision_reason = $5,
+            decided_by = $6,
+            decided_at = now(),
+            updated_at = now()
+        where candidate_id = $1 and company_name = $2 and load_id = $3
+        returning candidate_id, load_id, tracking_event_id, geofence_id, candidate_type,
+                  candidate_state, source, confidence, occurred_at, location_id, facility_name,
+                  reason, decision_reason, decided_by, decided_at, created_at, updated_at
+        "#,
+    )
+    .bind(candidate_id)
+    .bind(company_name)
+    .bind(id)
+    .bind(new_state)
+    .bind(&reason)
+    .bind(user.id)
+    .fetch_one(&mut *tx)
+    .await
+    {
+        Ok(candidate) => candidate,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tracking_arrival_candidate_update_failed",
+            )
+        }
+    };
+    let decision_event_id = Uuid::new_v4();
+    let event_data = serde_json::json!({
+        "operation": operation,
+        "load_id": id,
+        "arrival_candidate_id": candidate_id,
+        "arrival_candidate_type": candidate.candidate_type,
+        "arrival_candidate_state": candidate.candidate_state,
+        "source_tracking_event_id": candidate.tracking_event_id,
+        "linked_record_type": "tracking_event",
+        "linked_record_id": candidate.tracking_event_id,
+        "decision_event_id": decision_event_id,
+        "decision": decision,
+        "decision_reason": reason,
+        "operator_confirmation_required": true,
+        "correlation_id": correlation_id_from_headers(&headers)
+    });
+    if sqlx::query("update loads set updated_at = now() where id = $1 and company_name = $2")
+        .bind(id)
+        .bind(company_name)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "tracking_arrival_candidate_load_update_failed",
+        );
+    }
+    if sqlx::query(
+        "insert into load_events (id, load_id, event_type, actor_user_id, event_data) values ($1, $2, $3, $4, $5)",
+    )
+    .bind(decision_event_id)
+    .bind(id)
+    .bind(operation)
+    .bind(user.id)
+    .bind(&event_data)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "tracking_arrival_candidate_event_failed",
+        );
+    }
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "transaction_commit_failed",
+        );
+    }
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            route,
+            operation,
+            Some(id),
+            1,
+            started,
+            true,
+            event_data,
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "tracking_arrival_candidate_audit_failed",
+        );
+    }
+    let response = TrackingArrivalCandidateDecisionResponse {
+        contract_version: tracking_api_contract_version_string(),
+        load_id: id,
+        candidate,
+        decision_event_id,
+        decision: decision.to_string(),
+        route,
+    };
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
+        );
+    }
+    Json(response).into_response()
 }
 
 async fn create_tracking_check_call(
@@ -21198,6 +21794,397 @@ async fn mutate_load_appointment(
     .into_response()
 }
 
+async fn get_load_detention(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let route = "GET /api/loadboard/loads/:id/detention";
+    if let Err(response) = load_require_permission(&user, route) {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match load_exists_for_company(db, id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+    let records = match load_detention_records_for_company(db, id, company_name).await {
+        Ok(records) => records,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_detention_query_failed",
+            )
+        }
+    };
+    if write_search_audit(
+        db,
+        load_read_audit_event(
+            &user,
+            &headers,
+            route,
+            "load_detention_query",
+            Some(id),
+            records.len(),
+            started,
+            true,
+            serde_json::json!({
+                "load_id": id,
+                "detention_count": records.len()
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_detention_audit_failed",
+        );
+    }
+    Json(LoadDetentionResponse {
+        load_id: id,
+        risk_state: load_detention_rollup_state(&records),
+        records,
+        route,
+    })
+    .into_response()
+}
+
+async fn evaluate_load_detention(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LoadDetentionEvaluateRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = loads_require_csrf(&headers) {
+        return response;
+    }
+    let route = "POST /api/loadboard/loads/:id/detention";
+    if let Err(response) = load_require_permission(&user, route) {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Write).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let stop_type = match validate_load_appointment_stop_type(request.stop_type.as_deref()) {
+        Ok(stop_type) => stop_type,
+        Err(response) => return response,
+    };
+    let grace_minutes = match load_detention_minutes_or_default(
+        request.grace_minutes,
+        120,
+        "invalid_load_detention_grace_minutes",
+    ) {
+        Ok(minutes) => minutes,
+        Err(response) => return response,
+    };
+    let billable_after_minutes = match load_detention_minutes_or_default(
+        request.billable_after_minutes,
+        grace_minutes,
+        "invalid_load_detention_billable_after_minutes",
+    ) {
+        Ok(minutes) => minutes,
+        Err(response) => return response,
+    };
+    let accessorial_amount = match optional_clean_tracking_text(
+        request.accessorial_amount.as_deref(),
+        64,
+        "invalid_load_detention_accessorial_amount",
+    ) {
+        Ok(amount) => amount,
+        Err(response) => return response,
+    };
+    let note = match optional_clean_tracking_text(
+        request.note.as_deref(),
+        240,
+        "invalid_load_detention_note",
+    ) {
+        Ok(note) => note,
+        Err(response) => return response,
+    };
+    let expected_updated_at = match optional_tracking_timestamp(
+        request.expected_updated_at.as_deref(),
+        "invalid_expected_updated_at",
+    ) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+
+    let idempotency_payload = serde_json::json!({
+        "load_id": id,
+        "stop_type": stop_type,
+        "grace_minutes": grace_minutes,
+        "billable_after_minutes": billable_after_minutes,
+        "accessorial_amount": accessorial_amount,
+        "create_accessorial": request.create_accessorial.unwrap_or(false),
+        "note": note
+    });
+    let idempotency =
+        match loads_idempotency_claim(db, &user, &headers, route, &idempotency_payload).await {
+            Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+            Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
+    };
+    let current_updated_at = match sqlx::query_scalar::<_, DateTime<Utc>>(
+        "select updated_at from loads where id = $1 and company_name = $2 for update",
+    )
+    .bind(id)
+    .bind(company_name)
+    .fetch_optional(&mut *tx)
+    .await
+    {
+        Ok(Some(updated_at)) => updated_at,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    };
+    if !load_mutation_is_current(expected_updated_at.as_deref(), current_updated_at) {
+        let conflict_payload = tracking_concurrency_conflict_payload(id, current_updated_at);
+        let _ =
+            loads_store_idempotency_json(db, &idempotency, StatusCode::CONFLICT, &conflict_payload)
+                .await;
+        return tracking_concurrency_conflict(id, current_updated_at);
+    }
+
+    let appointment =
+        match load_detention_appointment_evidence(&mut tx, id, company_name, &stop_type).await {
+            Ok(Some(appointment)) => appointment,
+            Ok(None) => {
+                return api_error(StatusCode::CONFLICT, "load_detention_appointment_missing")
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "load_detention_appointment_query_failed",
+                )
+            }
+        };
+    let arrival = match load_detention_tracking_evidence(&mut tx, id, &stop_type, "arrival").await {
+        Ok(value) => value,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_detention_tracking_query_failed",
+            )
+        }
+    };
+    let departure =
+        match load_detention_tracking_evidence(&mut tx, id, &stop_type, "departure").await {
+            Ok(value) => value,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "load_detention_tracking_query_failed",
+                )
+            }
+        };
+
+    let detention_id = Uuid::new_v4();
+    let event_id = Uuid::new_v4();
+    let computed = load_detention_compute(
+        &appointment,
+        arrival.as_ref(),
+        departure.as_ref(),
+        grace_minutes,
+        billable_after_minutes,
+    );
+    let create_accessorial =
+        request.create_accessorial.unwrap_or(false) && computed.billable_minutes > 0;
+    let accessorial_event_id = create_accessorial.then(Uuid::new_v4);
+    let accounting_route = accessorial_event_id.map(|_| format!("/loads/{id}/accounting"));
+
+    let detention = match sqlx::query_as::<_, LoadDetentionRecord>(
+        r#"
+        insert into load_detention_events (
+            detention_id, company_name, load_id, stop_type, detention_state,
+            dwell_minutes, billable_minutes, grace_minutes, appointment_id,
+            appointment_start_at, appointment_end_at, arrival_event_id, departure_event_id,
+            detention_start_at, detention_end_at, accessorial_event_id, accounting_route, note
+        )
+        values (
+            $1, $2, $3, $4, $5, $6, $7, $8, $9,
+            $10, $11, $12, $13, $14, $15, $16, $17, $18
+        )
+        returning detention_id, load_id, stop_type, detention_state, dwell_minutes,
+                  billable_minutes, grace_minutes, appointment_id, appointment_start_at,
+                  appointment_end_at, arrival_event_id, departure_event_id, detention_start_at,
+                  detention_end_at, accessorial_event_id, accounting_route, note, created_at, updated_at
+        "#,
+    )
+    .bind(detention_id)
+    .bind(company_name)
+    .bind(id)
+    .bind(&stop_type)
+    .bind(&computed.detention_state)
+    .bind(computed.dwell_minutes)
+    .bind(computed.billable_minutes)
+    .bind(grace_minutes)
+    .bind(appointment.id)
+    .bind(computed.appointment_start_at)
+    .bind(computed.appointment_end_at)
+    .bind(arrival.as_ref().map(|event| event.event_id))
+    .bind(departure.as_ref().map(|event| event.event_id))
+    .bind(computed.detention_start_at)
+    .bind(computed.detention_end_at)
+    .bind(accessorial_event_id)
+    .bind(accounting_route.as_deref())
+    .bind(note.as_deref())
+    .fetch_one(&mut *tx)
+    .await
+    {
+        Ok(record) => record,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_detention_write_failed",
+            )
+        }
+    };
+
+    let event_data = load_detention_event_data(
+        company_name,
+        route,
+        "load_detention_evaluated",
+        correlation_id_from_headers(&headers).as_deref(),
+        &detention,
+        arrival.as_ref(),
+        departure.as_ref(),
+    );
+    if sqlx::query(
+        r#"
+        insert into load_events (id, load_id, event_type, actor_user_id, event_data)
+        values ($1, $2, 'load_detention_evaluated', $3, $4)
+        "#,
+    )
+    .bind(event_id)
+    .bind(id)
+    .bind(user.id)
+    .bind(&event_data)
+    .execute(&mut *tx)
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_detention_event_failed",
+        );
+    }
+    if let Some(accessorial_event_id) = accessorial_event_id {
+        let accessorial_data = load_detention_accessorial_event_data(
+            detention_id,
+            &detention,
+            accessorial_amount.as_deref(),
+            note.as_deref(),
+        );
+        if sqlx::query(
+            r#"
+            insert into load_events (id, load_id, event_type, actor_user_id, event_data)
+            values ($1, $2, 'load_accessorial_requested', $3, $4)
+            "#,
+        )
+        .bind(accessorial_event_id)
+        .bind(id)
+        .bind(user.id)
+        .bind(&accessorial_data)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+        {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_detention_accessorial_failed",
+            );
+        }
+    }
+    if sqlx::query("update loads set updated_at = now() where id = $1 and company_name = $2")
+        .bind(id)
+        .bind(company_name)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_update_failed");
+    }
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "transaction_commit_failed",
+        );
+    }
+    if write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            route,
+            "load_detention_evaluated",
+            Some(id),
+            1,
+            started,
+            true,
+            event_data,
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "load_detention_audit_failed",
+        );
+    }
+
+    let response = LoadDetentionMutationResponse {
+        load_id: id,
+        detention,
+        event_id,
+        accessorial_event_id,
+        route,
+    };
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::CREATED, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response)).into_response()
+}
+
 async fn get_load(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -22880,6 +23867,25 @@ fn normalize_create_load_carrier_compliance_state(value: Option<&str>) -> Option
     }
 }
 
+fn create_load_customer_carrier_insurance_blocker_source(
+    compliance_state: Option<&str>,
+) -> Option<&'static str> {
+    match normalize_create_load_carrier_compliance_state(compliance_state) {
+        Some("failed") => Some("customer_carrier_insurance_requirements"),
+        _ => None,
+    }
+}
+
+fn create_load_customer_carrier_compliance_blocker_source(
+    compliance_state: Option<&str>,
+) -> Option<&'static str> {
+    match normalize_create_load_carrier_compliance_state(compliance_state) {
+        Some("failed") | Some("pending") => Some("customer_carrier_compliance_requirements"),
+        None => Some("customer_carrier_compliance_requirements"),
+        _ => None,
+    }
+}
+
 fn create_load_clean_operator_text(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -23054,7 +24060,7 @@ fn create_load_carrier_assignment_event_data(request: &CreateLoadRequest) -> ser
         } else if !create_load_carrier_equipment_matches(request) {
             "Carrier equipment mismatch"
         } else if compliance == Some("failed") {
-            "Carrier compliance failed"
+            "Customer carrier insurance requirement failed"
         } else {
             "Carrier compliance missing"
         };
@@ -23074,6 +24080,27 @@ fn create_load_carrier_assignment_event_data(request: &CreateLoadRequest) -> ser
         if let Some(value) = value {
             data.insert(key.to_string(), serde_json::Value::String(value));
         }
+    }
+    if let Some(source) = create_load_customer_carrier_insurance_blocker_source(
+        request.carrier_compliance_state.as_deref(),
+    ) {
+        data.insert(
+            "carrier_insurance_blocker_source".to_string(),
+            serde_json::Value::String(source.to_string()),
+        );
+    }
+    if let Some(source) = (state == "dispatch_ready")
+        .then(|| {
+            create_load_customer_carrier_compliance_blocker_source(
+                request.carrier_compliance_state.as_deref(),
+            )
+        })
+        .flatten()
+    {
+        data.insert(
+            "carrier_compliance_blocker_source".to_string(),
+            serde_json::Value::String(source.to_string()),
+        );
     }
 
     serde_json::Value::Object(data)
@@ -25065,6 +26092,18 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/:id/detention",
+            action: "read",
+            permission: LOADS_READ,
+            legacy_permissions: &[SEARCH_LOADS, LOADS_TRACKING_READ],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/detention",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS, LOADS_TRACKING_MILESTONE, LOADS_ACCOUNTING],
+        },
+        LoadsPermissionPolicyRoute {
             route: "PATCH /api/loadboard/loads/:id/status",
             action: "update",
             permission: LOADS_UPDATE,
@@ -25210,6 +26249,25 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
         },
         LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/:id/tracking/geofence-events",
+            action: "tracking_milestone",
+            permission: LOADS_TRACKING_MILESTONE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/:id/tracking/arrival-candidates",
+            action: "tracking_read",
+            permission: LOADS_TRACKING_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route:
+                "POST /api/loadboard/loads/:id/tracking/arrival-candidates/:candidate_id/confirm",
+            action: "tracking_milestone",
+            permission: LOADS_TRACKING_MILESTONE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/tracking/arrival-candidates/:candidate_id/reject",
             action: "tracking_milestone",
             permission: LOADS_TRACKING_MILESTONE,
             legacy_permissions: &[SEARCH_LOADS],
@@ -29884,6 +30942,7 @@ fn validate_tracking_geofence_event_boundary(
 ) -> Result<(), Response> {
     validate_tracking_geofence_geometry(latitude, longitude, radius_meters)?;
     let event_type = clean_tracking_geofence_event_type(event_type)?;
+    let boundary_action = tracking_geofence_boundary_action(&event_type);
     let (event_latitude, event_longitude) = match (event_latitude, event_longitude) {
         (None, None) => return Ok(()),
         (Some(latitude), Some(longitude)) => (latitude, longitude),
@@ -29900,13 +30959,13 @@ fn validate_tracking_geofence_event_boundary(
         tracking_geofence_distance_meters(latitude, longitude, event_latitude, event_longitude)
             <= f64::from(radius_meters);
 
-    match (event_type.as_str(), inside) {
-        ("enter", true) | ("exit", false) => Ok(()),
-        ("enter", false) => Err(api_error(
+    match (boundary_action, inside) {
+        (Some("enter"), true) | (Some("exit"), false) | (None, _) => Ok(()),
+        (Some("enter"), false) => Err(api_error(
             StatusCode::BAD_REQUEST,
             "tracking_geofence_enter_outside_boundary",
         )),
-        ("exit", true) => Err(api_error(
+        (Some("exit"), true) => Err(api_error(
             StatusCode::BAD_REQUEST,
             "tracking_geofence_exit_inside_boundary",
         )),
@@ -29953,8 +31012,25 @@ async fn validate_tracking_geofence_location_scope(
 
 fn clean_tracking_geofence_event_type(value: &str) -> Result<String, Response> {
     match normalize_load_token(value).as_str() {
-        "enter" | "entered" | "arrival" | "arrived" => Ok("enter".to_string()),
+        "enter" | "entered" | "entry" | "arrival" | "arrived" => Ok("entry".to_string()),
         "exit" | "exited" | "departure" | "departed" => Ok("exit".to_string()),
+        "arrival_candidate" | "arrival candidate" | "arrive_candidate" | "arrive candidate" => {
+            Ok("arrival_candidate".to_string())
+        }
+        "departure_candidate" | "departure candidate" | "depart_candidate" | "depart candidate" => {
+            Ok("departure_candidate".to_string())
+        }
+        "yard_arrival" | "yard arrival" | "yard_arrived" | "yard arrived" => {
+            Ok("yard_arrival".to_string())
+        }
+        "yard_departure" | "yard departure" | "yard_departed" | "yard departed" => {
+            Ok("yard_departure".to_string())
+        }
+        "detention_start_candidate"
+        | "detention start candidate"
+        | "detention_candidate"
+        | "detention candidate" => Ok("detention_start_candidate".to_string()),
+        "exception" | "geofence_exception" | "geofence exception" => Ok("exception".to_string()),
         _ => Err(api_error(
             StatusCode::BAD_REQUEST,
             "invalid_tracking_geofence_event_type",
@@ -29962,17 +31038,77 @@ fn clean_tracking_geofence_event_type(value: &str) -> Result<String, Response> {
     }
 }
 
+fn tracking_geofence_boundary_action(event_type: &str) -> Option<&'static str> {
+    match event_type {
+        "entry" | "arrival_candidate" | "yard_arrival" | "detention_start_candidate" => {
+            Some("enter")
+        }
+        "exit" | "departure_candidate" | "yard_departure" => Some("exit"),
+        "exception" => None,
+        _ => None,
+    }
+}
+
+fn tracking_geofence_event_classification(event_type: &str) -> &'static str {
+    match event_type {
+        "entry" => "entry",
+        "exit" => "exit",
+        "arrival_candidate" => "arrival_candidate",
+        "departure_candidate" => "departure_candidate",
+        "yard_arrival" => "yard_arrival",
+        "yard_departure" => "yard_departure",
+        "detention_start_candidate" => "detention_start_candidate",
+        "exception" => "exception",
+        _ => "exception",
+    }
+}
+
+fn tracking_geofence_arrival_candidate_type(event_type: &str) -> Option<&'static str> {
+    match event_type {
+        "arrival_candidate" => Some("arrival"),
+        "departure_candidate" => Some("departure"),
+        _ => None,
+    }
+}
+
+fn tracking_geofence_tracking_state(event_type: &str) -> &'static str {
+    match tracking_geofence_arrival_candidate_type(event_type) {
+        Some(_) => "candidate",
+        None if event_type == "exception" => "exception",
+        None => "current",
+    }
+}
+
+fn tracking_geofence_candidate_confidence(event_type: &str, accuracy_meters: Option<i32>) -> f64 {
+    let base = match tracking_geofence_arrival_candidate_type(event_type) {
+        Some("arrival") | Some("departure") => 0.85,
+        _ => 0.5,
+    };
+    match accuracy_meters {
+        Some(accuracy) if accuracy <= 100 => base + 0.1,
+        Some(accuracy) if accuracy <= 250 => base + 0.05,
+        Some(accuracy) if accuracy > 1000 => base - 0.15,
+        _ => base,
+    }
+}
+
 fn tracking_geofence_milestone(geofence_type: &str, event_type: &str) -> String {
     match (geofence_type, event_type) {
-        ("pickup", "enter") => "pickup_arrived",
-        ("pickup", "exit") => "pickup_departed",
-        ("delivery", "enter") => "delivery_arrived",
-        ("delivery", "exit") => "delivery_departed",
-        ("yard", "enter") => "yard_arrived",
-        ("yard", "exit") => "yard_departed",
-        ("cross_dock", "enter") => "cross_dock_arrived",
-        ("cross_dock", "exit") => "cross_dock_departed",
-        (_, "enter") => "geofence_arrived",
+        (_, "detention_start_candidate") => "detention_start_candidate",
+        (_, "exception") => "geofence_exception",
+        ("yard", "entry" | "arrival_candidate" | "yard_arrival") => "yard_arrival",
+        ("yard", "exit" | "departure_candidate" | "yard_departure") => "yard_departure",
+        ("pickup", "entry") => "pickup_geofence_entry",
+        ("pickup", "arrival_candidate") => "pickup_arrival_candidate",
+        ("pickup", "exit") => "pickup_geofence_exit",
+        ("pickup", "departure_candidate") => "pickup_departure_candidate",
+        ("delivery", "entry") => "delivery_geofence_entry",
+        ("delivery", "arrival_candidate") => "delivery_arrival_candidate",
+        ("delivery", "exit") => "delivery_geofence_exit",
+        ("delivery", "departure_candidate") => "delivery_departure_candidate",
+        ("cross_dock", "entry" | "arrival_candidate") => "cross_dock_arrival_candidate",
+        ("cross_dock", "exit" | "departure_candidate") => "cross_dock_departure_candidate",
+        (_, "entry" | "arrival_candidate") => "geofence_arrival_candidate",
         _ => "geofence_departed",
     }
     .to_string()
@@ -34267,6 +35403,288 @@ fn load_appointment_audit_data(
     data
 }
 
+struct LoadDetentionComputed {
+    detention_state: String,
+    dwell_minutes: i64,
+    billable_minutes: i64,
+    appointment_start_at: Option<DateTime<Utc>>,
+    appointment_end_at: Option<DateTime<Utc>>,
+    detention_start_at: Option<DateTime<Utc>>,
+    detention_end_at: Option<DateTime<Utc>>,
+}
+
+async fn load_detention_records_for_company(
+    db: &PgPool,
+    load_id: Uuid,
+    company_name: &str,
+) -> Result<Vec<LoadDetentionRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LoadDetentionRecord>(
+        r#"
+        select detention_id, load_id, stop_type, detention_state, dwell_minutes,
+               billable_minutes, grace_minutes, appointment_id, appointment_start_at,
+               appointment_end_at, arrival_event_id, departure_event_id, detention_start_at,
+               detention_end_at, accessorial_event_id, accounting_route, note, created_at, updated_at
+        from load_detention_events
+        where load_id = $1 and company_name = $2
+        order by created_at desc, detention_id asc
+        "#,
+    )
+    .bind(load_id)
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+}
+
+async fn load_detention_appointment_evidence(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    load_id: Uuid,
+    company_name: &str,
+    stop_type: &str,
+) -> Result<Option<LoadDetentionAppointmentEvidence>, sqlx::Error> {
+    sqlx::query_as::<_, LoadDetentionAppointmentEvidence>(
+        r#"
+        select id, confirmed_start_at, confirmed_end_at, requested_start_at, requested_end_at
+        from load_appointments
+        where load_id = $1
+          and company_name = $2
+          and stop_type = $3
+          and state in ('requested', 'confirmed', 'changed')
+        order by
+            case when confirmed_end_at is not null then 0 else 1 end,
+            coalesce(confirmed_end_at, requested_end_at, confirmed_start_at, requested_start_at) desc,
+            updated_at desc
+        limit 1
+        "#,
+    )
+    .bind(load_id)
+    .bind(company_name)
+    .bind(stop_type)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+async fn load_detention_tracking_evidence(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    load_id: Uuid,
+    stop_type: &str,
+    direction: &str,
+) -> Result<Option<LoadDetentionTrackingEvidence>, sqlx::Error> {
+    let candidate_type = if direction == "arrival" {
+        "arrival"
+    } else {
+        "departure"
+    };
+    let geofence_event_type = if direction == "arrival" {
+        "arrival_candidate"
+    } else {
+        "departure_candidate"
+    };
+    let boundary_action = if direction == "arrival" {
+        "enter"
+    } else {
+        "exit"
+    };
+    sqlx::query_as::<_, LoadDetentionTrackingEvidence>(
+        r#"
+        select event_id, occurred_at
+        from (
+            select tracking_event_id as event_id, occurred_at, 0 as priority
+            from tracking_arrival_candidates
+            where load_id = $1
+              and candidate_type = $2
+              and candidate_state = 'confirmed'
+            union all
+            select load_events.id as event_id,
+                   coalesce(
+                       nullif(load_events.event_data->>'occurred_at', '')::timestamptz,
+                       load_events.created_at
+                   ) as occurred_at,
+                   1 as priority
+            from load_events
+            where load_events.load_id = $1
+              and (
+                  load_events.event_type = 'tracking_geofence_event'
+                  and (
+                      load_events.event_data->>'geofence_event_type' = $3
+                      or load_events.event_data->>'geofence_boundary_action' = $4
+                  )
+                  or load_events.event_type in ('tracking_milestone_updated', 'tracking_mobile_event', 'tracking_carrier_portal_event')
+                     and lower(coalesce(load_events.event_data->>'milestone', load_events.event_data->>'event_type', load_events.event_data->>'tracking_state', '')) like '%' || $5 || '%'
+                     and lower(coalesce(load_events.event_data->>'stop_type', load_events.event_data->>'stop', $6)) = $6
+              )
+        ) evidence
+        order by priority asc, occurred_at desc, event_id desc
+        limit 1
+        "#,
+    )
+    .bind(load_id)
+    .bind(candidate_type)
+    .bind(geofence_event_type)
+    .bind(boundary_action)
+    .bind(direction)
+    .bind(stop_type)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+fn load_detention_minutes_or_default(
+    value: Option<i64>,
+    default_value: i64,
+    code: &'static str,
+) -> Result<i64, Response> {
+    let value = value.unwrap_or(default_value);
+    if (0..=10_080).contains(&value) {
+        Ok(value)
+    } else {
+        Err(api_error(StatusCode::BAD_REQUEST, code))
+    }
+}
+
+fn load_detention_compute(
+    appointment: &LoadDetentionAppointmentEvidence,
+    arrival: Option<&LoadDetentionTrackingEvidence>,
+    departure: Option<&LoadDetentionTrackingEvidence>,
+    grace_minutes: i64,
+    billable_after_minutes: i64,
+) -> LoadDetentionComputed {
+    let appointment_start_at = appointment
+        .confirmed_start_at
+        .or(appointment.requested_start_at);
+    let appointment_end_at = appointment
+        .confirmed_end_at
+        .or(appointment.requested_end_at);
+    let Some(arrival_at) = arrival.map(|event| event.occurred_at) else {
+        return LoadDetentionComputed {
+            detention_state: "awaiting_arrival".to_string(),
+            dwell_minutes: 0,
+            billable_minutes: 0,
+            appointment_start_at,
+            appointment_end_at,
+            detention_start_at: None,
+            detention_end_at: None,
+        };
+    };
+    let effective_end_at = departure
+        .map(|event| event.occurred_at)
+        .unwrap_or_else(Utc::now);
+    let dwell_minutes = (effective_end_at - arrival_at).num_minutes().max(0);
+    let threshold_at =
+        appointment_end_at.unwrap_or(arrival_at) + chrono::Duration::minutes(grace_minutes);
+    let billable_threshold_at = appointment_end_at.unwrap_or(arrival_at)
+        + chrono::Duration::minutes(billable_after_minutes);
+    let detention_start_at = (effective_end_at > threshold_at).then_some(threshold_at);
+    let billable_minutes = if effective_end_at > billable_threshold_at {
+        (effective_end_at - billable_threshold_at)
+            .num_minutes()
+            .max(0)
+    } else {
+        0
+    };
+    let detention_state = match (
+        departure.is_some(),
+        detention_start_at.is_some(),
+        billable_minutes > 0,
+    ) {
+        (false, false, _) => "at_risk",
+        (false, true, true) => "accruing_billable",
+        (false, true, false) => "accruing",
+        (true, true, true) => "billable",
+        (true, true, false) => "detention_recorded",
+        (true, false, _) => "no_detention",
+    }
+    .to_string();
+    LoadDetentionComputed {
+        detention_state,
+        dwell_minutes,
+        billable_minutes,
+        appointment_start_at,
+        appointment_end_at,
+        detention_start_at,
+        detention_end_at: departure.map(|event| event.occurred_at),
+    }
+}
+
+fn load_detention_rollup_state(records: &[LoadDetentionRecord]) -> String {
+    if records.iter().any(|record| {
+        matches!(
+            record.detention_state.as_str(),
+            "billable" | "accruing_billable"
+        )
+    }) {
+        "billable".to_string()
+    } else if records
+        .iter()
+        .any(|record| matches!(record.detention_state.as_str(), "accruing" | "at_risk"))
+    {
+        "risk".to_string()
+    } else if records.is_empty() {
+        "missing".to_string()
+    } else {
+        "clear".to_string()
+    }
+}
+
+fn load_detention_event_data(
+    company_name: &str,
+    route: &str,
+    operation: &str,
+    correlation_id: Option<&str>,
+    detention: &LoadDetentionRecord,
+    arrival: Option<&LoadDetentionTrackingEvidence>,
+    departure: Option<&LoadDetentionTrackingEvidence>,
+) -> serde_json::Value {
+    load_mutation_audit_data(
+        company_name,
+        route,
+        operation,
+        correlation_id,
+        serde_json::Value::Null,
+        serde_json::json!({
+            "detention_id": detention.detention_id,
+            "load_id": detention.load_id,
+            "stop_type": detention.stop_type,
+            "detention_state": detention.detention_state,
+            "dwell_minutes": detention.dwell_minutes,
+            "billable_minutes": detention.billable_minutes,
+            "grace_minutes": detention.grace_minutes,
+            "appointment_id": detention.appointment_id,
+            "arrival_event_id": arrival.map(|event| event.event_id),
+            "departure_event_id": departure.map(|event| event.event_id),
+            "detention_start_at": detention.detention_start_at,
+            "detention_end_at": detention.detention_end_at,
+            "accessorial_event_id": detention.accessorial_event_id,
+            "accounting_route": detention.accounting_route,
+            "location_history_state": detention.detention_state
+        }),
+    )
+}
+
+fn load_detention_accessorial_event_data(
+    detention_id: Uuid,
+    detention: &LoadDetentionRecord,
+    amount: Option<&str>,
+    note: Option<&str>,
+) -> serde_json::Value {
+    let status = "requested";
+    serde_json::json!({
+        "accessorial_id": detention.accessorial_event_id,
+        "accessorial_kind": "detention",
+        "kind": "detention",
+        "accessorial_status": status,
+        "status": status,
+        "amount": amount,
+        "billing_state": load_accessorial_billing_state(status),
+        "margin_impact": load_accessorial_margin_impact(amount, status),
+        "note": note,
+        "detention_id": detention_id,
+        "dwell_minutes": detention.dwell_minutes,
+        "billable_minutes": detention.billable_minutes,
+        "accounting_route": detention.accounting_route,
+        "linked_record_type": "detention",
+        "linked_record_id": detention_id
+    })
+}
+
 fn validate_load_exception_reason(value: Option<&str>) -> Result<String, Response> {
     let reason = value
         .and_then(|value| normalized_filter(Some(value)))
@@ -38113,11 +39531,25 @@ mod tests {
             validate_create_load_carrier_assignment(&request),
             vec!["carrier_compliance_failed"]
         );
+        let event_data = create_load_carrier_assignment_event_data(&request);
+        assert_eq!(
+            event_data["carrier_insurance_blocker_source"],
+            "customer_carrier_insurance_requirements"
+        );
+        assert_eq!(
+            event_data["carrier_compliance_blocker_source"],
+            "customer_carrier_compliance_requirements"
+        );
 
         request.carrier_compliance_state = None;
         assert_eq!(
             validate_create_load_carrier_assignment(&request),
             vec!["carrier_compliance_missing"]
+        );
+        let event_data = create_load_carrier_assignment_event_data(&request);
+        assert_eq!(
+            event_data["carrier_compliance_blocker_source"],
+            "customer_carrier_compliance_requirements"
         );
     }
 
@@ -43055,6 +44487,136 @@ mod tests {
                 "missing appointment route doc {expected}"
             );
         }
+    }
+
+    #[test]
+    fn load_detention_support_is_route_owned_tracking_linked_and_accounting_ready() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration = include_str!("../../../backend/migrations/0197_load_detention_events.sql");
+
+        for expected in [
+            "struct LoadDetentionEvaluateRequest",
+            "struct LoadDetentionRecord",
+            "\"/loads/:id/detention\"",
+            "get(get_load_detention).post(evaluate_load_detention)",
+            "load_detention_events",
+            "load_detention_appointment_evidence",
+            "load_detention_tracking_evidence",
+            "tracking_arrival_candidates",
+            "tracking_geofence_event",
+            "load_detention_compute",
+            "dwell_minutes",
+            "billable_minutes",
+            "detention_start_at",
+            "detention_end_at",
+            "load_accessorial_requested",
+            "accounting_route",
+            "loads_idempotency_claim(db, &user, &headers, route",
+            "loads_require_csrf(&headers)",
+            "load_detention_audit_failed",
+            "GET /api/loadboard/loads/:id/detention",
+            "POST /api/loadboard/loads/:id/detention",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing detention support contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/loadboard/loads/:id/detention",
+            "POST /api/loadboard/loads/:id/detention",
+            "Tracking detention support",
+            "load_detention_events",
+            "load_detention_evaluated",
+            "load_accessorial_requested",
+            "backend/migrations/0197_load_detention_events.sql",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing detention route documentation {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists load_detention_events",
+            "appointment_id uuid references load_appointments(id) on delete set null",
+            "arrival_event_id uuid references load_events(id) on delete set null",
+            "departure_event_id uuid references load_events(id) on delete set null",
+            "accessorial_event_id uuid references load_events(id) on delete set null",
+            "load_detention_events_company_load_idx",
+            "load_detention_events_risk_idx",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing detention migration contract {expected}"
+            );
+        }
+
+        assert!(load_permission_route("GET /api/loadboard/loads/:id/detention").is_some());
+        assert!(load_permission_route("POST /api/loadboard/loads/:id/detention").is_some());
+        assert_eq!(
+            load_detention_minutes_or_default(Some(90), 120, "invalid").expect("minutes"),
+            90
+        );
+        assert!(load_detention_minutes_or_default(Some(20_000), 120, "invalid").is_err());
+    }
+
+    #[test]
+    fn load_detention_timing_calculates_dwell_billable_and_risk_states() {
+        let appointment = LoadDetentionAppointmentEvidence {
+            id: Uuid::nil(),
+            confirmed_start_at: Some(
+                DateTime::parse_from_rfc3339("2026-06-05T10:00:00Z")
+                    .expect("timestamp")
+                    .with_timezone(&Utc),
+            ),
+            confirmed_end_at: Some(
+                DateTime::parse_from_rfc3339("2026-06-05T11:00:00Z")
+                    .expect("timestamp")
+                    .with_timezone(&Utc),
+            ),
+            requested_start_at: None,
+            requested_end_at: None,
+        };
+        let arrival = LoadDetentionTrackingEvidence {
+            event_id: Uuid::nil(),
+            occurred_at: DateTime::parse_from_rfc3339("2026-06-05T10:30:00Z")
+                .expect("timestamp")
+                .with_timezone(&Utc),
+        };
+        let departure = LoadDetentionTrackingEvidence {
+            event_id: Uuid::nil(),
+            occurred_at: DateTime::parse_from_rfc3339("2026-06-05T14:15:00Z")
+                .expect("timestamp")
+                .with_timezone(&Utc),
+        };
+
+        let computed =
+            load_detention_compute(&appointment, Some(&arrival), Some(&departure), 60, 120);
+        assert_eq!(computed.detention_state, "billable");
+        assert_eq!(computed.dwell_minutes, 225);
+        assert_eq!(computed.billable_minutes, 75);
+        assert_eq!(
+            computed
+                .detention_start_at
+                .expect("detention start")
+                .to_rfc3339(),
+            "2026-06-05T12:00:00+00:00"
+        );
+        assert_eq!(
+            computed
+                .detention_end_at
+                .expect("detention end")
+                .to_rfc3339(),
+            "2026-06-05T14:15:00+00:00"
+        );
+
+        let awaiting = load_detention_compute(&appointment, None, None, 60, 120);
+        assert_eq!(awaiting.detention_state, "awaiting_arrival");
+        assert_eq!(awaiting.dwell_minutes, 0);
+        assert_eq!(awaiting.billable_minutes, 0);
     }
 
     #[test]
@@ -49670,15 +51232,27 @@ mod tests {
             "TrackingGeofenceEventRequest",
             "TrackingGeofenceEventResponse",
             "clean_tracking_geofence_event_type",
+            "tracking_geofence_event_classification",
+            "tracking_geofence_boundary_action",
+            "arrival_candidate",
+            "departure_candidate",
+            "yard_arrival",
+            "yard_departure",
+            "detention_start_candidate",
+            "geofence_exception",
             "latitude: Option<f64>",
             "longitude: Option<f64>",
             "validate_tracking_geofence_event_boundary",
             "tracking_geofence_milestone",
             "loads_idempotency_claim(",
             "tracking_geofence_event_duplicate",
+            "created_at >= $6::timestamptz - interval '5 minutes'",
             "tracking_geofence_event_impossible",
             "tracking_geofence_event_audit_failed",
             "event_type = 'tracking_geofence_event'",
+            "\"load_id\": id",
+            "\"tracking_event_id\": event_id",
+            "\"linked_record_type\": \"tracking_event\"",
             "POST /api/loadboard/loads/:id/tracking/geofence-events",
             "LOADS_TRACKING_MILESTONE",
             "loads_require_csrf(&headers)",
@@ -49703,13 +51277,50 @@ mod tests {
 
         assert_eq!(
             clean_tracking_geofence_event_type("arrived").expect("event type"),
-            "enter"
+            "entry"
         );
         assert_eq!(
             clean_tracking_geofence_event_type("departed").expect("event type"),
             "exit"
         );
+        assert_eq!(
+            clean_tracking_geofence_event_type("arrival candidate").expect("event type"),
+            "arrival_candidate"
+        );
+        assert_eq!(
+            clean_tracking_geofence_event_type("departure_candidate").expect("event type"),
+            "departure_candidate"
+        );
+        assert_eq!(
+            clean_tracking_geofence_event_type("yard arrival").expect("event type"),
+            "yard_arrival"
+        );
+        assert_eq!(
+            clean_tracking_geofence_event_type("yard_departure").expect("event type"),
+            "yard_departure"
+        );
+        assert_eq!(
+            clean_tracking_geofence_event_type("detention start candidate").expect("event type"),
+            "detention_start_candidate"
+        );
+        assert_eq!(
+            clean_tracking_geofence_event_type("geofence exception").expect("event type"),
+            "exception"
+        );
         assert!(clean_tracking_geofence_event_type("teleport").is_err());
+        assert_eq!(
+            tracking_geofence_boundary_action("arrival_candidate"),
+            Some("enter")
+        );
+        assert_eq!(
+            tracking_geofence_boundary_action("yard_departure"),
+            Some("exit")
+        );
+        assert_eq!(tracking_geofence_boundary_action("exception"), None);
+        assert_eq!(
+            tracking_geofence_event_classification("detention_start_candidate"),
+            "detention_start_candidate"
+        );
         assert!(validate_tracking_geofence_event_boundary(
             35.0,
             -90.0,
@@ -49747,13 +51358,124 @@ mod tests {
         )
         .is_err());
         assert_eq!(
-            tracking_geofence_milestone("pickup", "enter"),
-            "pickup_arrived"
+            tracking_geofence_milestone("pickup", "entry"),
+            "pickup_geofence_entry"
         );
         assert_eq!(
             tracking_geofence_milestone("delivery", "exit"),
-            "delivery_departed"
+            "delivery_geofence_exit"
         );
+        assert_eq!(
+            tracking_geofence_milestone("pickup", "arrival_candidate"),
+            "pickup_arrival_candidate"
+        );
+        assert_eq!(
+            tracking_geofence_milestone("yard", "yard_departure"),
+            "yard_departure"
+        );
+        assert_eq!(
+            tracking_geofence_milestone("delivery", "detention_start_candidate"),
+            "detention_start_candidate"
+        );
+        assert_eq!(
+            tracking_geofence_milestone("delivery", "exception"),
+            "geofence_exception"
+        );
+    }
+
+    #[test]
+    fn tracking_auto_arrival_candidates_are_linked_confirmed_rejected_and_audited() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration =
+            include_str!("../../../backend/migrations/0196_tracking_arrival_candidates.sql");
+
+        for required in [
+            ".route(\n            \"/loads/:id/tracking/arrival-candidates\"",
+            ".route(\n            \"/loads/:id/tracking/arrival-candidates/:candidate_id/confirm\"",
+            ".route(\n            \"/loads/:id/tracking/arrival-candidates/:candidate_id/reject\"",
+            "TrackingArrivalCandidateRow",
+            "TrackingArrivalCandidateDecisionRequest",
+            "tracking_geofence_arrival_candidate_type",
+            "tracking_geofence_tracking_state",
+            "tracking_geofence_candidate_confidence",
+            "tracking_arrival_candidates",
+            "arrival_candidate_id",
+            "tracking_state\": tracking_state",
+            "source_tracking_event_id",
+            "operator_confirmation_required",
+            "tracking_arrival_candidate_confirmed",
+            "tracking_arrival_candidate_rejected",
+            "loads_idempotency_claim(db, &user, &headers, route",
+            "loads_require_csrf(&headers)",
+            "for update",
+            "tracking_arrival_candidate_audit_failed",
+            "GET /api/loadboard/loads/:id/tracking/arrival-candidates",
+            "POST /api/loadboard/loads/:id/tracking/arrival-candidates/:candidate_id/confirm",
+            "POST /api/loadboard/loads/:id/tracking/arrival-candidates/:candidate_id/reject",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing auto-arrival candidate implementation {required}"
+            );
+        }
+
+        for required in [
+            "| Implemented | GET | `/api/loadboard/loads/:id/tracking/arrival-candidates`",
+            "| Implemented | POST | `/api/loadboard/loads/:id/tracking/arrival-candidates/:candidate_id/confirm`",
+            "| Implemented | POST | `/api/loadboard/loads/:id/tracking/arrival-candidates/:candidate_id/reject`",
+            "Tracking auto-arrival candidates",
+            "operator reason",
+            "tracking_arrival_candidate_already_decided",
+            "backend/migrations/0196_tracking_arrival_candidates.sql",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing auto-arrival candidate route docs {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists tracking_arrival_candidates",
+            "tracking_event_id uuid not null references load_events(id) on delete cascade",
+            "candidate_type in ('arrival', 'departure')",
+            "candidate_state in ('pending', 'confirmed', 'rejected')",
+            "tracking_arrival_candidates_event_idx",
+            "tracking_arrival_candidates_review_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing auto-arrival candidate migration contract {required}"
+            );
+        }
+
+        assert_eq!(
+            tracking_geofence_arrival_candidate_type("arrival_candidate"),
+            Some("arrival")
+        );
+        assert_eq!(
+            tracking_geofence_arrival_candidate_type("departure_candidate"),
+            Some("departure")
+        );
+        assert_eq!(tracking_geofence_arrival_candidate_type("entry"), None);
+        assert_eq!(
+            tracking_geofence_tracking_state("arrival_candidate"),
+            "candidate"
+        );
+        assert_eq!(tracking_geofence_tracking_state("entry"), "current");
+        assert_eq!(tracking_geofence_tracking_state("exception"), "exception");
+        assert!(tracking_geofence_candidate_confidence("arrival_candidate", Some(80)) > 0.9);
+
+        for route in [
+            "GET /api/loadboard/loads/:id/tracking/arrival-candidates",
+            "POST /api/loadboard/loads/:id/tracking/arrival-candidates/:candidate_id/confirm",
+            "POST /api/loadboard/loads/:id/tracking/arrival-candidates/:candidate_id/reject",
+        ] {
+            assert!(
+                load_permission_route(route).is_some(),
+                "missing auto-arrival candidate permission policy {route}"
+            );
+        }
     }
 
     #[test]

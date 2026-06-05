@@ -97,6 +97,18 @@ Run the documentation and route-contract gate:
 powershell -ExecutionPolicy Bypass -File scripts/operations-post-deploy-browser-smoke-check.ps1
 ```
 
+Run the authenticated live Code Engine smoke after deploy:
+
+```powershell
+$env:PUBLIC_BASE_URL='https://sabertms.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud'
+$env:SMOKE_EMAIL='<approved smoke operator>'
+Set-Item Env:SMOKE_PASSWORD '<secret-manager value>'
+$env:SMOKE_COMPANY='<expected company name>'
+powershell -ExecutionPolicy Bypass -File scripts/operations-authenticated-post-deploy-smoke.ps1
+```
+
+Use `-AllowNonAdminHealth403` only when the smoke operator is intentionally not an administrator and `GET /api/operations/observability` still proves a safe database/provider state. Use `SMOKE_EXPECT_DEMO=true` only for `info@xyzxpressltd.com`; normal company accounts must leave it unset or false.
+
 The same gate is available through npm so CI and local release checks can call it consistently:
 
 ```powershell

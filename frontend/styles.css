@@ -10426,6 +10426,14 @@ dd {
   color: #ffd0c8;
 }
 
+.new-load-field-hint {
+  display: block;
+  min-height: 14px;
+  color: #8fa9bc;
+  font-size: 0.68rem;
+  font-weight: 800;
+}
+
 .new-load-issue-list {
   display: grid;
   gap: 6px;

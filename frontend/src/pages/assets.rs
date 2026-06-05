@@ -137,6 +137,59 @@ struct AssetAssignmentRow {
     tracking_href: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+struct AssetMaintenanceSummaryResponse {
+    maintenance: AssetMaintenanceSummaryRow,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct AssetMaintenanceSummaryRow {
+    asset_id: String,
+    unit_number: String,
+    #[serde(default)]
+    maintenance_status: Option<String>,
+    #[serde(default)]
+    pm_schedule: Option<String>,
+    #[serde(default)]
+    next_service_due: Option<String>,
+    #[serde(default)]
+    last_service_date: Option<String>,
+    #[serde(default)]
+    mileage: Option<i32>,
+    #[serde(default)]
+    engine_hours: Option<i32>,
+    #[serde(default)]
+    open_issues: Option<i32>,
+    #[serde(default)]
+    repair_orders: Option<String>,
+    #[serde(default)]
+    shop_vendor: Option<String>,
+    #[serde(default)]
+    estimated_return_to_service: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    documents: Option<String>,
+    #[serde(default)]
+    maintenance_due: Option<bool>,
+    #[serde(default)]
+    maintenance_overdue: Option<bool>,
+    #[serde(default)]
+    availability_status: Option<String>,
+    #[serde(default)]
+    available_now: Option<bool>,
+    #[serde(default)]
+    maintenance_hold: Option<bool>,
+    #[serde(default)]
+    compliance_hold: Option<bool>,
+    #[serde(default)]
+    dispatch_hold: Option<bool>,
+    #[serde(default)]
+    current_load: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 struct AssetCreateDraft {
     unit_number: String,
@@ -1139,6 +1192,93 @@ pub fn AssetAssignmentsPage() -> impl IntoView {
     }
 }
 
+#[component]
+pub fn AssetMaintenancePage() -> impl IntoView {
+    let params = use_params_map();
+    let maintenance = create_rw_signal(Option::<AssetMaintenanceSummaryRow>::None);
+    let state = create_rw_signal(AssetShellState::Loading);
+    let asset_id = create_memo(move |_| {
+        params.with(|params| params.get("asset_id").cloned().unwrap_or_default())
+    });
+
+    create_effect(move |_| {
+        let asset_id = asset_id.get();
+        if asset_id.trim().is_empty() {
+            state.set(AssetShellState::Error(
+                "Asset maintenance summary unavailable.".to_string(),
+            ));
+            maintenance.set(None);
+            return;
+        }
+
+        let route = asset_maintenance_route(&asset_id);
+        state.set(AssetShellState::Loading);
+        maintenance.set(None);
+
+        spawn_local(async move {
+            match Request::get(&route).send().await {
+                Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    state.try_set(AssetShellState::PermissionDenied);
+                }
+                Ok(response) if response.ok() => {
+                    match response.json::<AssetMaintenanceSummaryResponse>().await {
+                        Ok(payload) => {
+                            maintenance.try_set(Some(payload.maintenance));
+                            state.try_set(AssetShellState::Ready);
+                        }
+                        Err(_) => {
+                            state.try_set(AssetShellState::Error(
+                                "Asset maintenance summary unavailable.".to_string(),
+                            ));
+                        }
+                    }
+                }
+                Ok(_) | Err(_) => {
+                    state.try_set(AssetShellState::Error(
+                        "Asset maintenance summary unavailable.".to_string(),
+                    ));
+                }
+            }
+        });
+    });
+
+    view! {
+        <section class="feature-page">
+            <div class="feature-heading">
+                <div>
+                    <p class="eyebrow">"Assets"</p>
+                    <h1>"Maintenance"</h1>
+                </div>
+                <div class="header-actions">
+                    <a class="secondary-action" href="/assets">"Assets"</a>
+                </div>
+            </div>
+            <main class="work-area">
+                <div class="data-panel">
+                    <div class="panel-toolbar">
+                        <h2>{move || asset_id.get()}</h2>
+                    </div>
+                    {move || match maintenance.get() {
+                        Some(summary) => view! {
+                            <dl class="detail-list">
+                                {asset_maintenance_rows(&summary).into_iter().map(|(label, value)| view! {
+                                    <>
+                                        <dt>{label}</dt>
+                                        <dd>{value}</dd>
+                                    </>
+                                }).collect_view()}
+                            </dl>
+                        }.into_view(),
+                        None => view! {
+                            <p class="empty-state">{asset_shell_state_label(&state.get())}</p>
+                        }.into_view(),
+                    }}
+                </div>
+            </main>
+        </section>
+    }
+}
+
 fn asset_table_body(
     state: AssetShellState,
     assets: Vec<AssetRow>,
@@ -1235,6 +1375,106 @@ fn asset_assignments_route(asset_id: &str) -> String {
         "/api/assets/{}/assignments",
         urlencoding::encode(asset_id.trim())
     )
+}
+
+fn asset_maintenance_route(asset_id: &str) -> String {
+    format!(
+        "/api/assets/{}/maintenance",
+        urlencoding::encode(asset_id.trim())
+    )
+}
+
+fn asset_maintenance_rows(summary: &AssetMaintenanceSummaryRow) -> Vec<(String, String)> {
+    vec![
+        (
+            "Unit".to_string(),
+            asset_cell(Some(summary.unit_number.clone())),
+        ),
+        (
+            "Maintenance status".to_string(),
+            asset_cell(summary.maintenance_status.clone()),
+        ),
+        (
+            "PM schedule".to_string(),
+            asset_cell(summary.pm_schedule.clone()),
+        ),
+        (
+            "Next service due".to_string(),
+            asset_cell(summary.next_service_due.clone()),
+        ),
+        (
+            "Last service date".to_string(),
+            asset_cell(summary.last_service_date.clone()),
+        ),
+        ("Mileage".to_string(), asset_i32_cell(summary.mileage)),
+        (
+            "Engine hours".to_string(),
+            asset_i32_cell(summary.engine_hours),
+        ),
+        (
+            "Open issues".to_string(),
+            asset_i32_cell(summary.open_issues),
+        ),
+        (
+            "Repair orders".to_string(),
+            asset_cell(summary.repair_orders.clone()),
+        ),
+        (
+            "Shop / vendor".to_string(),
+            asset_cell(summary.shop_vendor.clone()),
+        ),
+        (
+            "Estimated return".to_string(),
+            asset_cell(summary.estimated_return_to_service.clone()),
+        ),
+        (
+            "Maintenance due".to_string(),
+            asset_bool_cell(summary.maintenance_due, "Yes", "No"),
+        ),
+        (
+            "Maintenance overdue".to_string(),
+            asset_bool_cell(summary.maintenance_overdue, "Yes", "No"),
+        ),
+        (
+            "Availability".to_string(),
+            asset_cell(summary.availability_status.clone()),
+        ),
+        (
+            "Available now".to_string(),
+            asset_bool_cell(summary.available_now, "Yes", "No"),
+        ),
+        (
+            "Maintenance hold".to_string(),
+            asset_bool_cell(summary.maintenance_hold, "Yes", "No"),
+        ),
+        (
+            "Compliance hold".to_string(),
+            asset_bool_cell(summary.compliance_hold, "Yes", "No"),
+        ),
+        (
+            "Dispatch hold".to_string(),
+            asset_bool_cell(summary.dispatch_hold, "Yes", "No"),
+        ),
+        (
+            "Current load".to_string(),
+            asset_cell(summary.current_load.clone()),
+        ),
+        (
+            "Documents".to_string(),
+            asset_cell(summary.documents.clone()),
+        ),
+        ("Notes".to_string(), asset_cell(summary.notes.clone())),
+        (
+            "Updated".to_string(),
+            asset_cell(summary.updated_at.clone()),
+        ),
+    ]
+}
+
+fn asset_i32_cell(value: Option<i32>) -> String {
+    value
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "-".to_string())
 }
 
 fn asset_assignment_load_href(assignment: &AssetAssignmentRow) -> Option<String> {
@@ -2309,6 +2549,58 @@ mod tests {
             asset_assignment_tracking_href(&api_link_assignment).as_deref(),
             Some("/tracking?load=LD-API")
         );
+    }
+
+    #[test]
+    fn asset_maintenance_summary_route_and_rows_cover_required_fields() {
+        let summary = AssetMaintenanceSummaryRow {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            maintenance_status: Some("due".to_string()),
+            pm_schedule: Some("Every 90 days".to_string()),
+            next_service_due: Some("2026-06-15".to_string()),
+            last_service_date: Some("2026-03-15".to_string()),
+            mileage: Some(125_000),
+            engine_hours: Some(4_200),
+            open_issues: Some(2),
+            repair_orders: Some("RO-77".to_string()),
+            shop_vendor: Some("Dallas Fleet Shop".to_string()),
+            estimated_return_to_service: Some("2026-06-17T12:00:00Z".to_string()),
+            notes: Some("PM scheduled".to_string()),
+            documents: Some("doc-1".to_string()),
+            maintenance_due: Some(true),
+            maintenance_overdue: Some(false),
+            availability_status: Some("maintenance_hold".to_string()),
+            available_now: Some(false),
+            maintenance_hold: Some(true),
+            compliance_hold: Some(false),
+            dispatch_hold: Some(false),
+            current_load: Some("LD-77".to_string()),
+            updated_at: Some("2026-06-05T10:00:00Z".to_string()),
+        };
+        let rows = asset_maintenance_rows(&summary);
+
+        assert_eq!(
+            asset_maintenance_route(" asset 100 "),
+            "/api/assets/asset%20100/maintenance"
+        );
+        for row in [
+            ("Maintenance status".to_string(), "due".to_string()),
+            ("PM schedule".to_string(), "Every 90 days".to_string()),
+            ("Next service due".to_string(), "2026-06-15".to_string()),
+            ("Last service date".to_string(), "2026-03-15".to_string()),
+            ("Mileage".to_string(), "125000".to_string()),
+            ("Engine hours".to_string(), "4200".to_string()),
+            ("Open issues".to_string(), "2".to_string()),
+            ("Shop / vendor".to_string(), "Dallas Fleet Shop".to_string()),
+            ("Maintenance due".to_string(), "Yes".to_string()),
+            ("Maintenance overdue".to_string(), "No".to_string()),
+            ("Availability".to_string(), "maintenance_hold".to_string()),
+            ("Current load".to_string(), "LD-77".to_string()),
+            ("Documents".to_string(), "doc-1".to_string()),
+        ] {
+            assert!(rows.contains(&row), "missing maintenance row {row:?}");
+        }
     }
 
     #[test]

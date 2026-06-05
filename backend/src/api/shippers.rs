@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -5,6 +7,7 @@ use axum::{
     routing::{get, patch},
     Json, Router,
 };
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::FromRow;
@@ -12,7 +15,7 @@ use uuid::Uuid;
 
 use crate::{
     api::auth::{api_error, require_user, AuthUser},
-    api::permissions::{has_permission, require_permission, SEARCH_NETWORK},
+    api::permissions::{has_permission, require_permission, SEARCH_DOCUMENTS, SEARCH_NETWORK},
     search::audit::{correlation_id_from_headers, write_search_audit, SearchAuditEvent},
     state::AppState,
 };
@@ -30,6 +33,29 @@ pub fn shipper_routes() -> Router<AppState> {
             patch(update_shipper_pickup_location),
         )
         .route(
+            "/:id/geofences",
+            get(list_shipper_geofences).put(put_shipper_geofences),
+        )
+        .route(
+            "/:id/check-ins",
+            get(list_shipper_check_ins).post(create_shipper_check_in),
+        )
+        .route(
+            "/:id/check-ins/:check_in_id",
+            patch(update_shipper_check_in),
+        )
+        .route("/:id/load-history", get(list_shipper_pickup_load_history))
+        .route("/:id/open-loads", get(list_shipper_open_pickup_loads))
+        .route("/:id/performance", get(get_shipper_performance))
+        .route(
+            "/:id/detention-analytics",
+            get(get_shipper_detention_analytics),
+        )
+        .route(
+            "/:id/missed-pickups",
+            get(get_shipper_missed_pickup_analytics),
+        )
+        .route(
             "/:id/pickup-rules",
             get(get_shipper_pickup_rules).put(put_shipper_pickup_rules),
         )
@@ -40,6 +66,34 @@ pub fn shipper_routes() -> Router<AppState> {
         .route(
             "/:id/access-rules",
             get(get_shipper_access_rules).put(put_shipper_access_rules),
+        )
+        .route(
+            "/:id/restricted-instructions",
+            get(get_shipper_restricted_instructions).put(put_shipper_restricted_instructions),
+        )
+        .route(
+            "/:id/commodity-rules",
+            get(get_shipper_commodity_rules).put(put_shipper_commodity_rules),
+        )
+        .route(
+            "/:id/packaging-rules",
+            get(get_shipper_packaging_rules).put(put_shipper_packaging_rules),
+        )
+        .route(
+            "/:id/document-requirements",
+            get(get_shipper_document_requirements).put(put_shipper_document_requirements),
+        )
+        .route(
+            "/:id/documents",
+            get(list_shipper_documents).put(update_shipper_documents),
+        )
+        .route(
+            "/:id/load-defaults",
+            get(get_shipper_load_defaults).put(put_shipper_load_defaults),
+        )
+        .route(
+            "/:id/required-reference-rules",
+            get(get_shipper_required_reference_rules).put(put_shipper_required_reference_rules),
         )
         .route(
             "/:id/contacts",
@@ -238,6 +292,454 @@ pub struct ShipperPickupLocationUpdateResponse {
 }
 
 #[derive(Debug, Serialize, FromRow)]
+pub struct ShipperGeofenceProfileRecord {
+    pub id: String,
+    pub shipper_id: String,
+    pub pickup_location_id: String,
+    pub tracking_geofence_id: Option<Uuid>,
+    pub facility_name: String,
+    pub location_role: String,
+    pub linked_location_id: Option<Uuid>,
+    pub geofence_state: String,
+    pub geofence_confidence: Option<f64>,
+    pub use_for_arrival: bool,
+    pub use_for_departure: bool,
+    pub use_for_detention: bool,
+    pub manual_override: bool,
+    pub override_reason: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperGeofenceListResponse {
+    pub shipper_id: Uuid,
+    pub geofences: Vec<ShipperGeofenceProfileRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperGeofenceUpdateResponse {
+    pub shipper_id: Uuid,
+    pub geofences: Vec<ShipperGeofenceProfileRecord>,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperGeofenceUpdateRequest {
+    pub geofences: Vec<ShipperGeofenceUpdateItem>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperGeofenceUpdateItem {
+    pub pickup_location_id: Uuid,
+    pub tracking_geofence_id: Option<Uuid>,
+    pub geofence_state: Option<String>,
+    pub geofence_confidence: Option<f64>,
+    pub use_for_arrival: Option<bool>,
+    pub use_for_departure: Option<bool>,
+    pub use_for_detention: Option<bool>,
+    pub manual_override: Option<bool>,
+    pub override_reason: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct ShipperCheckInRecord {
+    pub id: String,
+    pub shipper_id: String,
+    pub pickup_location_id: Option<Uuid>,
+    pub pickup_facility_name: Option<String>,
+    pub load_id: Option<Uuid>,
+    pub appointment_id: Option<Uuid>,
+    pub tracking_event_id: Option<Uuid>,
+    pub detention_event_id: Option<Uuid>,
+    pub check_in_at: String,
+    pub check_out_at: Option<String>,
+    pub driver_name: String,
+    pub driver_phone: Option<String>,
+    pub tractor_number: Option<String>,
+    pub trailer_number: Option<String>,
+    pub guard_shack_status: String,
+    pub dock_assignment: Option<String>,
+    pub exception_state: String,
+    pub exception_notes: Option<String>,
+    pub manual_correction: bool,
+    pub correction_reason: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperCheckInListResponse {
+    pub shipper_id: Uuid,
+    pub check_ins: Vec<ShipperCheckInRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperCheckInCreateResponse {
+    pub check_in: ShipperCheckInRecord,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperCheckInUpdateResponse {
+    pub check_in: ShipperCheckInRecord,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperCheckInCreateRequest {
+    pub pickup_location_id: Option<Uuid>,
+    pub load_id: Option<Uuid>,
+    pub appointment_id: Option<Uuid>,
+    pub tracking_event_id: Option<Uuid>,
+    pub detention_event_id: Option<Uuid>,
+    pub check_in_at: Option<String>,
+    pub check_out_at: Option<String>,
+    pub driver_name: Option<String>,
+    pub driver_phone: Option<String>,
+    pub tractor_number: Option<String>,
+    pub trailer_number: Option<String>,
+    pub guard_shack_status: Option<String>,
+    pub dock_assignment: Option<String>,
+    pub exception_state: Option<String>,
+    pub exception_notes: Option<String>,
+    pub manual_correction: Option<bool>,
+    pub correction_reason: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperCheckInUpdateRequest {
+    pub pickup_location_id: Option<Uuid>,
+    pub load_id: Option<Uuid>,
+    pub appointment_id: Option<Uuid>,
+    pub tracking_event_id: Option<Uuid>,
+    pub detention_event_id: Option<Uuid>,
+    pub check_in_at: Option<String>,
+    pub check_out_at: Option<String>,
+    pub driver_name: Option<String>,
+    pub driver_phone: Option<String>,
+    pub tractor_number: Option<String>,
+    pub trailer_number: Option<String>,
+    pub guard_shack_status: Option<String>,
+    pub dock_assignment: Option<String>,
+    pub exception_state: Option<String>,
+    pub exception_notes: Option<String>,
+    pub manual_correction: Option<bool>,
+    pub correction_reason: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperPickupLoadHistoryQuery {
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct ShipperPickupLoadHistoryRecord {
+    pub load_id: Uuid,
+    pub load_number: String,
+    pub load_route: String,
+    pub customer_id: Option<Uuid>,
+    pub customer: Option<String>,
+    pub carrier_id: Option<Uuid>,
+    pub carrier: Option<String>,
+    pub pickup_location_id: Option<Uuid>,
+    pub pickup_location_name: Option<String>,
+    pub appointment_id: Option<Uuid>,
+    pub appointment_state: Option<String>,
+    pub pickup_appointment_start_at: Option<DateTime<Utc>>,
+    pub pickup_appointment_end_at: Option<DateTime<Utc>>,
+    pub arrival_at: Option<DateTime<Utc>>,
+    pub departure_at: Option<DateTime<Utc>>,
+    pub dwell_minutes: Option<i64>,
+    pub detention_state: Option<String>,
+    pub status: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperPickupLoadHistoryResponse {
+    pub shipper_id: Uuid,
+    pub load_history: Vec<ShipperPickupLoadHistoryRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperOpenPickupLoadsQuery {
+    pub appointment: Option<String>,
+    pub status: Option<String>,
+    pub carrier: Option<String>,
+    pub customer: Option<String>,
+    pub pickup_date: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct ShipperOpenPickupLoadRecord {
+    pub load_id: Uuid,
+    pub load_number: String,
+    pub load_route: String,
+    pub tracking_route: String,
+    pub customer_id: Option<Uuid>,
+    pub customer: Option<String>,
+    pub carrier_id: Option<Uuid>,
+    pub carrier: Option<String>,
+    pub pickup_location_id: Option<Uuid>,
+    pub pickup_location_name: Option<String>,
+    pub appointment_id: Option<Uuid>,
+    pub appointment_state: Option<String>,
+    pub pickup_appointment_start_at: Option<DateTime<Utc>>,
+    pub pickup_appointment_end_at: Option<DateTime<Utc>>,
+    pub tracking_state: Option<String>,
+    pub next_check_call_due_at: Option<DateTime<Utc>>,
+    pub status: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperOpenPickupLoadsResponse {
+    pub shipper_id: Uuid,
+    pub open_loads: Vec<ShipperOpenPickupLoadRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ShipperLoadCountTrendPoint {
+    pub period: String,
+    pub load_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ShipperPerformanceInputs {
+    pickups_completed: i64,
+    on_time_pickups: i64,
+    missed_pickups: i64,
+    pickup_appointments: i64,
+    dwell_minutes_total: i64,
+    dwell_observations: i64,
+    detention_events: i64,
+    detention_cost_cents: Option<i64>,
+    reschedules: i64,
+    documents_ready: i64,
+    document_checks: i64,
+    appointments_reliable: i64,
+    appointment_checks: i64,
+    current_period_loads: i64,
+    previous_period_loads: i64,
+    issue_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ShipperPerformanceSummary {
+    pub shipper_id: Uuid,
+    pub shipper_name: String,
+    pub pickups_completed: i64,
+    pub on_time_pickup_rate: Option<f64>,
+    pub missed_pickup_rate: Option<f64>,
+    pub average_dwell_minutes: Option<f64>,
+    pub detention_frequency_rate: Option<f64>,
+    pub reschedule_frequency_rate: Option<f64>,
+    pub document_readiness_rate: Option<f64>,
+    pub appointment_reliability_rate: Option<f64>,
+    pub load_count_trend: Vec<ShipperLoadCountTrendPoint>,
+    pub issue_count: i64,
+    pub financial_restricted: bool,
+    pub detention_cost_cents: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperPerformanceResponse {
+    pub performance: ShipperPerformanceSummary,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperDetentionAnalyticsQuery {
+    pub days: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ShipperDetentionTrendPoint {
+    pub period: String,
+    pub detention_event_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ShipperDetentionAnalyticsLocation {
+    pub pickup_location_id: Option<Uuid>,
+    pub pickup_location_name: Option<String>,
+    pub load_count: i64,
+    pub detention_event_count: i64,
+    pub average_dwell_minutes: Option<f64>,
+    pub detention_frequency_rate: Option<f64>,
+    pub billable_minutes: i64,
+    pub financial_restricted: bool,
+    pub detention_cost_cents: Option<i64>,
+    pub accounting_route: Option<String>,
+    pub load_count_trend: Vec<ShipperDetentionTrendPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ShipperDetentionAnalyticsSummary {
+    pub shipper_id: Uuid,
+    pub shipper_name: String,
+    pub window_days: i64,
+    pub load_count: i64,
+    pub detention_event_count: i64,
+    pub average_dwell_minutes: Option<f64>,
+    pub detention_frequency_rate: Option<f64>,
+    pub billable_minutes: i64,
+    pub financial_restricted: bool,
+    pub detention_cost_cents: Option<i64>,
+    pub load_count_trend: Vec<ShipperDetentionTrendPoint>,
+    pub by_location: Vec<ShipperDetentionAnalyticsLocation>,
+    pub loads_route: String,
+    pub accounting_route: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperDetentionAnalyticsResponse {
+    pub detention_analytics: ShipperDetentionAnalyticsSummary,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ShipperDetentionAnalyticsInputs {
+    load_count: i64,
+    detention_event_count: i64,
+    dwell_minutes_total: i64,
+    dwell_observations: i64,
+    billable_minutes: i64,
+    detention_cost_cents: Option<i64>,
+    current_period_events: i64,
+    previous_period_events: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ShipperDetentionAnalyticsLocationInput {
+    pickup_location_id: Option<Uuid>,
+    pickup_location_name: Option<String>,
+    load_count: i64,
+    detention_event_count: i64,
+    dwell_minutes_total: i64,
+    dwell_observations: i64,
+    billable_minutes: i64,
+    detention_cost_cents: Option<i64>,
+    current_period_events: i64,
+    previous_period_events: i64,
+    accounting_route: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct ShipperDetentionAnalyticsSourceRow {
+    shipper_name: String,
+    load_count: i64,
+    detention_event_count: i64,
+    dwell_minutes_total: i64,
+    dwell_observations: i64,
+    billable_minutes: i64,
+    detention_cost_cents: Option<i64>,
+    current_period_events: i64,
+    previous_period_events: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct ShipperDetentionAnalyticsLocationRow {
+    pickup_location_id: Option<Uuid>,
+    pickup_location_name: Option<String>,
+    load_count: i64,
+    detention_event_count: i64,
+    dwell_minutes_total: i64,
+    dwell_observations: i64,
+    billable_minutes: i64,
+    detention_cost_cents: Option<i64>,
+    current_period_events: i64,
+    previous_period_events: i64,
+    accounting_route: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperMissedPickupAnalyticsQuery {
+    pub days: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ShipperMissedPickupReasonSummary {
+    pub reason: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct ShipperMissedPickupRecord {
+    pub load_id: Uuid,
+    pub load_number: String,
+    pub load_route: String,
+    pub tracking_route: String,
+    pub task_route: Option<String>,
+    pub customer_id: Option<Uuid>,
+    pub customer: Option<String>,
+    pub carrier_id: Option<Uuid>,
+    pub carrier: Option<String>,
+    pub pickup_location_id: Option<Uuid>,
+    pub pickup_location_name: Option<String>,
+    pub appointment_id: Option<Uuid>,
+    pub appointment_state: Option<String>,
+    pub missed_at: Option<String>,
+    pub reason: String,
+    pub reason_detail: Option<String>,
+    pub recovery_action: String,
+    pub status: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ShipperMissedPickupAnalyticsSummary {
+    pub shipper_id: Uuid,
+    pub shipper_name: String,
+    pub window_days: i64,
+    pub pickup_load_count: i64,
+    pub missed_pickup_count: i64,
+    pub missed_pickup_rate: Option<f64>,
+    pub by_reason: Vec<ShipperMissedPickupReasonSummary>,
+    pub missed_pickups: Vec<ShipperMissedPickupRecord>,
+    pub tasks_route: String,
+    pub tracking_route: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperMissedPickupAnalyticsResponse {
+    pub missed_pickup_analytics: ShipperMissedPickupAnalyticsSummary,
+}
+
+#[derive(Debug, FromRow)]
+struct ShipperMissedPickupAnalyticsSourceRow {
+    shipper_name: String,
+    pickup_load_count: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct ShipperPerformanceSourceRow {
+    shipper_name: String,
+    pickups_completed: i64,
+    on_time_pickups: i64,
+    missed_pickups: i64,
+    pickup_appointments: i64,
+    dwell_minutes_total: i64,
+    dwell_observations: i64,
+    detention_events: i64,
+    detention_cost_cents: Option<i64>,
+    reschedules: i64,
+    documents_ready: i64,
+    document_checks: i64,
+    appointments_reliable: i64,
+    appointment_checks: i64,
+    current_period_loads: i64,
+    previous_period_loads: i64,
+    issue_count: i64,
+}
+
+#[derive(Debug, Serialize, FromRow)]
 pub struct ShipperPickupRulesRecord {
     pub id: String,
     pub shipper_id: String,
@@ -395,6 +897,352 @@ pub struct ShipperAccessRulesUpdateRequest {
     pub reefer_plugin_instructions: Option<String>,
     pub load_securement_requirements: Option<String>,
     pub driver_amenities: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow)]
+pub struct ShipperRestrictedInstructionsRecord {
+    pub id: String,
+    pub shipper_id: String,
+    pub gate_code: Option<String>,
+    pub security_instructions: Option<String>,
+    pub restricted_routing_notes: Option<String>,
+    pub sensitive_dock_instructions: Option<String>,
+    pub last_update_reason: String,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperRestrictedInstructionsGetResponse {
+    pub restricted_instructions: Option<ShipperRestrictedInstructionsRecord>,
+    pub redacted: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperRestrictedInstructionsUpdateResponse {
+    pub restricted_instructions: ShipperRestrictedInstructionsRecord,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperRestrictedInstructionsUpdateRequest {
+    pub gate_code: Option<String>,
+    pub security_instructions: Option<String>,
+    pub restricted_routing_notes: Option<String>,
+    pub sensitive_dock_instructions: Option<String>,
+    pub update_reason: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct ShipperCommodityRulesRecord {
+    pub id: String,
+    pub shipper_id: String,
+    pub common_commodities: Option<String>,
+    pub restricted_commodities: Option<String>,
+    pub hazmat_state: Option<String>,
+    pub temperature_min_f: Option<i32>,
+    pub temperature_max_f: Option<i32>,
+    pub temperature_requirements: Option<String>,
+    pub packaging_type: Option<String>,
+    pub pallet_exchange_required: bool,
+    pub pallet_exchange_rules: Option<String>,
+    pub high_value_freight: bool,
+    pub high_value_rules: Option<String>,
+    pub food_grade_required: bool,
+    pub food_grade_requirements: Option<String>,
+    pub seal_required: bool,
+    pub seal_rules: Option<String>,
+    pub weight_verification_required: bool,
+    pub weight_verification_rules: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperCommodityRulesGetResponse {
+    pub commodity_rules: Option<ShipperCommodityRulesRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperCommodityRulesUpdateResponse {
+    pub commodity_rules: ShipperCommodityRulesRecord,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperCommodityRulesUpdateRequest {
+    pub common_commodities: Option<String>,
+    pub restricted_commodities: Option<String>,
+    pub hazmat_state: Option<String>,
+    pub temperature_min_f: Option<i32>,
+    pub temperature_max_f: Option<i32>,
+    pub temperature_requirements: Option<String>,
+    pub packaging_type: Option<String>,
+    pub pallet_exchange_required: Option<bool>,
+    pub pallet_exchange_rules: Option<String>,
+    pub high_value_freight: Option<bool>,
+    pub high_value_rules: Option<String>,
+    pub food_grade_required: Option<bool>,
+    pub food_grade_requirements: Option<String>,
+    pub seal_required: Option<bool>,
+    pub seal_rules: Option<String>,
+    pub weight_verification_required: Option<bool>,
+    pub weight_verification_rules: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct ShipperPackagingRulesRecord {
+    pub id: String,
+    pub shipper_id: String,
+    pub primary_packaging_type: Option<String>,
+    pub palletized_profile: Option<String>,
+    pub floor_loaded_profile: Option<String>,
+    pub slip_sheet_profile: Option<String>,
+    pub crate_profile: Option<String>,
+    pub drum_profile: Option<String>,
+    pub tote_profile: Option<String>,
+    pub roll_profile: Option<String>,
+    pub loose_profile: Option<String>,
+    pub custom_packaging_profile: Option<String>,
+    pub equipment_requirements: Option<String>,
+    pub document_requirements: Option<String>,
+    pub new_load_conflict_rules: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperPackagingRulesGetResponse {
+    pub packaging_rules: Option<ShipperPackagingRulesRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperPackagingRulesUpdateResponse {
+    pub packaging_rules: ShipperPackagingRulesRecord,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperPackagingRulesUpdateRequest {
+    pub primary_packaging_type: Option<String>,
+    pub palletized_profile: Option<String>,
+    pub floor_loaded_profile: Option<String>,
+    pub slip_sheet_profile: Option<String>,
+    pub crate_profile: Option<String>,
+    pub drum_profile: Option<String>,
+    pub tote_profile: Option<String>,
+    pub roll_profile: Option<String>,
+    pub loose_profile: Option<String>,
+    pub custom_packaging_profile: Option<String>,
+    pub equipment_requirements: Option<String>,
+    pub document_requirements: Option<String>,
+    pub new_load_conflict_rules: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct ShipperDocumentRequirementsRecord {
+    pub id: String,
+    pub shipper_id: String,
+    pub pickup_bol_required: bool,
+    pub packing_list_required: bool,
+    pub po_required: bool,
+    pub pickup_confirmation_required: bool,
+    pub scale_ticket_required: bool,
+    pub temperature_log_required: bool,
+    pub seal_record_required: bool,
+    pub hazmat_papers_required: bool,
+    pub custom_shipper_documents: Option<String>,
+    pub load_link_rules: Option<String>,
+    pub document_link_rules: Option<String>,
+    pub closeout_blocking: bool,
+    pub billing_blocking: bool,
+    pub notes: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperDocumentRequirementsGetResponse {
+    pub document_requirements: Option<ShipperDocumentRequirementsRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperDocumentRequirementsUpdateResponse {
+    pub document_requirements: ShipperDocumentRequirementsRecord,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperDocumentRequirementsUpdateRequest {
+    pub pickup_bol_required: Option<bool>,
+    pub packing_list_required: Option<bool>,
+    pub po_required: Option<bool>,
+    pub pickup_confirmation_required: Option<bool>,
+    pub scale_ticket_required: Option<bool>,
+    pub temperature_log_required: Option<bool>,
+    pub seal_record_required: Option<bool>,
+    pub hazmat_papers_required: Option<bool>,
+    pub custom_shipper_documents: Option<String>,
+    pub load_link_rules: Option<String>,
+    pub document_link_rules: Option<String>,
+    pub closeout_blocking: Option<bool>,
+    pub billing_blocking: Option<bool>,
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow)]
+pub struct ShipperDocumentRecord {
+    pub link_id: Uuid,
+    pub shipper_id: Uuid,
+    pub document_id: Uuid,
+    pub file_name: String,
+    pub document_type: String,
+    pub shipper_document_type: String,
+    pub status: String,
+    pub virus_scan_status: String,
+    pub blocked_state: Option<String>,
+    pub source: String,
+    pub received_at: Option<String>,
+    pub notes: Option<String>,
+    pub document_created_at: String,
+    pub document_updated_at: String,
+    pub linked_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperDocumentsResponse {
+    pub shipper_id: Uuid,
+    pub documents: Vec<ShipperDocumentRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperDocumentsUpdateRequest {
+    pub documents: Vec<ShipperDocumentLinkUpdateItem>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperDocumentLinkUpdateItem {
+    pub document_id: Uuid,
+    pub shipper_document_type: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperDocumentsUpdateResponse {
+    pub shipper_id: Uuid,
+    pub documents: Vec<ShipperDocumentRecord>,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct ShipperLoadDefaultsRecord {
+    pub id: String,
+    pub shipper_id: String,
+    pub default_origin: Option<String>,
+    pub default_customer: Option<String>,
+    pub default_customer_id: Option<Uuid>,
+    pub default_commodity: Option<String>,
+    pub default_equipment: Option<String>,
+    pub default_mode: Option<String>,
+    pub pickup_contact: Option<String>,
+    pub pickup_contact_id: Option<Uuid>,
+    pub pickup_instructions: Option<String>,
+    pub required_references: Option<String>,
+    pub required_documents: Option<String>,
+    pub service_rules: Option<String>,
+    pub customer_update_rules: Option<String>,
+    pub apply_to_new_load: bool,
+    pub notes: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperLoadDefaultsGetResponse {
+    pub load_defaults: Option<ShipperLoadDefaultsRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperLoadDefaultsUpdateResponse {
+    pub load_defaults: ShipperLoadDefaultsRecord,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperLoadDefaultsUpdateRequest {
+    pub default_origin: Option<String>,
+    pub default_customer: Option<String>,
+    pub default_customer_id: Option<Uuid>,
+    pub default_commodity: Option<String>,
+    pub default_equipment: Option<String>,
+    pub default_mode: Option<String>,
+    pub pickup_contact: Option<String>,
+    pub pickup_contact_id: Option<Uuid>,
+    pub pickup_instructions: Option<String>,
+    pub required_references: Option<String>,
+    pub required_documents: Option<String>,
+    pub service_rules: Option<String>,
+    pub customer_update_rules: Option<String>,
+    pub apply_to_new_load: Option<bool>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct ShipperRequiredReferenceRuleRecord {
+    pub id: String,
+    pub shipper_id: String,
+    pub reference_name: String,
+    pub reference_key: String,
+    pub validation_pattern: Option<String>,
+    pub min_length: Option<i32>,
+    pub max_length: Option<i32>,
+    pub unique_per_load: bool,
+    pub effective_from: Option<String>,
+    pub effective_until: Option<String>,
+    pub applies_to_new_load: bool,
+    pub applies_to_tender_intake: bool,
+    pub operator_error: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperRequiredReferenceRulesResponse {
+    pub shipper_id: Uuid,
+    pub rules: Vec<ShipperRequiredReferenceRuleRecord>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperRequiredReferenceRulesUpdateResponse {
+    pub shipper_id: Uuid,
+    pub rules: Vec<ShipperRequiredReferenceRuleRecord>,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperRequiredReferenceRulesUpdateRequest {
+    pub rules: Vec<ShipperRequiredReferenceRuleUpdateItem>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperRequiredReferenceRuleUpdateItem {
+    pub reference_name: Option<String>,
+    pub reference_key: Option<String>,
+    pub validation_pattern: Option<String>,
+    pub min_length: Option<i32>,
+    pub max_length: Option<i32>,
+    pub unique_per_load: Option<bool>,
+    pub effective_from: Option<String>,
+    pub effective_until: Option<String>,
+    pub applies_to_new_load: Option<bool>,
+    pub applies_to_tender_intake: Option<bool>,
+    pub operator_error: Option<String>,
     pub notes: Option<String>,
 }
 
@@ -1284,6 +2132,619 @@ async fn update_shipper_pickup_location(
     .into_response()
 }
 
+async fn list_shipper_geofences(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    match fetch_shipper_geofence_profiles(db, company_name, id).await {
+        Ok(geofences) => Json(ShipperGeofenceListResponse {
+            shipper_id: id,
+            geofences,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_geofences_query_failed",
+        ),
+    }
+}
+
+async fn put_shipper_geofences(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperGeofenceUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    let values = match normalize_shipper_geofence_update(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    if let Err(error) = validate_shipper_geofence_profile_scope(db, company_name, id, &values).await
+    {
+        return match error {
+            ShipperGeofenceScopeError::PickupLocationNotFound => api_error(
+                StatusCode::BAD_REQUEST,
+                "shipper_geofence_pickup_location_not_found",
+            ),
+            ShipperGeofenceScopeError::TrackingGeofenceNotFound => api_error(
+                StatusCode::BAD_REQUEST,
+                "shipper_tracking_geofence_not_found",
+            ),
+            ShipperGeofenceScopeError::QueryFailed => api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_geofence_scope_query_failed",
+            ),
+        };
+    }
+
+    let before = match fetch_shipper_geofence_profiles(db, company_name, id).await {
+        Ok(geofences) => geofences,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_geofences_query_failed",
+            )
+        }
+    };
+    let after = match replace_shipper_geofence_profiles(db, company_name, id, &values).await {
+        Ok(geofences) => geofences,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_geofences_update_failed",
+            )
+        }
+    };
+    let changes = shipper_geofence_profile_changes(&before, &after);
+    if write_shipper_geofence_profiles_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        &before,
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_geofences_audit_failed",
+        );
+    }
+
+    Json(ShipperGeofenceUpdateResponse {
+        shipper_id: id,
+        geofences: after,
+        changed_fields: changes.iter().map(|change| change.field).collect(),
+    })
+    .into_response()
+}
+
+async fn list_shipper_check_ins(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    match fetch_shipper_check_ins(db, company_name, id).await {
+        Ok(check_ins) => Json(ShipperCheckInListResponse {
+            shipper_id: id,
+            check_ins,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_check_ins_query_failed",
+        ),
+    }
+}
+
+async fn create_shipper_check_in(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperCheckInCreateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    let values = match normalize_shipper_check_in_create(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    if let Err(error) = validate_shipper_check_in_scope(db, company_name, id, &values).await {
+        return shipper_check_in_scope_error_response(error);
+    }
+
+    let check_in = match insert_shipper_check_in(db, company_name, id, &values).await {
+        Ok(check_in) => check_in,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_check_in_create_failed",
+            )
+        }
+    };
+    let changes = shipper_check_in_create_changes(&check_in);
+    if write_shipper_check_in_audit(
+        db,
+        &user,
+        company_name,
+        &check_in,
+        &changes,
+        "create_shipper_check_in",
+        "POST /api/shippers/:id/check-ins",
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_check_in_audit_failed",
+        );
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(ShipperCheckInCreateResponse { check_in }),
+    )
+        .into_response()
+}
+
+async fn update_shipper_check_in(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, check_in_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<ShipperCheckInUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    let values = match normalize_shipper_check_in_update(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let before = match fetch_shipper_check_in_record(db, company_name, id, check_in_id).await {
+        Ok(Some(check_in)) => check_in,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_check_in_lookup_failed",
+            )
+        }
+    };
+    if let Err(error) = validate_shipper_check_in_update_scope(db, company_name, id, &values).await
+    {
+        return shipper_check_in_scope_error_response(error);
+    }
+
+    let after =
+        match update_shipper_check_in_record(db, company_name, id, check_in_id, &values).await {
+            Ok(check_in) => check_in,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "shipper_check_in_update_failed",
+                )
+            }
+        };
+    let changes = shipper_check_in_changes(&before, &after);
+    if write_shipper_check_in_audit(
+        db,
+        &user,
+        company_name,
+        &after,
+        &changes,
+        "update_shipper_check_in",
+        "PATCH /api/shippers/:id/check-ins/:check_in_id",
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_check_in_audit_failed",
+        );
+    }
+
+    Json(ShipperCheckInUpdateResponse {
+        check_in: after,
+        changed_fields: changes.iter().map(|change| change.field).collect(),
+    })
+    .into_response()
+}
+
+async fn list_shipper_pickup_load_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ShipperPickupLoadHistoryQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    let limit = shipper_pickup_load_history_limit(query.limit);
+    match fetch_shipper_pickup_load_history(db, company_name, id, limit).await {
+        Ok(load_history) => Json(ShipperPickupLoadHistoryResponse {
+            shipper_id: id,
+            load_history,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_pickup_load_history_query_failed",
+        ),
+    }
+}
+
+async fn list_shipper_open_pickup_loads(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ShipperOpenPickupLoadsQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let appointment_filter =
+        match normalize_shipper_open_pickup_appointment_filter(query.appointment.as_deref()) {
+            Ok(value) => value,
+            Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        };
+    let status_filter = normalize_shipper_open_pickup_load_filter(query.status.as_deref());
+    let carrier_filter = normalize_shipper_open_pickup_load_filter(query.carrier.as_deref());
+    let customer_filter = normalize_shipper_open_pickup_load_filter(query.customer.as_deref());
+    let pickup_date_filter = match query.pickup_date.as_deref().map(str::trim) {
+        Some(value) if !value.is_empty() => match NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+            Ok(value) => Some(value),
+            Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_shipper_pickup_date"),
+        },
+        _ => None,
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    match fetch_shipper_open_pickup_loads(
+        db,
+        company_name,
+        id,
+        appointment_filter.as_deref(),
+        status_filter.as_deref(),
+        carrier_filter.as_deref(),
+        customer_filter.as_deref(),
+        pickup_date_filter,
+        shipper_open_pickup_loads_limit(query.limit),
+    )
+    .await
+    {
+        Ok(open_loads) => Json(ShipperOpenPickupLoadsResponse {
+            shipper_id: id,
+            open_loads,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_open_pickup_loads_query_failed",
+        ),
+    }
+}
+
+async fn get_shipper_performance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_shipper_performance_inputs(db, company_name, id).await {
+        Ok(Some((shipper_name, inputs))) => Json(ShipperPerformanceResponse {
+            performance: shipper_performance_summary(id, &shipper_name, inputs, &user),
+        })
+        .into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_performance_query_failed",
+        ),
+    }
+}
+
+async fn get_shipper_detention_analytics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ShipperDetentionAnalyticsQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let days = shipper_detention_analytics_days(query.days);
+    let limit = shipper_detention_analytics_limit(query.limit);
+    match fetch_shipper_detention_analytics(db, company_name, id, days, limit).await {
+        Ok(Some((shipper_name, inputs, locations))) => Json(ShipperDetentionAnalyticsResponse {
+            detention_analytics: shipper_detention_analytics_summary(
+                id,
+                &shipper_name,
+                days,
+                inputs,
+                locations,
+                &user,
+            ),
+        })
+        .into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_detention_analytics_query_failed",
+        ),
+    }
+}
+
+async fn get_shipper_missed_pickup_analytics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ShipperMissedPickupAnalyticsQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let days = shipper_missed_pickup_analytics_days(query.days);
+    let limit = shipper_missed_pickup_analytics_limit(query.limit);
+    match fetch_shipper_missed_pickup_analytics(db, company_name, id, days, limit).await {
+        Ok(Some((shipper_name, pickup_load_count, missed_pickups))) => {
+            Json(ShipperMissedPickupAnalyticsResponse {
+                missed_pickup_analytics: shipper_missed_pickup_analytics_summary(
+                    id,
+                    &shipper_name,
+                    days,
+                    pickup_load_count,
+                    missed_pickups,
+                ),
+            })
+            .into_response()
+        }
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_missed_pickup_analytics_query_failed",
+        ),
+    }
+}
+
 async fn get_shipper_pickup_rules(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1682,6 +3143,912 @@ async fn put_shipper_access_rules(
     .into_response()
 }
 
+async fn get_shipper_restricted_instructions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    match fetch_shipper_restricted_instructions(db, company_name, id).await {
+        Ok(restricted_instructions) => {
+            let allowed = shipper_restricted_instructions_allowed(&user);
+            Json(ShipperRestrictedInstructionsGetResponse {
+                restricted_instructions: restricted_instructions
+                    .map(|record| redact_shipper_restricted_instructions(record, allowed)),
+                redacted: !allowed,
+            })
+            .into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_restricted_instructions_query_failed",
+        ),
+    }
+}
+
+async fn put_shipper_restricted_instructions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperRestrictedInstructionsUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !shipper_restricted_instructions_allowed(&user) {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "shipper_restricted_instructions_forbidden",
+        );
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    let values = match normalize_shipper_restricted_instructions_update(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let before = match fetch_shipper_restricted_instructions(db, company_name, id).await {
+        Ok(instructions) => instructions,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_restricted_instructions_query_failed",
+            )
+        }
+    };
+    let instructions =
+        match upsert_shipper_restricted_instructions(db, company_name, id, &values).await {
+            Ok(instructions) => instructions,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "shipper_restricted_instructions_update_failed",
+                )
+            }
+        };
+
+    let changes = shipper_restricted_instruction_changes(before.as_ref(), &instructions);
+    if write_shipper_restricted_instructions_audit(
+        db,
+        &user,
+        company_name,
+        before.as_ref(),
+        &instructions,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_restricted_instructions_audit_failed",
+        );
+    }
+
+    Json(ShipperRestrictedInstructionsUpdateResponse {
+        restricted_instructions: instructions,
+        changed_fields: changes.iter().map(|change| change.field).collect(),
+    })
+    .into_response()
+}
+
+async fn get_shipper_commodity_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    match fetch_shipper_commodity_rules(db, company_name, id).await {
+        Ok(commodity_rules) => {
+            Json(ShipperCommodityRulesGetResponse { commodity_rules }).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_commodity_rules_query_failed",
+        ),
+    }
+}
+
+async fn put_shipper_commodity_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperCommodityRulesUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    let values = match normalize_shipper_commodity_rules_update(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let before = match fetch_shipper_commodity_rules(db, company_name, id).await {
+        Ok(commodity_rules) => commodity_rules,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_commodity_rules_query_failed",
+            )
+        }
+    };
+    let commodity_rules = match upsert_shipper_commodity_rules(db, company_name, id, &values).await
+    {
+        Ok(commodity_rules) => commodity_rules,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_commodity_rules_update_failed",
+            )
+        }
+    };
+
+    let changes = shipper_commodity_rules_changes(before.as_ref(), &commodity_rules);
+    if write_shipper_commodity_rules_audit(
+        db,
+        &user,
+        company_name,
+        before.as_ref(),
+        &commodity_rules,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_commodity_rules_audit_failed",
+        );
+    }
+
+    Json(ShipperCommodityRulesUpdateResponse {
+        commodity_rules,
+        changed_fields: changes.iter().map(|change| change.field).collect(),
+    })
+    .into_response()
+}
+
+async fn get_shipper_packaging_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    match fetch_shipper_packaging_rules(db, company_name, id).await {
+        Ok(packaging_rules) => {
+            Json(ShipperPackagingRulesGetResponse { packaging_rules }).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_packaging_rules_query_failed",
+        ),
+    }
+}
+
+async fn put_shipper_packaging_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperPackagingRulesUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    let values = match normalize_shipper_packaging_rules_update(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let before = match fetch_shipper_packaging_rules(db, company_name, id).await {
+        Ok(packaging_rules) => packaging_rules,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_packaging_rules_query_failed",
+            )
+        }
+    };
+    let packaging_rules = match upsert_shipper_packaging_rules(db, company_name, id, &values).await
+    {
+        Ok(packaging_rules) => packaging_rules,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_packaging_rules_update_failed",
+            )
+        }
+    };
+
+    let changes = shipper_packaging_rules_changes(before.as_ref(), &packaging_rules);
+    if write_shipper_packaging_rules_audit(
+        db,
+        &user,
+        company_name,
+        before.as_ref(),
+        &packaging_rules,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_packaging_rules_audit_failed",
+        );
+    }
+
+    Json(ShipperPackagingRulesUpdateResponse {
+        packaging_rules,
+        changed_fields: changes.iter().map(|change| change.field).collect(),
+    })
+    .into_response()
+}
+
+async fn get_shipper_document_requirements(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    match fetch_shipper_document_requirements(db, company_name, id).await {
+        Ok(document_requirements) => Json(ShipperDocumentRequirementsGetResponse {
+            document_requirements,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_document_requirements_query_failed",
+        ),
+    }
+}
+
+async fn put_shipper_document_requirements(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperDocumentRequirementsUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    let values = match normalize_shipper_document_requirements_update(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let before = match fetch_shipper_document_requirements(db, company_name, id).await {
+        Ok(document_requirements) => document_requirements,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_document_requirements_query_failed",
+            )
+        }
+    };
+    let document_requirements =
+        match upsert_shipper_document_requirements(db, company_name, id, &values).await {
+            Ok(document_requirements) => document_requirements,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "shipper_document_requirements_update_failed",
+                )
+            }
+        };
+
+    let changes = shipper_document_requirements_changes(before.as_ref(), &document_requirements);
+    if write_shipper_document_requirements_audit(
+        db,
+        &user,
+        company_name,
+        before.as_ref(),
+        &document_requirements,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_document_requirements_audit_failed",
+        );
+    }
+
+    Json(ShipperDocumentRequirementsUpdateResponse {
+        document_requirements,
+        changed_fields: changes.iter().map(|change| change.field).collect(),
+    })
+    .into_response()
+}
+
+async fn list_shipper_documents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !shipper_documents_allowed(&user) {
+        return api_error(StatusCode::FORBIDDEN, "shipper_documents_forbidden");
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    }
+
+    match fetch_shipper_documents(db, company_name, id).await {
+        Ok(documents) => Json(ShipperDocumentsResponse {
+            shipper_id: id,
+            documents,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_documents_query_failed",
+        ),
+    }
+}
+
+async fn update_shipper_documents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperDocumentsUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !shipper_documents_allowed(&user) {
+        return api_error(StatusCode::FORBIDDEN, "shipper_documents_forbidden");
+    }
+
+    let links = match validate_shipper_documents_update(&request) {
+        Ok(links) => links,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let shipper = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    if let Err(error) = validate_shipper_document_company_scope(db, company_name, &links).await {
+        return match error {
+            ShipperDocumentScopeError::NotFound => {
+                api_error(StatusCode::NOT_FOUND, "shipper_document_not_found")
+            }
+            ShipperDocumentScopeError::QueryFailed => api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_document_scope_query_failed",
+            ),
+        };
+    }
+
+    let before = match fetch_shipper_documents(db, company_name, id).await {
+        Ok(documents) => documents,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_documents_query_failed",
+            )
+        }
+    };
+
+    if replace_shipper_document_links(db, company_name, id, &links, &user)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_documents_update_failed",
+        );
+    }
+
+    let after = match fetch_shipper_documents(db, company_name, id).await {
+        Ok(documents) => documents,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_documents_query_failed",
+            )
+        }
+    };
+    let changes = shipper_document_link_changes(&before, &after);
+    if write_shipper_documents_update_audit(
+        db,
+        &user,
+        company_name,
+        &shipper,
+        &before,
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_documents_audit_failed",
+        );
+    }
+
+    Json(ShipperDocumentsUpdateResponse {
+        shipper_id: id,
+        documents: after,
+        changed_fields: changes,
+    })
+    .into_response()
+}
+
+async fn get_shipper_load_defaults(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    match fetch_shipper_load_defaults(db, company_name, id).await {
+        Ok(load_defaults) => Json(ShipperLoadDefaultsGetResponse { load_defaults }).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_load_defaults_query_failed",
+        ),
+    }
+}
+
+async fn put_shipper_load_defaults(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperLoadDefaultsUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    let values = match normalize_shipper_load_defaults_update(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let before = match fetch_shipper_load_defaults(db, company_name, id).await {
+        Ok(defaults) => defaults,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_load_defaults_query_failed",
+            )
+        }
+    };
+    let load_defaults = match upsert_shipper_load_defaults(db, company_name, id, &values).await {
+        Ok(defaults) => defaults,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_load_defaults_update_failed",
+            )
+        }
+    };
+
+    let changes = shipper_load_defaults_changes(before.as_ref(), &load_defaults);
+    if write_shipper_load_defaults_audit(
+        db,
+        &user,
+        company_name,
+        before.as_ref(),
+        &load_defaults,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_load_defaults_audit_failed",
+        );
+    }
+
+    Json(ShipperLoadDefaultsUpdateResponse {
+        load_defaults,
+        changed_fields: changes.iter().map(|change| change.field).collect(),
+    })
+    .into_response()
+}
+
+async fn get_shipper_required_reference_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+    match fetch_shipper_required_reference_rules(db, company_name, id).await {
+        Ok(rules) => Json(ShipperRequiredReferenceRulesResponse {
+            shipper_id: id,
+            rules,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_required_reference_rules_query_failed",
+        ),
+    }
+}
+
+async fn put_shipper_required_reference_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperRequiredReferenceRulesUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+    let values = match normalize_shipper_required_reference_rules_update(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let before = match fetch_shipper_required_reference_rules(db, company_name, id).await {
+        Ok(rules) => rules,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_required_reference_rules_query_failed",
+            )
+        }
+    };
+    let after = match replace_shipper_required_reference_rules(db, company_name, id, &values).await
+    {
+        Ok(rules) => rules,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_required_reference_rules_update_failed",
+            )
+        }
+    };
+    let changes = shipper_required_reference_rule_changes(&before, &after);
+    if write_shipper_required_reference_rules_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        &before,
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_required_reference_rules_audit_failed",
+        );
+    }
+    Json(ShipperRequiredReferenceRulesUpdateResponse {
+        shipper_id: id,
+        rules: after,
+        changed_fields: changes.iter().map(|change| change.field).collect(),
+    })
+    .into_response()
+}
+
 async fn list_shipper_contacts(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2066,6 +4433,64 @@ struct NormalizedShipperPickupLocationUpdate {
     pickup_instructions: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedShipperGeofenceProfile {
+    pickup_location_id: Uuid,
+    tracking_geofence_id: Option<Uuid>,
+    geofence_state: String,
+    geofence_confidence: Option<f64>,
+    use_for_arrival: bool,
+    use_for_departure: bool,
+    use_for_detention: bool,
+    manual_override: bool,
+    override_reason: Option<String>,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedShipperCheckInCreate {
+    pickup_location_id: Option<Uuid>,
+    load_id: Option<Uuid>,
+    appointment_id: Option<Uuid>,
+    tracking_event_id: Option<Uuid>,
+    detention_event_id: Option<Uuid>,
+    check_in_at: String,
+    check_out_at: Option<String>,
+    driver_name: String,
+    driver_phone: Option<String>,
+    tractor_number: Option<String>,
+    trailer_number: Option<String>,
+    guard_shack_status: String,
+    dock_assignment: Option<String>,
+    exception_state: String,
+    exception_notes: Option<String>,
+    manual_correction: bool,
+    correction_reason: Option<String>,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct NormalizedShipperCheckInUpdate {
+    pickup_location_id: Option<Uuid>,
+    load_id: Option<Uuid>,
+    appointment_id: Option<Uuid>,
+    tracking_event_id: Option<Uuid>,
+    detention_event_id: Option<Uuid>,
+    check_in_at: Option<String>,
+    check_out_at: Option<String>,
+    driver_name: Option<String>,
+    driver_phone: Option<String>,
+    tractor_number: Option<String>,
+    trailer_number: Option<String>,
+    guard_shack_status: Option<String>,
+    dock_assignment: Option<String>,
+    exception_state: Option<String>,
+    exception_notes: Option<String>,
+    manual_correction: Option<bool>,
+    correction_reason: Option<String>,
+    notes: Option<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct NormalizedShipperPickupRulesUpdate {
     appointment_required: bool,
@@ -2120,6 +4545,134 @@ struct NormalizedShipperAccessRulesUpdate {
     reefer_plugin_instructions: Option<String>,
     load_securement_requirements: Option<String>,
     driver_amenities: Option<String>,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NormalizedShipperRestrictedInstructionsUpdate {
+    gate_code: Option<String>,
+    security_instructions: Option<String>,
+    restricted_routing_notes: Option<String>,
+    sensitive_dock_instructions: Option<String>,
+    update_reason: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NormalizedShipperCommodityRulesUpdate {
+    common_commodities: Option<String>,
+    restricted_commodities: Option<String>,
+    hazmat_state: Option<String>,
+    temperature_min_f: Option<i32>,
+    temperature_max_f: Option<i32>,
+    temperature_requirements: Option<String>,
+    packaging_type: Option<String>,
+    pallet_exchange_required: bool,
+    pallet_exchange_rules: Option<String>,
+    high_value_freight: bool,
+    high_value_rules: Option<String>,
+    food_grade_required: bool,
+    food_grade_requirements: Option<String>,
+    seal_required: bool,
+    seal_rules: Option<String>,
+    weight_verification_required: bool,
+    weight_verification_rules: Option<String>,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NormalizedShipperPackagingRulesUpdate {
+    primary_packaging_type: Option<String>,
+    palletized_profile: Option<String>,
+    floor_loaded_profile: Option<String>,
+    slip_sheet_profile: Option<String>,
+    crate_profile: Option<String>,
+    drum_profile: Option<String>,
+    tote_profile: Option<String>,
+    roll_profile: Option<String>,
+    loose_profile: Option<String>,
+    custom_packaging_profile: Option<String>,
+    equipment_requirements: Option<String>,
+    document_requirements: Option<String>,
+    new_load_conflict_rules: Option<String>,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NormalizedShipperDocumentRequirementsUpdate {
+    pickup_bol_required: bool,
+    packing_list_required: bool,
+    po_required: bool,
+    pickup_confirmation_required: bool,
+    scale_ticket_required: bool,
+    temperature_log_required: bool,
+    seal_record_required: bool,
+    hazmat_papers_required: bool,
+    custom_shipper_documents: Option<String>,
+    load_link_rules: Option<String>,
+    document_link_rules: Option<String>,
+    closeout_blocking: bool,
+    billing_blocking: bool,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NormalizedShipperDocumentLink {
+    document_id: Uuid,
+    shipper_document_type: String,
+    notes: Option<String>,
+}
+
+enum ShipperDocumentScopeError {
+    NotFound,
+    QueryFailed,
+}
+
+enum ShipperGeofenceScopeError {
+    PickupLocationNotFound,
+    TrackingGeofenceNotFound,
+    QueryFailed,
+}
+
+enum ShipperCheckInScopeError {
+    PickupLocationNotFound,
+    LoadNotFound,
+    TrackingEventNotFound,
+    DetentionEventNotFound,
+    QueryFailed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NormalizedShipperLoadDefaultsUpdate {
+    default_origin: Option<String>,
+    default_customer: Option<String>,
+    default_customer_id: Option<Uuid>,
+    default_commodity: Option<String>,
+    default_equipment: Option<String>,
+    default_mode: Option<String>,
+    pickup_contact: Option<String>,
+    pickup_contact_id: Option<Uuid>,
+    pickup_instructions: Option<String>,
+    required_references: Option<String>,
+    required_documents: Option<String>,
+    service_rules: Option<String>,
+    customer_update_rules: Option<String>,
+    apply_to_new_load: bool,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NormalizedShipperRequiredReferenceRule {
+    reference_name: String,
+    reference_key: String,
+    validation_pattern: Option<String>,
+    min_length: Option<i32>,
+    max_length: Option<i32>,
+    unique_per_load: bool,
+    effective_from: Option<String>,
+    effective_until: Option<String>,
+    applies_to_new_load: bool,
+    applies_to_tender_intake: bool,
+    operator_error: Option<String>,
     notes: Option<String>,
 }
 
@@ -2465,6 +5018,655 @@ fn normalize_shipper_pickup_location_update(
     })
 }
 
+fn normalize_shipper_geofence_update(
+    request: &ShipperGeofenceUpdateRequest,
+) -> Result<Vec<NormalizedShipperGeofenceProfile>, &'static str> {
+    if request.geofences.is_empty() {
+        return Err("missing_shipper_geofence_profiles");
+    }
+    if request.geofences.len() > 100 {
+        return Err("shipper_geofence_profile_limit_exceeded");
+    }
+
+    let mut seen = HashSet::new();
+    let mut profiles = Vec::with_capacity(request.geofences.len());
+    for item in &request.geofences {
+        if item.pickup_location_id == Uuid::nil() {
+            return Err("invalid_shipper_geofence_pickup_location_id");
+        }
+        if !seen.insert(item.pickup_location_id) {
+            return Err("duplicate_shipper_geofence_pickup_location");
+        }
+        if matches!(item.tracking_geofence_id, Some(id) if id == Uuid::nil()) {
+            return Err("invalid_shipper_tracking_geofence_id");
+        }
+        if matches!(item.geofence_confidence, Some(confidence) if !(0.0..=1.0).contains(&confidence))
+        {
+            return Err("invalid_shipper_geofence_confidence");
+        }
+        let geofence_state = match item.geofence_state.as_deref() {
+            Some(_) => normalize_shipper_pickup_geofence_state(item.geofence_state.as_deref())
+                .ok_or("invalid_shipper_geofence_state")?,
+            None => {
+                if item.tracking_geofence_id.is_some() {
+                    "configured".to_string()
+                } else {
+                    "not_configured".to_string()
+                }
+            }
+        };
+        let manual_override = item.manual_override.unwrap_or(false);
+        let override_reason = normalize_shipper_text(item.override_reason.as_deref());
+        if manual_override && override_reason.is_none() {
+            return Err("shipper_geofence_override_reason_required");
+        }
+
+        profiles.push(NormalizedShipperGeofenceProfile {
+            pickup_location_id: item.pickup_location_id,
+            tracking_geofence_id: item.tracking_geofence_id,
+            geofence_state,
+            geofence_confidence: item.geofence_confidence,
+            use_for_arrival: item.use_for_arrival.unwrap_or(true),
+            use_for_departure: item.use_for_departure.unwrap_or(true),
+            use_for_detention: item.use_for_detention.unwrap_or(true),
+            manual_override,
+            override_reason,
+            notes: normalize_shipper_text(item.notes.as_deref()),
+        });
+    }
+
+    Ok(profiles)
+}
+
+fn normalize_shipper_check_in_create(
+    request: &ShipperCheckInCreateRequest,
+) -> Result<NormalizedShipperCheckInCreate, &'static str> {
+    validate_optional_shipper_uuid(
+        request.pickup_location_id,
+        "invalid_shipper_check_in_pickup_location_id",
+    )?;
+    validate_optional_shipper_uuid(request.load_id, "invalid_shipper_check_in_load_id")?;
+    validate_optional_shipper_uuid(
+        request.appointment_id,
+        "invalid_shipper_check_in_appointment_id",
+    )?;
+    validate_optional_shipper_uuid(
+        request.tracking_event_id,
+        "invalid_shipper_check_in_tracking_event_id",
+    )?;
+    validate_optional_shipper_uuid(
+        request.detention_event_id,
+        "invalid_shipper_check_in_detention_event_id",
+    )?;
+
+    let driver_name = normalize_shipper_text(request.driver_name.as_deref())
+        .ok_or("shipper_check_in_driver_required")?;
+    let check_in_at = normalize_shipper_timestamp(request.check_in_at.as_deref())?
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+    let check_out_at = normalize_shipper_timestamp(request.check_out_at.as_deref())?;
+    validate_shipper_check_in_window(&check_in_at, check_out_at.as_deref())?;
+    let guard_shack_status =
+        normalize_shipper_guard_shack_status(request.guard_shack_status.as_deref())
+            .ok_or("invalid_shipper_guard_shack_status")?;
+    let exception_state =
+        normalize_shipper_check_in_exception_state(request.exception_state.as_deref())
+            .ok_or("invalid_shipper_check_in_exception_state")?;
+    let manual_correction = request.manual_correction.unwrap_or(false);
+    let correction_reason = normalize_shipper_text(request.correction_reason.as_deref());
+    if manual_correction && correction_reason.is_none() {
+        return Err("shipper_check_in_correction_reason_required");
+    }
+
+    Ok(NormalizedShipperCheckInCreate {
+        pickup_location_id: request.pickup_location_id,
+        load_id: request.load_id,
+        appointment_id: request.appointment_id,
+        tracking_event_id: request.tracking_event_id,
+        detention_event_id: request.detention_event_id,
+        check_in_at,
+        check_out_at,
+        driver_name,
+        driver_phone: normalize_shipper_text(request.driver_phone.as_deref()),
+        tractor_number: normalize_shipper_text(request.tractor_number.as_deref()),
+        trailer_number: normalize_shipper_text(request.trailer_number.as_deref()),
+        guard_shack_status,
+        dock_assignment: normalize_shipper_text(request.dock_assignment.as_deref()),
+        exception_state,
+        exception_notes: normalize_shipper_text(request.exception_notes.as_deref()),
+        manual_correction,
+        correction_reason,
+        notes: normalize_shipper_text(request.notes.as_deref()),
+    })
+}
+
+fn normalize_shipper_check_in_update(
+    request: &ShipperCheckInUpdateRequest,
+) -> Result<NormalizedShipperCheckInUpdate, &'static str> {
+    let has_update = request.pickup_location_id.is_some()
+        || request.load_id.is_some()
+        || request.appointment_id.is_some()
+        || request.tracking_event_id.is_some()
+        || request.detention_event_id.is_some()
+        || request.check_in_at.is_some()
+        || request.check_out_at.is_some()
+        || request
+            .driver_name
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .driver_phone
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .tractor_number
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .trailer_number
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.guard_shack_status.is_some()
+        || request
+            .dock_assignment
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.exception_state.is_some()
+        || request
+            .exception_notes
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.manual_correction.is_some()
+        || request
+            .correction_reason
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .notes
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some();
+    if !has_update {
+        return Err("missing_shipper_check_in_update_fields");
+    }
+
+    validate_optional_shipper_uuid(
+        request.pickup_location_id,
+        "invalid_shipper_check_in_pickup_location_id",
+    )?;
+    validate_optional_shipper_uuid(request.load_id, "invalid_shipper_check_in_load_id")?;
+    validate_optional_shipper_uuid(
+        request.appointment_id,
+        "invalid_shipper_check_in_appointment_id",
+    )?;
+    validate_optional_shipper_uuid(
+        request.tracking_event_id,
+        "invalid_shipper_check_in_tracking_event_id",
+    )?;
+    validate_optional_shipper_uuid(
+        request.detention_event_id,
+        "invalid_shipper_check_in_detention_event_id",
+    )?;
+
+    let check_in_at = normalize_shipper_timestamp(request.check_in_at.as_deref())?;
+    let check_out_at = normalize_shipper_timestamp(request.check_out_at.as_deref())?;
+    if let (Some(check_in_at), Some(check_out_at)) =
+        (check_in_at.as_deref(), check_out_at.as_deref())
+    {
+        validate_shipper_check_in_window(check_in_at, Some(check_out_at))?;
+    }
+    let guard_shack_status = match request.guard_shack_status.as_deref() {
+        Some(_) => Some(
+            normalize_shipper_guard_shack_status(request.guard_shack_status.as_deref())
+                .ok_or("invalid_shipper_guard_shack_status")?,
+        ),
+        None => None,
+    };
+    let exception_state = match request.exception_state.as_deref() {
+        Some(_) => Some(
+            normalize_shipper_check_in_exception_state(request.exception_state.as_deref())
+                .ok_or("invalid_shipper_check_in_exception_state")?,
+        ),
+        None => None,
+    };
+    let correction_reason = normalize_shipper_text(request.correction_reason.as_deref());
+    if request.manual_correction == Some(true) && correction_reason.is_none() {
+        return Err("shipper_check_in_correction_reason_required");
+    }
+
+    Ok(NormalizedShipperCheckInUpdate {
+        pickup_location_id: request.pickup_location_id,
+        load_id: request.load_id,
+        appointment_id: request.appointment_id,
+        tracking_event_id: request.tracking_event_id,
+        detention_event_id: request.detention_event_id,
+        check_in_at,
+        check_out_at,
+        driver_name: normalize_shipper_text(request.driver_name.as_deref()),
+        driver_phone: normalize_shipper_text(request.driver_phone.as_deref()),
+        tractor_number: normalize_shipper_text(request.tractor_number.as_deref()),
+        trailer_number: normalize_shipper_text(request.trailer_number.as_deref()),
+        guard_shack_status,
+        dock_assignment: normalize_shipper_text(request.dock_assignment.as_deref()),
+        exception_state,
+        exception_notes: normalize_shipper_text(request.exception_notes.as_deref()),
+        manual_correction: request.manual_correction,
+        correction_reason,
+        notes: normalize_shipper_text(request.notes.as_deref()),
+    })
+}
+
+fn validate_optional_shipper_uuid(
+    value: Option<Uuid>,
+    error: &'static str,
+) -> Result<(), &'static str> {
+    if matches!(value, Some(id) if id == Uuid::nil()) {
+        Err(error)
+    } else {
+        Ok(())
+    }
+}
+
+fn normalize_shipper_timestamp(value: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    DateTime::parse_from_rfc3339(value).map_err(|_| "invalid_shipper_check_in_timestamp")?;
+    Ok(Some(value.to_string()))
+}
+
+fn validate_shipper_check_in_window(
+    check_in_at: &str,
+    check_out_at: Option<&str>,
+) -> Result<(), &'static str> {
+    let Some(check_out_at) = check_out_at else {
+        return Ok(());
+    };
+    let check_in = DateTime::parse_from_rfc3339(check_in_at)
+        .map_err(|_| "invalid_shipper_check_in_timestamp")?;
+    let check_out = DateTime::parse_from_rfc3339(check_out_at)
+        .map_err(|_| "invalid_shipper_check_in_timestamp")?;
+    if check_out < check_in {
+        Err("invalid_shipper_check_in_time_window")
+    } else {
+        Ok(())
+    }
+}
+
+fn normalize_shipper_guard_shack_status(value: Option<&str>) -> Option<String> {
+    let normalized = normalize_shipper_token(value).unwrap_or_else(|| "checked_in".to_string());
+    match normalized.as_str() {
+        "pending" | "checked_in" | "cleared" | "held" | "rejected" | "checked_out" => {
+            Some(normalized)
+        }
+        _ => None,
+    }
+}
+
+fn normalize_shipper_check_in_exception_state(value: Option<&str>) -> Option<String> {
+    let normalized = normalize_shipper_token(value).unwrap_or_else(|| "none".to_string());
+    match normalized.as_str() {
+        "none"
+        | "guard_hold"
+        | "dock_delay"
+        | "missing_appointment"
+        | "driver_issue"
+        | "load_issue"
+        | "other" => Some(normalized),
+        _ => None,
+    }
+}
+
+fn shipper_pickup_load_history_limit(limit: Option<i64>) -> i64 {
+    match limit {
+        Some(value) if (1..=100).contains(&value) => value,
+        Some(value) if value > 100 => 100,
+        _ => 25,
+    }
+}
+
+fn shipper_open_pickup_loads_limit(limit: Option<i64>) -> i64 {
+    match limit {
+        Some(value) if (1..=100).contains(&value) => value,
+        Some(value) if value > 100 => 100,
+        _ => 25,
+    }
+}
+
+fn normalize_shipper_open_pickup_load_filter(value: Option<&str>) -> Option<String> {
+    let normalized = normalize_shipper_text(value)?.to_ascii_lowercase();
+    if normalized == "all" {
+        None
+    } else {
+        Some(normalized)
+    }
+}
+
+fn normalize_shipper_open_pickup_appointment_filter(
+    value: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    let Some(normalized) = normalize_shipper_open_pickup_load_filter(value) else {
+        return Ok(None);
+    };
+    match normalized.as_str() {
+        "appointment" | "appointed" | "required" => Ok(Some("appointment".to_string())),
+        "fcfs" | "first_come_first_served" | "first come first served" | "not_required" => {
+            Ok(Some("fcfs".to_string()))
+        }
+        _ => Err("invalid_shipper_open_pickup_appointment_filter"),
+    }
+}
+
+fn shipper_performance_summary(
+    shipper_id: Uuid,
+    shipper_name: &str,
+    inputs: ShipperPerformanceInputs,
+    user: &AuthUser,
+) -> ShipperPerformanceSummary {
+    let can_view_financial = shipper_can_view_performance_financial(user);
+    ShipperPerformanceSummary {
+        shipper_id,
+        shipper_name: shipper_name.to_string(),
+        pickups_completed: inputs.pickups_completed,
+        on_time_pickup_rate: shipper_performance_rate(
+            inputs.on_time_pickups,
+            inputs.pickup_appointments,
+        ),
+        missed_pickup_rate: shipper_performance_rate(
+            inputs.missed_pickups,
+            inputs.pickup_appointments,
+        ),
+        average_dwell_minutes: if inputs.dwell_observations > 0 {
+            Some(
+                ((inputs.dwell_minutes_total as f64 / inputs.dwell_observations as f64) * 100.0)
+                    .round()
+                    / 100.0,
+            )
+        } else {
+            None
+        },
+        detention_frequency_rate: shipper_performance_rate(
+            inputs.detention_events,
+            inputs.pickup_appointments,
+        ),
+        reschedule_frequency_rate: shipper_performance_rate(
+            inputs.reschedules,
+            inputs.pickup_appointments,
+        ),
+        document_readiness_rate: shipper_performance_rate(
+            inputs.documents_ready,
+            inputs.document_checks,
+        ),
+        appointment_reliability_rate: shipper_performance_rate(
+            inputs.appointments_reliable,
+            inputs.appointment_checks,
+        ),
+        load_count_trend: vec![
+            ShipperLoadCountTrendPoint {
+                period: "previous_30_days".to_string(),
+                load_count: inputs.previous_period_loads,
+            },
+            ShipperLoadCountTrendPoint {
+                period: "current_30_days".to_string(),
+                load_count: inputs.current_period_loads,
+            },
+        ],
+        issue_count: inputs.issue_count,
+        financial_restricted: !can_view_financial,
+        detention_cost_cents: can_view_financial
+            .then_some(inputs.detention_cost_cents)
+            .flatten(),
+    }
+}
+
+fn shipper_performance_rate(numerator: i64, denominator: i64) -> Option<f64> {
+    if denominator <= 0 {
+        return None;
+    }
+    Some(((numerator as f64 / denominator as f64) * 10_000.0).round() / 100.0)
+}
+
+fn shipper_can_view_performance_financial(user: &AuthUser) -> bool {
+    [
+        "shippers.performance.financial",
+        "shippers.performance",
+        "shippers.admin",
+        "search.accounting",
+        "search.admin",
+    ]
+    .iter()
+    .any(|permission| has_permission(user, permission))
+}
+
+fn shipper_detention_analytics_summary(
+    shipper_id: Uuid,
+    shipper_name: &str,
+    window_days: i64,
+    inputs: ShipperDetentionAnalyticsInputs,
+    locations: Vec<ShipperDetentionAnalyticsLocationInput>,
+    user: &AuthUser,
+) -> ShipperDetentionAnalyticsSummary {
+    let can_view_financial = shipper_can_view_detention_financial(user);
+    let by_location = locations
+        .into_iter()
+        .map(|location| ShipperDetentionAnalyticsLocation {
+            pickup_location_id: location.pickup_location_id,
+            pickup_location_name: location.pickup_location_name,
+            load_count: location.load_count,
+            detention_event_count: location.detention_event_count,
+            average_dwell_minutes: shipper_average_minutes(
+                location.dwell_minutes_total,
+                location.dwell_observations,
+            ),
+            detention_frequency_rate: shipper_performance_rate(
+                location.detention_event_count,
+                location.load_count,
+            ),
+            billable_minutes: location.billable_minutes,
+            financial_restricted: !can_view_financial,
+            detention_cost_cents: can_view_financial
+                .then_some(location.detention_cost_cents)
+                .flatten(),
+            accounting_route: location.accounting_route,
+            load_count_trend: shipper_detention_trend(
+                location.previous_period_events,
+                location.current_period_events,
+            ),
+        })
+        .collect();
+
+    ShipperDetentionAnalyticsSummary {
+        shipper_id,
+        shipper_name: shipper_name.to_string(),
+        window_days,
+        load_count: inputs.load_count,
+        detention_event_count: inputs.detention_event_count,
+        average_dwell_minutes: shipper_average_minutes(
+            inputs.dwell_minutes_total,
+            inputs.dwell_observations,
+        ),
+        detention_frequency_rate: shipper_performance_rate(
+            inputs.detention_event_count,
+            inputs.load_count,
+        ),
+        billable_minutes: inputs.billable_minutes,
+        financial_restricted: !can_view_financial,
+        detention_cost_cents: can_view_financial
+            .then_some(inputs.detention_cost_cents)
+            .flatten(),
+        load_count_trend: shipper_detention_trend(
+            inputs.previous_period_events,
+            inputs.current_period_events,
+        ),
+        by_location,
+        loads_route: format!("/loads?shipper={shipper_id}&issue=detention"),
+        accounting_route: can_view_financial
+            .then(|| "/accounting/accessorials?kind=detention".to_string()),
+    }
+}
+
+fn shipper_average_minutes(total: i64, observations: i64) -> Option<f64> {
+    if observations <= 0 {
+        return None;
+    }
+    Some(((total as f64 / observations as f64) * 100.0).round() / 100.0)
+}
+
+fn shipper_detention_trend(
+    previous_period_events: i64,
+    current_period_events: i64,
+) -> Vec<ShipperDetentionTrendPoint> {
+    vec![
+        ShipperDetentionTrendPoint {
+            period: "previous_period".to_string(),
+            detention_event_count: previous_period_events,
+        },
+        ShipperDetentionTrendPoint {
+            period: "current_period".to_string(),
+            detention_event_count: current_period_events,
+        },
+    ]
+}
+
+fn shipper_detention_analytics_days(days: Option<i64>) -> i64 {
+    match days {
+        Some(value) if (1..=366).contains(&value) => value,
+        Some(value) if value > 366 => 366,
+        _ => 90,
+    }
+}
+
+fn shipper_detention_analytics_limit(limit: Option<i64>) -> i64 {
+    match limit {
+        Some(value) if (1..=100).contains(&value) => value,
+        Some(value) if value > 100 => 100,
+        _ => 25,
+    }
+}
+
+fn shipper_can_view_detention_financial(user: &AuthUser) -> bool {
+    [
+        "shippers.detention.financial",
+        "shippers.performance.financial",
+        "shippers.performance",
+        "shippers.admin",
+        "search.accounting",
+        "search.admin",
+    ]
+    .iter()
+    .any(|permission| has_permission(user, permission))
+}
+
+fn shipper_missed_pickup_analytics_summary(
+    shipper_id: Uuid,
+    shipper_name: &str,
+    window_days: i64,
+    pickup_load_count: i64,
+    missed_pickups: Vec<ShipperMissedPickupRecord>,
+) -> ShipperMissedPickupAnalyticsSummary {
+    let mut reason_counts: Vec<ShipperMissedPickupReasonSummary> = Vec::new();
+    for pickup in &missed_pickups {
+        if let Some(existing) = reason_counts
+            .iter_mut()
+            .find(|entry| entry.reason == pickup.reason)
+        {
+            existing.count += 1;
+        } else {
+            reason_counts.push(ShipperMissedPickupReasonSummary {
+                reason: pickup.reason.clone(),
+                count: 1,
+            });
+        }
+    }
+    reason_counts.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.reason.cmp(&b.reason)));
+
+    ShipperMissedPickupAnalyticsSummary {
+        shipper_id,
+        shipper_name: shipper_name.to_string(),
+        window_days,
+        pickup_load_count,
+        missed_pickup_count: missed_pickups.len() as i64,
+        missed_pickup_rate: shipper_performance_rate(
+            missed_pickups.len() as i64,
+            pickup_load_count,
+        ),
+        by_reason: reason_counts,
+        missed_pickups,
+        tasks_route: format!(
+            "/tasks?related_type=shipper&related={shipper_id}&condition=missed_pickup"
+        ),
+        tracking_route: format!("/tracking?shipper={shipper_id}&condition=missed_pickup"),
+    }
+}
+
+fn classify_shipper_missed_pickup_reason(value: Option<&str>) -> String {
+    let normalized = normalize_shipper_open_pickup_load_filter(value)
+        .unwrap_or_else(|| "unspecified".to_string());
+    if normalized.contains("driver")
+        || normalized.contains("no_show")
+        || normalized.contains("no show")
+    {
+        "driver_no_show".to_string()
+    } else if normalized.contains("carrier")
+        || normalized.contains("truck")
+        || normalized.contains("capacity")
+    {
+        "carrier_failure".to_string()
+    } else if normalized.contains("appointment")
+        || normalized.contains("reschedule")
+        || normalized.contains("rescheduled")
+    {
+        "appointment_rescheduled".to_string()
+    } else if normalized.contains("facility")
+        || normalized.contains("shipper")
+        || normalized.contains("refused")
+        || normalized.contains("dock")
+    {
+        "facility_refused".to_string()
+    } else if normalized.contains("weather")
+        || normalized.contains("road")
+        || normalized.contains("delay")
+    {
+        "external_delay".to_string()
+    } else if normalized == "unspecified" || normalized == "all" {
+        "unspecified".to_string()
+    } else {
+        "other".to_string()
+    }
+}
+
+fn shipper_missed_pickup_recovery_action(reason: &str) -> &'static str {
+    match reason {
+        "appointment_rescheduled" => "reschedule_pickup",
+        "facility_refused" => "contact_facility",
+        "driver_no_show" | "carrier_failure" => "create_tracking_task",
+        "external_delay" => "monitor_recovery",
+        _ => "review_missed_pickup",
+    }
+}
+
+fn shipper_missed_pickup_analytics_days(days: Option<i64>) -> i64 {
+    match days {
+        Some(value) if (1..=366).contains(&value) => value,
+        Some(value) if value > 366 => 366,
+        _ => 90,
+    }
+}
+
+fn shipper_missed_pickup_analytics_limit(limit: Option<i64>) -> i64 {
+    match limit {
+        Some(value) if (1..=100).contains(&value) => value,
+        Some(value) if value > 100 => 100,
+        _ => 25,
+    }
+}
+
 fn normalize_shipper_pickup_rules_update(
     request: &ShipperPickupRulesUpdateRequest,
 ) -> Result<NormalizedShipperPickupRulesUpdate, &'static str> {
@@ -2739,6 +5941,537 @@ fn normalize_shipper_access_rules_update(
     })
 }
 
+fn normalize_shipper_restricted_instructions_update(
+    request: &ShipperRestrictedInstructionsUpdateRequest,
+) -> Result<NormalizedShipperRestrictedInstructionsUpdate, &'static str> {
+    let has_update = request
+        .gate_code
+        .as_deref()
+        .and_then(|value| normalize_shipper_text(Some(value)))
+        .is_some()
+        || request
+            .security_instructions
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .restricted_routing_notes
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .sensitive_dock_instructions
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some();
+
+    if !has_update {
+        return Err("missing_shipper_restricted_instruction_update_fields");
+    }
+
+    let update_reason = normalize_shipper_text(request.update_reason.as_deref())
+        .ok_or("missing_shipper_restricted_instruction_reason")?;
+
+    Ok(NormalizedShipperRestrictedInstructionsUpdate {
+        gate_code: normalize_shipper_text(request.gate_code.as_deref()),
+        security_instructions: normalize_shipper_text(request.security_instructions.as_deref()),
+        restricted_routing_notes: normalize_shipper_text(
+            request.restricted_routing_notes.as_deref(),
+        ),
+        sensitive_dock_instructions: normalize_shipper_text(
+            request.sensitive_dock_instructions.as_deref(),
+        ),
+        update_reason,
+    })
+}
+
+fn normalize_shipper_commodity_rules_update(
+    request: &ShipperCommodityRulesUpdateRequest,
+) -> Result<NormalizedShipperCommodityRulesUpdate, &'static str> {
+    let has_update = request
+        .common_commodities
+        .as_deref()
+        .and_then(|value| normalize_shipper_text(Some(value)))
+        .is_some()
+        || request
+            .restricted_commodities
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.hazmat_state.is_some()
+        || request.temperature_min_f.is_some()
+        || request.temperature_max_f.is_some()
+        || request
+            .temperature_requirements
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.packaging_type.is_some()
+        || request.pallet_exchange_required.is_some()
+        || request
+            .pallet_exchange_rules
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.high_value_freight.is_some()
+        || request
+            .high_value_rules
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.food_grade_required.is_some()
+        || request
+            .food_grade_requirements
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.seal_required.is_some()
+        || request
+            .seal_rules
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.weight_verification_required.is_some()
+        || request
+            .weight_verification_rules
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .notes
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some();
+
+    if !has_update {
+        return Err("missing_shipper_commodity_rules_update_fields");
+    }
+
+    let hazmat_state = match request.hazmat_state.as_deref() {
+        Some(_) => Some(
+            normalize_shipper_commodity_hazmat_state(request.hazmat_state.as_deref())
+                .ok_or("invalid_shipper_commodity_hazmat_state")?,
+        ),
+        None => None,
+    };
+    let packaging_type = match request.packaging_type.as_deref() {
+        Some(_) => Some(
+            normalize_shipper_commodity_packaging_type(request.packaging_type.as_deref())
+                .ok_or("invalid_shipper_commodity_packaging_type")?,
+        ),
+        None => None,
+    };
+    if let (Some(min), Some(max)) = (request.temperature_min_f, request.temperature_max_f) {
+        if min > max {
+            return Err("invalid_shipper_commodity_temperature_range");
+        }
+    }
+
+    Ok(NormalizedShipperCommodityRulesUpdate {
+        common_commodities: normalize_shipper_text(request.common_commodities.as_deref()),
+        restricted_commodities: normalize_shipper_text(request.restricted_commodities.as_deref()),
+        hazmat_state,
+        temperature_min_f: request.temperature_min_f,
+        temperature_max_f: request.temperature_max_f,
+        temperature_requirements: normalize_shipper_text(
+            request.temperature_requirements.as_deref(),
+        ),
+        packaging_type,
+        pallet_exchange_required: request.pallet_exchange_required.unwrap_or(false),
+        pallet_exchange_rules: normalize_shipper_text(request.pallet_exchange_rules.as_deref()),
+        high_value_freight: request.high_value_freight.unwrap_or(false),
+        high_value_rules: normalize_shipper_text(request.high_value_rules.as_deref()),
+        food_grade_required: request.food_grade_required.unwrap_or(false),
+        food_grade_requirements: normalize_shipper_text(request.food_grade_requirements.as_deref()),
+        seal_required: request.seal_required.unwrap_or(false),
+        seal_rules: normalize_shipper_text(request.seal_rules.as_deref()),
+        weight_verification_required: request.weight_verification_required.unwrap_or(false),
+        weight_verification_rules: normalize_shipper_text(
+            request.weight_verification_rules.as_deref(),
+        ),
+        notes: normalize_shipper_text(request.notes.as_deref()),
+    })
+}
+
+fn normalize_shipper_packaging_rules_update(
+    request: &ShipperPackagingRulesUpdateRequest,
+) -> Result<NormalizedShipperPackagingRulesUpdate, &'static str> {
+    let has_update = request.primary_packaging_type.is_some()
+        || request
+            .palletized_profile
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .floor_loaded_profile
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .slip_sheet_profile
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .crate_profile
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .drum_profile
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .tote_profile
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .roll_profile
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .loose_profile
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .custom_packaging_profile
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .equipment_requirements
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .document_requirements
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .new_load_conflict_rules
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .notes
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some();
+
+    if !has_update {
+        return Err("missing_shipper_packaging_rules_update_fields");
+    }
+
+    let primary_packaging_type = match request.primary_packaging_type.as_deref() {
+        Some(_) => Some(
+            normalize_shipper_packaging_type(request.primary_packaging_type.as_deref())
+                .ok_or("invalid_shipper_packaging_type")?,
+        ),
+        None => None,
+    };
+
+    Ok(NormalizedShipperPackagingRulesUpdate {
+        primary_packaging_type,
+        palletized_profile: normalize_shipper_text(request.palletized_profile.as_deref()),
+        floor_loaded_profile: normalize_shipper_text(request.floor_loaded_profile.as_deref()),
+        slip_sheet_profile: normalize_shipper_text(request.slip_sheet_profile.as_deref()),
+        crate_profile: normalize_shipper_text(request.crate_profile.as_deref()),
+        drum_profile: normalize_shipper_text(request.drum_profile.as_deref()),
+        tote_profile: normalize_shipper_text(request.tote_profile.as_deref()),
+        roll_profile: normalize_shipper_text(request.roll_profile.as_deref()),
+        loose_profile: normalize_shipper_text(request.loose_profile.as_deref()),
+        custom_packaging_profile: normalize_shipper_text(
+            request.custom_packaging_profile.as_deref(),
+        ),
+        equipment_requirements: normalize_shipper_text(request.equipment_requirements.as_deref()),
+        document_requirements: normalize_shipper_text(request.document_requirements.as_deref()),
+        new_load_conflict_rules: normalize_shipper_text(request.new_load_conflict_rules.as_deref()),
+        notes: normalize_shipper_text(request.notes.as_deref()),
+    })
+}
+
+fn normalize_shipper_document_requirements_update(
+    request: &ShipperDocumentRequirementsUpdateRequest,
+) -> Result<NormalizedShipperDocumentRequirementsUpdate, &'static str> {
+    let has_update = request.pickup_bol_required.is_some()
+        || request.packing_list_required.is_some()
+        || request.po_required.is_some()
+        || request.pickup_confirmation_required.is_some()
+        || request.scale_ticket_required.is_some()
+        || request.temperature_log_required.is_some()
+        || request.seal_record_required.is_some()
+        || request.hazmat_papers_required.is_some()
+        || request
+            .custom_shipper_documents
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .load_link_rules
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .document_link_rules
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.closeout_blocking.is_some()
+        || request.billing_blocking.is_some()
+        || request
+            .notes
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some();
+
+    if !has_update {
+        return Err("missing_shipper_document_requirements_update_fields");
+    }
+
+    Ok(NormalizedShipperDocumentRequirementsUpdate {
+        pickup_bol_required: request.pickup_bol_required.unwrap_or(false),
+        packing_list_required: request.packing_list_required.unwrap_or(false),
+        po_required: request.po_required.unwrap_or(false),
+        pickup_confirmation_required: request.pickup_confirmation_required.unwrap_or(false),
+        scale_ticket_required: request.scale_ticket_required.unwrap_or(false),
+        temperature_log_required: request.temperature_log_required.unwrap_or(false),
+        seal_record_required: request.seal_record_required.unwrap_or(false),
+        hazmat_papers_required: request.hazmat_papers_required.unwrap_or(false),
+        custom_shipper_documents: normalize_shipper_text(
+            request.custom_shipper_documents.as_deref(),
+        ),
+        load_link_rules: normalize_shipper_text(request.load_link_rules.as_deref()),
+        document_link_rules: normalize_shipper_text(request.document_link_rules.as_deref()),
+        closeout_blocking: request.closeout_blocking.unwrap_or(false),
+        billing_blocking: request.billing_blocking.unwrap_or(false),
+        notes: normalize_shipper_text(request.notes.as_deref()),
+    })
+}
+
+fn validate_shipper_documents_update(
+    request: &ShipperDocumentsUpdateRequest,
+) -> Result<Vec<NormalizedShipperDocumentLink>, &'static str> {
+    if request.documents.len() > 100 {
+        return Err("shipper_document_link_limit_exceeded");
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut links = Vec::with_capacity(request.documents.len());
+    for item in &request.documents {
+        if item.document_id == Uuid::nil() {
+            return Err("invalid_shipper_document_id");
+        }
+        if !seen.insert(item.document_id) {
+            return Err("duplicate_shipper_document_link");
+        }
+        let shipper_document_type =
+            validate_shipper_document_type(item.shipper_document_type.as_deref())?;
+        links.push(NormalizedShipperDocumentLink {
+            document_id: item.document_id,
+            shipper_document_type,
+            notes: normalize_shipper_text(item.notes.as_deref()),
+        });
+    }
+    Ok(links)
+}
+
+fn validate_shipper_document_type(value: Option<&str>) -> Result<String, &'static str> {
+    let document_type =
+        normalize_shipper_token(value).unwrap_or_else(|| "facility_instructions".to_string());
+    match document_type.as_str() {
+        "facility_instructions"
+        | "routing_guide"
+        | "security_procedure"
+        | "dock_map"
+        | "appointment_instructions"
+        | "photo"
+        | "permit"
+        | "custom" => Ok(document_type),
+        _ => Err("invalid_shipper_document_type"),
+    }
+}
+
+fn normalize_shipper_load_defaults_update(
+    request: &ShipperLoadDefaultsUpdateRequest,
+) -> Result<NormalizedShipperLoadDefaultsUpdate, &'static str> {
+    let has_update = request
+        .default_origin
+        .as_deref()
+        .and_then(|value| normalize_shipper_text(Some(value)))
+        .is_some()
+        || request
+            .default_customer
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.default_customer_id.is_some()
+        || request
+            .default_commodity
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .default_equipment
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.default_mode.is_some()
+        || request
+            .pickup_contact
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.pickup_contact_id.is_some()
+        || request
+            .pickup_instructions
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .required_references
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .required_documents
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .service_rules
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request
+            .customer_update_rules
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some()
+        || request.apply_to_new_load.is_some()
+        || request
+            .notes
+            .as_deref()
+            .and_then(|value| normalize_shipper_text(Some(value)))
+            .is_some();
+
+    if !has_update {
+        return Err("missing_shipper_load_defaults_update_fields");
+    }
+    if matches!(request.default_customer_id, Some(id) if id == Uuid::nil()) {
+        return Err("invalid_shipper_load_default_customer_id");
+    }
+    if matches!(request.pickup_contact_id, Some(id) if id == Uuid::nil()) {
+        return Err("invalid_shipper_load_default_pickup_contact_id");
+    }
+    let default_mode = match request.default_mode.as_deref() {
+        Some(_) => Some(
+            normalize_shipper_load_default_mode(request.default_mode.as_deref())
+                .ok_or("invalid_shipper_load_default_mode")?,
+        ),
+        None => None,
+    };
+
+    Ok(NormalizedShipperLoadDefaultsUpdate {
+        default_origin: normalize_shipper_text(request.default_origin.as_deref()),
+        default_customer: normalize_shipper_text(request.default_customer.as_deref()),
+        default_customer_id: request.default_customer_id,
+        default_commodity: normalize_shipper_text(request.default_commodity.as_deref()),
+        default_equipment: normalize_shipper_text(request.default_equipment.as_deref()),
+        default_mode,
+        pickup_contact: normalize_shipper_text(request.pickup_contact.as_deref()),
+        pickup_contact_id: request.pickup_contact_id,
+        pickup_instructions: normalize_shipper_text(request.pickup_instructions.as_deref()),
+        required_references: normalize_shipper_text(request.required_references.as_deref()),
+        required_documents: normalize_shipper_text(request.required_documents.as_deref()),
+        service_rules: normalize_shipper_text(request.service_rules.as_deref()),
+        customer_update_rules: normalize_shipper_text(request.customer_update_rules.as_deref()),
+        apply_to_new_load: request.apply_to_new_load.unwrap_or(true),
+        notes: normalize_shipper_text(request.notes.as_deref()),
+    })
+}
+
+fn normalize_shipper_required_reference_rules_update(
+    request: &ShipperRequiredReferenceRulesUpdateRequest,
+) -> Result<Vec<NormalizedShipperRequiredReferenceRule>, &'static str> {
+    if request.rules.is_empty() {
+        return Err("missing_shipper_required_reference_rules");
+    }
+    if request.rules.len() > 100 {
+        return Err("shipper_required_reference_rule_limit_exceeded");
+    }
+    let mut seen = HashSet::new();
+    let mut rules = Vec::with_capacity(request.rules.len());
+    for item in &request.rules {
+        let reference_name = normalize_shipper_text(item.reference_name.as_deref())
+            .ok_or("shipper_required_reference_rule_name_required")?;
+        let reference_key = item
+            .reference_key
+            .as_deref()
+            .and_then(normalize_shipper_reference_key)
+            .or_else(|| normalize_shipper_reference_key(&reference_name))
+            .ok_or("shipper_required_reference_rule_name_required")?;
+        if !seen.insert(reference_key.clone()) {
+            return Err("duplicate_shipper_required_reference_rule");
+        }
+        if matches!(item.min_length, Some(length) if length < 0)
+            || matches!(item.max_length, Some(length) if length < 0)
+            || matches!((item.min_length, item.max_length), (Some(min), Some(max)) if min > max)
+        {
+            return Err("invalid_shipper_required_reference_length_rule");
+        }
+        let effective_from = normalize_shipper_effective_date(item.effective_from.as_deref())?;
+        let effective_until = normalize_shipper_effective_date(item.effective_until.as_deref())?;
+        if let (Some(start), Some(end)) = (effective_from.as_deref(), effective_until.as_deref()) {
+            let start = NaiveDate::parse_from_str(start, "%Y-%m-%d")
+                .map_err(|_| "invalid_shipper_required_reference_effective_date")?;
+            let end = NaiveDate::parse_from_str(end, "%Y-%m-%d")
+                .map_err(|_| "invalid_shipper_required_reference_effective_date")?;
+            if start > end {
+                return Err("invalid_shipper_required_reference_effective_date_range");
+            }
+        }
+        rules.push(NormalizedShipperRequiredReferenceRule {
+            reference_name,
+            reference_key,
+            validation_pattern: normalize_shipper_text(item.validation_pattern.as_deref()),
+            min_length: item.min_length,
+            max_length: item.max_length,
+            unique_per_load: item.unique_per_load.unwrap_or(false),
+            effective_from,
+            effective_until,
+            applies_to_new_load: item.applies_to_new_load.unwrap_or(true),
+            applies_to_tender_intake: item.applies_to_tender_intake.unwrap_or(true),
+            operator_error: normalize_shipper_text(item.operator_error.as_deref()),
+            notes: normalize_shipper_text(item.notes.as_deref()),
+        });
+    }
+    Ok(rules)
+}
+
+fn normalize_shipper_reference_key(value: &str) -> Option<String> {
+    let token = value
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .collect::<String>();
+    (!token.is_empty()).then_some(token)
+}
+
+fn normalize_shipper_effective_date(value: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .map_err(|_| "invalid_shipper_required_reference_effective_date")?;
+    Ok(Some(value.to_string()))
+}
+
 fn normalize_shipper_contact_create(
     request: &ShipperContactCreateRequest,
 ) -> Result<NormalizedShipperContactCreate, &'static str> {
@@ -2824,6 +6557,37 @@ fn shipper_contact_sensitive_allowed(user: &AuthUser) -> bool {
     has_permission(user, "shippers.contacts.sensitive")
         || has_permission(user, "shippers.admin")
         || has_permission(user, "search.admin")
+}
+
+fn shipper_restricted_instructions_allowed(user: &AuthUser) -> bool {
+    has_permission(user, "shippers.restricted")
+        || has_permission(user, "shippers.sensitive")
+        || has_permission(user, "shippers.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn redact_shipper_restricted_instructions(
+    mut instructions: ShipperRestrictedInstructionsRecord,
+    allowed: bool,
+) -> ShipperRestrictedInstructionsRecord {
+    if allowed {
+        return instructions;
+    }
+
+    if instructions.gate_code.is_some() {
+        instructions.gate_code = Some("Restricted".to_string());
+    }
+    if instructions.security_instructions.is_some() {
+        instructions.security_instructions = Some("Restricted".to_string());
+    }
+    if instructions.restricted_routing_notes.is_some() {
+        instructions.restricted_routing_notes = Some("Restricted".to_string());
+    }
+    if instructions.sensitive_dock_instructions.is_some() {
+        instructions.sensitive_dock_instructions = Some("Restricted".to_string());
+    }
+    instructions.last_update_reason = "Restricted".to_string();
+    instructions
 }
 
 fn shipper_contact_update_has_reachable_channel(
@@ -2957,6 +6721,42 @@ fn normalize_shipper_appointment_failure_handling(value: Option<&str>) -> Option
         | "escalate_to_customer"
         | "reschedule"
         | "mark_setup_blocked" => Some(normalized),
+        _ => None,
+    }
+}
+
+fn normalize_shipper_commodity_hazmat_state(value: Option<&str>) -> Option<String> {
+    let normalized = normalize_shipper_token(value)?;
+    match normalized.as_str() {
+        "none" | "allowed" | "restricted" | "prohibited" | "requires_review" => Some(normalized),
+        "required_review" | "review_required" => Some("requires_review".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_shipper_commodity_packaging_type(value: Option<&str>) -> Option<String> {
+    let normalized = normalize_shipper_token(value)?;
+    match normalized.as_str() {
+        "palletized" | "floor_loaded" | "slip_sheet" | "crate" | "drum" | "tote" | "roll"
+        | "loose" | "mixed" | "custom" => Some(normalized),
+        _ => None,
+    }
+}
+
+fn normalize_shipper_packaging_type(value: Option<&str>) -> Option<String> {
+    let normalized = normalize_shipper_token(value)?;
+    match normalized.as_str() {
+        "palletized" | "floor_loaded" | "slip_sheet" | "crate" | "drum" | "tote" | "roll"
+        | "loose" | "custom" => Some(normalized),
+        _ => None,
+    }
+}
+
+fn normalize_shipper_load_default_mode(value: Option<&str>) -> Option<String> {
+    let normalized = normalize_shipper_token(value)?;
+    match normalized.as_str() {
+        "ftl" | "ltl" | "partial" | "intermodal" | "drayage" | "parcel" | "expedited"
+        | "dedicated" => Some(normalized),
         _ => None,
     }
 }
@@ -3318,6 +7118,1719 @@ async fn fetch_shipper_pickup_location_record(
     .await
 }
 
+async fn fetch_shipper_geofence_profiles(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Vec<ShipperGeofenceProfileRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperGeofenceProfileRecord>(
+        r#"
+        select profiles.id::text as id,
+            profiles.shipper_id::text as shipper_id,
+            profiles.pickup_location_id::text as pickup_location_id,
+            profiles.tracking_geofence_id,
+            pickup_locations.facility_name,
+            pickup_locations.location_role,
+            pickup_locations.location_id as linked_location_id,
+            profiles.geofence_state,
+            profiles.geofence_confidence,
+            profiles.use_for_arrival,
+            profiles.use_for_departure,
+            profiles.use_for_detention,
+            profiles.manual_override,
+            profiles.override_reason,
+            profiles.notes,
+            profiles.created_at::text as created_at,
+            profiles.updated_at::text as updated_at
+        from shipper_geofence_profiles profiles
+        join shipper_pickup_locations pickup_locations
+          on pickup_locations.company_name = profiles.company_name
+         and pickup_locations.shipper_id = profiles.shipper_id
+         and pickup_locations.id = profiles.pickup_location_id
+        where profiles.company_name = $1
+          and profiles.shipper_id = $2
+        order by pickup_locations.default_pickup desc,
+            lower(pickup_locations.facility_name),
+            profiles.updated_at desc
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn validate_shipper_geofence_profile_scope(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    profiles: &[NormalizedShipperGeofenceProfile],
+) -> Result<(), ShipperGeofenceScopeError> {
+    let pickup_location_ids = profiles
+        .iter()
+        .map(|profile| profile.pickup_location_id)
+        .collect::<Vec<_>>();
+    let pickup_count = sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from shipper_pickup_locations
+        where company_name = $1
+          and shipper_id = $2
+          and id = any($3)
+          and active
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&pickup_location_ids)
+    .fetch_one(db)
+    .await
+    .map_err(|_| ShipperGeofenceScopeError::QueryFailed)?;
+    if pickup_count != pickup_location_ids.len() as i64 {
+        return Err(ShipperGeofenceScopeError::PickupLocationNotFound);
+    }
+
+    let tracking_geofence_ids = profiles
+        .iter()
+        .filter_map(|profile| profile.tracking_geofence_id)
+        .collect::<Vec<_>>();
+    if tracking_geofence_ids.is_empty() {
+        return Ok(());
+    }
+    let geofence_count = sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from tracking_geofence_configurations
+        where company_name = $1
+          and geofence_id = any($2)
+          and active
+        "#,
+    )
+    .bind(company_name)
+    .bind(&tracking_geofence_ids)
+    .fetch_one(db)
+    .await
+    .map_err(|_| ShipperGeofenceScopeError::QueryFailed)?;
+    if geofence_count == tracking_geofence_ids.len() as i64 {
+        Ok(())
+    } else {
+        Err(ShipperGeofenceScopeError::TrackingGeofenceNotFound)
+    }
+}
+
+async fn replace_shipper_geofence_profiles(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    profiles: &[NormalizedShipperGeofenceProfile],
+) -> Result<Vec<ShipperGeofenceProfileRecord>, sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    sqlx::query(
+        "delete from shipper_geofence_profiles where company_name = $1 and shipper_id = $2",
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .execute(&mut *tx)
+    .await?;
+
+    for profile in profiles {
+        sqlx::query(
+            r#"
+            insert into shipper_geofence_profiles (
+                id, company_name, shipper_id, pickup_location_id, tracking_geofence_id,
+                geofence_state, geofence_confidence, use_for_arrival, use_for_departure,
+                use_for_detention, manual_override, override_reason, notes
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(shipper_id)
+        .bind(profile.pickup_location_id)
+        .bind(profile.tracking_geofence_id)
+        .bind(&profile.geofence_state)
+        .bind(profile.geofence_confidence)
+        .bind(profile.use_for_arrival)
+        .bind(profile.use_for_departure)
+        .bind(profile.use_for_detention)
+        .bind(profile.manual_override)
+        .bind(&profile.override_reason)
+        .bind(&profile.notes)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            update shipper_pickup_locations
+            set geofence_state = $4,
+                data_quality_state = case
+                    when $4 = 'configured' then 'complete'
+                    when $4 in ('missing', 'not_configured') then 'missing_geofence'
+                    else data_quality_state
+                end,
+                updated_at = now()
+            where company_name = $1
+              and shipper_id = $2
+              and id = $3
+            "#,
+        )
+        .bind(company_name)
+        .bind(shipper_id)
+        .bind(profile.pickup_location_id)
+        .bind(&profile.geofence_state)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    fetch_shipper_geofence_profiles(db, company_name, shipper_id).await
+}
+
+async fn fetch_shipper_check_ins(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Vec<ShipperCheckInRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperCheckInRecord>(
+        r#"
+        select check_ins.id::text as id,
+            check_ins.shipper_id::text as shipper_id,
+            check_ins.pickup_location_id,
+            pickup_locations.facility_name as pickup_facility_name,
+            check_ins.load_id,
+            check_ins.appointment_id,
+            check_ins.tracking_event_id,
+            check_ins.detention_event_id,
+            check_ins.check_in_at::text as check_in_at,
+            check_ins.check_out_at::text as check_out_at,
+            check_ins.driver_name,
+            check_ins.driver_phone,
+            check_ins.tractor_number,
+            check_ins.trailer_number,
+            check_ins.guard_shack_status,
+            check_ins.dock_assignment,
+            check_ins.exception_state,
+            check_ins.exception_notes,
+            check_ins.manual_correction,
+            check_ins.correction_reason,
+            check_ins.notes,
+            check_ins.created_at::text as created_at,
+            check_ins.updated_at::text as updated_at
+        from shipper_check_ins check_ins
+        left join shipper_pickup_locations pickup_locations
+          on pickup_locations.company_name = check_ins.company_name
+         and pickup_locations.shipper_id = check_ins.shipper_id
+         and pickup_locations.id = check_ins.pickup_location_id
+        where check_ins.company_name = $1
+          and check_ins.shipper_id = $2
+        order by check_ins.check_in_at desc, check_ins.created_at desc
+        limit 200
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_shipper_check_in_record(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    check_in_id: Uuid,
+) -> Result<Option<ShipperCheckInRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperCheckInRecord>(
+        r#"
+        select check_ins.id::text as id,
+            check_ins.shipper_id::text as shipper_id,
+            check_ins.pickup_location_id,
+            pickup_locations.facility_name as pickup_facility_name,
+            check_ins.load_id,
+            check_ins.appointment_id,
+            check_ins.tracking_event_id,
+            check_ins.detention_event_id,
+            check_ins.check_in_at::text as check_in_at,
+            check_ins.check_out_at::text as check_out_at,
+            check_ins.driver_name,
+            check_ins.driver_phone,
+            check_ins.tractor_number,
+            check_ins.trailer_number,
+            check_ins.guard_shack_status,
+            check_ins.dock_assignment,
+            check_ins.exception_state,
+            check_ins.exception_notes,
+            check_ins.manual_correction,
+            check_ins.correction_reason,
+            check_ins.notes,
+            check_ins.created_at::text as created_at,
+            check_ins.updated_at::text as updated_at
+        from shipper_check_ins check_ins
+        left join shipper_pickup_locations pickup_locations
+          on pickup_locations.company_name = check_ins.company_name
+         and pickup_locations.shipper_id = check_ins.shipper_id
+         and pickup_locations.id = check_ins.pickup_location_id
+        where check_ins.company_name = $1
+          and check_ins.shipper_id = $2
+          and check_ins.id = $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(check_in_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn insert_shipper_check_in(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    values: &NormalizedShipperCheckInCreate,
+) -> Result<ShipperCheckInRecord, sqlx::Error> {
+    let check_in_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        insert into shipper_check_ins (
+            id, company_name, shipper_id, pickup_location_id, load_id, appointment_id,
+            tracking_event_id, detention_event_id, check_in_at, check_out_at,
+            driver_name, driver_phone, tractor_number, trailer_number, guard_shack_status,
+            dock_assignment, exception_state, exception_notes, manual_correction,
+            correction_reason, notes
+        )
+        values (
+            $1, $2, $3, $4, $5, $6,
+            $7, $8, $9::timestamptz, $10::timestamptz,
+            $11, $12, $13, $14, $15,
+            $16, $17, $18, $19,
+            $20, $21
+        )
+        "#,
+    )
+    .bind(check_in_id)
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(values.pickup_location_id)
+    .bind(values.load_id)
+    .bind(values.appointment_id)
+    .bind(values.tracking_event_id)
+    .bind(values.detention_event_id)
+    .bind(&values.check_in_at)
+    .bind(&values.check_out_at)
+    .bind(&values.driver_name)
+    .bind(&values.driver_phone)
+    .bind(&values.tractor_number)
+    .bind(&values.trailer_number)
+    .bind(&values.guard_shack_status)
+    .bind(&values.dock_assignment)
+    .bind(&values.exception_state)
+    .bind(&values.exception_notes)
+    .bind(values.manual_correction)
+    .bind(&values.correction_reason)
+    .bind(&values.notes)
+    .execute(db)
+    .await?;
+
+    fetch_shipper_check_in_record(db, company_name, shipper_id, check_in_id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)
+}
+
+async fn validate_shipper_check_in_scope(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    values: &NormalizedShipperCheckInCreate,
+) -> Result<(), ShipperCheckInScopeError> {
+    validate_shipper_check_in_links(
+        db,
+        company_name,
+        shipper_id,
+        values.pickup_location_id,
+        values.load_id,
+        values.tracking_event_id,
+        values.detention_event_id,
+    )
+    .await
+}
+
+async fn validate_shipper_check_in_update_scope(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    values: &NormalizedShipperCheckInUpdate,
+) -> Result<(), ShipperCheckInScopeError> {
+    validate_shipper_check_in_links(
+        db,
+        company_name,
+        shipper_id,
+        values.pickup_location_id,
+        values.load_id,
+        values.tracking_event_id,
+        values.detention_event_id,
+    )
+    .await
+}
+
+async fn validate_shipper_check_in_links(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    pickup_location_id: Option<Uuid>,
+    load_id: Option<Uuid>,
+    tracking_event_id: Option<Uuid>,
+    detention_event_id: Option<Uuid>,
+) -> Result<(), ShipperCheckInScopeError> {
+    if let Some(pickup_location_id) = pickup_location_id {
+        let exists = sqlx::query_scalar::<_, bool>(
+            r#"
+            select exists (
+                select 1
+                from shipper_pickup_locations
+                where company_name = $1
+                  and shipper_id = $2
+                  and id = $3
+                  and active
+            )
+            "#,
+        )
+        .bind(company_name)
+        .bind(shipper_id)
+        .bind(pickup_location_id)
+        .fetch_one(db)
+        .await
+        .map_err(|_| ShipperCheckInScopeError::QueryFailed)?;
+        if !exists {
+            return Err(ShipperCheckInScopeError::PickupLocationNotFound);
+        }
+    }
+    if let Some(load_id) = load_id {
+        let exists = sqlx::query_scalar::<_, bool>(
+            r#"
+            select exists (
+                select 1
+                from loads
+                where company_name = $1
+                  and id = $2
+            )
+            "#,
+        )
+        .bind(company_name)
+        .bind(load_id)
+        .fetch_one(db)
+        .await
+        .map_err(|_| ShipperCheckInScopeError::QueryFailed)?;
+        if !exists {
+            return Err(ShipperCheckInScopeError::LoadNotFound);
+        }
+    }
+    if let Some(tracking_event_id) = tracking_event_id {
+        let exists = sqlx::query_scalar::<_, bool>(
+            r#"
+            select exists (
+                select 1
+                from load_events
+                where company_name = $1
+                  and id = $2
+                  and event_type ilike '%tracking%'
+            )
+            "#,
+        )
+        .bind(company_name)
+        .bind(tracking_event_id)
+        .fetch_one(db)
+        .await
+        .map_err(|_| ShipperCheckInScopeError::QueryFailed)?;
+        if !exists {
+            return Err(ShipperCheckInScopeError::TrackingEventNotFound);
+        }
+    }
+    if let Some(detention_event_id) = detention_event_id {
+        let exists = sqlx::query_scalar::<_, bool>(
+            r#"
+            select exists (
+                select 1
+                from load_detention_events
+                where company_name = $1
+                  and detention_id = $2
+            )
+            "#,
+        )
+        .bind(company_name)
+        .bind(detention_event_id)
+        .fetch_one(db)
+        .await
+        .map_err(|_| ShipperCheckInScopeError::QueryFailed)?;
+        if !exists {
+            return Err(ShipperCheckInScopeError::DetentionEventNotFound);
+        }
+    }
+
+    Ok(())
+}
+
+fn shipper_check_in_scope_error_response(error: ShipperCheckInScopeError) -> Response {
+    match error {
+        ShipperCheckInScopeError::PickupLocationNotFound => api_error(
+            StatusCode::BAD_REQUEST,
+            "shipper_check_in_pickup_location_not_found",
+        ),
+        ShipperCheckInScopeError::LoadNotFound => {
+            api_error(StatusCode::BAD_REQUEST, "shipper_check_in_load_not_found")
+        }
+        ShipperCheckInScopeError::TrackingEventNotFound => api_error(
+            StatusCode::BAD_REQUEST,
+            "shipper_check_in_tracking_event_not_found",
+        ),
+        ShipperCheckInScopeError::DetentionEventNotFound => api_error(
+            StatusCode::BAD_REQUEST,
+            "shipper_check_in_detention_event_not_found",
+        ),
+        ShipperCheckInScopeError::QueryFailed => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_check_in_scope_query_failed",
+        ),
+    }
+}
+
+async fn update_shipper_check_in_record(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    check_in_id: Uuid,
+    values: &NormalizedShipperCheckInUpdate,
+) -> Result<ShipperCheckInRecord, sqlx::Error> {
+    sqlx::query(
+        r#"
+        update shipper_check_ins
+        set pickup_location_id = case when $4 then $5 else pickup_location_id end,
+            load_id = case when $6 then $7 else load_id end,
+            appointment_id = case when $8 then $9 else appointment_id end,
+            tracking_event_id = case when $10 then $11 else tracking_event_id end,
+            detention_event_id = case when $12 then $13 else detention_event_id end,
+            check_in_at = case when $14 then $15::timestamptz else check_in_at end,
+            check_out_at = case when $16 then $17::timestamptz else check_out_at end,
+            driver_name = coalesce($18, driver_name),
+            driver_phone = coalesce($19, driver_phone),
+            tractor_number = coalesce($20, tractor_number),
+            trailer_number = coalesce($21, trailer_number),
+            guard_shack_status = coalesce($22, guard_shack_status),
+            dock_assignment = coalesce($23, dock_assignment),
+            exception_state = coalesce($24, exception_state),
+            exception_notes = coalesce($25, exception_notes),
+            manual_correction = coalesce($26, manual_correction),
+            correction_reason = coalesce($27, correction_reason),
+            notes = coalesce($28, notes),
+            updated_at = now()
+        where company_name = $1
+          and shipper_id = $2
+          and id = $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(check_in_id)
+    .bind(values.pickup_location_id.is_some())
+    .bind(values.pickup_location_id)
+    .bind(values.load_id.is_some())
+    .bind(values.load_id)
+    .bind(values.appointment_id.is_some())
+    .bind(values.appointment_id)
+    .bind(values.tracking_event_id.is_some())
+    .bind(values.tracking_event_id)
+    .bind(values.detention_event_id.is_some())
+    .bind(values.detention_event_id)
+    .bind(values.check_in_at.is_some())
+    .bind(&values.check_in_at)
+    .bind(values.check_out_at.is_some())
+    .bind(&values.check_out_at)
+    .bind(&values.driver_name)
+    .bind(&values.driver_phone)
+    .bind(&values.tractor_number)
+    .bind(&values.trailer_number)
+    .bind(&values.guard_shack_status)
+    .bind(&values.dock_assignment)
+    .bind(&values.exception_state)
+    .bind(&values.exception_notes)
+    .bind(values.manual_correction)
+    .bind(&values.correction_reason)
+    .bind(&values.notes)
+    .execute(db)
+    .await?;
+
+    fetch_shipper_check_in_record(db, company_name, shipper_id, check_in_id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)
+}
+
+async fn fetch_shipper_pickup_load_history(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    limit: i64,
+) -> Result<Vec<ShipperPickupLoadHistoryRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperPickupLoadHistoryRecord>(
+        r#"
+        with pickup_locations as (
+            select id, location_id, facility_name
+            from shipper_pickup_locations
+            where company_name = $1
+              and shipper_id = $2
+              and active
+        ),
+        matched_loads as (
+            select check_ins.load_id,
+                   check_ins.pickup_location_id,
+                   max(check_ins.updated_at) as activity_updated_at
+            from shipper_check_ins check_ins
+            where check_ins.company_name = $1
+              and check_ins.shipper_id = $2
+              and check_ins.load_id is not null
+            group by check_ins.load_id, check_ins.pickup_location_id
+
+            union all
+
+            select loads.id as load_id,
+                   pickup_locations.id as pickup_location_id,
+                   loads.updated_at as activity_updated_at
+            from pickup_locations
+            join loads
+              on loads.company_name = $1
+             and loads.origin_location_id = pickup_locations.location_id
+            where pickup_locations.location_id is not null
+
+            union all
+
+            select loads.id as load_id,
+                   geofence_profiles.pickup_location_id,
+                   max(load_events.created_at) as activity_updated_at
+            from shipper_geofence_profiles geofence_profiles
+            join load_events
+              on load_events.company_name = geofence_profiles.company_name
+             and load_events.event_data->>'geofence_id' = geofence_profiles.tracking_geofence_id::text
+            join loads
+              on loads.id = load_events.load_id
+             and loads.company_name = geofence_profiles.company_name
+            where geofence_profiles.company_name = $1
+              and geofence_profiles.shipper_id = $2
+              and geofence_profiles.use_for_arrival
+              and geofence_profiles.tracking_geofence_id is not null
+            group by loads.id, geofence_profiles.pickup_location_id
+        ),
+        ranked_loads as (
+            select distinct on (load_id)
+                   load_id,
+                   pickup_location_id,
+                   activity_updated_at
+            from matched_loads
+            order by load_id, activity_updated_at desc
+        )
+        select loads.id as load_id,
+               loads.load_number,
+               '/loads/' || loads.id::text as load_route,
+               loads.customer_id,
+               customers.name as customer,
+               carrier_event.carrier_id,
+               carrier_event.carrier,
+               ranked_loads.pickup_location_id,
+               pickup_locations.facility_name as pickup_location_name,
+               appointment_event.appointment_id,
+               appointment_event.appointment_state,
+               appointment_event.appointment_start_at as pickup_appointment_start_at,
+               appointment_event.appointment_end_at as pickup_appointment_end_at,
+               arrival_event.arrival_at,
+               departure_event.departure_at,
+               detention_event.dwell_minutes,
+               detention_event.detention_state,
+               loads.status,
+               loads.updated_at
+        from ranked_loads
+        join loads
+          on loads.company_name = $1
+         and loads.id = ranked_loads.load_id
+        left join pickup_locations
+          on pickup_locations.id = ranked_loads.pickup_location_id
+        left join customers
+          on customers.company_name = loads.company_name
+         and customers.id = loads.customer_id
+        left join lateral (
+            select carrier_identity.carrier_id,
+                   coalesce(carriers.name, carrier_identity.carrier_name) as carrier
+            from (
+                select
+                    case
+                        when coalesce(load_events.event_data->>'carrier_id', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                        then (load_events.event_data->>'carrier_id')::uuid
+                        else null::uuid
+                    end as carrier_id,
+                    nullif(coalesce(load_events.event_data->>'carrier', load_events.event_data->>'carrier_name'), '') as carrier_name
+                from load_events
+                where load_events.company_name = loads.company_name
+                  and load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'carrier_id'
+                      or load_events.event_data ? 'carrier'
+                      or load_events.event_data ? 'carrier_name'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) carrier_identity
+            left join carriers
+              on carriers.company_name = loads.company_name
+             and carriers.id = carrier_identity.carrier_id
+        ) carrier_event on true
+        left join lateral (
+            select load_appointments.id as appointment_id,
+                   load_appointments.state as appointment_state,
+                   coalesce(load_appointments.confirmed_start_at, load_appointments.requested_start_at) as appointment_start_at,
+                   coalesce(load_appointments.confirmed_end_at, load_appointments.requested_end_at) as appointment_end_at
+            from load_appointments
+            where load_appointments.company_name = loads.company_name
+              and load_appointments.load_id = loads.id
+              and load_appointments.stop_type = 'pickup'
+            order by
+                case load_appointments.state
+                    when 'confirmed' then 1
+                    when 'changed' then 2
+                    when 'requested' then 3
+                    else 4
+                end,
+                coalesce(load_appointments.confirmed_start_at, load_appointments.requested_start_at) desc nulls last,
+                load_appointments.updated_at desc
+            limit 1
+        ) appointment_event on true
+        left join lateral (
+            select
+                case
+                    when coalesce(load_events.event_data->>'occurred_at', load_events.event_data->>'arrival_at', '') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'occurred_at', load_events.event_data->>'arrival_at')::timestamptz
+                    else load_events.created_at
+                end as arrival_at
+            from load_events
+            left join tracking_geofence_configurations geofences
+              on geofences.company_name = loads.company_name
+             and geofences.geofence_id::text = load_events.event_data->>'geofence_id'
+            where load_events.company_name = loads.company_name
+              and load_events.load_id = loads.id
+              and (
+                  load_events.event_data->>'shipper_id' = $2::text
+                  or load_events.event_data->>'pickup_location_id' = ranked_loads.pickup_location_id::text
+                  or geofences.location_id = pickup_locations.location_id
+              )
+              and (
+                  load_events.event_data ? 'arrival_at'
+                  or coalesce(load_events.event_data->>'geofence_boundary_action', '') = 'enter'
+                  or coalesce(load_events.event_data->>'geofence_event_type', '') in ('enter', 'entry', 'arrival_candidate', 'yard_arrival', 'detention_start_candidate')
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) arrival_event on true
+        left join lateral (
+            select
+                case
+                    when coalesce(load_events.event_data->>'occurred_at', load_events.event_data->>'departure_at', '') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'occurred_at', load_events.event_data->>'departure_at')::timestamptz
+                    else load_events.created_at
+                end as departure_at
+            from load_events
+            left join tracking_geofence_configurations geofences
+              on geofences.company_name = loads.company_name
+             and geofences.geofence_id::text = load_events.event_data->>'geofence_id'
+            where load_events.company_name = loads.company_name
+              and load_events.load_id = loads.id
+              and (
+                  load_events.event_data->>'shipper_id' = $2::text
+                  or load_events.event_data->>'pickup_location_id' = ranked_loads.pickup_location_id::text
+                  or geofences.location_id = pickup_locations.location_id
+              )
+              and (
+                  load_events.event_data ? 'departure_at'
+                  or coalesce(load_events.event_data->>'geofence_boundary_action', '') = 'exit'
+                  or coalesce(load_events.event_data->>'geofence_event_type', '') in ('exit', 'departure_candidate', 'yard_departure')
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) departure_event on true
+        left join lateral (
+            select load_detention_events.dwell_minutes,
+                   load_detention_events.detention_state
+            from load_detention_events
+            where load_detention_events.company_name = loads.company_name
+              and load_detention_events.load_id = loads.id
+              and load_detention_events.stop_type = 'pickup'
+            order by load_detention_events.updated_at desc
+            limit 1
+        ) detention_event on true
+        order by coalesce(
+                     departure_event.departure_at,
+                     arrival_event.arrival_at,
+                     appointment_event.appointment_start_at,
+                     ranked_loads.activity_updated_at,
+                     loads.updated_at
+                 ) desc,
+                 loads.updated_at desc,
+                 loads.id
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_shipper_open_pickup_loads(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    appointment_filter: Option<&str>,
+    status_filter: Option<&str>,
+    carrier_filter: Option<&str>,
+    customer_filter: Option<&str>,
+    pickup_date_filter: Option<NaiveDate>,
+    limit: i64,
+) -> Result<Vec<ShipperOpenPickupLoadRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperOpenPickupLoadRecord>(
+        r#"
+        with pickup_locations as (
+            select id, location_id, facility_name
+            from shipper_pickup_locations
+            where company_name = $1
+              and shipper_id = $2
+              and active
+        ),
+        matched_loads as (
+            select loads.id as load_id,
+                   pickup_locations.id as pickup_location_id,
+                   loads.updated_at as activity_updated_at
+            from pickup_locations
+            join loads
+              on loads.company_name = $1
+             and loads.origin_location_id = pickup_locations.location_id
+            where pickup_locations.location_id is not null
+              and lower(loads.status) not in ('delivered', 'closed', 'cancelled', 'canceled', 'archived')
+
+            union all
+
+            select check_ins.load_id,
+                   check_ins.pickup_location_id,
+                   max(check_ins.updated_at) as activity_updated_at
+            from shipper_check_ins check_ins
+            join loads
+              on loads.company_name = check_ins.company_name
+             and loads.id = check_ins.load_id
+            where check_ins.company_name = $1
+              and check_ins.shipper_id = $2
+              and check_ins.load_id is not null
+              and lower(loads.status) not in ('delivered', 'closed', 'cancelled', 'canceled', 'archived')
+            group by check_ins.load_id, check_ins.pickup_location_id
+
+            union all
+
+            select loads.id as load_id,
+                   geofence_profiles.pickup_location_id,
+                   max(load_events.created_at) as activity_updated_at
+            from shipper_geofence_profiles geofence_profiles
+            join load_events
+              on load_events.company_name = geofence_profiles.company_name
+             and load_events.event_data->>'geofence_id' = geofence_profiles.tracking_geofence_id::text
+            join loads
+              on loads.id = load_events.load_id
+             and loads.company_name = geofence_profiles.company_name
+            where geofence_profiles.company_name = $1
+              and geofence_profiles.shipper_id = $2
+              and geofence_profiles.use_for_arrival
+              and geofence_profiles.tracking_geofence_id is not null
+              and lower(loads.status) not in ('delivered', 'closed', 'cancelled', 'canceled', 'archived')
+            group by loads.id, geofence_profiles.pickup_location_id
+        ),
+        ranked_loads as (
+            select distinct on (load_id)
+                   load_id,
+                   pickup_location_id,
+                   activity_updated_at
+            from matched_loads
+            order by load_id, activity_updated_at desc
+        )
+        select loads.id as load_id,
+               loads.load_number,
+               '/loads/' || loads.id::text as load_route,
+               '/tracking?selected_id=' || loads.id::text as tracking_route,
+               loads.customer_id,
+               customers.name as customer,
+               carrier_event.carrier_id,
+               carrier_event.carrier,
+               ranked_loads.pickup_location_id,
+               pickup_locations.facility_name as pickup_location_name,
+               appointment_event.appointment_id,
+               appointment_event.appointment_state,
+               appointment_event.appointment_start_at as pickup_appointment_start_at,
+               appointment_event.appointment_end_at as pickup_appointment_end_at,
+               tracking_event.tracking_state,
+               tracking_event.next_check_call_due_at,
+               loads.status,
+               loads.updated_at
+        from ranked_loads
+        join loads
+          on loads.company_name = $1
+         and loads.id = ranked_loads.load_id
+        left join pickup_locations
+          on pickup_locations.id = ranked_loads.pickup_location_id
+        left join customers
+          on customers.company_name = loads.company_name
+         and customers.id = loads.customer_id
+        left join lateral (
+            select carrier_identity.carrier_id,
+                   coalesce(carriers.name, carrier_identity.carrier_name) as carrier
+            from (
+                select
+                    case
+                        when coalesce(load_events.event_data->>'carrier_id', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                        then (load_events.event_data->>'carrier_id')::uuid
+                        else null::uuid
+                    end as carrier_id,
+                    nullif(coalesce(load_events.event_data->>'carrier', load_events.event_data->>'carrier_name'), '') as carrier_name
+                from load_events
+                where load_events.company_name = loads.company_name
+                  and load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'carrier_id'
+                      or load_events.event_data ? 'carrier'
+                      or load_events.event_data ? 'carrier_name'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) carrier_identity
+            left join carriers
+              on carriers.company_name = loads.company_name
+             and carriers.id = carrier_identity.carrier_id
+        ) carrier_event on true
+        left join lateral (
+            select load_appointments.id as appointment_id,
+                   load_appointments.state as appointment_state,
+                   coalesce(load_appointments.confirmed_start_at, load_appointments.requested_start_at) as appointment_start_at,
+                   coalesce(load_appointments.confirmed_end_at, load_appointments.requested_end_at) as appointment_end_at
+            from load_appointments
+            where load_appointments.company_name = loads.company_name
+              and load_appointments.load_id = loads.id
+              and load_appointments.stop_type = 'pickup'
+            order by
+                case load_appointments.state
+                    when 'confirmed' then 1
+                    when 'changed' then 2
+                    when 'requested' then 3
+                    else 4
+                end,
+                coalesce(load_appointments.confirmed_start_at, load_appointments.requested_start_at) asc nulls last,
+                load_appointments.updated_at desc
+            limit 1
+        ) appointment_event on true
+        left join lateral (
+            select nullif(coalesce(load_events.event_data->>'tracking_state', load_events.event_data->>'status'), '') as tracking_state,
+                   case
+                       when coalesce(load_events.event_data->>'next_check_call_due_at', '') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                       then (load_events.event_data->>'next_check_call_due_at')::timestamptz
+                       else null::timestamptz
+                   end as next_check_call_due_at
+            from load_events
+            where load_events.company_name = loads.company_name
+              and load_events.load_id = loads.id
+              and (
+                  load_events.event_type ilike '%tracking%'
+                  or load_events.event_data ? 'tracking_state'
+                  or load_events.event_data ? 'next_check_call_due_at'
+              )
+            order by load_events.created_at desc
+            limit 1
+        ) tracking_event on true
+        where ($3::text is null
+               or ($3::text = 'appointment' and appointment_event.appointment_id is not null)
+               or ($3::text = 'fcfs' and appointment_event.appointment_id is null))
+          and ($4::text is null
+               or lower(loads.status) = $4
+               or lower(loads.status) like '%' || $4 || '%')
+          and ($5::text is null
+               or lower(coalesce(carrier_event.carrier, '')) like '%' || $5 || '%'
+               or carrier_event.carrier_id::text = $5)
+          and ($6::text is null
+               or lower(coalesce(customers.name, '')) like '%' || $6 || '%'
+               or loads.customer_id::text = $6)
+          and ($7::date is null
+               or appointment_event.appointment_start_at::date = $7
+               or (appointment_event.appointment_id is null and ranked_loads.activity_updated_at::date = $7))
+        order by coalesce(
+                     appointment_event.appointment_start_at,
+                     tracking_event.next_check_call_due_at,
+                     ranked_loads.activity_updated_at,
+                     loads.updated_at
+                 ) asc nulls last,
+                 loads.updated_at desc,
+                 loads.id
+        limit $8
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(appointment_filter)
+    .bind(status_filter)
+    .bind(carrier_filter)
+    .bind(customer_filter)
+    .bind(pickup_date_filter)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_shipper_performance_inputs(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Option<(String, ShipperPerformanceInputs)>, sqlx::Error> {
+    let row = sqlx::query_as::<_, ShipperPerformanceSourceRow>(
+        r#"
+        with selected_shipper as (
+            select id, name
+            from shippers
+            where company_name = $1
+              and id = $2
+        ),
+        pickup_locations as (
+            select id, location_id
+            from shipper_pickup_locations
+            where company_name = $1
+              and shipper_id = $2
+              and active
+        ),
+        matched_loads as (
+            select loads.id as load_id,
+                   loads.created_at,
+                   loads.updated_at
+            from pickup_locations
+            join loads
+              on loads.company_name = $1
+             and loads.origin_location_id = pickup_locations.location_id
+            where pickup_locations.location_id is not null
+
+            union
+
+            select check_ins.load_id,
+                   loads.created_at,
+                   greatest(loads.updated_at, max(check_ins.updated_at)) as updated_at
+            from shipper_check_ins check_ins
+            join loads
+              on loads.company_name = check_ins.company_name
+             and loads.id = check_ins.load_id
+            where check_ins.company_name = $1
+              and check_ins.shipper_id = $2
+              and check_ins.load_id is not null
+            group by check_ins.load_id, loads.created_at, loads.updated_at
+
+            union
+
+            select loads.id as load_id,
+                   loads.created_at,
+                   greatest(loads.updated_at, max(load_events.created_at)) as updated_at
+            from shipper_geofence_profiles geofence_profiles
+            join load_events
+              on load_events.company_name = geofence_profiles.company_name
+             and load_events.event_data->>'geofence_id' = geofence_profiles.tracking_geofence_id::text
+            join loads
+              on loads.company_name = geofence_profiles.company_name
+             and loads.id = load_events.load_id
+            where geofence_profiles.company_name = $1
+              and geofence_profiles.shipper_id = $2
+              and geofence_profiles.use_for_arrival
+              and geofence_profiles.tracking_geofence_id is not null
+            group by loads.id, loads.created_at, loads.updated_at
+        ),
+        load_events_rollup as (
+            select matched_loads.load_id,
+                   bool_or(lower(load_events.event_type) in ('pickup_completed', 'pickup_departed', 'pickup_checked_out')
+                       or lower(coalesce(load_events.event_data->>'pickup_state', load_events.event_data->>'pickup_status', '')) in ('complete', 'completed', 'departed')) as pickup_completed,
+                   bool_or(lower(load_events.event_type) in ('pickup_on_time', 'on_time_pickup')
+                       or lower(coalesce(load_events.event_data->>'pickup_state', load_events.event_data->>'pickup_status', '')) in ('on_time', 'completed_on_time')) as on_time_pickup,
+                   bool_or(lower(load_events.event_type) in ('missed_pickup', 'pickup_missed')
+                       or lower(coalesce(load_events.event_data->>'pickup_state', load_events.event_data->>'pickup_status', '')) in ('missed', 'missed_pickup')) as missed_pickup,
+                   bool_or(lower(load_events.event_type) in ('pickup_rescheduled', 'appointment_rescheduled')
+                       or lower(coalesce(load_events.event_data->>'appointment_state', '')) in ('rescheduled', 'changed')) as rescheduled,
+                   bool_or(lower(load_events.event_type) like '%issue%'
+                       or lower(load_events.event_type) like '%exception%'
+                       or lower(coalesce(load_events.event_data->>'exception_state', load_events.event_data->>'issue_state', '')) not in ('', 'none', 'resolved')) as issue_flag,
+                   sum(case
+                       when coalesce(load_events.event_data->>'detention_cost_cents', load_events.event_data->>'accessorial_amount_cents', '') ~ '^-?[0-9]+$'
+                       then coalesce(load_events.event_data->>'detention_cost_cents', load_events.event_data->>'accessorial_amount_cents')::bigint
+                       else null
+                   end) as detention_cost_cents
+            from matched_loads
+            left join load_events
+              on load_events.company_name = $1
+             and load_events.load_id = matched_loads.load_id
+            group by matched_loads.load_id
+        ),
+        appointment_rollup as (
+            select matched_loads.load_id,
+                   bool_or(load_appointments.id is not null) as appointment_tracked,
+                   bool_or(load_appointments.state in ('confirmed', 'changed')) as appointment_reliable,
+                   bool_or(load_appointments.state = 'changed') as appointment_changed
+            from matched_loads
+            left join load_appointments
+              on load_appointments.company_name = $1
+             and load_appointments.load_id = matched_loads.load_id
+             and load_appointments.stop_type = 'pickup'
+            group by matched_loads.load_id
+        ),
+        detention_rollup as (
+            select matched_loads.load_id,
+                   max(load_detention_events.dwell_minutes) as dwell_minutes,
+                   bool_or(load_detention_events.detention_state in ('billable', 'accruing_billable')) as detention_billable
+            from matched_loads
+            left join load_detention_events
+              on load_detention_events.company_name = $1
+             and load_detention_events.load_id = matched_loads.load_id
+             and load_detention_events.stop_type = 'pickup'
+            group by matched_loads.load_id
+        ),
+        document_requirement as (
+            select exists (
+                select 1
+                from shipper_document_requirements
+                where company_name = $1
+                  and shipper_id = $2
+                  and (
+                      pickup_bol_required
+                      or packing_list_required
+                      or po_required
+                      or pickup_confirmation_required
+                      or scale_ticket_required
+                      or temperature_log_required
+                      or seal_record_required
+                      or hazmat_papers_required
+                      or nullif(trim(coalesce(custom_shipper_documents, '')), '') is not null
+                  )
+            ) as documents_required
+        ),
+        document_rollup as (
+            select matched_loads.load_id,
+                   bool_or(document_links.id is not null) as has_load_document
+            from matched_loads
+            left join document_links
+              on document_links.company_name = $1
+             and document_links.linked_record_type = 'load'
+             and document_links.linked_record_id = matched_loads.load_id
+             and document_links.removed_at is null
+            group by matched_loads.load_id
+        ),
+        exception_rollup as (
+            select matched_loads.load_id,
+                   count(load_exceptions.id)::bigint as open_exception_count
+            from matched_loads
+            left join load_exceptions
+              on load_exceptions.company_name = $1
+             and load_exceptions.load_id = matched_loads.load_id
+             and load_exceptions.state in ('open', 'escalated')
+            group by matched_loads.load_id
+        ),
+        scored_loads as (
+            select matched_loads.load_id,
+                   matched_loads.created_at,
+                   matched_loads.updated_at,
+                   coalesce(load_events_rollup.pickup_completed, false)
+                       or lower(loads.status) in ('delivered', 'closed', 'complete', 'completed') as pickup_completed,
+                   coalesce(load_events_rollup.on_time_pickup, false) as on_time_pickup,
+                   coalesce(load_events_rollup.missed_pickup, false) as missed_pickup,
+                   coalesce(load_events_rollup.rescheduled, false)
+                       or coalesce(appointment_rollup.appointment_changed, false) as rescheduled,
+                   coalesce(appointment_rollup.appointment_tracked, false) as appointment_tracked,
+                   coalesce(appointment_rollup.appointment_reliable, false) as appointment_reliable,
+                   detention_rollup.dwell_minutes,
+                   coalesce(detention_rollup.detention_billable, false) as detention_billable,
+                   load_events_rollup.detention_cost_cents,
+                   case
+                       when (select documents_required from document_requirement)
+                       then coalesce(document_rollup.has_load_document, false)
+                       else true
+                   end as documents_ready,
+                   case
+                       when (select documents_required from document_requirement)
+                       then true
+                       else false
+                   end as document_check,
+                   (coalesce(load_events_rollup.issue_flag, false)
+                       or coalesce(exception_rollup.open_exception_count, 0) > 0) as issue_flag,
+                   coalesce(exception_rollup.open_exception_count, 0) as open_exception_count
+            from matched_loads
+            join loads
+              on loads.company_name = $1
+             and loads.id = matched_loads.load_id
+            left join load_events_rollup on load_events_rollup.load_id = matched_loads.load_id
+            left join appointment_rollup on appointment_rollup.load_id = matched_loads.load_id
+            left join detention_rollup on detention_rollup.load_id = matched_loads.load_id
+            left join document_rollup on document_rollup.load_id = matched_loads.load_id
+            left join exception_rollup on exception_rollup.load_id = matched_loads.load_id
+        )
+        select selected_shipper.name as shipper_name,
+               coalesce(count(*) filter (where scored_loads.pickup_completed), 0)::bigint as pickups_completed,
+               coalesce(count(*) filter (where scored_loads.on_time_pickup), 0)::bigint as on_time_pickups,
+               coalesce(count(*) filter (where scored_loads.missed_pickup), 0)::bigint as missed_pickups,
+               coalesce(count(*) filter (where scored_loads.appointment_tracked), 0)::bigint as pickup_appointments,
+               coalesce(sum(scored_loads.dwell_minutes), 0)::bigint as dwell_minutes_total,
+               coalesce(count(*) filter (where scored_loads.dwell_minutes is not null), 0)::bigint as dwell_observations,
+               coalesce(count(*) filter (where scored_loads.detention_billable), 0)::bigint as detention_events,
+               sum(scored_loads.detention_cost_cents) as detention_cost_cents,
+               coalesce(count(*) filter (where scored_loads.rescheduled), 0)::bigint as reschedules,
+               coalesce(count(*) filter (where scored_loads.documents_ready and scored_loads.document_check), 0)::bigint as documents_ready,
+               coalesce(count(*) filter (where scored_loads.document_check), 0)::bigint as document_checks,
+               coalesce(count(*) filter (where scored_loads.appointment_reliable), 0)::bigint as appointments_reliable,
+               coalesce(count(*) filter (where scored_loads.appointment_tracked), 0)::bigint as appointment_checks,
+               coalesce(count(*) filter (where scored_loads.created_at >= now() - interval '30 days'), 0)::bigint as current_period_loads,
+               coalesce(count(*) filter (where scored_loads.created_at < now() - interval '30 days'
+                                          and scored_loads.created_at >= now() - interval '60 days'), 0)::bigint as previous_period_loads,
+               coalesce(count(*) filter (where scored_loads.issue_flag), 0)::bigint
+                   + coalesce(sum(scored_loads.open_exception_count), 0)::bigint as issue_count
+        from selected_shipper
+        left join scored_loads on true
+        group by selected_shipper.id, selected_shipper.name
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_optional(db)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    Ok(Some((
+        row.shipper_name,
+        ShipperPerformanceInputs {
+            pickups_completed: row.pickups_completed,
+            on_time_pickups: row.on_time_pickups,
+            missed_pickups: row.missed_pickups,
+            pickup_appointments: row.pickup_appointments,
+            dwell_minutes_total: row.dwell_minutes_total,
+            dwell_observations: row.dwell_observations,
+            detention_events: row.detention_events,
+            detention_cost_cents: row.detention_cost_cents,
+            reschedules: row.reschedules,
+            documents_ready: row.documents_ready,
+            document_checks: row.document_checks,
+            appointments_reliable: row.appointments_reliable,
+            appointment_checks: row.appointment_checks,
+            current_period_loads: row.current_period_loads,
+            previous_period_loads: row.previous_period_loads,
+            issue_count: row.issue_count,
+        },
+    )))
+}
+
+async fn fetch_shipper_detention_analytics(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    days: i64,
+    limit: i64,
+) -> Result<
+    Option<(
+        String,
+        ShipperDetentionAnalyticsInputs,
+        Vec<ShipperDetentionAnalyticsLocationInput>,
+    )>,
+    sqlx::Error,
+> {
+    let row = sqlx::query_as::<_, ShipperDetentionAnalyticsSourceRow>(
+        r#"
+        with selected_shipper as (
+            select id, name
+            from shippers
+            where company_name = $1
+              and id = $2
+        ),
+        pickup_locations as (
+            select id, location_id, facility_name
+            from shipper_pickup_locations
+            where company_name = $1
+              and shipper_id = $2
+              and active
+        ),
+        matched_loads as (
+            select loads.id as load_id,
+                   pickup_locations.id as pickup_location_id,
+                   loads.created_at,
+                   loads.updated_at
+            from pickup_locations
+            join loads
+              on loads.company_name = $1
+             and loads.origin_location_id = pickup_locations.location_id
+            where pickup_locations.location_id is not null
+
+            union
+
+            select check_ins.load_id,
+                   check_ins.pickup_location_id,
+                   loads.created_at,
+                   greatest(loads.updated_at, max(check_ins.updated_at)) as updated_at
+            from shipper_check_ins check_ins
+            join loads
+              on loads.company_name = check_ins.company_name
+             and loads.id = check_ins.load_id
+            where check_ins.company_name = $1
+              and check_ins.shipper_id = $2
+              and check_ins.load_id is not null
+            group by check_ins.load_id, check_ins.pickup_location_id, loads.created_at, loads.updated_at
+
+            union
+
+            select loads.id as load_id,
+                   geofence_profiles.pickup_location_id,
+                   loads.created_at,
+                   greatest(loads.updated_at, max(load_events.created_at)) as updated_at
+            from shipper_geofence_profiles geofence_profiles
+            join load_events
+              on load_events.company_name = geofence_profiles.company_name
+             and load_events.event_data->>'geofence_id' = geofence_profiles.tracking_geofence_id::text
+            join loads
+              on loads.company_name = geofence_profiles.company_name
+             and loads.id = load_events.load_id
+            where geofence_profiles.company_name = $1
+              and geofence_profiles.shipper_id = $2
+              and geofence_profiles.use_for_detention
+              and geofence_profiles.tracking_geofence_id is not null
+            group by loads.id, geofence_profiles.pickup_location_id, loads.created_at, loads.updated_at
+        ),
+        ranked_loads as (
+            select distinct on (load_id)
+                   load_id,
+                   pickup_location_id,
+                   created_at,
+                   updated_at
+            from matched_loads
+            order by load_id, updated_at desc
+        ),
+        detention_rows as (
+            select ranked_loads.load_id,
+                   ranked_loads.pickup_location_id,
+                   ranked_loads.created_at as load_created_at,
+                   detention.detention_id,
+                   detention.dwell_minutes,
+                   detention.billable_minutes,
+                   detention.detention_state,
+                   detention.accounting_route,
+                   detention.created_at,
+                   case
+                       when coalesce(accessorial.event_data->>'amount_cents', accessorial.event_data->>'detention_cost_cents', accessorial.event_data->>'accessorial_amount_cents', '') ~ '^-?[0-9]+$'
+                       then coalesce(accessorial.event_data->>'amount_cents', accessorial.event_data->>'detention_cost_cents', accessorial.event_data->>'accessorial_amount_cents')::bigint
+                       else null
+                   end as detention_cost_cents
+            from ranked_loads
+            left join load_detention_events detention
+              on detention.company_name = $1
+             and detention.load_id = ranked_loads.load_id
+             and detention.stop_type = 'pickup'
+             and detention.created_at >= now() - ($3::text || ' days')::interval
+            left join load_events accessorial
+              on accessorial.company_name = $1
+             and accessorial.id = detention.accessorial_event_id
+        )
+        select selected_shipper.name as shipper_name,
+               coalesce(count(distinct ranked_loads.load_id), 0)::bigint as load_count,
+               coalesce(count(detention_rows.detention_id), 0)::bigint as detention_event_count,
+               coalesce(sum(detention_rows.dwell_minutes), 0)::bigint as dwell_minutes_total,
+               coalesce(count(detention_rows.detention_id) filter (where detention_rows.dwell_minutes is not null), 0)::bigint as dwell_observations,
+               coalesce(sum(detention_rows.billable_minutes), 0)::bigint as billable_minutes,
+               sum(detention_rows.detention_cost_cents) as detention_cost_cents,
+               coalesce(count(detention_rows.detention_id) filter (where detention_rows.created_at >= now() - interval '30 days'), 0)::bigint as current_period_events,
+               coalesce(count(detention_rows.detention_id) filter (where detention_rows.created_at < now() - interval '30 days'
+                                                                    and detention_rows.created_at >= now() - interval '60 days'), 0)::bigint as previous_period_events
+        from selected_shipper
+        left join ranked_loads on true
+        left join detention_rows on detention_rows.load_id = ranked_loads.load_id
+        group by selected_shipper.id, selected_shipper.name
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(days)
+    .fetch_optional(db)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let locations = sqlx::query_as::<_, ShipperDetentionAnalyticsLocationRow>(
+        r#"
+        with pickup_locations as (
+            select id, location_id, facility_name
+            from shipper_pickup_locations
+            where company_name = $1
+              and shipper_id = $2
+              and active
+        ),
+        matched_loads as (
+            select loads.id as load_id,
+                   pickup_locations.id as pickup_location_id,
+                   loads.created_at,
+                   loads.updated_at
+            from pickup_locations
+            join loads
+              on loads.company_name = $1
+             and loads.origin_location_id = pickup_locations.location_id
+            where pickup_locations.location_id is not null
+
+            union
+
+            select check_ins.load_id,
+                   check_ins.pickup_location_id,
+                   loads.created_at,
+                   greatest(loads.updated_at, max(check_ins.updated_at)) as updated_at
+            from shipper_check_ins check_ins
+            join loads
+              on loads.company_name = check_ins.company_name
+             and loads.id = check_ins.load_id
+            where check_ins.company_name = $1
+              and check_ins.shipper_id = $2
+              and check_ins.load_id is not null
+            group by check_ins.load_id, check_ins.pickup_location_id, loads.created_at, loads.updated_at
+        ),
+        ranked_loads as (
+            select distinct on (load_id)
+                   load_id,
+                   pickup_location_id,
+                   created_at,
+                   updated_at
+            from matched_loads
+            order by load_id, updated_at desc
+        ),
+        detention_rows as (
+            select ranked_loads.load_id,
+                   ranked_loads.pickup_location_id,
+                   detention.detention_id,
+                   detention.dwell_minutes,
+                   detention.billable_minutes,
+                   detention.accounting_route,
+                   detention.created_at,
+                   case
+                       when coalesce(accessorial.event_data->>'amount_cents', accessorial.event_data->>'detention_cost_cents', accessorial.event_data->>'accessorial_amount_cents', '') ~ '^-?[0-9]+$'
+                       then coalesce(accessorial.event_data->>'amount_cents', accessorial.event_data->>'detention_cost_cents', accessorial.event_data->>'accessorial_amount_cents')::bigint
+                       else null
+                   end as detention_cost_cents
+            from ranked_loads
+            join load_detention_events detention
+              on detention.company_name = $1
+             and detention.load_id = ranked_loads.load_id
+             and detention.stop_type = 'pickup'
+             and detention.created_at >= now() - ($3::text || ' days')::interval
+            left join load_events accessorial
+              on accessorial.company_name = $1
+             and accessorial.id = detention.accessorial_event_id
+        )
+        select ranked_loads.pickup_location_id,
+               pickup_locations.facility_name as pickup_location_name,
+               count(distinct ranked_loads.load_id)::bigint as load_count,
+               count(detention_rows.detention_id)::bigint as detention_event_count,
+               coalesce(sum(detention_rows.dwell_minutes), 0)::bigint as dwell_minutes_total,
+               coalesce(count(detention_rows.detention_id) filter (where detention_rows.dwell_minutes is not null), 0)::bigint as dwell_observations,
+               coalesce(sum(detention_rows.billable_minutes), 0)::bigint as billable_minutes,
+               sum(detention_rows.detention_cost_cents) as detention_cost_cents,
+               coalesce(count(detention_rows.detention_id) filter (where detention_rows.created_at >= now() - interval '30 days'), 0)::bigint as current_period_events,
+               coalesce(count(detention_rows.detention_id) filter (where detention_rows.created_at < now() - interval '30 days'
+                                                                    and detention_rows.created_at >= now() - interval '60 days'), 0)::bigint as previous_period_events,
+               max(detention_rows.accounting_route) as accounting_route
+        from ranked_loads
+        left join pickup_locations on pickup_locations.id = ranked_loads.pickup_location_id
+        left join detention_rows on detention_rows.load_id = ranked_loads.load_id
+        group by ranked_loads.pickup_location_id, pickup_locations.facility_name
+        order by detention_event_count desc, dwell_minutes_total desc, pickup_location_name asc nulls last
+        limit $4
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(days)
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+
+    Ok(Some((
+        row.shipper_name,
+        ShipperDetentionAnalyticsInputs {
+            load_count: row.load_count,
+            detention_event_count: row.detention_event_count,
+            dwell_minutes_total: row.dwell_minutes_total,
+            dwell_observations: row.dwell_observations,
+            billable_minutes: row.billable_minutes,
+            detention_cost_cents: row.detention_cost_cents,
+            current_period_events: row.current_period_events,
+            previous_period_events: row.previous_period_events,
+        },
+        locations
+            .into_iter()
+            .map(|location| ShipperDetentionAnalyticsLocationInput {
+                pickup_location_id: location.pickup_location_id,
+                pickup_location_name: location.pickup_location_name,
+                load_count: location.load_count,
+                detention_event_count: location.detention_event_count,
+                dwell_minutes_total: location.dwell_minutes_total,
+                dwell_observations: location.dwell_observations,
+                billable_minutes: location.billable_minutes,
+                detention_cost_cents: location.detention_cost_cents,
+                current_period_events: location.current_period_events,
+                previous_period_events: location.previous_period_events,
+                accounting_route: location.accounting_route,
+            })
+            .collect(),
+    )))
+}
+
+async fn fetch_shipper_missed_pickup_analytics(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    days: i64,
+    limit: i64,
+) -> Result<Option<(String, i64, Vec<ShipperMissedPickupRecord>)>, sqlx::Error> {
+    let source = sqlx::query_as::<_, ShipperMissedPickupAnalyticsSourceRow>(
+        r#"
+        with selected_shipper as (
+            select id, name
+            from shippers
+            where company_name = $1
+              and id = $2
+        ),
+        pickup_locations as (
+            select id, location_id
+            from shipper_pickup_locations
+            where company_name = $1
+              and shipper_id = $2
+              and active
+        ),
+        matched_loads as (
+            select loads.id as load_id
+            from pickup_locations
+            join loads
+              on loads.company_name = $1
+             and loads.origin_location_id = pickup_locations.location_id
+            where pickup_locations.location_id is not null
+
+            union
+
+            select check_ins.load_id
+            from shipper_check_ins check_ins
+            where check_ins.company_name = $1
+              and check_ins.shipper_id = $2
+              and check_ins.load_id is not null
+        )
+        select selected_shipper.name as shipper_name,
+               count(distinct matched_loads.load_id)::bigint as pickup_load_count
+        from selected_shipper
+        left join matched_loads on true
+        group by selected_shipper.id, selected_shipper.name
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_optional(db)
+    .await?;
+
+    let Some(source) = source else {
+        return Ok(None);
+    };
+
+    let records = sqlx::query_as::<_, ShipperMissedPickupRecord>(
+        r#"
+        with pickup_locations as (
+            select id, location_id, facility_name
+            from shipper_pickup_locations
+            where company_name = $1
+              and shipper_id = $2
+              and active
+        ),
+        matched_loads as (
+            select loads.id as load_id,
+                   pickup_locations.id as pickup_location_id,
+                   loads.updated_at as activity_updated_at
+            from pickup_locations
+            join loads
+              on loads.company_name = $1
+             and loads.origin_location_id = pickup_locations.location_id
+            where pickup_locations.location_id is not null
+
+            union
+
+            select check_ins.load_id,
+                   check_ins.pickup_location_id,
+                   max(check_ins.updated_at) as activity_updated_at
+            from shipper_check_ins check_ins
+            where check_ins.company_name = $1
+              and check_ins.shipper_id = $2
+              and check_ins.load_id is not null
+            group by check_ins.load_id, check_ins.pickup_location_id
+
+            union
+
+            select loads.id as load_id,
+                   geofence_profiles.pickup_location_id,
+                   max(load_events.created_at) as activity_updated_at
+            from shipper_geofence_profiles geofence_profiles
+            join load_events
+              on load_events.company_name = geofence_profiles.company_name
+             and load_events.event_data->>'geofence_id' = geofence_profiles.tracking_geofence_id::text
+            join loads
+              on loads.company_name = geofence_profiles.company_name
+             and loads.id = load_events.load_id
+            where geofence_profiles.company_name = $1
+              and geofence_profiles.shipper_id = $2
+              and geofence_profiles.use_for_arrival
+              and geofence_profiles.tracking_geofence_id is not null
+            group by loads.id, geofence_profiles.pickup_location_id
+        ),
+        ranked_loads as (
+            select distinct on (load_id)
+                   load_id,
+                   pickup_location_id,
+                   activity_updated_at
+            from matched_loads
+            order by load_id, activity_updated_at desc
+        ),
+        missed_events as (
+            select distinct on (ranked_loads.load_id)
+                   ranked_loads.load_id,
+                   ranked_loads.pickup_location_id,
+                   load_events.created_at as missed_at,
+                   nullif(coalesce(
+                       load_events.event_data->>'missed_pickup_reason',
+                       load_events.event_data->>'missed_reason',
+                       load_events.event_data->>'reason',
+                       load_events.event_data->>'exception_notes',
+                       load_events.event_data->>'note'
+                   ), '') as reason_detail,
+                   lower(coalesce(
+                       load_events.event_data->>'missed_pickup_reason',
+                       load_events.event_data->>'missed_reason',
+                       load_events.event_data->>'reason',
+                       load_events.event_data->>'pickup_state',
+                       load_events.event_data->>'pickup_status',
+                       load_events.event_type
+                   )) as reason_source
+            from ranked_loads
+            join load_events
+              on load_events.company_name = $1
+             and load_events.load_id = ranked_loads.load_id
+            where load_events.created_at >= now() - ($3::text || ' days')::interval
+              and (
+                  lower(load_events.event_type) in ('missed_pickup', 'pickup_missed', 'missed_appointment')
+                  or lower(coalesce(load_events.event_data->>'pickup_state', load_events.event_data->>'pickup_status', '')) in ('missed', 'missed_pickup')
+                  or lower(coalesce(load_events.event_data->>'appointment_state', '')) in ('missed', 'missed_pickup')
+              )
+            order by ranked_loads.load_id, load_events.created_at desc
+        )
+        select loads.id as load_id,
+               loads.load_number,
+               '/loads/' || loads.id::text as load_route,
+               '/tracking?selected_id=' || loads.id::text as tracking_route,
+               '/tasks?related_type=load&related=' || loads.id::text || '&condition=missed_pickup' as task_route,
+               loads.customer_id,
+               customers.name as customer,
+               carrier_event.carrier_id,
+               carrier_event.carrier,
+               missed_events.pickup_location_id,
+               pickup_locations.facility_name as pickup_location_name,
+               appointment_event.appointment_id,
+               appointment_event.appointment_state,
+               missed_events.missed_at::text as missed_at,
+               case
+                   when missed_events.reason_source like '%driver%' or missed_events.reason_source like '%no show%' or missed_events.reason_source like '%no_show%' then 'driver_no_show'
+                   when missed_events.reason_source like '%carrier%' or missed_events.reason_source like '%truck%' or missed_events.reason_source like '%capacity%' then 'carrier_failure'
+                   when missed_events.reason_source like '%appointment%' or missed_events.reason_source like '%reschedule%' then 'appointment_rescheduled'
+                   when missed_events.reason_source like '%facility%' or missed_events.reason_source like '%shipper%' or missed_events.reason_source like '%refused%' or missed_events.reason_source like '%dock%' then 'facility_refused'
+                   when missed_events.reason_source like '%weather%' or missed_events.reason_source like '%road%' or missed_events.reason_source like '%delay%' then 'external_delay'
+                   when coalesce(missed_events.reason_source, '') = '' then 'unspecified'
+                   else 'other'
+               end as reason,
+               missed_events.reason_detail,
+               case
+                   when missed_events.reason_source like '%appointment%' or missed_events.reason_source like '%reschedule%' then 'reschedule_pickup'
+                   when missed_events.reason_source like '%facility%' or missed_events.reason_source like '%shipper%' or missed_events.reason_source like '%refused%' or missed_events.reason_source like '%dock%' then 'contact_facility'
+                   when missed_events.reason_source like '%driver%' or missed_events.reason_source like '%no show%' or missed_events.reason_source like '%no_show%' or missed_events.reason_source like '%carrier%' or missed_events.reason_source like '%truck%' then 'create_tracking_task'
+                   when missed_events.reason_source like '%weather%' or missed_events.reason_source like '%road%' or missed_events.reason_source like '%delay%' then 'monitor_recovery'
+                   else 'review_missed_pickup'
+               end as recovery_action,
+               loads.status,
+               loads.updated_at::text as updated_at
+        from missed_events
+        join loads
+          on loads.company_name = $1
+         and loads.id = missed_events.load_id
+        left join pickup_locations
+          on pickup_locations.id = missed_events.pickup_location_id
+        left join customers
+          on customers.company_name = loads.company_name
+         and customers.id = loads.customer_id
+        left join lateral (
+            select carrier_identity.carrier_id,
+                   coalesce(carriers.name, carrier_identity.carrier_name) as carrier
+            from (
+                select
+                    case
+                        when coalesce(load_events.event_data->>'carrier_id', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                        then (load_events.event_data->>'carrier_id')::uuid
+                        else null::uuid
+                    end as carrier_id,
+                    nullif(coalesce(load_events.event_data->>'carrier', load_events.event_data->>'carrier_name'), '') as carrier_name
+                from load_events
+                where load_events.company_name = loads.company_name
+                  and load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'carrier_id'
+                      or load_events.event_data ? 'carrier'
+                      or load_events.event_data ? 'carrier_name'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) carrier_identity
+            left join carriers
+              on carriers.company_name = loads.company_name
+             and carriers.id = carrier_identity.carrier_id
+        ) carrier_event on true
+        left join lateral (
+            select load_appointments.id as appointment_id,
+                   load_appointments.state as appointment_state
+            from load_appointments
+            where load_appointments.company_name = loads.company_name
+              and load_appointments.load_id = loads.id
+              and load_appointments.stop_type = 'pickup'
+            order by load_appointments.updated_at desc
+            limit 1
+        ) appointment_event on true
+        order by missed_events.missed_at desc, loads.updated_at desc, loads.id
+        limit $4
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(days)
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+
+    Ok(Some((
+        source.shipper_name,
+        source.pickup_load_count,
+        records
+            .into_iter()
+            .map(|mut record| {
+                record.reason = classify_shipper_missed_pickup_reason(Some(&record.reason));
+                record.recovery_action =
+                    shipper_missed_pickup_recovery_action(&record.reason).to_string();
+                record
+            })
+            .collect(),
+    )))
+}
+
 async fn fetch_shipper_pickup_rules(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -3658,6 +9171,792 @@ async fn upsert_shipper_access_rules(
     .bind(&values.notes)
     .fetch_one(db)
     .await
+}
+
+async fn fetch_shipper_restricted_instructions(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Option<ShipperRestrictedInstructionsRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperRestrictedInstructionsRecord>(
+        r#"
+        select id::text as id,
+            shipper_id::text as shipper_id,
+            gate_code,
+            security_instructions,
+            restricted_routing_notes,
+            sensitive_dock_instructions,
+            last_update_reason,
+            created_at::text as created_at,
+            updated_at::text as updated_at
+        from shipper_restricted_facility_instructions
+        where company_name = $1
+          and shipper_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_shipper_restricted_instructions(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    values: &NormalizedShipperRestrictedInstructionsUpdate,
+) -> Result<ShipperRestrictedInstructionsRecord, sqlx::Error> {
+    sqlx::query_as::<_, ShipperRestrictedInstructionsRecord>(
+        r#"
+        insert into shipper_restricted_facility_instructions (
+            id, company_name, shipper_id, gate_code, security_instructions,
+            restricted_routing_notes, sensitive_dock_instructions, last_update_reason
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8)
+        on conflict (company_name, shipper_id)
+        do update set gate_code = excluded.gate_code,
+            security_instructions = excluded.security_instructions,
+            restricted_routing_notes = excluded.restricted_routing_notes,
+            sensitive_dock_instructions = excluded.sensitive_dock_instructions,
+            last_update_reason = excluded.last_update_reason,
+            updated_at = now()
+        returning id::text as id,
+            shipper_id::text as shipper_id,
+            gate_code,
+            security_instructions,
+            restricted_routing_notes,
+            sensitive_dock_instructions,
+            last_update_reason,
+            created_at::text as created_at,
+            updated_at::text as updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&values.gate_code)
+    .bind(&values.security_instructions)
+    .bind(&values.restricted_routing_notes)
+    .bind(&values.sensitive_dock_instructions)
+    .bind(&values.update_reason)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_shipper_commodity_rules(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Option<ShipperCommodityRulesRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperCommodityRulesRecord>(
+        r#"
+        select id::text as id,
+            shipper_id::text as shipper_id,
+            common_commodities,
+            restricted_commodities,
+            hazmat_state,
+            temperature_min_f,
+            temperature_max_f,
+            temperature_requirements,
+            packaging_type,
+            pallet_exchange_required,
+            pallet_exchange_rules,
+            high_value_freight,
+            high_value_rules,
+            food_grade_required,
+            food_grade_requirements,
+            seal_required,
+            seal_rules,
+            weight_verification_required,
+            weight_verification_rules,
+            notes,
+            created_at::text as created_at,
+            updated_at::text as updated_at
+        from shipper_commodity_rules
+        where company_name = $1
+          and shipper_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_shipper_commodity_rules(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    values: &NormalizedShipperCommodityRulesUpdate,
+) -> Result<ShipperCommodityRulesRecord, sqlx::Error> {
+    sqlx::query_as::<_, ShipperCommodityRulesRecord>(
+        r#"
+        insert into shipper_commodity_rules (
+            id, company_name, shipper_id, common_commodities, restricted_commodities,
+            hazmat_state, temperature_min_f, temperature_max_f, temperature_requirements,
+            packaging_type, pallet_exchange_required, pallet_exchange_rules,
+            high_value_freight, high_value_rules, food_grade_required, food_grade_requirements,
+            seal_required, seal_rules, weight_verification_required, weight_verification_rules,
+            notes
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+        on conflict (company_name, shipper_id)
+        do update set common_commodities = excluded.common_commodities,
+            restricted_commodities = excluded.restricted_commodities,
+            hazmat_state = excluded.hazmat_state,
+            temperature_min_f = excluded.temperature_min_f,
+            temperature_max_f = excluded.temperature_max_f,
+            temperature_requirements = excluded.temperature_requirements,
+            packaging_type = excluded.packaging_type,
+            pallet_exchange_required = excluded.pallet_exchange_required,
+            pallet_exchange_rules = excluded.pallet_exchange_rules,
+            high_value_freight = excluded.high_value_freight,
+            high_value_rules = excluded.high_value_rules,
+            food_grade_required = excluded.food_grade_required,
+            food_grade_requirements = excluded.food_grade_requirements,
+            seal_required = excluded.seal_required,
+            seal_rules = excluded.seal_rules,
+            weight_verification_required = excluded.weight_verification_required,
+            weight_verification_rules = excluded.weight_verification_rules,
+            notes = excluded.notes,
+            updated_at = now()
+        returning id::text as id,
+            shipper_id::text as shipper_id,
+            common_commodities,
+            restricted_commodities,
+            hazmat_state,
+            temperature_min_f,
+            temperature_max_f,
+            temperature_requirements,
+            packaging_type,
+            pallet_exchange_required,
+            pallet_exchange_rules,
+            high_value_freight,
+            high_value_rules,
+            food_grade_required,
+            food_grade_requirements,
+            seal_required,
+            seal_rules,
+            weight_verification_required,
+            weight_verification_rules,
+            notes,
+            created_at::text as created_at,
+            updated_at::text as updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&values.common_commodities)
+    .bind(&values.restricted_commodities)
+    .bind(&values.hazmat_state)
+    .bind(values.temperature_min_f)
+    .bind(values.temperature_max_f)
+    .bind(&values.temperature_requirements)
+    .bind(&values.packaging_type)
+    .bind(values.pallet_exchange_required)
+    .bind(&values.pallet_exchange_rules)
+    .bind(values.high_value_freight)
+    .bind(&values.high_value_rules)
+    .bind(values.food_grade_required)
+    .bind(&values.food_grade_requirements)
+    .bind(values.seal_required)
+    .bind(&values.seal_rules)
+    .bind(values.weight_verification_required)
+    .bind(&values.weight_verification_rules)
+    .bind(&values.notes)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_shipper_packaging_rules(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Option<ShipperPackagingRulesRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperPackagingRulesRecord>(
+        r#"
+        select id::text as id,
+            shipper_id::text as shipper_id,
+            primary_packaging_type,
+            palletized_profile,
+            floor_loaded_profile,
+            slip_sheet_profile,
+            crate_profile,
+            drum_profile,
+            tote_profile,
+            roll_profile,
+            loose_profile,
+            custom_packaging_profile,
+            equipment_requirements,
+            document_requirements,
+            new_load_conflict_rules,
+            notes,
+            created_at::text as created_at,
+            updated_at::text as updated_at
+        from shipper_packaging_rules
+        where company_name = $1
+          and shipper_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_shipper_packaging_rules(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    values: &NormalizedShipperPackagingRulesUpdate,
+) -> Result<ShipperPackagingRulesRecord, sqlx::Error> {
+    sqlx::query_as::<_, ShipperPackagingRulesRecord>(
+        r#"
+        insert into shipper_packaging_rules (
+            id, company_name, shipper_id, primary_packaging_type,
+            palletized_profile, floor_loaded_profile, slip_sheet_profile,
+            crate_profile, drum_profile, tote_profile, roll_profile, loose_profile,
+            custom_packaging_profile, equipment_requirements, document_requirements,
+            new_load_conflict_rules, notes
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+        on conflict (company_name, shipper_id)
+        do update set primary_packaging_type = excluded.primary_packaging_type,
+            palletized_profile = excluded.palletized_profile,
+            floor_loaded_profile = excluded.floor_loaded_profile,
+            slip_sheet_profile = excluded.slip_sheet_profile,
+            crate_profile = excluded.crate_profile,
+            drum_profile = excluded.drum_profile,
+            tote_profile = excluded.tote_profile,
+            roll_profile = excluded.roll_profile,
+            loose_profile = excluded.loose_profile,
+            custom_packaging_profile = excluded.custom_packaging_profile,
+            equipment_requirements = excluded.equipment_requirements,
+            document_requirements = excluded.document_requirements,
+            new_load_conflict_rules = excluded.new_load_conflict_rules,
+            notes = excluded.notes,
+            updated_at = now()
+        returning id::text as id,
+            shipper_id::text as shipper_id,
+            primary_packaging_type,
+            palletized_profile,
+            floor_loaded_profile,
+            slip_sheet_profile,
+            crate_profile,
+            drum_profile,
+            tote_profile,
+            roll_profile,
+            loose_profile,
+            custom_packaging_profile,
+            equipment_requirements,
+            document_requirements,
+            new_load_conflict_rules,
+            notes,
+            created_at::text as created_at,
+            updated_at::text as updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&values.primary_packaging_type)
+    .bind(&values.palletized_profile)
+    .bind(&values.floor_loaded_profile)
+    .bind(&values.slip_sheet_profile)
+    .bind(&values.crate_profile)
+    .bind(&values.drum_profile)
+    .bind(&values.tote_profile)
+    .bind(&values.roll_profile)
+    .bind(&values.loose_profile)
+    .bind(&values.custom_packaging_profile)
+    .bind(&values.equipment_requirements)
+    .bind(&values.document_requirements)
+    .bind(&values.new_load_conflict_rules)
+    .bind(&values.notes)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_shipper_document_requirements(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Option<ShipperDocumentRequirementsRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperDocumentRequirementsRecord>(
+        r#"
+        select id::text as id,
+            shipper_id::text as shipper_id,
+            pickup_bol_required,
+            packing_list_required,
+            po_required,
+            pickup_confirmation_required,
+            scale_ticket_required,
+            temperature_log_required,
+            seal_record_required,
+            hazmat_papers_required,
+            custom_shipper_documents,
+            load_link_rules,
+            document_link_rules,
+            closeout_blocking,
+            billing_blocking,
+            notes,
+            created_at::text as created_at,
+            updated_at::text as updated_at
+        from shipper_document_requirements
+        where company_name = $1
+          and shipper_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_shipper_document_requirements(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    values: &NormalizedShipperDocumentRequirementsUpdate,
+) -> Result<ShipperDocumentRequirementsRecord, sqlx::Error> {
+    sqlx::query_as::<_, ShipperDocumentRequirementsRecord>(
+        r#"
+        insert into shipper_document_requirements (
+            id, company_name, shipper_id, pickup_bol_required, packing_list_required,
+            po_required, pickup_confirmation_required, scale_ticket_required,
+            temperature_log_required, seal_record_required, hazmat_papers_required,
+            custom_shipper_documents, load_link_rules, document_link_rules,
+            closeout_blocking, billing_blocking, notes
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+        on conflict (company_name, shipper_id)
+        do update set pickup_bol_required = excluded.pickup_bol_required,
+            packing_list_required = excluded.packing_list_required,
+            po_required = excluded.po_required,
+            pickup_confirmation_required = excluded.pickup_confirmation_required,
+            scale_ticket_required = excluded.scale_ticket_required,
+            temperature_log_required = excluded.temperature_log_required,
+            seal_record_required = excluded.seal_record_required,
+            hazmat_papers_required = excluded.hazmat_papers_required,
+            custom_shipper_documents = excluded.custom_shipper_documents,
+            load_link_rules = excluded.load_link_rules,
+            document_link_rules = excluded.document_link_rules,
+            closeout_blocking = excluded.closeout_blocking,
+            billing_blocking = excluded.billing_blocking,
+            notes = excluded.notes,
+            updated_at = now()
+        returning id::text as id,
+            shipper_id::text as shipper_id,
+            pickup_bol_required,
+            packing_list_required,
+            po_required,
+            pickup_confirmation_required,
+            scale_ticket_required,
+            temperature_log_required,
+            seal_record_required,
+            hazmat_papers_required,
+            custom_shipper_documents,
+            load_link_rules,
+            document_link_rules,
+            closeout_blocking,
+            billing_blocking,
+            notes,
+            created_at::text as created_at,
+            updated_at::text as updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(values.pickup_bol_required)
+    .bind(values.packing_list_required)
+    .bind(values.po_required)
+    .bind(values.pickup_confirmation_required)
+    .bind(values.scale_ticket_required)
+    .bind(values.temperature_log_required)
+    .bind(values.seal_record_required)
+    .bind(values.hazmat_papers_required)
+    .bind(&values.custom_shipper_documents)
+    .bind(&values.load_link_rules)
+    .bind(&values.document_link_rules)
+    .bind(values.closeout_blocking)
+    .bind(values.billing_blocking)
+    .bind(&values.notes)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_shipper_documents(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Vec<ShipperDocumentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperDocumentRecord>(
+        r#"
+        select link.id as link_id,
+               link.shipper_id,
+               documents.id as document_id,
+               documents.file_name,
+               documents.document_type,
+               link.shipper_document_type,
+               documents.status,
+               coalesce(nullif(documents.virus_scan_status, ''), 'pending') as virus_scan_status,
+               case
+                   when lower(coalesce(nullif(documents.virus_scan_status, ''), 'pending')) in ('failed', 'infected') then 'scan_failed'
+                   when lower(coalesce(nullif(documents.virus_scan_status, ''), 'pending')) <> 'clean' then 'scan_pending'
+                   when lower(documents.status) in ('rejected', 'deleted', 'purged', 'archived', 'legal_hold', 'expired') then 'blocked_status'
+                   else null::text
+               end as blocked_state,
+               coalesce(nullif(documents.source, ''), 'upload') as source,
+               documents.received_at::text as received_at,
+               link.notes,
+               documents.created_at::text as document_created_at,
+               documents.updated_at::text as document_updated_at,
+               link.created_at::text as linked_at
+        from shipper_document_links link
+        join documents
+          on documents.id = link.document_id
+         and documents.company_name = link.company_name
+        where link.company_name = $1
+          and link.shipper_id = $2
+        order by
+            case link.shipper_document_type
+                when 'facility_instructions' then 1
+                when 'routing_guide' then 2
+                when 'security_procedure' then 3
+                when 'dock_map' then 4
+                when 'appointment_instructions' then 5
+                when 'permit' then 6
+                when 'photo' then 7
+                else 8
+            end,
+            documents.updated_at desc,
+            documents.id
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn validate_shipper_document_company_scope(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    links: &[NormalizedShipperDocumentLink],
+) -> Result<(), ShipperDocumentScopeError> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    let document_ids = links
+        .iter()
+        .map(|link| link.document_id)
+        .collect::<Vec<_>>();
+    let count = sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from documents
+        where company_name = $1 and id = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(&document_ids)
+    .fetch_one(db)
+    .await
+    .map_err(|_| ShipperDocumentScopeError::QueryFailed)?;
+    if count == document_ids.len() as i64 {
+        Ok(())
+    } else {
+        Err(ShipperDocumentScopeError::NotFound)
+    }
+}
+
+async fn replace_shipper_document_links(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    links: &[NormalizedShipperDocumentLink],
+    user: &AuthUser,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    sqlx::query("delete from shipper_document_links where company_name = $1 and shipper_id = $2")
+        .bind(company_name)
+        .bind(shipper_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        r#"
+        update document_links
+        set removed_at = now(),
+            removed_by_user_id = $3,
+            remove_reason = 'shipper_documents_replaced',
+            updated_at = now()
+        where company_name = $1
+          and linked_record_type = 'shipper'
+          and linked_record_id = $2
+          and removed_at is null
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await?;
+
+    for link in links {
+        sqlx::query(
+            r#"
+            insert into shipper_document_links (
+                id, company_name, shipper_id, document_id, shipper_document_type,
+                notes, linked_by_user_id
+            )
+            values ($1, $2, $3, $4, $5, $6, $7)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(shipper_id)
+        .bind(link.document_id)
+        .bind(&link.shipper_document_type)
+        .bind(link.notes.as_deref())
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            insert into document_links (
+                id, company_name, document_id, linked_record_type, linked_record_id,
+                linked_by_user_id, reason
+            )
+            values ($1, $2, $3, 'shipper', $4, $5, $6)
+            on conflict (company_name, document_id, linked_record_type, linked_record_id)
+            where removed_at is null
+            do update set
+                reason = excluded.reason,
+                updated_at = now()
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(link.document_id)
+        .bind(shipper_id)
+        .bind(user.id)
+        .bind(&link.shipper_document_type)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await
+}
+
+async fn fetch_shipper_load_defaults(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Option<ShipperLoadDefaultsRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperLoadDefaultsRecord>(
+        r#"
+        select id::text as id,
+            shipper_id::text as shipper_id,
+            default_origin,
+            default_customer,
+            default_customer_id,
+            default_commodity,
+            default_equipment,
+            default_mode,
+            pickup_contact,
+            pickup_contact_id,
+            pickup_instructions,
+            required_references,
+            required_documents,
+            service_rules,
+            customer_update_rules,
+            apply_to_new_load,
+            notes,
+            created_at::text as created_at,
+            updated_at::text as updated_at
+        from shipper_load_defaults
+        where company_name = $1
+          and shipper_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_shipper_load_defaults(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    values: &NormalizedShipperLoadDefaultsUpdate,
+) -> Result<ShipperLoadDefaultsRecord, sqlx::Error> {
+    sqlx::query_as::<_, ShipperLoadDefaultsRecord>(
+        r#"
+        insert into shipper_load_defaults (
+            id, company_name, shipper_id, default_origin, default_customer,
+            default_customer_id, default_commodity, default_equipment, default_mode,
+            pickup_contact, pickup_contact_id, pickup_instructions, required_references,
+            required_documents, service_rules, customer_update_rules, apply_to_new_load, notes
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+        on conflict (company_name, shipper_id)
+        do update set default_origin = excluded.default_origin,
+            default_customer = excluded.default_customer,
+            default_customer_id = excluded.default_customer_id,
+            default_commodity = excluded.default_commodity,
+            default_equipment = excluded.default_equipment,
+            default_mode = excluded.default_mode,
+            pickup_contact = excluded.pickup_contact,
+            pickup_contact_id = excluded.pickup_contact_id,
+            pickup_instructions = excluded.pickup_instructions,
+            required_references = excluded.required_references,
+            required_documents = excluded.required_documents,
+            service_rules = excluded.service_rules,
+            customer_update_rules = excluded.customer_update_rules,
+            apply_to_new_load = excluded.apply_to_new_load,
+            notes = excluded.notes,
+            updated_at = now()
+        returning id::text as id,
+            shipper_id::text as shipper_id,
+            default_origin,
+            default_customer,
+            default_customer_id,
+            default_commodity,
+            default_equipment,
+            default_mode,
+            pickup_contact,
+            pickup_contact_id,
+            pickup_instructions,
+            required_references,
+            required_documents,
+            service_rules,
+            customer_update_rules,
+            apply_to_new_load,
+            notes,
+            created_at::text as created_at,
+            updated_at::text as updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&values.default_origin)
+    .bind(&values.default_customer)
+    .bind(values.default_customer_id)
+    .bind(&values.default_commodity)
+    .bind(&values.default_equipment)
+    .bind(&values.default_mode)
+    .bind(&values.pickup_contact)
+    .bind(values.pickup_contact_id)
+    .bind(&values.pickup_instructions)
+    .bind(&values.required_references)
+    .bind(&values.required_documents)
+    .bind(&values.service_rules)
+    .bind(&values.customer_update_rules)
+    .bind(values.apply_to_new_load)
+    .bind(&values.notes)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_shipper_required_reference_rules(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Vec<ShipperRequiredReferenceRuleRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperRequiredReferenceRuleRecord>(
+        r#"
+        select id::text as id,
+            shipper_id::text as shipper_id,
+            reference_name,
+            reference_key,
+            validation_pattern,
+            min_length,
+            max_length,
+            unique_per_load,
+            effective_from::text as effective_from,
+            effective_until::text as effective_until,
+            applies_to_new_load,
+            applies_to_tender_intake,
+            operator_error,
+            notes,
+            created_at::text as created_at,
+            updated_at::text as updated_at
+        from shipper_required_reference_rules
+        where company_name = $1
+          and shipper_id = $2
+        order by reference_key
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn replace_shipper_required_reference_rules(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    values: &[NormalizedShipperRequiredReferenceRule],
+) -> Result<Vec<ShipperRequiredReferenceRuleRecord>, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        delete from shipper_required_reference_rules
+        where company_name = $1
+          and shipper_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .execute(&mut *tx)
+    .await?;
+
+    for value in values {
+        sqlx::query(
+            r#"
+            insert into shipper_required_reference_rules (
+                id, company_name, shipper_id, reference_name, reference_key,
+                validation_pattern, min_length, max_length, unique_per_load,
+                effective_from, effective_until, applies_to_new_load,
+                applies_to_tender_intake, operator_error, notes
+            )
+            values (
+                $1, $2, $3, $4, $5,
+                $6, $7, $8, $9,
+                $10::date, $11::date, $12,
+                $13, $14, $15
+            )
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(shipper_id)
+        .bind(&value.reference_name)
+        .bind(&value.reference_key)
+        .bind(&value.validation_pattern)
+        .bind(value.min_length)
+        .bind(value.max_length)
+        .bind(value.unique_per_load)
+        .bind(&value.effective_from)
+        .bind(&value.effective_until)
+        .bind(value.applies_to_new_load)
+        .bind(value.applies_to_tender_intake)
+        .bind(&value.operator_error)
+        .bind(&value.notes)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    fetch_shipper_required_reference_rules(db, company_name, shipper_id).await
 }
 
 async fn fetch_shipper_contacts(
@@ -4224,6 +10523,221 @@ async fn write_shipper_access_rules_audit(
     .await
 }
 
+async fn write_shipper_restricted_instructions_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: Option<&ShipperRestrictedInstructionsRecord>,
+    after: &ShipperRestrictedInstructionsRecord,
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_restricted_instructions_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_shipper_commodity_rules_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: Option<&ShipperCommodityRulesRecord>,
+    after: &ShipperCommodityRulesRecord,
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_commodity_rules_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_shipper_packaging_rules_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: Option<&ShipperPackagingRulesRecord>,
+    after: &ShipperPackagingRulesRecord,
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_packaging_rules_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_shipper_document_requirements_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: Option<&ShipperDocumentRequirementsRecord>,
+    after: &ShipperDocumentRequirementsRecord,
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_document_requirements_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_shipper_documents_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    shipper: &ShipperRecord,
+    before: &[ShipperDocumentRecord],
+    after: &[ShipperDocumentRecord],
+    changes: &[&'static str],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_documents_update_audit_event(
+            actor,
+            company_name,
+            shipper,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_shipper_geofence_profiles_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    shipper_id: Uuid,
+    before: &[ShipperGeofenceProfileRecord],
+    after: &[ShipperGeofenceProfileRecord],
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_geofence_profiles_audit_event(
+            actor,
+            company_name,
+            shipper_id,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_shipper_check_in_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    check_in: &ShipperCheckInRecord,
+    changes: &[ShipperFieldChange],
+    operation: &'static str,
+    route: &'static str,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_check_in_audit_event(
+            actor,
+            company_name,
+            check_in,
+            changes,
+            operation,
+            route,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_shipper_load_defaults_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: Option<&ShipperLoadDefaultsRecord>,
+    after: &ShipperLoadDefaultsRecord,
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_load_defaults_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_shipper_required_reference_rules_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    shipper_id: Uuid,
+    before: &[ShipperRequiredReferenceRuleRecord],
+    after: &[ShipperRequiredReferenceRuleRecord],
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_required_reference_rules_audit_event(
+            actor,
+            company_name,
+            shipper_id,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
 async fn write_shipper_contact_create_audit(
     db: &sqlx::PgPool,
     actor: &AuthUser,
@@ -4362,6 +10876,93 @@ fn shipper_pickup_location_update_audit_event(
     .with_route("PATCH /api/shippers/:id/locations/:location_id")
     .with_operation("update_shipper_pickup_location")
     .with_record(Some("shipper_pickup_location"), Some(&after.id))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn shipper_geofence_profiles_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    shipper_id: Uuid,
+    before: &[ShipperGeofenceProfileRecord],
+    after: &[ShipperGeofenceProfileRecord],
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": shipper_id,
+        "before": shipper_geofence_profile_audit_snapshot(before),
+        "after": shipper_geofence_profile_audit_snapshot(after),
+        "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+        "changes": changes.iter().map(|change| {
+            (
+                change.field.to_string(),
+                json!({
+                    "before": change.before,
+                    "after": change.after,
+                }),
+            )
+        }).collect::<serde_json::Map<String, serde_json::Value>>(),
+    });
+
+    SearchAuditEvent::new(
+        Some(actor.id),
+        Some("geofences"),
+        "shippers",
+        filters,
+        after.len(),
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/shippers/:id/geofences")
+    .with_operation("update_shipper_geofences")
+    .with_record(
+        Some("shipper_geofence_profiles"),
+        Some(&shipper_id.to_string()),
+    )
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn shipper_check_in_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    check_in: &ShipperCheckInRecord,
+    changes: &[ShipperFieldChange],
+    operation: &'static str,
+    route: &'static str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": check_in.shipper_id,
+        "check_in_id": check_in.id,
+        "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+        "after": shipper_check_in_audit_snapshot(check_in),
+        "changes": changes.iter().map(|change| {
+            (
+                change.field.to_string(),
+                json!({
+                    "before": change.before,
+                    "after": change.after,
+                }),
+            )
+        }).collect::<serde_json::Map<String, serde_json::Value>>(),
+    });
+
+    SearchAuditEvent::new(
+        Some(actor.id),
+        Some("check_in"),
+        "shippers",
+        filters,
+        1,
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route(route)
+    .with_operation(operation)
+    .with_record(Some("shipper_check_in"), Some(&check_in.id))
     .with_source("saber_tms")
     .with_correlation_id(correlation_id)
 }
@@ -4526,6 +11127,335 @@ fn shipper_access_rules_audit_event(
     .with_route("PUT /api/shippers/:id/access-rules")
     .with_operation("update_shipper_access_rules")
     .with_record(Some("shipper_access_rules"), Some(&after.id))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn shipper_restricted_instructions_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: Option<&ShipperRestrictedInstructionsRecord>,
+    after: &ShipperRestrictedInstructionsRecord,
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let change_map = changes
+        .iter()
+        .map(|change| {
+            (
+                change.field.to_string(),
+                json!({
+                    "before": change.before,
+                    "after": change.after,
+                }),
+            )
+        })
+        .collect::<serde_json::Map<String, serde_json::Value>>();
+    let changed_fields = changes
+        .iter()
+        .map(|change| change.field)
+        .collect::<Vec<_>>();
+
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": after.shipper_id,
+        "before": before.map(shipper_restricted_instructions_audit_snapshot),
+        "after": shipper_restricted_instructions_audit_snapshot(after),
+        "changed_fields": changed_fields,
+        "changes": change_map,
+        "update_reason": after.last_update_reason,
+    });
+
+    SearchAuditEvent::new(
+        Some(actor.id),
+        Some("restricted_instructions"),
+        "shippers",
+        filters,
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/shippers/:id/restricted-instructions")
+    .with_operation("update_shipper_restricted_instructions")
+    .with_record(Some("shipper_restricted_instructions"), Some(&after.id))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn shipper_commodity_rules_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: Option<&ShipperCommodityRulesRecord>,
+    after: &ShipperCommodityRulesRecord,
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let change_map = changes
+        .iter()
+        .map(|change| {
+            (
+                change.field.to_string(),
+                json!({
+                    "before": change.before,
+                    "after": change.after,
+                }),
+            )
+        })
+        .collect::<serde_json::Map<String, serde_json::Value>>();
+    let changed_fields = changes
+        .iter()
+        .map(|change| change.field)
+        .collect::<Vec<_>>();
+
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": after.shipper_id,
+        "before": before.map(shipper_commodity_rules_audit_snapshot),
+        "after": shipper_commodity_rules_audit_snapshot(after),
+        "changed_fields": changed_fields,
+        "changes": change_map,
+    });
+
+    SearchAuditEvent::new(
+        Some(actor.id),
+        Some("commodity_rules"),
+        "shippers",
+        filters,
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/shippers/:id/commodity-rules")
+    .with_operation("update_shipper_commodity_rules")
+    .with_record(Some("shipper_commodity_rules"), Some(&after.id))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn shipper_packaging_rules_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: Option<&ShipperPackagingRulesRecord>,
+    after: &ShipperPackagingRulesRecord,
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let change_map = changes
+        .iter()
+        .map(|change| {
+            (
+                change.field.to_string(),
+                json!({
+                    "before": change.before,
+                    "after": change.after,
+                }),
+            )
+        })
+        .collect::<serde_json::Map<String, serde_json::Value>>();
+    let changed_fields = changes
+        .iter()
+        .map(|change| change.field)
+        .collect::<Vec<_>>();
+
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": after.shipper_id,
+        "before": before.map(shipper_packaging_rules_audit_snapshot),
+        "after": shipper_packaging_rules_audit_snapshot(after),
+        "changed_fields": changed_fields,
+        "changes": change_map,
+    });
+
+    SearchAuditEvent::new(
+        Some(actor.id),
+        Some("packaging_rules"),
+        "shippers",
+        filters,
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/shippers/:id/packaging-rules")
+    .with_operation("update_shipper_packaging_rules")
+    .with_record(Some("shipper_packaging_rules"), Some(&after.id))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn shipper_document_requirements_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: Option<&ShipperDocumentRequirementsRecord>,
+    after: &ShipperDocumentRequirementsRecord,
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let change_map = changes
+        .iter()
+        .map(|change| {
+            (
+                change.field.to_string(),
+                json!({
+                    "before": change.before,
+                    "after": change.after,
+                }),
+            )
+        })
+        .collect::<serde_json::Map<String, serde_json::Value>>();
+    let changed_fields = changes
+        .iter()
+        .map(|change| change.field)
+        .collect::<Vec<_>>();
+
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": after.shipper_id,
+        "before": before.map(shipper_document_requirements_audit_snapshot),
+        "after": shipper_document_requirements_audit_snapshot(after),
+        "changed_fields": changed_fields,
+        "changes": change_map,
+    });
+
+    SearchAuditEvent::new(
+        Some(actor.id),
+        Some("document_requirements"),
+        "shippers",
+        filters,
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/shippers/:id/document-requirements")
+    .with_operation("update_shipper_document_requirements")
+    .with_record(Some("shipper_document_requirements"), Some(&after.id))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn shipper_documents_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    shipper: &ShipperRecord,
+    before: &[ShipperDocumentRecord],
+    after: &[ShipperDocumentRecord],
+    changes: &[&'static str],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        Some(&shipper.name),
+        "shippers",
+        json!({
+            "actor": actor.email,
+            "company": company_name,
+            "shipper_id": shipper.id,
+            "shipper_name": shipper.name,
+            "before": shipper_document_link_audit_snapshot(before),
+            "after": shipper_document_link_audit_snapshot(after),
+            "changed_fields": changes,
+        }),
+        after.len(),
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/shippers/:id/documents")
+    .with_operation("update_shipper_documents")
+    .with_record(Some("shipper"), Some(&shipper.id))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn shipper_load_defaults_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: Option<&ShipperLoadDefaultsRecord>,
+    after: &ShipperLoadDefaultsRecord,
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let change_map = changes
+        .iter()
+        .map(|change| {
+            (
+                change.field.to_string(),
+                json!({
+                    "before": change.before,
+                    "after": change.after,
+                }),
+            )
+        })
+        .collect::<serde_json::Map<String, serde_json::Value>>();
+    let changed_fields = changes
+        .iter()
+        .map(|change| change.field)
+        .collect::<Vec<_>>();
+
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": after.shipper_id,
+        "before": before.map(shipper_load_defaults_audit_snapshot),
+        "after": shipper_load_defaults_audit_snapshot(after),
+        "changed_fields": changed_fields,
+        "changes": change_map,
+    });
+
+    SearchAuditEvent::new(
+        Some(actor.id),
+        Some("load_defaults"),
+        "shippers",
+        filters,
+        1,
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/shippers/:id/load-defaults")
+    .with_operation("update_shipper_load_defaults")
+    .with_record(Some("shipper_load_defaults"), Some(&after.id))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
+fn shipper_required_reference_rules_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    shipper_id: Uuid,
+    before: &[ShipperRequiredReferenceRuleRecord],
+    after: &[ShipperRequiredReferenceRuleRecord],
+    changes: &[ShipperFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": shipper_id,
+        "before": shipper_required_reference_rules_audit_snapshot(before),
+        "after": shipper_required_reference_rules_audit_snapshot(after),
+        "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+        "changes": changes.iter().map(|change| {
+            (
+                change.field.to_string(),
+                json!({
+                    "before": change.before,
+                    "after": change.after,
+                }),
+            )
+        }).collect::<serde_json::Map<String, serde_json::Value>>(),
+    });
+
+    SearchAuditEvent::new(
+        Some(actor.id),
+        Some("required_reference_rules"),
+        "shippers",
+        filters,
+        after.len(),
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/shippers/:id/required-reference-rules")
+    .with_operation("update_shipper_required_reference_rules")
+    .with_record(
+        Some("shipper_required_reference_rules"),
+        Some(&shipper_id.to_string()),
+    )
     .with_source("saber_tms")
     .with_correlation_id(correlation_id)
 }
@@ -5122,6 +12052,757 @@ fn shipper_access_rules_audit_snapshot(rules: &ShipperAccessRulesRecord) -> serd
     })
 }
 
+fn shipper_restricted_instruction_changes(
+    before: Option<&ShipperRestrictedInstructionsRecord>,
+    after: &ShipperRestrictedInstructionsRecord,
+) -> Vec<ShipperFieldChange> {
+    let Some(before) = before else {
+        return vec![
+            restricted_instruction_presence_change("gate_code", None, after.gate_code.as_ref()),
+            restricted_instruction_presence_change(
+                "security_instructions",
+                None,
+                after.security_instructions.as_ref(),
+            ),
+            restricted_instruction_presence_change(
+                "restricted_routing_notes",
+                None,
+                after.restricted_routing_notes.as_ref(),
+            ),
+            restricted_instruction_presence_change(
+                "sensitive_dock_instructions",
+                None,
+                after.sensitive_dock_instructions.as_ref(),
+            ),
+        ]
+        .into_iter()
+        .filter(|change| change.before != change.after)
+        .collect();
+    };
+
+    [
+        restricted_instruction_presence_change(
+            "gate_code",
+            before.gate_code.as_ref(),
+            after.gate_code.as_ref(),
+        ),
+        restricted_instruction_presence_change(
+            "security_instructions",
+            before.security_instructions.as_ref(),
+            after.security_instructions.as_ref(),
+        ),
+        restricted_instruction_presence_change(
+            "restricted_routing_notes",
+            before.restricted_routing_notes.as_ref(),
+            after.restricted_routing_notes.as_ref(),
+        ),
+        restricted_instruction_presence_change(
+            "sensitive_dock_instructions",
+            before.sensitive_dock_instructions.as_ref(),
+            after.sensitive_dock_instructions.as_ref(),
+        ),
+        ShipperFieldChange {
+            field: "last_update_reason",
+            before: json!(before.last_update_reason),
+            after: json!(after.last_update_reason),
+        },
+    ]
+    .into_iter()
+    .filter(|change| change.before != change.after)
+    .collect()
+}
+
+fn restricted_instruction_presence_change(
+    field: &'static str,
+    before: Option<&String>,
+    after: Option<&String>,
+) -> ShipperFieldChange {
+    ShipperFieldChange {
+        field,
+        before: json!(before.map(|_| "present")),
+        after: json!(after.map(|_| "present")),
+    }
+}
+
+fn shipper_restricted_instructions_audit_snapshot(
+    instructions: &ShipperRestrictedInstructionsRecord,
+) -> serde_json::Value {
+    json!({
+        "gate_code_present": instructions.gate_code.is_some(),
+        "security_instructions_present": instructions.security_instructions.is_some(),
+        "restricted_routing_notes_present": instructions.restricted_routing_notes.is_some(),
+        "sensitive_dock_instructions_present": instructions.sensitive_dock_instructions.is_some(),
+        "last_update_reason_present": !instructions.last_update_reason.trim().is_empty(),
+    })
+}
+
+fn shipper_commodity_rules_changes(
+    before: Option<&ShipperCommodityRulesRecord>,
+    after: &ShipperCommodityRulesRecord,
+) -> Vec<ShipperFieldChange> {
+    let Some(before) = before else {
+        return vec![
+            ShipperFieldChange {
+                field: "common_commodities",
+                before: serde_json::Value::Null,
+                after: json!(after.common_commodities),
+            },
+            ShipperFieldChange {
+                field: "hazmat_state",
+                before: serde_json::Value::Null,
+                after: json!(after.hazmat_state),
+            },
+            ShipperFieldChange {
+                field: "packaging_type",
+                before: serde_json::Value::Null,
+                after: json!(after.packaging_type),
+            },
+        ];
+    };
+
+    let mut changes = Vec::new();
+    push_shipper_change(
+        &mut changes,
+        "common_commodities",
+        json!(before.common_commodities),
+        json!(after.common_commodities),
+    );
+    push_shipper_change(
+        &mut changes,
+        "restricted_commodities",
+        json!(before.restricted_commodities),
+        json!(after.restricted_commodities),
+    );
+    push_shipper_change(
+        &mut changes,
+        "hazmat_state",
+        json!(before.hazmat_state),
+        json!(after.hazmat_state),
+    );
+    push_shipper_change(
+        &mut changes,
+        "temperature_min_f",
+        json!(before.temperature_min_f),
+        json!(after.temperature_min_f),
+    );
+    push_shipper_change(
+        &mut changes,
+        "temperature_max_f",
+        json!(before.temperature_max_f),
+        json!(after.temperature_max_f),
+    );
+    push_shipper_change(
+        &mut changes,
+        "temperature_requirements",
+        json!(before.temperature_requirements),
+        json!(after.temperature_requirements),
+    );
+    push_shipper_change(
+        &mut changes,
+        "packaging_type",
+        json!(before.packaging_type),
+        json!(after.packaging_type),
+    );
+    push_shipper_change(
+        &mut changes,
+        "pallet_exchange_required",
+        json!(before.pallet_exchange_required),
+        json!(after.pallet_exchange_required),
+    );
+    push_shipper_change(
+        &mut changes,
+        "pallet_exchange_rules",
+        json!(before.pallet_exchange_rules),
+        json!(after.pallet_exchange_rules),
+    );
+    push_shipper_change(
+        &mut changes,
+        "high_value_freight",
+        json!(before.high_value_freight),
+        json!(after.high_value_freight),
+    );
+    push_shipper_change(
+        &mut changes,
+        "high_value_rules",
+        json!(before.high_value_rules),
+        json!(after.high_value_rules),
+    );
+    push_shipper_change(
+        &mut changes,
+        "food_grade_required",
+        json!(before.food_grade_required),
+        json!(after.food_grade_required),
+    );
+    push_shipper_change(
+        &mut changes,
+        "food_grade_requirements",
+        json!(before.food_grade_requirements),
+        json!(after.food_grade_requirements),
+    );
+    push_shipper_change(
+        &mut changes,
+        "seal_required",
+        json!(before.seal_required),
+        json!(after.seal_required),
+    );
+    push_shipper_change(
+        &mut changes,
+        "seal_rules",
+        json!(before.seal_rules),
+        json!(after.seal_rules),
+    );
+    push_shipper_change(
+        &mut changes,
+        "weight_verification_required",
+        json!(before.weight_verification_required),
+        json!(after.weight_verification_required),
+    );
+    push_shipper_change(
+        &mut changes,
+        "weight_verification_rules",
+        json!(before.weight_verification_rules),
+        json!(after.weight_verification_rules),
+    );
+    push_shipper_change(
+        &mut changes,
+        "notes",
+        json!(before.notes),
+        json!(after.notes),
+    );
+    changes
+}
+
+fn shipper_commodity_rules_audit_snapshot(
+    rules: &ShipperCommodityRulesRecord,
+) -> serde_json::Value {
+    json!({
+        "common_commodities_present": rules.common_commodities.is_some(),
+        "restricted_commodities_present": rules.restricted_commodities.is_some(),
+        "hazmat_state": rules.hazmat_state,
+        "temperature_min_f": rules.temperature_min_f,
+        "temperature_max_f": rules.temperature_max_f,
+        "temperature_requirements_present": rules.temperature_requirements.is_some(),
+        "packaging_type": rules.packaging_type,
+        "pallet_exchange_required": rules.pallet_exchange_required,
+        "pallet_exchange_rules_present": rules.pallet_exchange_rules.is_some(),
+        "high_value_freight": rules.high_value_freight,
+        "high_value_rules_present": rules.high_value_rules.is_some(),
+        "food_grade_required": rules.food_grade_required,
+        "food_grade_requirements_present": rules.food_grade_requirements.is_some(),
+        "seal_required": rules.seal_required,
+        "seal_rules_present": rules.seal_rules.is_some(),
+        "weight_verification_required": rules.weight_verification_required,
+        "weight_verification_rules_present": rules.weight_verification_rules.is_some(),
+        "notes_present": rules.notes.is_some(),
+    })
+}
+
+fn shipper_packaging_rules_changes(
+    before: Option<&ShipperPackagingRulesRecord>,
+    after: &ShipperPackagingRulesRecord,
+) -> Vec<ShipperFieldChange> {
+    let Some(before) = before else {
+        return vec![
+            ShipperFieldChange {
+                field: "primary_packaging_type",
+                before: serde_json::Value::Null,
+                after: json!(after.primary_packaging_type),
+            },
+            ShipperFieldChange {
+                field: "equipment_requirements",
+                before: serde_json::Value::Null,
+                after: json!(after.equipment_requirements),
+            },
+            ShipperFieldChange {
+                field: "new_load_conflict_rules",
+                before: serde_json::Value::Null,
+                after: json!(after.new_load_conflict_rules),
+            },
+        ];
+    };
+
+    let mut changes = Vec::new();
+    push_shipper_change(
+        &mut changes,
+        "primary_packaging_type",
+        json!(before.primary_packaging_type),
+        json!(after.primary_packaging_type),
+    );
+    push_shipper_change(
+        &mut changes,
+        "palletized_profile",
+        json!(before.palletized_profile),
+        json!(after.palletized_profile),
+    );
+    push_shipper_change(
+        &mut changes,
+        "floor_loaded_profile",
+        json!(before.floor_loaded_profile),
+        json!(after.floor_loaded_profile),
+    );
+    push_shipper_change(
+        &mut changes,
+        "slip_sheet_profile",
+        json!(before.slip_sheet_profile),
+        json!(after.slip_sheet_profile),
+    );
+    push_shipper_change(
+        &mut changes,
+        "crate_profile",
+        json!(before.crate_profile),
+        json!(after.crate_profile),
+    );
+    push_shipper_change(
+        &mut changes,
+        "drum_profile",
+        json!(before.drum_profile),
+        json!(after.drum_profile),
+    );
+    push_shipper_change(
+        &mut changes,
+        "tote_profile",
+        json!(before.tote_profile),
+        json!(after.tote_profile),
+    );
+    push_shipper_change(
+        &mut changes,
+        "roll_profile",
+        json!(before.roll_profile),
+        json!(after.roll_profile),
+    );
+    push_shipper_change(
+        &mut changes,
+        "loose_profile",
+        json!(before.loose_profile),
+        json!(after.loose_profile),
+    );
+    push_shipper_change(
+        &mut changes,
+        "custom_packaging_profile",
+        json!(before.custom_packaging_profile),
+        json!(after.custom_packaging_profile),
+    );
+    push_shipper_change(
+        &mut changes,
+        "equipment_requirements",
+        json!(before.equipment_requirements),
+        json!(after.equipment_requirements),
+    );
+    push_shipper_change(
+        &mut changes,
+        "document_requirements",
+        json!(before.document_requirements),
+        json!(after.document_requirements),
+    );
+    push_shipper_change(
+        &mut changes,
+        "new_load_conflict_rules",
+        json!(before.new_load_conflict_rules),
+        json!(after.new_load_conflict_rules),
+    );
+    push_shipper_change(
+        &mut changes,
+        "notes",
+        json!(before.notes),
+        json!(after.notes),
+    );
+    changes
+}
+
+fn shipper_packaging_rules_audit_snapshot(
+    rules: &ShipperPackagingRulesRecord,
+) -> serde_json::Value {
+    json!({
+        "primary_packaging_type": rules.primary_packaging_type,
+        "palletized_profile_present": rules.palletized_profile.is_some(),
+        "floor_loaded_profile_present": rules.floor_loaded_profile.is_some(),
+        "slip_sheet_profile_present": rules.slip_sheet_profile.is_some(),
+        "crate_profile_present": rules.crate_profile.is_some(),
+        "drum_profile_present": rules.drum_profile.is_some(),
+        "tote_profile_present": rules.tote_profile.is_some(),
+        "roll_profile_present": rules.roll_profile.is_some(),
+        "loose_profile_present": rules.loose_profile.is_some(),
+        "custom_packaging_profile_present": rules.custom_packaging_profile.is_some(),
+        "equipment_requirements_present": rules.equipment_requirements.is_some(),
+        "document_requirements_present": rules.document_requirements.is_some(),
+        "new_load_conflict_rules_present": rules.new_load_conflict_rules.is_some(),
+        "notes_present": rules.notes.is_some(),
+    })
+}
+
+fn shipper_document_requirements_changes(
+    before: Option<&ShipperDocumentRequirementsRecord>,
+    after: &ShipperDocumentRequirementsRecord,
+) -> Vec<ShipperFieldChange> {
+    let Some(before) = before else {
+        return vec![
+            ShipperFieldChange {
+                field: "pickup_bol_required",
+                before: serde_json::Value::Null,
+                after: json!(after.pickup_bol_required),
+            },
+            ShipperFieldChange {
+                field: "custom_shipper_documents",
+                before: serde_json::Value::Null,
+                after: json!(after.custom_shipper_documents),
+            },
+            ShipperFieldChange {
+                field: "load_link_rules",
+                before: serde_json::Value::Null,
+                after: json!(after.load_link_rules),
+            },
+        ];
+    };
+
+    let mut changes = Vec::new();
+    push_shipper_change(
+        &mut changes,
+        "pickup_bol_required",
+        json!(before.pickup_bol_required),
+        json!(after.pickup_bol_required),
+    );
+    push_shipper_change(
+        &mut changes,
+        "packing_list_required",
+        json!(before.packing_list_required),
+        json!(after.packing_list_required),
+    );
+    push_shipper_change(
+        &mut changes,
+        "po_required",
+        json!(before.po_required),
+        json!(after.po_required),
+    );
+    push_shipper_change(
+        &mut changes,
+        "pickup_confirmation_required",
+        json!(before.pickup_confirmation_required),
+        json!(after.pickup_confirmation_required),
+    );
+    push_shipper_change(
+        &mut changes,
+        "scale_ticket_required",
+        json!(before.scale_ticket_required),
+        json!(after.scale_ticket_required),
+    );
+    push_shipper_change(
+        &mut changes,
+        "temperature_log_required",
+        json!(before.temperature_log_required),
+        json!(after.temperature_log_required),
+    );
+    push_shipper_change(
+        &mut changes,
+        "seal_record_required",
+        json!(before.seal_record_required),
+        json!(after.seal_record_required),
+    );
+    push_shipper_change(
+        &mut changes,
+        "hazmat_papers_required",
+        json!(before.hazmat_papers_required),
+        json!(after.hazmat_papers_required),
+    );
+    push_shipper_change(
+        &mut changes,
+        "custom_shipper_documents",
+        json!(before.custom_shipper_documents),
+        json!(after.custom_shipper_documents),
+    );
+    push_shipper_change(
+        &mut changes,
+        "load_link_rules",
+        json!(before.load_link_rules),
+        json!(after.load_link_rules),
+    );
+    push_shipper_change(
+        &mut changes,
+        "document_link_rules",
+        json!(before.document_link_rules),
+        json!(after.document_link_rules),
+    );
+    push_shipper_change(
+        &mut changes,
+        "closeout_blocking",
+        json!(before.closeout_blocking),
+        json!(after.closeout_blocking),
+    );
+    push_shipper_change(
+        &mut changes,
+        "billing_blocking",
+        json!(before.billing_blocking),
+        json!(after.billing_blocking),
+    );
+    push_shipper_change(
+        &mut changes,
+        "notes",
+        json!(before.notes),
+        json!(after.notes),
+    );
+    changes
+}
+
+fn shipper_document_requirements_audit_snapshot(
+    requirements: &ShipperDocumentRequirementsRecord,
+) -> serde_json::Value {
+    json!({
+        "pickup_bol_required": requirements.pickup_bol_required,
+        "packing_list_required": requirements.packing_list_required,
+        "po_required": requirements.po_required,
+        "pickup_confirmation_required": requirements.pickup_confirmation_required,
+        "scale_ticket_required": requirements.scale_ticket_required,
+        "temperature_log_required": requirements.temperature_log_required,
+        "seal_record_required": requirements.seal_record_required,
+        "hazmat_papers_required": requirements.hazmat_papers_required,
+        "custom_shipper_documents_present": requirements.custom_shipper_documents.is_some(),
+        "load_link_rules_present": requirements.load_link_rules.is_some(),
+        "document_link_rules_present": requirements.document_link_rules.is_some(),
+        "closeout_blocking": requirements.closeout_blocking,
+        "billing_blocking": requirements.billing_blocking,
+        "notes_present": requirements.notes.is_some(),
+    })
+}
+
+fn shipper_document_link_changes(
+    before: &[ShipperDocumentRecord],
+    after: &[ShipperDocumentRecord],
+) -> Vec<&'static str> {
+    if shipper_document_link_audit_snapshot(before) == shipper_document_link_audit_snapshot(after) {
+        Vec::new()
+    } else {
+        vec!["linked_documents"]
+    }
+}
+
+fn shipper_document_link_audit_snapshot(links: &[ShipperDocumentRecord]) -> serde_json::Value {
+    json!(
+        links
+            .iter()
+            .map(|link| {
+                json!({
+                    "document_id": link.document_id,
+                    "document_type": link.document_type,
+                    "shipper_document_type": link.shipper_document_type,
+                    "status": link.status,
+                    "virus_scan_status": link.virus_scan_status,
+                    "blocked_state": shipper_document_blocked_state(link).or_else(|| link.blocked_state.clone()),
+                    "notes_present": link.notes.is_some(),
+                })
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+fn shipper_document_blocked_state(document: &ShipperDocumentRecord) -> Option<String> {
+    let scan = normalize_shipper_token(Some(&document.virus_scan_status))
+        .unwrap_or_else(|| "pending".to_string());
+    if matches!(scan.as_str(), "failed" | "infected") {
+        return Some("scan_failed".to_string());
+    }
+    if scan != "clean" {
+        return Some("scan_pending".to_string());
+    }
+    let status = normalize_shipper_token(Some(&document.status)).unwrap_or_default();
+    if matches!(
+        status.as_str(),
+        "rejected" | "deleted" | "purged" | "archived" | "legal_hold" | "expired"
+    ) {
+        return Some("blocked_status".to_string());
+    }
+    None
+}
+
+fn shipper_documents_allowed(user: &AuthUser) -> bool {
+    has_permission(user, SEARCH_DOCUMENTS)
+        || has_permission(user, "documents.view")
+        || has_permission(user, "documents.link")
+        || has_permission(user, "documents.admin")
+        || has_permission(user, "shippers.documents")
+        || has_permission(user, "shippers.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn shipper_load_defaults_changes(
+    before: Option<&ShipperLoadDefaultsRecord>,
+    after: &ShipperLoadDefaultsRecord,
+) -> Vec<ShipperFieldChange> {
+    let Some(before) = before else {
+        return vec![
+            ShipperFieldChange {
+                field: "default_origin",
+                before: serde_json::Value::Null,
+                after: json!(after.default_origin),
+            },
+            ShipperFieldChange {
+                field: "default_mode",
+                before: serde_json::Value::Null,
+                after: json!(after.default_mode),
+            },
+            ShipperFieldChange {
+                field: "apply_to_new_load",
+                before: serde_json::Value::Null,
+                after: json!(after.apply_to_new_load),
+            },
+        ];
+    };
+
+    let mut changes = Vec::new();
+    push_shipper_change(
+        &mut changes,
+        "default_origin",
+        json!(before.default_origin),
+        json!(after.default_origin),
+    );
+    push_shipper_change(
+        &mut changes,
+        "default_customer",
+        json!(before.default_customer),
+        json!(after.default_customer),
+    );
+    push_shipper_change(
+        &mut changes,
+        "default_customer_id",
+        json!(before.default_customer_id),
+        json!(after.default_customer_id),
+    );
+    push_shipper_change(
+        &mut changes,
+        "default_commodity",
+        json!(before.default_commodity),
+        json!(after.default_commodity),
+    );
+    push_shipper_change(
+        &mut changes,
+        "default_equipment",
+        json!(before.default_equipment),
+        json!(after.default_equipment),
+    );
+    push_shipper_change(
+        &mut changes,
+        "default_mode",
+        json!(before.default_mode),
+        json!(after.default_mode),
+    );
+    push_shipper_change(
+        &mut changes,
+        "pickup_contact",
+        json!(before.pickup_contact),
+        json!(after.pickup_contact),
+    );
+    push_shipper_change(
+        &mut changes,
+        "pickup_contact_id",
+        json!(before.pickup_contact_id),
+        json!(after.pickup_contact_id),
+    );
+    push_shipper_change(
+        &mut changes,
+        "pickup_instructions",
+        json!(before.pickup_instructions),
+        json!(after.pickup_instructions),
+    );
+    push_shipper_change(
+        &mut changes,
+        "required_references",
+        json!(before.required_references),
+        json!(after.required_references),
+    );
+    push_shipper_change(
+        &mut changes,
+        "required_documents",
+        json!(before.required_documents),
+        json!(after.required_documents),
+    );
+    push_shipper_change(
+        &mut changes,
+        "service_rules",
+        json!(before.service_rules),
+        json!(after.service_rules),
+    );
+    push_shipper_change(
+        &mut changes,
+        "customer_update_rules",
+        json!(before.customer_update_rules),
+        json!(after.customer_update_rules),
+    );
+    push_shipper_change(
+        &mut changes,
+        "apply_to_new_load",
+        json!(before.apply_to_new_load),
+        json!(after.apply_to_new_load),
+    );
+    push_shipper_change(
+        &mut changes,
+        "notes",
+        json!(before.notes),
+        json!(after.notes),
+    );
+    changes
+}
+
+fn shipper_load_defaults_audit_snapshot(defaults: &ShipperLoadDefaultsRecord) -> serde_json::Value {
+    json!({
+        "default_origin_present": defaults.default_origin.is_some(),
+        "default_customer_present": defaults.default_customer.is_some(),
+        "default_customer_id": defaults.default_customer_id,
+        "default_commodity_present": defaults.default_commodity.is_some(),
+        "default_equipment": defaults.default_equipment,
+        "default_mode": defaults.default_mode,
+        "pickup_contact_present": defaults.pickup_contact.is_some(),
+        "pickup_contact_id": defaults.pickup_contact_id,
+        "pickup_instructions_present": defaults.pickup_instructions.is_some(),
+        "required_references_present": defaults.required_references.is_some(),
+        "required_documents_present": defaults.required_documents.is_some(),
+        "service_rules_present": defaults.service_rules.is_some(),
+        "customer_update_rules_present": defaults.customer_update_rules.is_some(),
+        "apply_to_new_load": defaults.apply_to_new_load,
+        "notes_present": defaults.notes.is_some(),
+    })
+}
+
+fn shipper_required_reference_rule_changes(
+    before: &[ShipperRequiredReferenceRuleRecord],
+    after: &[ShipperRequiredReferenceRuleRecord],
+) -> Vec<ShipperFieldChange> {
+    let before_snapshot = shipper_required_reference_rules_audit_snapshot(before);
+    let after_snapshot = shipper_required_reference_rules_audit_snapshot(after);
+    if before_snapshot == after_snapshot {
+        Vec::new()
+    } else {
+        vec![ShipperFieldChange {
+            field: "reference_rules",
+            before: before_snapshot,
+            after: after_snapshot,
+        }]
+    }
+}
+
+fn shipper_required_reference_rules_audit_snapshot(
+    rules: &[ShipperRequiredReferenceRuleRecord],
+) -> serde_json::Value {
+    json!(rules
+        .iter()
+        .map(|rule| {
+            json!({
+                "id": rule.id,
+                "shipper_id": rule.shipper_id,
+                "reference_name": rule.reference_name,
+                "reference_key": rule.reference_key,
+                "validation_pattern_present": rule.validation_pattern.is_some(),
+                "min_length": rule.min_length,
+                "max_length": rule.max_length,
+                "unique_per_load": rule.unique_per_load,
+                "effective_from": rule.effective_from,
+                "effective_until": rule.effective_until,
+                "applies_to_new_load": rule.applies_to_new_load,
+                "applies_to_tender_intake": rule.applies_to_tender_intake,
+                "operator_error_present": rule.operator_error.is_some(),
+                "notes_present": rule.notes.is_some(),
+            })
+        })
+        .collect::<Vec<_>>())
+}
+
 fn shipper_pickup_location_changes(
     before: &ShipperPickupLocationRecord,
     after: &ShipperPickupLocationRecord,
@@ -5217,6 +12898,161 @@ fn shipper_pickup_location_audit_snapshot(
         "geofence_state": location.geofence_state,
         "data_quality_state": location.data_quality_state,
         "pickup_instructions_present": location.pickup_instructions.is_some(),
+    })
+}
+
+fn shipper_geofence_profile_changes(
+    before: &[ShipperGeofenceProfileRecord],
+    after: &[ShipperGeofenceProfileRecord],
+) -> Vec<ShipperFieldChange> {
+    let before_snapshot = shipper_geofence_profile_audit_snapshot(before);
+    let after_snapshot = shipper_geofence_profile_audit_snapshot(after);
+    if before_snapshot == after_snapshot {
+        Vec::new()
+    } else {
+        vec![ShipperFieldChange {
+            field: "geofence_profiles",
+            before: before_snapshot,
+            after: after_snapshot,
+        }]
+    }
+}
+
+fn shipper_geofence_profile_audit_snapshot(
+    profiles: &[ShipperGeofenceProfileRecord],
+) -> serde_json::Value {
+    json!(profiles
+        .iter()
+        .map(|profile| {
+            json!({
+                "pickup_location_id": profile.pickup_location_id,
+                "tracking_geofence_id": profile.tracking_geofence_id,
+                "facility_name": profile.facility_name,
+                "location_role": profile.location_role,
+                "linked_location_id": profile.linked_location_id,
+                "geofence_state": profile.geofence_state,
+                "geofence_confidence": profile.geofence_confidence,
+                "use_for_arrival": profile.use_for_arrival,
+                "use_for_departure": profile.use_for_departure,
+                "use_for_detention": profile.use_for_detention,
+                "manual_override": profile.manual_override,
+                "override_reason_present": profile.override_reason.is_some(),
+                "notes_present": profile.notes.is_some(),
+            })
+        })
+        .collect::<Vec<_>>())
+}
+
+fn shipper_check_in_create_changes(check_in: &ShipperCheckInRecord) -> Vec<ShipperFieldChange> {
+    vec![ShipperFieldChange {
+        field: "check_in",
+        before: serde_json::Value::Null,
+        after: shipper_check_in_audit_snapshot(check_in),
+    }]
+}
+
+fn shipper_check_in_changes(
+    before: &ShipperCheckInRecord,
+    after: &ShipperCheckInRecord,
+) -> Vec<ShipperFieldChange> {
+    let mut changes = Vec::new();
+    push_shipper_change(
+        &mut changes,
+        "guard_shack_status",
+        json!(before.guard_shack_status),
+        json!(after.guard_shack_status),
+    );
+    push_shipper_change(
+        &mut changes,
+        "check_in_at",
+        json!(before.check_in_at),
+        json!(after.check_in_at),
+    );
+    push_shipper_change(
+        &mut changes,
+        "check_out_at",
+        json!(before.check_out_at),
+        json!(after.check_out_at),
+    );
+    push_shipper_change(
+        &mut changes,
+        "pickup_location_id",
+        json!(before.pickup_location_id),
+        json!(after.pickup_location_id),
+    );
+    push_shipper_change(
+        &mut changes,
+        "load_id",
+        json!(before.load_id),
+        json!(after.load_id),
+    );
+    push_shipper_change(
+        &mut changes,
+        "appointment_id",
+        json!(before.appointment_id),
+        json!(after.appointment_id),
+    );
+    push_shipper_change(
+        &mut changes,
+        "tracking_event_id",
+        json!(before.tracking_event_id),
+        json!(after.tracking_event_id),
+    );
+    push_shipper_change(
+        &mut changes,
+        "detention_event_id",
+        json!(before.detention_event_id),
+        json!(after.detention_event_id),
+    );
+    push_shipper_change(
+        &mut changes,
+        "driver_name",
+        json!(before.driver_name),
+        json!(after.driver_name),
+    );
+    push_shipper_change(
+        &mut changes,
+        "dock_assignment",
+        json!(before.dock_assignment),
+        json!(after.dock_assignment),
+    );
+    push_shipper_change(
+        &mut changes,
+        "exception_state",
+        json!(before.exception_state),
+        json!(after.exception_state),
+    );
+    push_shipper_change(
+        &mut changes,
+        "manual_correction",
+        json!(before.manual_correction),
+        json!(after.manual_correction),
+    );
+    changes
+}
+
+fn shipper_check_in_audit_snapshot(check_in: &ShipperCheckInRecord) -> serde_json::Value {
+    json!({
+        "shipper_id": check_in.shipper_id,
+        "pickup_location_id": check_in.pickup_location_id,
+        "pickup_facility_name": check_in.pickup_facility_name,
+        "load_id": check_in.load_id,
+        "appointment_id": check_in.appointment_id,
+        "tracking_event_id": check_in.tracking_event_id,
+        "detention_event_id": check_in.detention_event_id,
+        "check_in_at": check_in.check_in_at,
+        "check_out_at": check_in.check_out_at,
+        "driver_name_present": !check_in.driver_name.trim().is_empty(),
+        "driver_phone_present": check_in.driver_phone.is_some(),
+        "tractor_number_present": check_in.tractor_number.is_some(),
+        "trailer_number_present": check_in.trailer_number.is_some(),
+        "guard_shack_status": check_in.guard_shack_status,
+        "dock_assignment": check_in.dock_assignment,
+        "exception_state": check_in.exception_state,
+        "exception_notes_present": check_in.exception_notes.is_some(),
+        "manual_correction": check_in.manual_correction,
+        "correction_reason_present": check_in.correction_reason.is_some(),
+        "notes_present": check_in.notes.is_some(),
     })
 }
 
@@ -6170,6 +14006,780 @@ mod tests {
     }
 
     #[test]
+    fn shipper_geofence_support_routes_are_company_scoped_durable_and_audited() {
+        let source = include_str!("shippers.rs");
+        let migration =
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+
+        for required in [
+            "\"/:id/geofences\"",
+            "get(list_shipper_geofences).put(put_shipper_geofences)",
+            "ShipperGeofenceUpdateRequest",
+            "fetch_shipper_geofence_profiles",
+            "replace_shipper_geofence_profiles",
+            "shipper_geofences_query_failed",
+            "shipper_geofences_update_failed",
+            "write_shipper_geofence_profiles_audit",
+            "PUT /api/shippers/:id/geofences",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing shipper geofence contract token {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists shipper_geofence_profiles",
+            "pickup_location_id uuid not null references shipper_pickup_locations(id) on delete cascade",
+            "tracking_geofence_id uuid",
+            "geofence_state text not null",
+            "geofence_confidence double precision",
+            "use_for_arrival boolean not null default true",
+            "use_for_departure boolean not null default true",
+            "use_for_detention boolean not null default true",
+            "manual_override boolean not null default false",
+            "shipper_geofence_profiles_company_shipper_idx",
+            "shipper_geofence_profiles_company_pickup_uidx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing shipper geofence migration token {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_geofence_validation_supports_tracking_and_detention_usage() {
+        let request = super::ShipperGeofenceUpdateRequest {
+            geofences: vec![super::ShipperGeofenceUpdateItem {
+                pickup_location_id: Uuid::from_u128(9201),
+                tracking_geofence_id: Some(Uuid::from_u128(9202)),
+                geofence_state: Some("Configured".to_string()),
+                geofence_confidence: Some(0.82),
+                use_for_arrival: Some(true),
+                use_for_departure: Some(true),
+                use_for_detention: Some(true),
+                manual_override: Some(true),
+                override_reason: Some("Verified yard boundary with shipper".to_string()),
+                notes: Some("Applies to north gate".to_string()),
+            }],
+        };
+
+        let profiles = super::normalize_shipper_geofence_update(&request).unwrap();
+
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].pickup_location_id, Uuid::from_u128(9201));
+        assert_eq!(
+            profiles[0].tracking_geofence_id,
+            Some(Uuid::from_u128(9202))
+        );
+        assert_eq!(profiles[0].geofence_state, "configured");
+        assert_eq!(profiles[0].geofence_confidence, Some(0.82));
+        assert!(profiles[0].use_for_arrival);
+        assert!(profiles[0].use_for_departure);
+        assert!(profiles[0].use_for_detention);
+        assert!(profiles[0].manual_override);
+        assert_eq!(
+            profiles[0].override_reason.as_deref(),
+            Some("Verified yard boundary with shipper")
+        );
+    }
+
+    #[test]
+    fn shipper_geofence_validation_rejects_bad_links_confidence_and_overrides() {
+        let empty = super::ShipperGeofenceUpdateRequest::default();
+        assert_eq!(
+            super::normalize_shipper_geofence_update(&empty).unwrap_err(),
+            "missing_shipper_geofence_profiles"
+        );
+
+        let nil_pickup = super::ShipperGeofenceUpdateRequest {
+            geofences: vec![super::ShipperGeofenceUpdateItem {
+                pickup_location_id: Uuid::nil(),
+                geofence_state: Some("configured".to_string()),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            super::normalize_shipper_geofence_update(&nil_pickup).unwrap_err(),
+            "invalid_shipper_geofence_pickup_location_id"
+        );
+
+        let bad_confidence = super::ShipperGeofenceUpdateRequest {
+            geofences: vec![super::ShipperGeofenceUpdateItem {
+                pickup_location_id: Uuid::from_u128(9203),
+                geofence_confidence: Some(1.4),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            super::normalize_shipper_geofence_update(&bad_confidence).unwrap_err(),
+            "invalid_shipper_geofence_confidence"
+        );
+
+        let missing_reason = super::ShipperGeofenceUpdateRequest {
+            geofences: vec![super::ShipperGeofenceUpdateItem {
+                pickup_location_id: Uuid::from_u128(9204),
+                manual_override: Some(true),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            super::normalize_shipper_geofence_update(&missing_reason).unwrap_err(),
+            "shipper_geofence_override_reason_required"
+        );
+    }
+
+    #[test]
+    fn shipper_geofence_audit_records_safe_tracking_usage_changes() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(9205),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let before = vec![test_shipper_geofence_profile_record("needs_review")];
+        let mut after = vec![test_shipper_geofence_profile_record("configured")];
+        after[0].geofence_confidence = Some(0.91);
+        after[0].manual_override = true;
+        let changes = super::shipper_geofence_profile_changes(&before, &after);
+
+        let event = super::shipper_geofence_profiles_audit_event(
+            &actor,
+            "Saber Logistics",
+            Uuid::from_u128(9206),
+            &before,
+            &after,
+            &changes,
+            Some("corr-shipper-geofence"),
+        );
+
+        assert_eq!(event.route, "PUT /api/shippers/:id/geofences");
+        assert_eq!(event.operation, "update_shipper_geofences");
+        assert_eq!(
+            event.result_type.as_deref(),
+            Some("shipper_geofence_profiles")
+        );
+        assert_eq!(event.filters["changed_fields"][0], "geofence_profiles");
+        assert_eq!(event.filters["after"][0]["geofence_state"], "configured");
+        assert_eq!(event.filters["after"][0]["use_for_detention"], true);
+        assert_eq!(event.filters["after"][0]["override_reason_present"], true);
+    }
+
+    #[test]
+    fn shipper_check_in_routes_are_company_scoped_durable_tracking_linked_and_audited() {
+        let source = include_str!("shippers.rs");
+        let migration =
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+
+        for required in [
+            "\"/:id/check-ins\"",
+            "get(list_shipper_check_ins).post(create_shipper_check_in)",
+            "\"/:id/check-ins/:check_in_id\"",
+            "patch(update_shipper_check_in)",
+            "ShipperCheckInCreateRequest",
+            "ShipperCheckInUpdateRequest",
+            "fetch_shipper_check_ins",
+            "insert_shipper_check_in",
+            "update_shipper_check_in_record",
+            "shipper_check_ins_query_failed",
+            "shipper_check_in_create_failed",
+            "shipper_check_in_update_failed",
+            "write_shipper_check_in_audit",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing shipper check-in contract token {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists shipper_check_ins",
+            "pickup_location_id uuid references shipper_pickup_locations(id) on delete set null",
+            "load_id uuid",
+            "appointment_id uuid",
+            "tracking_event_id uuid references load_events(id) on delete set null",
+            "detention_event_id uuid references load_detention_events(detention_id) on delete set null",
+            "check_in_at timestamptz not null",
+            "check_out_at timestamptz",
+            "driver_name text not null",
+            "guard_shack_status text not null",
+            "dock_assignment text",
+            "exception_state text not null",
+            "manual_correction boolean not null default false",
+            "shipper_check_ins_company_shipper_idx",
+            "shipper_check_ins_company_load_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing shipper check-in migration token {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_check_in_validation_supports_arrival_departure_and_detention_links() {
+        let request = super::ShipperCheckInCreateRequest {
+            pickup_location_id: Some(Uuid::from_u128(9301)),
+            load_id: Some(Uuid::from_u128(9302)),
+            appointment_id: Some(Uuid::from_u128(9303)),
+            tracking_event_id: Some(Uuid::from_u128(9304)),
+            detention_event_id: Some(Uuid::from_u128(9305)),
+            check_in_at: Some("2026-06-05T14:00:00Z".to_string()),
+            check_out_at: Some("2026-06-05T15:15:00Z".to_string()),
+            driver_name: Some(" Maria Silva ".to_string()),
+            driver_phone: Some("555-0199".to_string()),
+            tractor_number: Some("TR-44".to_string()),
+            trailer_number: Some("TL-88".to_string()),
+            guard_shack_status: Some("Cleared".to_string()),
+            dock_assignment: Some("Dock 7".to_string()),
+            exception_state: Some("None".to_string()),
+            exception_notes: None,
+            manual_correction: Some(false),
+            correction_reason: None,
+            notes: Some("Checked by guard shack".to_string()),
+        };
+
+        let values = super::normalize_shipper_check_in_create(&request).unwrap();
+
+        assert_eq!(values.pickup_location_id, Some(Uuid::from_u128(9301)));
+        assert_eq!(values.load_id, Some(Uuid::from_u128(9302)));
+        assert_eq!(values.tracking_event_id, Some(Uuid::from_u128(9304)));
+        assert_eq!(values.detention_event_id, Some(Uuid::from_u128(9305)));
+        assert_eq!(values.driver_name, "Maria Silva");
+        assert_eq!(values.guard_shack_status, "cleared");
+        assert_eq!(values.exception_state, "none");
+        assert_eq!(values.dock_assignment.as_deref(), Some("Dock 7"));
+    }
+
+    #[test]
+    fn shipper_check_in_validation_rejects_bad_times_statuses_and_corrections() {
+        let missing = super::ShipperCheckInCreateRequest::default();
+        assert_eq!(
+            super::normalize_shipper_check_in_create(&missing).unwrap_err(),
+            "shipper_check_in_driver_required"
+        );
+
+        let bad_window = super::ShipperCheckInCreateRequest {
+            driver_name: Some("Driver".to_string()),
+            check_in_at: Some("2026-06-05T15:00:00Z".to_string()),
+            check_out_at: Some("2026-06-05T14:00:00Z".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::normalize_shipper_check_in_create(&bad_window).unwrap_err(),
+            "invalid_shipper_check_in_time_window"
+        );
+
+        let bad_status = super::ShipperCheckInCreateRequest {
+            driver_name: Some("Driver".to_string()),
+            guard_shack_status: Some("maybe".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::normalize_shipper_check_in_create(&bad_status).unwrap_err(),
+            "invalid_shipper_guard_shack_status"
+        );
+
+        let missing_reason = super::ShipperCheckInUpdateRequest {
+            manual_correction: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::normalize_shipper_check_in_update(&missing_reason).unwrap_err(),
+            "shipper_check_in_correction_reason_required"
+        );
+    }
+
+    #[test]
+    fn shipper_check_in_audit_records_check_out_and_manual_correction() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(9306),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let before = test_shipper_check_in_record();
+        let mut after = test_shipper_check_in_record();
+        after.check_out_at = Some("2026-06-05 15:15:00+00".to_string());
+        after.guard_shack_status = "checked_out".to_string();
+        after.manual_correction = true;
+        after.correction_reason = Some("Corrected guard shack checkout time".to_string());
+        let changes = super::shipper_check_in_changes(&before, &after);
+
+        let event = super::shipper_check_in_audit_event(
+            &actor,
+            "Saber Logistics",
+            &after,
+            &changes,
+            "update_shipper_check_in",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            Some("corr-check-in"),
+        );
+
+        assert_eq!(
+            event.route,
+            "PATCH /api/shippers/:id/check-ins/:check_in_id"
+        );
+        assert_eq!(event.operation, "update_shipper_check_in");
+        assert_eq!(event.result_type.as_deref(), Some("shipper_check_in"));
+        assert_eq!(event.filters["changed_fields"][0], "guard_shack_status");
+        assert_eq!(event.filters["after"]["manual_correction"], true);
+        assert_eq!(event.filters["after"]["correction_reason_present"], true);
+        assert_eq!(
+            event.filters["after"]["detention_event_id"],
+            serde_json::json!(after.detention_event_id)
+        );
+    }
+
+    #[test]
+    fn shipper_pickup_load_history_is_bounded_company_scoped_and_linked_to_loads() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/load-history\"",
+            "get(list_shipper_pickup_load_history)",
+            "struct ShipperPickupLoadHistoryRecord",
+            "struct ShipperPickupLoadHistoryQuery",
+            "fetch_shipper_pickup_load_history",
+            "shipper_pickup_load_history_limit",
+            "shipper_check_ins check_ins",
+            "shipper_pickup_locations",
+            "shipper_geofence_profiles",
+            "load_appointments",
+            "load_detention_events",
+            "dwell_minutes",
+            "'/loads/' || loads.id::text as load_route",
+            "shipper_pickup_load_history_query_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper pickup load history contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/load-history",
+            "Shipper pickup load history",
+            "load_number",
+            "dwell_minutes",
+            "`/loads/:id`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper pickup load history route docs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_pickup_load_history_limit_is_bounded() {
+        assert_eq!(super::shipper_pickup_load_history_limit(None), 25);
+        assert_eq!(super::shipper_pickup_load_history_limit(Some(0)), 25);
+        assert_eq!(super::shipper_pickup_load_history_limit(Some(12)), 12);
+        assert_eq!(super::shipper_pickup_load_history_limit(Some(500)), 100);
+    }
+
+    #[test]
+    fn shipper_open_pickup_loads_are_bounded_filterable_linked_and_documented() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/open-loads\"",
+            "get(list_shipper_open_pickup_loads)",
+            "struct ShipperOpenPickupLoadRecord",
+            "struct ShipperOpenPickupLoadsQuery",
+            "fetch_shipper_open_pickup_loads",
+            "normalize_shipper_open_pickup_load_filter",
+            "shipper_open_pickup_loads_limit",
+            "not in ('delivered', 'closed', 'cancelled', 'canceled', 'archived')",
+            "appointment_filter",
+            "status_filter",
+            "carrier_filter",
+            "customer_filter",
+            "pickup_date_filter",
+            "'/loads/' || loads.id::text as load_route",
+            "'/tracking?selected_id=' || loads.id::text as tracking_route",
+            "shipper_open_pickup_loads_query_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper open pickup loads contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/open-loads",
+            "Shipper open pickup loads",
+            "appointment={appointment|fcfs|all}",
+            "status={status}",
+            "carrier={carrier}",
+            "customer={customer}",
+            "pickup_date={YYYY-MM-DD}",
+            "tracking_route",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper open pickup loads route docs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_open_pickup_load_filters_and_limits_are_normalized() {
+        assert_eq!(super::shipper_open_pickup_loads_limit(None), 25);
+        assert_eq!(super::shipper_open_pickup_loads_limit(Some(-1)), 25);
+        assert_eq!(super::shipper_open_pickup_loads_limit(Some(50)), 50);
+        assert_eq!(super::shipper_open_pickup_loads_limit(Some(250)), 100);
+        assert_eq!(
+            super::normalize_shipper_open_pickup_load_filter(Some(" All ")),
+            None
+        );
+        assert_eq!(
+            super::normalize_shipper_open_pickup_load_filter(Some(" Customer Name ")),
+            Some("customer name".to_string())
+        );
+    }
+
+    #[test]
+    fn shipper_performance_scorecard_calculates_rates_and_gates_detention_costs() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/performance\"",
+            "get(get_shipper_performance)",
+            "struct ShipperPerformanceSummary",
+            "struct ShipperPerformanceInputs",
+            "fetch_shipper_performance_inputs",
+            "shipper_performance_summary",
+            "shipper_performance_rate",
+            "shipper_can_view_performance_financial",
+            "detention_cost_cents",
+            "load_count_trend",
+            "shipper_performance_query_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper performance contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/shippers/:id/performance",
+            "GET /api/shippers/:id/performance",
+            "Shipper performance summary",
+            "on_time_pickup_rate",
+            "missed_pickup_rate",
+            "average_dwell_minutes",
+            "detention_frequency_rate",
+            "document_readiness_rate",
+            "appointment_reliability_rate",
+            "load_count_trend",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper performance route docs {expected}"
+            );
+        }
+
+        let inputs = super::ShipperPerformanceInputs {
+            pickups_completed: 80,
+            on_time_pickups: 72,
+            missed_pickups: 4,
+            pickup_appointments: 80,
+            dwell_minutes_total: 1_600,
+            dwell_observations: 40,
+            detention_events: 8,
+            detention_cost_cents: Some(125_000),
+            reschedules: 6,
+            documents_ready: 70,
+            document_checks: 80,
+            appointments_reliable: 68,
+            appointment_checks: 80,
+            current_period_loads: 30,
+            previous_period_loads: 20,
+            issue_count: 9,
+        };
+        let restricted_user = AuthUser {
+            id: Uuid::from_u128(7101),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![super::SEARCH_NETWORK.to_string()],
+        };
+        let permitted_user = AuthUser {
+            permissions: vec![
+                super::SEARCH_NETWORK.to_string(),
+                "shippers.performance.financial".to_string(),
+            ],
+            ..restricted_user.clone()
+        };
+
+        let restricted = super::shipper_performance_summary(
+            Uuid::from_u128(91),
+            "North Dock Foods",
+            inputs.clone(),
+            &restricted_user,
+        );
+        assert_eq!(restricted.pickups_completed, 80);
+        assert_eq!(restricted.on_time_pickup_rate, Some(90.0));
+        assert_eq!(restricted.missed_pickup_rate, Some(5.0));
+        assert_eq!(restricted.average_dwell_minutes, Some(40.0));
+        assert_eq!(restricted.detention_frequency_rate, Some(10.0));
+        assert_eq!(restricted.reschedule_frequency_rate, Some(7.5));
+        assert_eq!(restricted.document_readiness_rate, Some(87.5));
+        assert_eq!(restricted.appointment_reliability_rate, Some(85.0));
+        assert_eq!(restricted.load_count_trend[0].load_count, 20);
+        assert_eq!(restricted.load_count_trend[1].load_count, 30);
+        assert_eq!(restricted.issue_count, 9);
+        assert!(restricted.financial_restricted);
+        assert_eq!(restricted.detention_cost_cents, None);
+
+        let permitted = super::shipper_performance_summary(
+            Uuid::from_u128(91),
+            "North Dock Foods",
+            inputs,
+            &permitted_user,
+        );
+        assert!(!permitted.financial_restricted);
+        assert_eq!(permitted.detention_cost_cents, Some(125_000));
+    }
+
+    #[test]
+    fn shipper_detention_analytics_calculates_location_trends_and_gates_costs() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/detention-analytics\"",
+            "get(get_shipper_detention_analytics)",
+            "struct ShipperDetentionAnalyticsSummary",
+            "struct ShipperDetentionAnalyticsLocation",
+            "fetch_shipper_detention_analytics",
+            "shipper_detention_analytics_summary",
+            "shipper_detention_analytics_days",
+            "load_detention_events",
+            "accessorial_event_id",
+            "accounting_route",
+            "detention_cost_cents",
+            "shipper_detention_analytics_query_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper detention analytics contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/detention-analytics",
+            "Shipper detention analytics",
+            "average_dwell_minutes",
+            "detention_frequency_rate",
+            "detention_cost_cents",
+            "by_location",
+            "accounting_route",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper detention analytics route docs {expected}"
+            );
+        }
+
+        let inputs = super::ShipperDetentionAnalyticsInputs {
+            load_count: 50,
+            detention_event_count: 10,
+            dwell_minutes_total: 2_500,
+            dwell_observations: 25,
+            billable_minutes: 900,
+            detention_cost_cents: Some(80_000),
+            current_period_events: 7,
+            previous_period_events: 3,
+        };
+        let location = super::ShipperDetentionAnalyticsLocationInput {
+            pickup_location_id: Some(Uuid::from_u128(8301)),
+            pickup_location_name: Some("North Dock".to_string()),
+            load_count: 20,
+            detention_event_count: 5,
+            dwell_minutes_total: 600,
+            dwell_observations: 10,
+            billable_minutes: 240,
+            detention_cost_cents: Some(25_000),
+            current_period_events: 4,
+            previous_period_events: 1,
+            accounting_route: Some("/accounting/accessorials?kind=detention".to_string()),
+        };
+        let restricted_user = AuthUser {
+            id: Uuid::from_u128(8300),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![super::SEARCH_NETWORK.to_string()],
+        };
+        let permitted_user = AuthUser {
+            permissions: vec![
+                super::SEARCH_NETWORK.to_string(),
+                "shippers.detention.financial".to_string(),
+            ],
+            ..restricted_user.clone()
+        };
+
+        let restricted = super::shipper_detention_analytics_summary(
+            Uuid::from_u128(91),
+            "North Dock Foods",
+            90,
+            inputs.clone(),
+            vec![location.clone()],
+            &restricted_user,
+        );
+        assert_eq!(restricted.load_count, 50);
+        assert_eq!(restricted.detention_event_count, 10);
+        assert_eq!(restricted.average_dwell_minutes, Some(100.0));
+        assert_eq!(restricted.detention_frequency_rate, Some(20.0));
+        assert_eq!(restricted.load_count_trend[0].detention_event_count, 3);
+        assert_eq!(restricted.load_count_trend[1].detention_event_count, 7);
+        assert_eq!(
+            restricted.by_location[0].detention_frequency_rate,
+            Some(25.0)
+        );
+        assert_eq!(restricted.by_location[0].average_dwell_minutes, Some(60.0));
+        assert!(restricted.financial_restricted);
+        assert_eq!(restricted.detention_cost_cents, None);
+        assert_eq!(restricted.by_location[0].detention_cost_cents, None);
+
+        let permitted = super::shipper_detention_analytics_summary(
+            Uuid::from_u128(91),
+            "North Dock Foods",
+            90,
+            inputs,
+            vec![location],
+            &permitted_user,
+        );
+        assert!(!permitted.financial_restricted);
+        assert_eq!(permitted.detention_cost_cents, Some(80_000));
+        assert_eq!(permitted.by_location[0].detention_cost_cents, Some(25_000));
+        assert_eq!(
+            permitted.by_location[0].accounting_route.as_deref(),
+            Some("/accounting/accessorials?kind=detention")
+        );
+    }
+
+    #[test]
+    fn shipper_missed_pickup_analytics_classifies_rows_and_links_workflows() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/missed-pickups\"",
+            "get(get_shipper_missed_pickup_analytics)",
+            "struct ShipperMissedPickupAnalyticsSummary",
+            "struct ShipperMissedPickupRecord",
+            "fetch_shipper_missed_pickup_analytics",
+            "shipper_missed_pickup_analytics_summary",
+            "classify_shipper_missed_pickup_reason",
+            "missed_pickup_rate",
+            "recovery_action",
+            "task_route",
+            "tracking_route",
+            "shipper_missed_pickup_analytics_query_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper missed pickup analytics contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/missed-pickups",
+            "Shipper missed pickup analytics",
+            "missed_pickup_count",
+            "missed_pickup_rate",
+            "reason",
+            "carrier",
+            "customer",
+            "pickup_location_name",
+            "appointment_state",
+            "recovery_action",
+            "task_route",
+            "tracking_route",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper missed pickup analytics route docs {expected}"
+            );
+        }
+
+        assert_eq!(
+            super::classify_shipper_missed_pickup_reason(Some("Driver no show at dock")),
+            "driver_no_show"
+        );
+        assert_eq!(
+            super::classify_shipper_missed_pickup_reason(Some("Appointment was rescheduled")),
+            "appointment_rescheduled"
+        );
+        assert_eq!(
+            super::classify_shipper_missed_pickup_reason(Some(
+                "Facility refused due to product issue"
+            )),
+            "facility_refused"
+        );
+        assert_eq!(
+            super::classify_shipper_missed_pickup_reason(None),
+            "unspecified"
+        );
+
+        let summary = super::shipper_missed_pickup_analytics_summary(
+            Uuid::from_u128(91),
+            "North Dock Foods",
+            60,
+            80,
+            vec![super::ShipperMissedPickupRecord {
+                load_id: Uuid::from_u128(9101),
+                load_number: "L-9101".to_string(),
+                load_route: "/loads/00000000-0000-0000-0000-00000000238d".to_string(),
+                tracking_route: "/tracking?selected_id=00000000-0000-0000-0000-00000000238d"
+                    .to_string(),
+                task_route: Some(
+                    "/tasks?related_type=load&related=00000000-0000-0000-0000-00000000238d&condition=missed_pickup"
+                        .to_string(),
+                ),
+                customer_id: Some(Uuid::from_u128(9201)),
+                customer: Some("Customer A".to_string()),
+                carrier_id: Some(Uuid::from_u128(9301)),
+                carrier: Some("Carrier A".to_string()),
+                pickup_location_id: Some(Uuid::from_u128(9401)),
+                pickup_location_name: Some("North Dock".to_string()),
+                appointment_id: Some(Uuid::from_u128(9501)),
+                appointment_state: Some("missed".to_string()),
+                missed_at: Some("2026-06-05 12:00:00+00".to_string()),
+                reason: "driver_no_show".to_string(),
+                reason_detail: Some("Driver no show".to_string()),
+                recovery_action: "create_tracking_task".to_string(),
+                status: "open".to_string(),
+                updated_at: "2026-06-05 13:00:00+00".to_string(),
+            }],
+        );
+        assert_eq!(summary.missed_pickup_count, 1);
+        assert_eq!(summary.missed_pickup_rate, Some(1.25));
+        assert_eq!(summary.by_reason[0].reason, "driver_no_show");
+        assert_eq!(summary.by_reason[0].count, 1);
+        assert_eq!(
+            summary.missed_pickups[0].recovery_action,
+            "create_tracking_task"
+        );
+    }
+
+    #[test]
     fn shipper_contacts_routes_are_company_scoped_and_use_shared_contacts_table() {
         let source = include_str!("shippers.rs");
 
@@ -6737,6 +15347,1095 @@ mod tests {
             true
         );
         assert_eq!(event.filters["after"]["driver_amenities_present"], true);
+    }
+
+    #[test]
+    fn shipper_restricted_instructions_routes_are_permission_gated_durable_and_audited() {
+        let source = include_str!("shippers.rs");
+        let migration =
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+
+        for required in [
+            "\"/:id/restricted-instructions\"",
+            "get(get_shipper_restricted_instructions).put(put_shipper_restricted_instructions)",
+            "ShipperRestrictedInstructionsUpdateRequest",
+            "fetch_shipper_restricted_instructions",
+            "upsert_shipper_restricted_instructions",
+            "shipper_restricted_instructions_allowed",
+            "redact_shipper_restricted_instructions",
+            "shipper_restricted_instructions_query_failed",
+            "shipper_restricted_instructions_update_failed",
+            "write_shipper_restricted_instructions_audit",
+            "PUT /api/shippers/:id/restricted-instructions",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing restricted instructions contract token {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists shipper_restricted_facility_instructions",
+            "gate_code text",
+            "security_instructions text",
+            "restricted_routing_notes text",
+            "sensitive_dock_instructions text",
+            "last_update_reason text not null",
+            "shipper_restricted_instructions_company_shipper_uidx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing restricted instructions migration token {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_restricted_instructions_validation_requires_reason_and_field() {
+        let empty = super::ShipperRestrictedInstructionsUpdateRequest::default();
+        assert_eq!(
+            super::normalize_shipper_restricted_instructions_update(&empty).unwrap_err(),
+            "missing_shipper_restricted_instruction_update_fields"
+        );
+
+        let missing_reason = super::ShipperRestrictedInstructionsUpdateRequest {
+            gate_code: Some("1234".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::normalize_shipper_restricted_instructions_update(&missing_reason).unwrap_err(),
+            "missing_shipper_restricted_instruction_reason"
+        );
+
+        let request = super::ShipperRestrictedInstructionsUpdateRequest {
+            gate_code: Some(" 1234 ".to_string()),
+            security_instructions: Some("Guard checks pickup number".to_string()),
+            restricted_routing_notes: Some("Use private service road".to_string()),
+            sensitive_dock_instructions: Some("Avoid dock 7".to_string()),
+            update_reason: Some("Annual facility security review".to_string()),
+        };
+
+        let values = super::normalize_shipper_restricted_instructions_update(&request).unwrap();
+
+        assert_eq!(values.gate_code.as_deref(), Some("1234"));
+        assert_eq!(
+            values.security_instructions.as_deref(),
+            Some("Guard checks pickup number")
+        );
+        assert_eq!(
+            values.restricted_routing_notes.as_deref(),
+            Some("Use private service road")
+        );
+        assert_eq!(
+            values.sensitive_dock_instructions.as_deref(),
+            Some("Avoid dock 7")
+        );
+        assert_eq!(
+            values.update_reason.as_str(),
+            "Annual facility security review"
+        );
+    }
+
+    #[test]
+    fn shipper_restricted_instructions_permissions_and_redaction_are_consistent() {
+        let restricted = AuthUser {
+            id: Uuid::from_u128(9121),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let permitted = AuthUser {
+            permissions: vec!["shippers.restricted".to_string()],
+            ..restricted.clone()
+        };
+        let admin = AuthUser {
+            permissions: vec!["search.admin".to_string()],
+            ..restricted.clone()
+        };
+        let instructions = test_shipper_restricted_instructions_record();
+
+        assert!(!super::shipper_restricted_instructions_allowed(&restricted));
+        assert!(super::shipper_restricted_instructions_allowed(&permitted));
+        assert!(super::shipper_restricted_instructions_allowed(&admin));
+
+        let redacted = super::redact_shipper_restricted_instructions(instructions.clone(), false);
+        assert_eq!(redacted.gate_code.as_deref(), Some("Restricted"));
+        assert_eq!(
+            redacted.security_instructions.as_deref(),
+            Some("Restricted")
+        );
+        assert_eq!(
+            redacted.restricted_routing_notes.as_deref(),
+            Some("Restricted")
+        );
+        assert_eq!(
+            redacted.sensitive_dock_instructions.as_deref(),
+            Some("Restricted")
+        );
+
+        let visible = super::redact_shipper_restricted_instructions(instructions, true);
+        assert_eq!(visible.gate_code.as_deref(), Some("1234"));
+    }
+
+    #[test]
+    fn shipper_restricted_instructions_audit_never_records_values() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(9122),
+            email: "security@saber.test".to_string(),
+            display_name: "Security".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["shippers.restricted".to_string()],
+        };
+        let before = test_shipper_restricted_instructions_record();
+        let mut after = test_shipper_restricted_instructions_record();
+        after.gate_code = Some("9876".to_string());
+        after.sensitive_dock_instructions = Some("Use dock 3 only".to_string());
+        after.last_update_reason = "Security rotation".to_string();
+        let changes = super::shipper_restricted_instruction_changes(Some(&before), &after);
+
+        let event = super::shipper_restricted_instructions_audit_event(
+            &actor,
+            "Saber Logistics",
+            Some(&before),
+            &after,
+            &changes,
+            Some("corr-restricted"),
+        );
+
+        assert_eq!(event.route, "PUT /api/shippers/:id/restricted-instructions");
+        assert_eq!(event.operation, "update_shipper_restricted_instructions");
+        assert_eq!(
+            event.result_type.as_deref(),
+            Some("shipper_restricted_instructions")
+        );
+        assert_eq!(event.filters["changes"]["gate_code"]["after"], "present");
+        assert_eq!(
+            event.filters["after"]["sensitive_dock_instructions_present"],
+            true
+        );
+        assert_eq!(event.filters["update_reason"], "Security rotation");
+        assert_ne!(event.filters.to_string().contains("9876"), true);
+        assert_ne!(event.filters.to_string().contains("Use dock 3 only"), true);
+    }
+
+    #[test]
+    fn shipper_commodity_rules_routes_are_company_scoped_durable_and_audited() {
+        let source = include_str!("shippers.rs");
+        let migration =
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+
+        for required in [
+            "\"/:id/commodity-rules\"",
+            "get(get_shipper_commodity_rules).put(put_shipper_commodity_rules)",
+            "ShipperCommodityRulesUpdateRequest",
+            "fetch_shipper_commodity_rules",
+            "upsert_shipper_commodity_rules",
+            "shipper_commodity_rules_query_failed",
+            "shipper_commodity_rules_update_failed",
+            "write_shipper_commodity_rules_audit",
+            "PUT /api/shippers/:id/commodity-rules",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing commodity rules contract token {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists shipper_commodity_rules",
+            "common_commodities text",
+            "restricted_commodities text",
+            "hazmat_state text",
+            "temperature_min_f integer",
+            "temperature_max_f integer",
+            "packaging_type text",
+            "pallet_exchange_required boolean not null default false",
+            "high_value_freight boolean not null default false",
+            "food_grade_required boolean not null default false",
+            "seal_required boolean not null default false",
+            "weight_verification_required boolean not null default false",
+            "shipper_commodity_rules_company_shipper_uidx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing commodity rules migration token {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_commodity_rules_validation_supports_all_controlled_fields() {
+        let empty = super::ShipperCommodityRulesUpdateRequest::default();
+        assert_eq!(
+            super::normalize_shipper_commodity_rules_update(&empty).unwrap_err(),
+            "missing_shipper_commodity_rules_update_fields"
+        );
+
+        let request = super::ShipperCommodityRulesUpdateRequest {
+            common_commodities: Some(" Dry goods, canned food ".to_string()),
+            restricted_commodities: Some("Lithium batteries".to_string()),
+            hazmat_state: Some("Restricted".to_string()),
+            temperature_min_f: Some(34),
+            temperature_max_f: Some(40),
+            temperature_requirements: Some("Pre-cool trailer".to_string()),
+            packaging_type: Some("Palletized".to_string()),
+            pallet_exchange_required: Some(true),
+            pallet_exchange_rules: Some("48x40 white wood only".to_string()),
+            high_value_freight: Some(true),
+            high_value_rules: Some("Seal and team approval required".to_string()),
+            food_grade_required: Some(true),
+            food_grade_requirements: Some("Clean trailer washout".to_string()),
+            seal_required: Some(true),
+            seal_rules: Some("Seal must match BOL".to_string()),
+            weight_verification_required: Some(true),
+            weight_verification_rules: Some("Scale ticket required".to_string()),
+            notes: Some("Ops verified".to_string()),
+        };
+
+        let values = super::normalize_shipper_commodity_rules_update(&request).unwrap();
+
+        assert_eq!(
+            values.common_commodities.as_deref(),
+            Some("Dry goods, canned food")
+        );
+        assert_eq!(values.hazmat_state.as_deref(), Some("restricted"));
+        assert_eq!(values.temperature_min_f, Some(34));
+        assert_eq!(values.temperature_max_f, Some(40));
+        assert_eq!(values.packaging_type.as_deref(), Some("palletized"));
+        assert!(values.pallet_exchange_required);
+        assert!(values.high_value_freight);
+        assert!(values.food_grade_required);
+        assert!(values.seal_required);
+        assert!(values.weight_verification_required);
+    }
+
+    #[test]
+    fn shipper_commodity_rules_validation_rejects_bad_states_and_temperature_range() {
+        let invalid_hazmat = super::ShipperCommodityRulesUpdateRequest {
+            hazmat_state: Some("sometimes".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::normalize_shipper_commodity_rules_update(&invalid_hazmat).unwrap_err(),
+            "invalid_shipper_commodity_hazmat_state"
+        );
+
+        let invalid_packaging = super::ShipperCommodityRulesUpdateRequest {
+            packaging_type: Some("unknown".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::normalize_shipper_commodity_rules_update(&invalid_packaging).unwrap_err(),
+            "invalid_shipper_commodity_packaging_type"
+        );
+
+        let invalid_temperature = super::ShipperCommodityRulesUpdateRequest {
+            temperature_min_f: Some(45),
+            temperature_max_f: Some(35),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::normalize_shipper_commodity_rules_update(&invalid_temperature).unwrap_err(),
+            "invalid_shipper_commodity_temperature_range"
+        );
+    }
+
+    #[test]
+    fn shipper_commodity_rules_audit_records_safe_rule_changes() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(9131),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let before = test_shipper_commodity_rules_record();
+        let mut after = test_shipper_commodity_rules_record();
+        after.hazmat_state = Some("restricted".to_string());
+        after.temperature_min_f = Some(34);
+        after.temperature_max_f = Some(40);
+        after.high_value_freight = true;
+        after.seal_required = true;
+        after.weight_verification_required = true;
+        let changes = super::shipper_commodity_rules_changes(Some(&before), &after);
+
+        let event = super::shipper_commodity_rules_audit_event(
+            &actor,
+            "Saber Logistics",
+            Some(&before),
+            &after,
+            &changes,
+            Some("corr-commodity-rules"),
+        );
+
+        assert_eq!(event.route, "PUT /api/shippers/:id/commodity-rules");
+        assert_eq!(event.operation, "update_shipper_commodity_rules");
+        assert_eq!(
+            event.result_type.as_deref(),
+            Some("shipper_commodity_rules")
+        );
+        assert_eq!(event.record_id.as_deref(), Some(after.id.as_str()));
+        assert_eq!(
+            event.filters["changes"]["hazmat_state"]["after"],
+            "restricted"
+        );
+        assert_eq!(event.filters["after"]["common_commodities_present"], true);
+        assert_eq!(event.filters["after"]["seal_required"], true);
+    }
+
+    #[test]
+    fn shipper_packaging_rules_routes_are_company_scoped_durable_and_audited() {
+        let source = include_str!("shippers.rs");
+        let migration =
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+
+        for required in [
+            "\"/:id/packaging-rules\"",
+            "get(get_shipper_packaging_rules).put(put_shipper_packaging_rules)",
+            "ShipperPackagingRulesUpdateRequest",
+            "fetch_shipper_packaging_rules",
+            "upsert_shipper_packaging_rules",
+            "shipper_packaging_rules_query_failed",
+            "shipper_packaging_rules_update_failed",
+            "write_shipper_packaging_rules_audit",
+            "PUT /api/shippers/:id/packaging-rules",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing packaging rules contract token {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists shipper_packaging_rules",
+            "primary_packaging_type text",
+            "palletized_profile text",
+            "floor_loaded_profile text",
+            "slip_sheet_profile text",
+            "crate_profile text",
+            "drum_profile text",
+            "tote_profile text",
+            "roll_profile text",
+            "loose_profile text",
+            "custom_packaging_profile text",
+            "equipment_requirements text",
+            "document_requirements text",
+            "new_load_conflict_rules text",
+            "shipper_packaging_rules_company_shipper_uidx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing packaging rules migration token {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_packaging_rules_validation_supports_profiles_links_and_conflicts() {
+        let empty = super::ShipperPackagingRulesUpdateRequest::default();
+        assert_eq!(
+            super::normalize_shipper_packaging_rules_update(&empty).unwrap_err(),
+            "missing_shipper_packaging_rules_update_fields"
+        );
+
+        let request = super::ShipperPackagingRulesUpdateRequest {
+            primary_packaging_type: Some(" Floor Loaded ".to_string()),
+            palletized_profile: Some("48x40 white wood, 52 inch max".to_string()),
+            floor_loaded_profile: Some("Clamp truck allowed".to_string()),
+            slip_sheet_profile: Some("Receiver approval required".to_string()),
+            crate_profile: Some("Stackable crates only".to_string()),
+            drum_profile: Some("Four drums per pallet".to_string()),
+            tote_profile: Some("IBC totes strapped".to_string()),
+            roll_profile: Some("Rolls chocked and blocked".to_string()),
+            loose_profile: Some("Hand stack allowed".to_string()),
+            custom_packaging_profile: Some("Customer spec SAB-PKG-9".to_string()),
+            equipment_requirements: Some("Dry van or reefer, no liftgate".to_string()),
+            document_requirements: Some("Packing list and pallet count required".to_string()),
+            new_load_conflict_rules: Some("Block flatbed when food grade required".to_string()),
+            notes: Some("Reviewed by ops".to_string()),
+        };
+
+        let values = super::normalize_shipper_packaging_rules_update(&request).unwrap();
+
+        assert_eq!(
+            values.primary_packaging_type.as_deref(),
+            Some("floor_loaded")
+        );
+        assert_eq!(
+            values.palletized_profile.as_deref(),
+            Some("48x40 white wood, 52 inch max")
+        );
+        assert_eq!(
+            values.document_requirements.as_deref(),
+            Some("Packing list and pallet count required")
+        );
+        assert_eq!(
+            values.new_load_conflict_rules.as_deref(),
+            Some("Block flatbed when food grade required")
+        );
+    }
+
+    #[test]
+    fn shipper_packaging_rules_validation_rejects_unknown_primary_packaging_type() {
+        let request = super::ShipperPackagingRulesUpdateRequest {
+            primary_packaging_type: Some("bagged".to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            super::normalize_shipper_packaging_rules_update(&request).unwrap_err(),
+            "invalid_shipper_packaging_type"
+        );
+    }
+
+    #[test]
+    fn shipper_packaging_rules_audit_records_safe_rule_changes() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(9141),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let before = test_shipper_packaging_rules_record();
+        let mut after = test_shipper_packaging_rules_record();
+        after.primary_packaging_type = Some("floor_loaded".to_string());
+        after.equipment_requirements = Some("Dry van only".to_string());
+        after.new_load_conflict_rules = Some("Block reefer-only loads".to_string());
+        let changes = super::shipper_packaging_rules_changes(Some(&before), &after);
+
+        let event = super::shipper_packaging_rules_audit_event(
+            &actor,
+            "Saber Logistics",
+            Some(&before),
+            &after,
+            &changes,
+            Some("corr-packaging-rules"),
+        );
+
+        assert_eq!(event.route, "PUT /api/shippers/:id/packaging-rules");
+        assert_eq!(event.operation, "update_shipper_packaging_rules");
+        assert_eq!(
+            event.result_type.as_deref(),
+            Some("shipper_packaging_rules")
+        );
+        assert_eq!(
+            event.filters["changes"]["primary_packaging_type"]["after"],
+            "floor_loaded"
+        );
+        assert_eq!(
+            event.filters["after"]["equipment_requirements_present"],
+            true
+        );
+        assert_eq!(
+            event.filters["after"]["new_load_conflict_rules_present"],
+            true
+        );
+    }
+
+    #[test]
+    fn shipper_document_requirements_routes_are_company_scoped_durable_and_audited() {
+        let source = include_str!("shippers.rs");
+        let migration =
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+
+        for required in [
+            "\"/:id/document-requirements\"",
+            "get(get_shipper_document_requirements).put(put_shipper_document_requirements)",
+            "ShipperDocumentRequirementsUpdateRequest",
+            "fetch_shipper_document_requirements",
+            "upsert_shipper_document_requirements",
+            "shipper_document_requirements_query_failed",
+            "shipper_document_requirements_update_failed",
+            "write_shipper_document_requirements_audit",
+            "PUT /api/shippers/:id/document-requirements",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing document requirements contract token {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists shipper_document_requirements",
+            "pickup_bol_required boolean not null default false",
+            "packing_list_required boolean not null default false",
+            "po_required boolean not null default false",
+            "pickup_confirmation_required boolean not null default false",
+            "scale_ticket_required boolean not null default false",
+            "temperature_log_required boolean not null default false",
+            "seal_record_required boolean not null default false",
+            "hazmat_papers_required boolean not null default false",
+            "custom_shipper_documents text",
+            "load_link_rules text",
+            "document_link_rules text",
+            "shipper_document_requirements_company_shipper_uidx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing document requirements migration token {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_document_requirements_validation_supports_all_required_documents_and_links() {
+        let empty = super::ShipperDocumentRequirementsUpdateRequest::default();
+        assert_eq!(
+            super::normalize_shipper_document_requirements_update(&empty).unwrap_err(),
+            "missing_shipper_document_requirements_update_fields"
+        );
+
+        let request = super::ShipperDocumentRequirementsUpdateRequest {
+            pickup_bol_required: Some(true),
+            packing_list_required: Some(true),
+            po_required: Some(true),
+            pickup_confirmation_required: Some(true),
+            scale_ticket_required: Some(true),
+            temperature_log_required: Some(true),
+            seal_record_required: Some(true),
+            hazmat_papers_required: Some(true),
+            custom_shipper_documents: Some("COA, sanitation certificate".to_string()),
+            load_link_rules: Some("Apply to outbound reefer loads".to_string()),
+            document_link_rules: Some("Match by load id and pickup stop".to_string()),
+            closeout_blocking: Some(true),
+            billing_blocking: Some(false),
+            notes: Some("Reviewed by compliance".to_string()),
+        };
+
+        let values = super::normalize_shipper_document_requirements_update(&request).unwrap();
+
+        assert!(values.pickup_bol_required);
+        assert!(values.packing_list_required);
+        assert!(values.po_required);
+        assert!(values.pickup_confirmation_required);
+        assert!(values.scale_ticket_required);
+        assert!(values.temperature_log_required);
+        assert!(values.seal_record_required);
+        assert!(values.hazmat_papers_required);
+        assert_eq!(
+            values.custom_shipper_documents.as_deref(),
+            Some("COA, sanitation certificate")
+        );
+        assert_eq!(
+            values.load_link_rules.as_deref(),
+            Some("Apply to outbound reefer loads")
+        );
+        assert_eq!(
+            values.document_link_rules.as_deref(),
+            Some("Match by load id and pickup stop")
+        );
+        assert!(values.closeout_blocking);
+        assert!(!values.billing_blocking);
+    }
+
+    #[test]
+    fn shipper_document_requirements_audit_records_safe_rule_changes() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(9151),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let before = test_shipper_document_requirements_record();
+        let mut after = test_shipper_document_requirements_record();
+        after.pickup_bol_required = true;
+        after.temperature_log_required = true;
+        after.custom_shipper_documents = Some("COA".to_string());
+        after.load_link_rules = Some("Apply to reefer loads".to_string());
+        let changes = super::shipper_document_requirements_changes(Some(&before), &after);
+
+        let event = super::shipper_document_requirements_audit_event(
+            &actor,
+            "Saber Logistics",
+            Some(&before),
+            &after,
+            &changes,
+            Some("corr-document-requirements"),
+        );
+
+        assert_eq!(event.route, "PUT /api/shippers/:id/document-requirements");
+        assert_eq!(event.operation, "update_shipper_document_requirements");
+        assert_eq!(
+            event.result_type.as_deref(),
+            Some("shipper_document_requirements")
+        );
+        assert_eq!(
+            event.filters["changes"]["pickup_bol_required"]["after"],
+            true
+        );
+        assert_eq!(
+            event.filters["after"]["custom_shipper_documents_present"],
+            true
+        );
+        assert_eq!(event.filters["after"]["load_link_rules_present"], true);
+    }
+
+    #[test]
+    fn shipper_documents_routes_are_company_scoped_scanned_and_audited() {
+        let source = include_str!("shippers.rs");
+        let migration =
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+
+        for required in [
+            "\"/:id/documents\"",
+            "get(list_shipper_documents).put(update_shipper_documents)",
+            "ShipperDocumentsUpdateRequest",
+            "fetch_shipper_documents",
+            "replace_shipper_document_links",
+            "shipper_documents_query_failed",
+            "shipper_documents_update_failed",
+            "write_shipper_documents_update_audit",
+            "PUT /api/shippers/:id/documents",
+            "shipper_documents_allowed",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing shipper documents contract token {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists shipper_document_links",
+            "facility_instructions",
+            "routing_guide",
+            "security_procedure",
+            "dock_map",
+            "appointment_instructions",
+            "photo",
+            "permit",
+            "custom",
+            "document_links_record_type_check",
+            "'shipper'",
+            "shipper_document_links_unique_idx",
+            "shipper_document_links_shipper_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing shipper documents migration token {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_documents_validation_supports_document_types_and_rejects_bad_links() {
+        let request = super::ShipperDocumentsUpdateRequest {
+            documents: vec![
+                super::ShipperDocumentLinkUpdateItem {
+                    document_id: Uuid::from_u128(9161),
+                    shipper_document_type: Some("Routing Guide".to_string()),
+                    notes: Some(" Current routing guide ".to_string()),
+                },
+                super::ShipperDocumentLinkUpdateItem {
+                    document_id: Uuid::from_u128(9162),
+                    shipper_document_type: Some("dock-map".to_string()),
+                    notes: None,
+                },
+            ],
+        };
+
+        let links = super::validate_shipper_documents_update(&request).unwrap();
+
+        assert_eq!(links[0].shipper_document_type, "routing_guide");
+        assert_eq!(links[0].notes.as_deref(), Some("Current routing guide"));
+        assert_eq!(links[1].shipper_document_type, "dock_map");
+
+        let duplicate = super::ShipperDocumentsUpdateRequest {
+            documents: vec![
+                super::ShipperDocumentLinkUpdateItem {
+                    document_id: Uuid::from_u128(9161),
+                    ..Default::default()
+                },
+                super::ShipperDocumentLinkUpdateItem {
+                    document_id: Uuid::from_u128(9161),
+                    ..Default::default()
+                },
+            ],
+        };
+        assert_eq!(
+            super::validate_shipper_documents_update(&duplicate).unwrap_err(),
+            "duplicate_shipper_document_link"
+        );
+
+        let invalid_type = super::ShipperDocumentsUpdateRequest {
+            documents: vec![super::ShipperDocumentLinkUpdateItem {
+                document_id: Uuid::from_u128(9163),
+                shipper_document_type: Some("invoice".to_string()),
+                notes: None,
+            }],
+        };
+        assert_eq!(
+            super::validate_shipper_documents_update(&invalid_type).unwrap_err(),
+            "invalid_shipper_document_type"
+        );
+    }
+
+    #[test]
+    fn shipper_documents_surface_blocked_document_states() {
+        let pending = test_shipper_document_record_with_scan("pending", "uploaded");
+        let failed = test_shipper_document_record_with_scan("infected", "uploaded");
+        let rejected = test_shipper_document_record_with_scan("clean", "rejected");
+
+        assert_eq!(
+            super::shipper_document_blocked_state(&pending).as_deref(),
+            Some("scan_pending")
+        );
+        assert_eq!(
+            super::shipper_document_blocked_state(&failed).as_deref(),
+            Some("scan_failed")
+        );
+        assert_eq!(
+            super::shipper_document_blocked_state(&rejected).as_deref(),
+            Some("blocked_status")
+        );
+    }
+
+    #[test]
+    fn shipper_documents_audit_records_link_replacement_and_blockers() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(9164),
+            email: "docs@saber.test".to_string(),
+            display_name: "Docs".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string(), "search.documents".to_string()],
+        };
+        let shipper = test_shipper_record();
+        let before = vec![test_shipper_document_record_with_scan("clean", "approved")];
+        let after = vec![test_shipper_document_record_with_scan(
+            "pending", "uploaded",
+        )];
+        let changes = super::shipper_document_link_changes(&before, &after);
+
+        let event = super::shipper_documents_update_audit_event(
+            &actor,
+            "Saber Logistics",
+            &shipper,
+            &before,
+            &after,
+            &changes,
+            Some("corr-shipper-docs"),
+        );
+
+        assert_eq!(event.route, "PUT /api/shippers/:id/documents");
+        assert_eq!(event.operation, "update_shipper_documents");
+        assert_eq!(event.filters["changed_fields"][0], "linked_documents");
+        assert_eq!(event.filters["after"][0]["blocked_state"], "scan_pending");
+        assert_eq!(
+            event.filters["after"][0]["shipper_document_type"],
+            "routing_guide"
+        );
+    }
+
+    #[test]
+    fn shipper_load_defaults_routes_are_company_scoped_durable_and_audited() {
+        let source = include_str!("shippers.rs");
+        let migration =
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+
+        for required in [
+            "\"/:id/load-defaults\"",
+            "get(get_shipper_load_defaults).put(put_shipper_load_defaults)",
+            "ShipperLoadDefaultsUpdateRequest",
+            "fetch_shipper_load_defaults",
+            "upsert_shipper_load_defaults",
+            "shipper_load_defaults_query_failed",
+            "shipper_load_defaults_update_failed",
+            "write_shipper_load_defaults_audit",
+            "PUT /api/shippers/:id/load-defaults",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing load defaults contract token {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists shipper_load_defaults",
+            "default_origin text",
+            "default_customer text",
+            "default_customer_id uuid",
+            "default_commodity text",
+            "default_equipment text",
+            "default_mode text",
+            "pickup_contact text",
+            "pickup_contact_id uuid",
+            "pickup_instructions text",
+            "required_references text",
+            "required_documents text",
+            "service_rules text",
+            "customer_update_rules text",
+            "apply_to_new_load boolean not null default true",
+            "shipper_load_defaults_company_shipper_uidx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing load defaults migration token {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_load_defaults_validation_supports_new_load_defaults() {
+        let empty = super::ShipperLoadDefaultsUpdateRequest::default();
+        assert_eq!(
+            super::normalize_shipper_load_defaults_update(&empty).unwrap_err(),
+            "missing_shipper_load_defaults_update_fields"
+        );
+
+        let request = super::ShipperLoadDefaultsUpdateRequest {
+            default_origin: Some(" Dallas Dock ".to_string()),
+            default_customer: Some("Acme Foods".to_string()),
+            default_customer_id: Some(Uuid::from_u128(9171)),
+            default_commodity: Some("Frozen food".to_string()),
+            default_equipment: Some("Reefer".to_string()),
+            default_mode: Some("FTL".to_string()),
+            pickup_contact: Some("Dock Desk".to_string()),
+            pickup_contact_id: Some(Uuid::from_u128(9172)),
+            pickup_instructions: Some("Pre-cool before arrival".to_string()),
+            required_references: Some("PO, pickup number".to_string()),
+            required_documents: Some("BOL, temperature log".to_string()),
+            service_rules: Some("Team service over 800 miles".to_string()),
+            customer_update_rules: Some("Email customer at pickup departure".to_string()),
+            apply_to_new_load: Some(true),
+            notes: Some("Defaults verified".to_string()),
+        };
+
+        let values = super::normalize_shipper_load_defaults_update(&request).unwrap();
+
+        assert_eq!(values.default_origin.as_deref(), Some("Dallas Dock"));
+        assert_eq!(values.default_customer.as_deref(), Some("Acme Foods"));
+        assert_eq!(values.default_customer_id, Some(Uuid::from_u128(9171)));
+        assert_eq!(values.default_mode.as_deref(), Some("ftl"));
+        assert_eq!(values.default_equipment.as_deref(), Some("Reefer"));
+        assert_eq!(
+            values.required_documents.as_deref(),
+            Some("BOL, temperature log")
+        );
+        assert!(values.apply_to_new_load);
+    }
+
+    #[test]
+    fn shipper_load_defaults_validation_rejects_bad_mode_and_nil_links() {
+        let bad_mode = super::ShipperLoadDefaultsUpdateRequest {
+            default_mode: Some("warp".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::normalize_shipper_load_defaults_update(&bad_mode).unwrap_err(),
+            "invalid_shipper_load_default_mode"
+        );
+
+        let nil_customer = super::ShipperLoadDefaultsUpdateRequest {
+            default_customer_id: Some(Uuid::nil()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::normalize_shipper_load_defaults_update(&nil_customer).unwrap_err(),
+            "invalid_shipper_load_default_customer_id"
+        );
+    }
+
+    #[test]
+    fn shipper_load_defaults_audit_records_safe_default_changes() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(9173),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let before = test_shipper_load_defaults_record();
+        let mut after = test_shipper_load_defaults_record();
+        after.default_mode = Some("ltl".to_string());
+        after.default_equipment = Some("Dry van".to_string());
+        after.apply_to_new_load = true;
+        let changes = super::shipper_load_defaults_changes(Some(&before), &after);
+
+        let event = super::shipper_load_defaults_audit_event(
+            &actor,
+            "Saber Logistics",
+            Some(&before),
+            &after,
+            &changes,
+            Some("corr-load-defaults"),
+        );
+
+        assert_eq!(event.route, "PUT /api/shippers/:id/load-defaults");
+        assert_eq!(event.operation, "update_shipper_load_defaults");
+        assert_eq!(event.result_type.as_deref(), Some("shipper_load_defaults"));
+        assert_eq!(event.filters["changes"]["default_mode"]["after"], "ltl");
+        assert_eq!(event.filters["after"]["required_documents_present"], true);
+        assert_eq!(event.filters["after"]["apply_to_new_load"], true);
+    }
+
+    #[test]
+    fn shipper_required_reference_rules_routes_are_company_scoped_durable_and_audited() {
+        let source = include_str!("shippers.rs");
+        let migration =
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+
+        for required in [
+            "\"/:id/required-reference-rules\"",
+            "get(get_shipper_required_reference_rules).put(put_shipper_required_reference_rules)",
+            "ShipperRequiredReferenceRulesUpdateRequest",
+            "fetch_shipper_required_reference_rules",
+            "replace_shipper_required_reference_rules",
+            "shipper_required_reference_rules_query_failed",
+            "shipper_required_reference_rules_update_failed",
+            "write_shipper_required_reference_rules_audit",
+            "PUT /api/shippers/:id/required-reference-rules",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing required reference rules contract token {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists shipper_required_reference_rules",
+            "reference_name text not null",
+            "reference_key text not null",
+            "validation_pattern text",
+            "min_length integer",
+            "max_length integer",
+            "unique_per_load boolean not null default false",
+            "effective_from date",
+            "effective_until date",
+            "applies_to_new_load boolean not null default true",
+            "applies_to_tender_intake boolean not null default true",
+            "operator_error text",
+            "shipper_required_reference_rules_company_shipper_idx",
+            "shipper_required_reference_rules_company_shipper_key_uidx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing required reference rules migration token {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_required_reference_rules_validation_supports_new_load_and_tender_intake() {
+        let request = super::ShipperRequiredReferenceRulesUpdateRequest {
+            rules: vec![super::ShipperRequiredReferenceRuleUpdateItem {
+                reference_name: Some(" PO Number ".to_string()),
+                reference_key: Some("PO Number".to_string()),
+                validation_pattern: Some("^[A-Z0-9-]{6,20}$".to_string()),
+                min_length: Some(6),
+                max_length: Some(20),
+                unique_per_load: Some(true),
+                effective_from: Some("2026-06-01".to_string()),
+                effective_until: Some("2026-12-31".to_string()),
+                applies_to_new_load: Some(true),
+                applies_to_tender_intake: Some(true),
+                operator_error: Some("Enter a PO number like PO-12345.".to_string()),
+                notes: Some("Required for retail pickups".to_string()),
+            }],
+        };
+
+        let rules = super::normalize_shipper_required_reference_rules_update(&request).unwrap();
+
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].reference_name, "PO Number");
+        assert_eq!(rules[0].reference_key, "po_number");
+        assert_eq!(
+            rules[0].validation_pattern.as_deref(),
+            Some("^[A-Z0-9-]{6,20}$")
+        );
+        assert_eq!(rules[0].min_length, Some(6));
+        assert_eq!(rules[0].max_length, Some(20));
+        assert!(rules[0].unique_per_load);
+        assert!(rules[0].applies_to_new_load);
+        assert!(rules[0].applies_to_tender_intake);
+        assert_eq!(
+            rules[0].operator_error.as_deref(),
+            Some("Enter a PO number like PO-12345.")
+        );
+    }
+
+    #[test]
+    fn shipper_required_reference_rules_validation_rejects_unsafe_rules() {
+        let missing_name = super::ShipperRequiredReferenceRulesUpdateRequest {
+            rules: vec![super::ShipperRequiredReferenceRuleUpdateItem {
+                reference_key: Some("po".to_string()),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            super::normalize_shipper_required_reference_rules_update(&missing_name).unwrap_err(),
+            "shipper_required_reference_rule_name_required"
+        );
+
+        let bad_lengths = super::ShipperRequiredReferenceRulesUpdateRequest {
+            rules: vec![super::ShipperRequiredReferenceRuleUpdateItem {
+                reference_name: Some("PO".to_string()),
+                min_length: Some(20),
+                max_length: Some(6),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            super::normalize_shipper_required_reference_rules_update(&bad_lengths).unwrap_err(),
+            "invalid_shipper_required_reference_length_rule"
+        );
+
+        let duplicate = super::ShipperRequiredReferenceRulesUpdateRequest {
+            rules: vec![
+                super::ShipperRequiredReferenceRuleUpdateItem {
+                    reference_name: Some("PO Number".to_string()),
+                    ..Default::default()
+                },
+                super::ShipperRequiredReferenceRuleUpdateItem {
+                    reference_name: Some("po-number".to_string()),
+                    ..Default::default()
+                },
+            ],
+        };
+        assert_eq!(
+            super::normalize_shipper_required_reference_rules_update(&duplicate).unwrap_err(),
+            "duplicate_shipper_required_reference_rule"
+        );
+    }
+
+    #[test]
+    fn shipper_required_reference_rules_audit_records_safe_rule_changes() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(9181),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let before = vec![test_shipper_required_reference_rule_record("po_number")];
+        let mut after = vec![test_shipper_required_reference_rule_record("po_number")];
+        after[0].max_length = Some(24);
+        after[0].applies_to_tender_intake = false;
+        let changes = super::shipper_required_reference_rule_changes(&before, &after);
+
+        let event = super::shipper_required_reference_rules_audit_event(
+            &actor,
+            "Saber Logistics",
+            Uuid::from_u128(9182),
+            &before,
+            &after,
+            &changes,
+            Some("corr-reference-rules"),
+        );
+
+        assert_eq!(
+            event.route,
+            "PUT /api/shippers/:id/required-reference-rules"
+        );
+        assert_eq!(event.operation, "update_shipper_required_reference_rules");
+        assert_eq!(
+            event.result_type.as_deref(),
+            Some("shipper_required_reference_rules")
+        );
+        assert_eq!(event.filters["changed_fields"][0], "reference_rules");
+        assert_eq!(event.filters["after"][0]["reference_key"], "po_number");
+        assert_eq!(event.filters["after"][0]["operator_error_present"], true);
     }
 
     #[test]
@@ -7395,6 +17094,76 @@ mod tests {
         }
     }
 
+    fn test_shipper_document_record_with_scan(
+        virus_scan_status: &str,
+        status: &str,
+    ) -> super::ShipperDocumentRecord {
+        super::ShipperDocumentRecord {
+            link_id: Uuid::from_u128(9165),
+            shipper_id: Uuid::from_u128(9166),
+            document_id: Uuid::from_u128(9167),
+            file_name: "routing-guide.pdf".to_string(),
+            document_type: "facility_document".to_string(),
+            shipper_document_type: "routing_guide".to_string(),
+            status: status.to_string(),
+            virus_scan_status: virus_scan_status.to_string(),
+            blocked_state: None,
+            source: "uploaded".to_string(),
+            received_at: Some("2026-06-01T12:00:00Z".to_string()),
+            notes: Some("Current routing guide".to_string()),
+            document_created_at: "2026-06-01T12:00:00Z".to_string(),
+            document_updated_at: "2026-06-01T12:00:00Z".to_string(),
+            linked_at: "2026-06-01T12:05:00Z".to_string(),
+        }
+    }
+
+    fn test_shipper_load_defaults_record() -> super::ShipperLoadDefaultsRecord {
+        super::ShipperLoadDefaultsRecord {
+            id: Uuid::from_u128(9174).to_string(),
+            shipper_id: Uuid::from_u128(9175).to_string(),
+            default_origin: Some("Dallas Dock".to_string()),
+            default_customer: Some("Acme Foods".to_string()),
+            default_customer_id: Some(Uuid::from_u128(9176)),
+            default_commodity: Some("Frozen food".to_string()),
+            default_equipment: Some("Reefer".to_string()),
+            default_mode: Some("ftl".to_string()),
+            pickup_contact: Some("Dock Desk".to_string()),
+            pickup_contact_id: Some(Uuid::from_u128(9177)),
+            pickup_instructions: Some("Pre-cool trailer".to_string()),
+            required_references: Some("PO, pickup number".to_string()),
+            required_documents: Some("BOL, temperature log".to_string()),
+            service_rules: Some("Team over 800 miles".to_string()),
+            customer_update_rules: Some("Email at pickup departure".to_string()),
+            apply_to_new_load: true,
+            notes: None,
+            created_at: None,
+            updated_at: None,
+        }
+    }
+
+    fn test_shipper_required_reference_rule_record(
+        reference_key: &str,
+    ) -> super::ShipperRequiredReferenceRuleRecord {
+        super::ShipperRequiredReferenceRuleRecord {
+            id: Uuid::from_u128(9183).to_string(),
+            shipper_id: Uuid::from_u128(9182).to_string(),
+            reference_name: "PO Number".to_string(),
+            reference_key: reference_key.to_string(),
+            validation_pattern: Some("^[A-Z0-9-]{6,20}$".to_string()),
+            min_length: Some(6),
+            max_length: Some(20),
+            unique_per_load: true,
+            effective_from: Some("2026-06-01".to_string()),
+            effective_until: Some("2026-12-31".to_string()),
+            applies_to_new_load: true,
+            applies_to_tender_intake: true,
+            operator_error: Some("Enter a PO number like PO-12345.".to_string()),
+            notes: Some("Required for retail pickups".to_string()),
+            created_at: None,
+            updated_at: None,
+        }
+    }
+
     fn test_shipper_pickup_location_record() -> super::ShipperPickupLocationRecord {
         super::ShipperPickupLocationRecord {
             id: Uuid::from_u128(9061).to_string(),
@@ -7411,6 +17180,58 @@ mod tests {
             geofence_state: "configured".to_string(),
             data_quality_state: "complete".to_string(),
             pickup_instructions: Some("Check in at guard shack".to_string()),
+            created_at: None,
+            updated_at: None,
+        }
+    }
+
+    fn test_shipper_geofence_profile_record(
+        geofence_state: &str,
+    ) -> super::ShipperGeofenceProfileRecord {
+        super::ShipperGeofenceProfileRecord {
+            id: Uuid::from_u128(9207).to_string(),
+            shipper_id: Uuid::from_u128(9206).to_string(),
+            pickup_location_id: Uuid::from_u128(9208).to_string(),
+            tracking_geofence_id: Some(Uuid::from_u128(9209)),
+            facility_name: "Dallas Dock".to_string(),
+            location_role: "default_pickup".to_string(),
+            linked_location_id: Some(Uuid::from_u128(9210)),
+            geofence_state: geofence_state.to_string(),
+            geofence_confidence: Some(0.76),
+            use_for_arrival: true,
+            use_for_departure: true,
+            use_for_detention: true,
+            manual_override: false,
+            override_reason: Some("Verified by operations".to_string()),
+            notes: Some("North gate boundary".to_string()),
+            created_at: None,
+            updated_at: None,
+        }
+    }
+
+    fn test_shipper_check_in_record() -> super::ShipperCheckInRecord {
+        super::ShipperCheckInRecord {
+            id: Uuid::from_u128(9310).to_string(),
+            shipper_id: Uuid::from_u128(9311).to_string(),
+            pickup_location_id: Some(Uuid::from_u128(9312)),
+            pickup_facility_name: Some("Dallas Dock".to_string()),
+            load_id: Some(Uuid::from_u128(9313)),
+            appointment_id: Some(Uuid::from_u128(9314)),
+            tracking_event_id: Some(Uuid::from_u128(9315)),
+            detention_event_id: Some(Uuid::from_u128(9316)),
+            check_in_at: "2026-06-05 14:00:00+00".to_string(),
+            check_out_at: None,
+            driver_name: "Maria Silva".to_string(),
+            driver_phone: Some("555-0199".to_string()),
+            tractor_number: Some("TR-44".to_string()),
+            trailer_number: Some("TL-88".to_string()),
+            guard_shack_status: "checked_in".to_string(),
+            dock_assignment: Some("Dock 7".to_string()),
+            exception_state: "none".to_string(),
+            exception_notes: None,
+            manual_correction: false,
+            correction_reason: None,
+            notes: Some("Checked by guard shack".to_string()),
             created_at: None,
             updated_at: None,
         }
@@ -7482,6 +17303,93 @@ mod tests {
             reefer_plugin_instructions: None,
             load_securement_requirements: Some("Straps required".to_string()),
             driver_amenities: None,
+            notes: None,
+            created_at: None,
+            updated_at: None,
+        }
+    }
+
+    fn test_shipper_restricted_instructions_record() -> super::ShipperRestrictedInstructionsRecord {
+        super::ShipperRestrictedInstructionsRecord {
+            id: Uuid::from_u128(9123).to_string(),
+            shipper_id: Uuid::from_u128(9124).to_string(),
+            gate_code: Some("1234".to_string()),
+            security_instructions: Some("Guard checks ID".to_string()),
+            restricted_routing_notes: Some("Use private service road".to_string()),
+            sensitive_dock_instructions: Some("Avoid dock 7".to_string()),
+            last_update_reason: "Security review".to_string(),
+            created_at: None,
+            updated_at: None,
+        }
+    }
+
+    fn test_shipper_commodity_rules_record() -> super::ShipperCommodityRulesRecord {
+        super::ShipperCommodityRulesRecord {
+            id: Uuid::from_u128(9132).to_string(),
+            shipper_id: Uuid::from_u128(9133).to_string(),
+            common_commodities: Some("Dry goods".to_string()),
+            restricted_commodities: None,
+            hazmat_state: Some("none".to_string()),
+            temperature_min_f: None,
+            temperature_max_f: None,
+            temperature_requirements: None,
+            packaging_type: Some("palletized".to_string()),
+            pallet_exchange_required: false,
+            pallet_exchange_rules: None,
+            high_value_freight: false,
+            high_value_rules: None,
+            food_grade_required: false,
+            food_grade_requirements: None,
+            seal_required: false,
+            seal_rules: None,
+            weight_verification_required: false,
+            weight_verification_rules: None,
+            notes: None,
+            created_at: None,
+            updated_at: None,
+        }
+    }
+
+    fn test_shipper_packaging_rules_record() -> super::ShipperPackagingRulesRecord {
+        super::ShipperPackagingRulesRecord {
+            id: Uuid::from_u128(9142).to_string(),
+            shipper_id: Uuid::from_u128(9143).to_string(),
+            primary_packaging_type: Some("palletized".to_string()),
+            palletized_profile: Some("48x40 white wood".to_string()),
+            floor_loaded_profile: None,
+            slip_sheet_profile: None,
+            crate_profile: None,
+            drum_profile: None,
+            tote_profile: None,
+            roll_profile: None,
+            loose_profile: None,
+            custom_packaging_profile: None,
+            equipment_requirements: None,
+            document_requirements: None,
+            new_load_conflict_rules: None,
+            notes: None,
+            created_at: None,
+            updated_at: None,
+        }
+    }
+
+    fn test_shipper_document_requirements_record() -> super::ShipperDocumentRequirementsRecord {
+        super::ShipperDocumentRequirementsRecord {
+            id: Uuid::from_u128(9152).to_string(),
+            shipper_id: Uuid::from_u128(9153).to_string(),
+            pickup_bol_required: false,
+            packing_list_required: false,
+            po_required: false,
+            pickup_confirmation_required: false,
+            scale_ticket_required: false,
+            temperature_log_required: false,
+            seal_record_required: false,
+            hazmat_papers_required: false,
+            custom_shipper_documents: None,
+            load_link_rules: None,
+            document_link_rules: None,
+            closeout_blocking: false,
+            billing_blocking: false,
             notes: None,
             created_at: None,
             updated_at: None,

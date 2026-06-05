@@ -28,18 +28,150 @@ const CUSTOMER_VALIDATION_ERROR_CODES: &[&str] = &[
     "duplicate_customer_portal_user_email",
     "invalid_customer_portal_user_status",
     "too_many_customer_portal_users",
+    "missing_customer_portal_impersonation_reason",
+    "missing_customer_portal_impersonation_target_user",
+    "customer_portal_impersonation_permission_denied",
+    "customer_portal_impersonation_mutation_not_allowed",
+    "customer_portal_impersonation_query_failed",
+    "customer_portal_impersonation_start_failed",
+    "customer_portal_impersonation_end_failed",
+    "customer_portal_impersonation_audit_failed",
+    "missing_customer_api_subscription_endpoint",
+    "invalid_customer_api_subscription_event_type",
+    "invalid_customer_api_subscription_status",
+    "duplicate_customer_api_subscription_endpoint",
+    "customer_api_subscription_secret_forbidden",
+    "customer_api_subscription_secret_redacted",
+    "too_many_customer_api_subscriptions",
+    "customer_api_subscriptions_query_failed",
+    "customer_api_subscriptions_update_failed",
+    "customer_api_subscriptions_audit_failed",
+    "customer_webhook_deliveries_query_failed",
+    "customer_webhook_delivery_retry_failed",
+    "customer_webhook_delivery_suppression_failed",
+    "customer_webhook_delivery_audit_failed",
+    "missing_customer_webhook_delivery_reason",
+    "customer_webhook_delivery_payload_redacted",
+    "customer_reference_validation_patterns_query_failed",
+    "customer_reference_validation_patterns_update_failed",
+    "customer_reference_validation_patterns_audit_failed",
+    "missing_customer_reference_name",
+    "invalid_customer_reference_regex_pattern",
+    "invalid_customer_reference_length_rule",
+    "duplicate_customer_reference_name",
+    "invalid_customer_reference_effective_date_range",
+    "too_many_customer_reference_validation_patterns",
+    "customer_reference_validation_failed",
+    "customer_facility_appointment_scheduling_query_failed",
+    "customer_facility_appointment_scheduling_update_failed",
+    "customer_facility_appointment_scheduling_audit_failed",
+    "missing_customer_facility_scheduling_provider",
+    "invalid_customer_facility_scheduling_credentials_reference",
+    "invalid_customer_facility_scheduling_rules",
+    "customer_facility_scheduling_credentials_redacted",
+    "customer_holiday_calendar_import_preview_failed",
+    "customer_holiday_calendar_import_failed",
+    "customer_holiday_calendar_import_audit_failed",
+    "missing_customer_holiday_calendar_import_timezone",
+    "invalid_customer_holiday_calendar_import_timezone",
+    "invalid_customer_holiday_calendar_import_date",
+    "duplicate_customer_holiday_calendar_import_date",
+    "customer_holiday_calendar_timezone_conflict",
+    "customer_holiday_calendar_inactive",
+    "customer_holiday_calendar_location_not_found",
+    "too_many_customer_holiday_calendar_import_rows",
+    "customer_data_retention_policy_query_failed",
+    "customer_data_retention_policy_update_failed",
+    "customer_data_retention_policy_audit_failed",
+    "invalid_customer_data_retention_period",
+    "missing_customer_data_retention_category",
+    "invalid_customer_data_retention_category",
+    "duplicate_customer_data_retention_category",
+    "customer_data_retention_legal_hold_override_required",
+    "too_many_customer_data_retention_rules",
+    "customer_purge_admin_required",
+    "customer_purge_reason_required",
+    "customer_purge_confirmation_required",
+    "customer_purge_retention_not_eligible",
+    "customer_purge_legal_hold_active",
+    "customer_purge_active_references",
+    "customer_purge_preview_failed",
+    "customer_purge_execute_failed",
+    "customer_purge_audit_failed",
     "missing_customer_communication_contact",
     "duplicate_customer_communication_contact",
     "invalid_customer_communication_channel",
     "invalid_customer_quiet_hours",
     "invalid_customer_communication_rule",
     "too_many_customer_communication_preferences",
+    "missing_customer_communication_template_name",
+    "missing_customer_communication_template_body",
+    "invalid_customer_communication_template_type",
+    "customer_communication_template_approval_required",
+    "customer_communication_template_restricted_field_forbidden",
+    "duplicate_customer_communication_template_key",
+    "too_many_customer_communication_templates",
+    "customer_communication_templates_query_failed",
+    "customer_communication_templates_update_failed",
+    "customer_communication_templates_audit_failed",
+    "customer_notification_consent_missing",
+    "customer_notification_consent_revoked",
+    "customer_notification_consent_required",
+    "customer_notification_consents_query_failed",
+    "customer_notification_consents_update_failed",
+    "customer_notification_consents_audit_failed",
+    "missing_customer_notification_consent_contact",
+    "invalid_customer_notification_consent_channel",
+    "invalid_customer_notification_consent_state",
+    "duplicate_customer_notification_consent",
+    "too_many_customer_notification_consents",
+    "customer_security_incidents_query_failed",
+    "customer_security_incidents_update_failed",
+    "customer_security_incidents_audit_failed",
+    "customer_security_incident_detail_forbidden",
+    "missing_customer_security_incident_title",
+    "invalid_customer_security_incident_severity",
+    "invalid_customer_security_incident_status",
+    "duplicate_customer_security_incident_key",
+    "too_many_customer_security_incidents",
     "missing_customer_compliance_requirement",
     "duplicate_customer_compliance_requirement",
     "invalid_customer_compliance_record_type",
     "invalid_customer_compliance_status",
     "invalid_customer_compliance_date_range",
     "too_many_customer_compliance_records",
+    "missing_customer_carrier_insurance_coverage_type",
+    "invalid_customer_carrier_insurance_coverage_type",
+    "invalid_customer_carrier_insurance_amount",
+    "invalid_customer_carrier_insurance_date_range",
+    "duplicate_customer_carrier_insurance_requirement",
+    "too_many_customer_carrier_insurance_requirements",
+    "missing_customer_carrier_compliance_requirement_type",
+    "invalid_customer_carrier_compliance_requirement_type",
+    "missing_customer_carrier_compliance_requirement_key",
+    "missing_customer_carrier_compliance_requirement_label",
+    "duplicate_customer_carrier_compliance_requirement",
+    "too_many_customer_carrier_compliance_requirements",
+    "invalid_customer_carrier_compliance_date_range",
+    "missing_customer_carrier_compliance_override_reason",
+    "missing_customer_onboarding_checklist_template_name",
+    "missing_customer_onboarding_checklist_item_title",
+    "duplicate_customer_onboarding_checklist_template",
+    "duplicate_customer_onboarding_checklist_item",
+    "too_many_customer_onboarding_checklist_templates",
+    "too_many_customer_onboarding_checklist_items",
+    "invalid_customer_onboarding_checklist_due_offset",
+    "customer_onboarding_checklist_templates_query_failed",
+    "customer_onboarding_checklist_templates_update_failed",
+    "customer_onboarding_checklist_templates_apply_failed",
+    "customer_onboarding_checklist_templates_audit_failed",
+    "missing_customer_offboarding_reason",
+    "missing_customer_offboarding_effective_date",
+    "invalid_customer_offboarding_state",
+    "customer_offboarding_blocked",
+    "customer_offboarding_workflows_query_failed",
+    "customer_offboarding_update_failed",
+    "customer_offboarding_audit_failed",
     "invalid_customer_scorecard_period",
     "invalid_customer_scorecard_count",
     "invalid_customer_scorecard_revenue",
@@ -97,6 +229,24 @@ const CUSTOMER_VALIDATION_ERROR_CODES: &[&str] = &[
     "customer_relationship_roles_query_failed",
     "customer_relationship_roles_update_failed",
     "customer_relationship_roles_audit_failed",
+    "missing_customer_segment_type",
+    "invalid_customer_segment_type",
+    "missing_customer_custom_segment_name",
+    "duplicate_customer_segment",
+    "too_many_customer_segments",
+    "too_many_customer_segment_rule_links",
+    "invalid_customer_segment_saved_view",
+    "customer_segments_query_failed",
+    "customer_segments_update_failed",
+    "customer_segments_audit_failed",
+    "missing_customer_margin_policy_approver",
+    "invalid_customer_margin_policy_margin",
+    "invalid_customer_margin_policy_threshold",
+    "invalid_customer_margin_policy_date_range",
+    "customer_margin_policy_forbidden",
+    "customer_margin_policy_query_failed",
+    "customer_margin_policy_update_failed",
+    "customer_margin_policy_audit_failed",
     "missing_customer_external_identifier_type",
     "duplicate_customer_external_identifier_type",
     "invalid_customer_external_identifier_type",
@@ -139,13 +289,27 @@ const TABS: &[&str] = &[
 const CUSTOMER_DETAIL_TABS: &[(&str, &str)] = &[
     ("profile", "Profile"),
     ("performance-dashboard", "Performance Dashboard"),
+    ("account-health", "Account Health"),
+    ("churn-risk", "Churn Risk"),
     ("contacts", "Contacts"),
     ("locations", "Locations"),
     ("hierarchy", "Hierarchy"),
     ("portal-access", "Portal Access"),
+    ("portal-impersonation", "Portal Impersonation"),
+    ("api-subscriptions", "API Subscriptions"),
+    ("webhook-deliveries", "Webhook Deliveries"),
+    ("reference-validation", "Reference Validation"),
     ("communication", "Communication"),
+    ("communication-templates", "Communication Templates"),
+    ("notification-consents", "Notification Consents"),
+    ("security-incidents", "Security Incidents"),
     ("compliance", "Compliance"),
+    ("carrier-insurance", "Carrier Insurance"),
+    ("carrier-compliance", "Carrier Compliance"),
     ("scorecard", "Scorecard"),
+    ("margin-policy", "Margin Policy"),
+    ("lane-profitability", "Lane Profitability"),
+    ("lane-history", "Lane History"),
     ("claims", "Claims"),
     ("invoice-disputes", "Invoice Disputes"),
     ("service-failures", "Service Failures"),
@@ -155,11 +319,17 @@ const CUSTOMER_DETAIL_TABS: &[(&str, &str)] = &[
     ("master-data-governance", "Governance"),
     ("change-history", "Change History"),
     ("relationship-roles", "Roles"),
+    ("segments", "Segments"),
     ("external-identifiers", "Identifiers"),
     ("privacy", "Privacy"),
     ("billing", "Billing"),
     ("load-defaults", "Load Defaults"),
+    ("onboarding-checklist", "Onboarding Checklist"),
+    ("offboarding", "Offboarding"),
     ("sla-calendars", "SLA Calendars"),
+    ("holiday-import", "Holiday Import"),
+    ("data-retention", "Data Retention"),
+    ("purge-workflow", "Purge Workflow"),
     ("documents", "Documents"),
     ("service", "Service"),
     ("tenders", "Tenders"),
@@ -218,6 +388,25 @@ const RISK_STATE_FILTERS: &[(&str, &str)] = &[
     ("clear", "Clear"),
     ("at_risk", "At risk"),
     ("blocked", "Blocked"),
+];
+const CUSTOMER_SEGMENT_FILTERS: &[(&str, &str)] = &[
+    ("", "Any segment"),
+    ("strategic", "Strategic"),
+    ("transactional", "Transactional"),
+    ("high_touch", "High touch"),
+    ("enterprise", "Enterprise"),
+    ("inactive", "Inactive"),
+    ("at_risk", "At risk"),
+    ("custom", "Custom"),
+];
+const CUSTOMER_SAVED_VIEW_FILTERS: &[(&str, &str)] = &[
+    ("", "Saved view"),
+    ("segment_strategic", "Strategic"),
+    ("segment_transactional", "Transactional"),
+    ("segment_high_touch", "High touch"),
+    ("segment_enterprise", "Enterprise"),
+    ("segment_inactive", "Inactive"),
+    ("segment_at_risk", "At risk"),
 ];
 const SORT_OPTIONS: &[(&str, &str)] = &[
     ("name_asc", "Name A-Z"),
@@ -1058,7 +1247,7 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
         CustomerRouteDocumentationEntry {
             route: "/customers",
             route_kind: "browser",
-            request_fields: "query filters status, owner, credit_status, setup_state, edi_state, document_state, risk_state, q, limit, cursor, sort",
+            request_fields: "query filters status, owner, credit_status, setup_state, edi_state, document_state, risk_state, segment, saved_view, q, limit, cursor, sort",
             response_fields: "customer directory, filters, pagination, inspector entry points, safe empty and unavailable states",
             permissions: "authenticated session with search.network or customer permissions surfaced by GET /api/auth/session",
             stable_errors: "not applicable for browser-owned route; API errors render customer_operator_error_message",
@@ -1069,9 +1258,9 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
             route: "/customers?selected_id={customer_id}",
             route_kind: "browser",
             request_fields: "selected_id plus directory filters",
-            response_fields: "selected customer detail tabs for profile, contacts, locations, billing, documents, service, tenders, contracts, activity, and audit",
+            response_fields: "selected customer detail tabs for profile, contacts, locations, portal_impersonation_sessions, api_subscriptions, billing, documents, service, tenders, contracts, activity, and audit",
             permissions: "authenticated session with search.network and field-level billing or credit permissions",
-            stable_errors: "not_found, customer_permission_denied, customer_cross_company_forbidden, customer_query_failed",
+            stable_errors: "not_found, customer_permission_denied, customer_cross_company_forbidden, customer_query_failed, customer_portal_impersonation_query_failed, customer_api_subscriptions_query_failed",
             audit_requirement: "no audit for read-only selection; mutations inside tabs audit their API route",
             dependencies: "GET /api/customers, GET /api/customers/:id, tab-specific customer routes",
         },
@@ -1088,7 +1277,7 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
         CustomerRouteDocumentationEntry {
             route: "GET /api/customers",
             route_kind: "api",
-            request_fields: "q, status, owner, credit_status, setup_state, edi_state, document_state, risk_state, limit, cursor, sort",
+            request_fields: "q, status, owner, credit_status, setup_state, edi_state, document_state, risk_state, segment, saved_view, limit, cursor, sort",
             response_fields: "customers[], next_cursor, limit, sort, operational row fields, redacted billing and credit summaries where required",
             permissions: "authenticated session, company scope, search.network",
             stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, customer_query_failed",
@@ -1099,11 +1288,11 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
             route: "GET /api/customers/:id",
             route_kind: "api",
             request_fields: "customer id path parameter",
-            response_fields: "customer, contacts, locations, hierarchy, portal_access, communication_preferences, compliance_records, scorecard, claims, invoice_disputes, service_failures, notification_audit, automation_rules, approval_workflows, master_data_governance, relationship_roles, field_change_history, external_identifiers, privacy_classifications, load_defaults, billing_rules, document_requirements, service_rules, tender_rules, contracts, activity, task_summary, risk_summary, data_quality_issues",
+            response_fields: "customer, contacts, locations, hierarchy, portal_access, portal_impersonation_sessions, api_subscriptions, communication_preferences, communication_templates, notification_consents, account_health, churn_risk, compliance_records, carrier_insurance_requirements, carrier_compliance_requirements, scorecard, margin_policy, lane_profitability, lane_history, claims, invoice_disputes, service_failures, notification_audit, automation_rules, approval_workflows, master_data_governance, relationship_roles, segments, field_change_history, external_identifiers, privacy_classifications, load_defaults, onboarding_checklist_templates, offboarding_workflow, billing_rules, document_requirements, service_rules, tender_rules, contracts, activity, task_summary, risk_summary, data_quality_issues",
             permissions: "authenticated session, company scope, search.network, field-level billing, credit, and notification content permissions",
-            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_query_failed, customer_scorecard_query_failed, customer_claims_query_failed, customer_invoice_disputes_query_failed, customer_service_failures_query_failed, customer_notifications_query_failed, customer_automation_rules_query_failed, customer_approval_workflows_query_failed, customer_governance_query_failed, customer_relationship_roles_query_failed, customer_change_history_query_failed, customer_external_identifiers_query_failed, customer_privacy_classification_query_failed",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_query_failed, customer_portal_impersonation_query_failed, customer_api_subscriptions_query_failed, customer_carrier_insurance_requirements_query_failed, customer_carrier_compliance_requirements_query_failed, customer_communication_templates_query_failed, customer_notification_consents_query_failed, customer_onboarding_checklist_templates_query_failed, customer_offboarding_workflows_query_failed, customer_scorecard_query_failed, customer_margin_policy_query_failed, customer_lane_profitability_query_failed, customer_lane_history_query_failed, customer_claims_query_failed, customer_invoice_disputes_query_failed, customer_service_failures_query_failed, customer_notifications_query_failed, customer_automation_rules_query_failed, customer_approval_workflows_query_failed, customer_governance_query_failed, customer_relationship_roles_query_failed, customer_segments_query_failed, customer_change_history_query_failed, customer_external_identifiers_query_failed, customer_privacy_classification_query_failed",
             audit_requirement: "read-only route; audit not required",
-            dependencies: "customer profile tables, customer scorecards, claims, invoice disputes, service failures, customer notification audit, customer automation rules, customer approval workflows, customer master data governance, customer external identifiers, customer privacy classifications, and related customer-owned sections",
+            dependencies: "customer profile tables, customer portal impersonation sessions, customer API subscriptions, customer communication templates, customer notification consents, customer account health from scorecards, claims, invoice disputes, service failures, notification audit, setup quality, and volume trend, customer churn risk from declining volume, poor service, disputes, claims, failed tenders, account inactivity, and account owner tasks, financial lane profitability from loads, claims, disputes, pricing workflows, and contracts, customer lane history from loads, load events, service failures, Loads links, Contracts links, and active and inactive lanes, customer carrier insurance requirements, customer carrier compliance requirements, customer onboarding checklist templates, customer offboarding workflows, customer scorecards, claims, invoice disputes, service failures, customer notification audit, customer automation rules, customer approval workflows, customer master data governance, customer external identifiers, customer privacy classifications, and related customer-owned sections",
         },
         CustomerRouteDocumentationEntry {
             route: "POST /api/customers",
@@ -1226,6 +1415,56 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
             dependencies: "customer existence check, customer_load_defaults table, customer audit, CSRF, idempotency",
         },
         CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/onboarding-checklist-templates",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "onboarding checklist templates with customer type, segment key, active state, items, owner, due offset, generated task id, completion state",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_onboarding_checklist_templates_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_onboarding_checklist_templates, customer_onboarding_checklist_items, generated customer tasks",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/onboarding-checklist-templates",
+            route_kind: "api",
+            request_fields: "templates with name, customer type, segment key, active state, items, item key, title, task type, queue, owner user id, due offset days, required state, sort order, idempotency-key",
+            response_fields: "onboarding checklist templates",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_onboarding_checklist_template_name, missing_customer_onboarding_checklist_item_title, duplicate_customer_onboarding_checklist_template, duplicate_customer_onboarding_checklist_item, too_many_customer_onboarding_checklist_templates, too_many_customer_onboarding_checklist_items, invalid_customer_onboarding_checklist_due_offset, invalid_customer_task_type, invalid_customer_task_queue, customer_permission_denied, customer_onboarding_checklist_templates_update_failed, customer_onboarding_checklist_templates_audit_failed",
+            audit_requirement: "customer_onboarding_checklist_templates_update audit with before/after templates, item counts, owner counts, created task counts, and completed item counts",
+            dependencies: "customer existence check, customer_onboarding_checklist_templates, customer_onboarding_checklist_items, customer audit, CSRF, idempotency, customer tasks",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/:id/onboarding-checklist-templates/apply",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "templates, created_tasks, open_task_count",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_permission_denied, customer_onboarding_checklist_templates_apply_failed, customer_onboarding_checklist_templates_query_failed, customer_onboarding_checklist_templates_audit_failed",
+            audit_requirement: "customer_onboarding_checklist_templates_apply audit with generated task counts and completion state",
+            dependencies: "customer existence check, active onboarding checklist templates, checklist items, customer tasks, customer audit, CSRF",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/offboarding",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "offboarding workflow with state, reason, owner, effective_date, open load review, open invoice review, document retention review, portal access removal, and blockers",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_offboarding_workflows_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "customer existence check, customer_offboarding_workflows, loads, invoices, customer_portal_users",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/offboarding",
+            route_kind: "api",
+            request_fields: "state, reason, owner_user_id, effective_date, open_load_review_completed, open_invoice_review_completed, document_retention_review_completed, portal_access_removed, idempotency-key",
+            response_fields: "offboarding workflow and blockers",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_offboarding_reason, missing_customer_offboarding_effective_date, invalid_customer_offboarding_state, customer_offboarding_blocked, customer_permission_denied, customer_offboarding_update_failed, customer_offboarding_audit_failed",
+            audit_requirement: "customer_offboarding_update audit with before and after workflow, review flags, blocker count, owner, effective date, and portal access removal evidence",
+            dependencies: "customer existence check, customer_offboarding_workflows, loads, invoices, customer_portal_users, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
             route: "GET /api/customers/:id/sla-calendars",
             route_kind: "api",
             request_fields: "customer id path parameter",
@@ -1244,6 +1483,66 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
             stable_errors: "not_found, missing_customer_sla_calendar_scope, invalid_customer_sla_calendar_scope, missing_customer_sla_calendar_timezone, invalid_customer_sla_calendar_timezone, invalid_customer_sla_business_hours, invalid_customer_sla_weekend_days, invalid_customer_sla_holiday_dates, invalid_customer_sla_quiet_hours, invalid_customer_sla_emergency_contact_window, invalid_customer_sla_calendar_inheritance, customer_sla_calendar_location_not_found, too_many_customer_sla_calendars, customer_permission_denied, customer_sla_calendars_update_failed, customer_sla_calendars_audit_failed",
             audit_requirement: "customer_sla_calendars_update audit with before/after calendars, location ids, inheritance, and Tracking/Tasks/tender SLA link evidence",
             dependencies: "customer existence check, customer_sla_calendars table, customer locations, Tracking SLA timers, Tasks SLA calendars, tender response SLA rules, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/:id/holiday-calendar-import/preview",
+            route_kind: "api",
+            request_fields: "import name, timezone, source calendar active state, customer and location holidays, row active state, location id, date, label",
+            response_fields: "customer_holiday_calendar_import preview with accepted rows, rejected rows, duplicate dates, invalid dates, timezone conflicts, inactive calendars, customer holiday count, and location holiday count",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_holiday_calendar_import_timezone, invalid_customer_holiday_calendar_import_timezone, invalid_customer_holiday_calendar_import_date, duplicate_customer_holiday_calendar_import_date, customer_holiday_calendar_timezone_conflict, customer_holiday_calendar_inactive, customer_holiday_calendar_location_not_found, too_many_customer_holiday_calendar_import_rows, customer_holiday_calendar_import_preview_failed",
+            audit_requirement: "Preview changes before import; read-only preview does not mutate calendars",
+            dependencies: "customer existence check, customer_sla_calendars table, customer locations",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/:id/holiday-calendar-import",
+            route_kind: "api",
+            request_fields: "import name, timezone, source calendar active state, accepted customer and location holidays, row active state, location id, date, label, idempotency-key",
+            response_fields: "updated sla_calendars and customer_holiday_calendar_import preview",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_holiday_calendar_import_timezone, invalid_customer_holiday_calendar_import_timezone, invalid_customer_holiday_calendar_import_date, duplicate_customer_holiday_calendar_import_date, customer_holiday_calendar_timezone_conflict, customer_holiday_calendar_inactive, customer_holiday_calendar_location_not_found, too_many_customer_holiday_calendar_import_rows, customer_holiday_calendar_import_failed, customer_holiday_calendar_import_audit_failed",
+            audit_requirement: "customer_holiday_calendar_import_execute audit with before/after calendars, customer and location holidays, duplicate dates, invalid dates, timezone conflicts, inactive calendars, idempotency key, and correlation id. Audit imported calendar changes.",
+            dependencies: "customer existence check, customer_sla_calendars table, customer_holiday_calendar_imports table, customer locations, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/data-retention-policy",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "customer_data_retention_policy with retention periods for profile, contacts, locations, documents, notes, audit, api_events, and portal_users, legal hold overrides, and purge eligibility",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_data_retention_policy_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and customer_data_retention_policies",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/data-retention-policy",
+            route_kind: "api",
+            request_fields: "retention rules, retention_period_days, global and category legal_hold_override, purge policy, notes, idempotency-key",
+            response_fields: "customer_data_retention_policy with computed purge_eligible_after, purge_blocked_reason, legal hold overrides, and purge eligibility",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_data_retention_period, missing_customer_data_retention_category, invalid_customer_data_retention_category, duplicate_customer_data_retention_category, customer_data_retention_legal_hold_override_required, too_many_customer_data_retention_rules, customer_data_retention_policy_update_failed, customer_data_retention_policy_audit_failed",
+            audit_requirement: "customer_data_retention_policy_update audit with before/after retention periods, legal hold overrides, purge eligibility, idempotency key, and correlation id",
+            dependencies: "customer existence check, customer_data_retention_policies, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/:id/purge/preview",
+            route_kind: "api",
+            request_fields: "customer id path parameter and idempotency-key",
+            response_fields: "customer_purge_workflow preview with retention eligibility, legal hold, active operational references, affected records before purge, blockers, and purge decisions",
+            permissions: "customers.admin or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_purge_admin_required, customer_purge_preview_failed, customer_purge_audit_failed",
+            audit_requirement: "customer_purge_previewed audit with affected records before purge, active operational references, retention eligibility, legal hold, blockers, idempotency key, and correlation id",
+            dependencies: "customer existence check, customer_data_retention_policies, customer_compliance_records, loads, invoices, tasks, customer portal users, customer_purge_workflows, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/:id/purge",
+            route_kind: "api",
+            request_fields: "reason, confirm=true, idempotency-key",
+            response_fields: "customer_purge_workflow executed or blocked decision with retention eligibility, legal hold, active operational references, affected records before purge, blockers, and purge decisions",
+            permissions: "customers.admin or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_purge_admin_required, customer_purge_reason_required, customer_purge_confirmation_required, customer_purge_retention_not_eligible, customer_purge_legal_hold_active, customer_purge_active_references, customer_purge_execute_failed, customer_purge_audit_failed",
+            audit_requirement: "customer_purge_executed or customer_purge_blocked audit with affected records before purge, active operational references, retention eligibility, legal hold, blockers, idempotency key, and correlation id",
+            dependencies: "customer existence check, customer_data_retention_policies, customer_compliance_records, loads, invoices, tasks, customer portal users, customer_purge_workflows, customer audit, CSRF, idempotency",
         },
         CustomerRouteDocumentationEntry {
             route: "GET /api/customers/:id/portal-access",
@@ -1266,6 +1565,66 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
             dependencies: "customer existence check, customer_portal_users table, customer audit, CSRF, idempotency",
         },
         CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/:id/portal-impersonation/start",
+            route_kind: "api",
+            request_fields: "target_portal_user_id, reason, optional allow_mutation",
+            response_fields: "portal impersonation session, target portal user, mutation_allowed",
+            permissions: "elevated permission customers.portal_impersonation, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_portal_impersonation_reason, missing_customer_portal_impersonation_target_user, customer_portal_impersonation_permission_denied, customer_portal_impersonation_mutation_not_allowed, customer_portal_impersonation_start_failed, customer_portal_impersonation_audit_failed",
+            audit_requirement: "customer_portal_impersonation_start audit with actor, target user, reason, mutation_allowed, and correlation id",
+            dependencies: "customer existence check, customer_portal_users, customer_portal_impersonation_sessions, customer audit, CSRF",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/:id/portal-impersonation/:session_id/end",
+            route_kind: "api",
+            request_fields: "optional end reason",
+            response_fields: "ended portal impersonation session, target portal user, mutation_allowed",
+            permissions: "elevated permission customers.portal_impersonation, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, customer_portal_impersonation_permission_denied, customer_portal_impersonation_end_failed, customer_portal_impersonation_audit_failed",
+            audit_requirement: "customer_portal_impersonation_end audit with actor, target user, reason, end state, and correlation id",
+            dependencies: "customer existence check, customer_portal_impersonation_sessions, customer audit, CSRF",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/api-subscriptions",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "customer_api_subscriptions with endpoint, event types, status, owner, last delivery state, and redacted secret reference",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_api_subscriptions_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "customer existence check, customer_api_subscriptions, customer subscription redaction policy",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/api-subscriptions",
+            route_kind: "api",
+            request_fields: "subscriptions with endpoint, event types, status, owner_user_id, last_delivery_state, secret_ref, notes, idempotency-key",
+            response_fields: "customer_api_subscriptions with secrets and tokens redacted",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_api_subscription_endpoint, invalid_customer_api_subscription_event_type, invalid_customer_api_subscription_status, duplicate_customer_api_subscription_endpoint, customer_api_subscription_secret_forbidden, too_many_customer_api_subscriptions, customer_permission_denied, customer_api_subscriptions_update_failed, customer_api_subscriptions_audit_failed",
+            audit_requirement: "customer_api_subscriptions_update audit with before/after subscriptions, endpoint redaction, secret redaction, event types, status, owner, last delivery state, idempotency key, and correlation id",
+            dependencies: "customer existence check, customer_api_subscriptions, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/reference-validation-patterns",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "customer_reference_validation_patterns with required reference names, regex patterns, length rules, uniqueness rules, effective dates, New Load and tender intake applicability, and operator-facing validation errors",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_reference_validation_patterns_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "customer existence check, customer_reference_validation_patterns",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/reference-validation-patterns",
+            route_kind: "api",
+            request_fields: "patterns with reference_name, regex_pattern, min_length, max_length, unique_per_load, required_for_new_load, required_for_tender_intake, effective_start_date, effective_end_date, operator_error_message, notes, idempotency-key",
+            response_fields: "customer_reference_validation_patterns",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_reference_name, invalid_customer_reference_regex_pattern, invalid_customer_reference_length_rule, duplicate_customer_reference_name, invalid_customer_reference_effective_date_range, too_many_customer_reference_validation_patterns, customer_permission_denied, customer_reference_validation_patterns_update_failed, customer_reference_validation_patterns_audit_failed",
+            audit_requirement: "customer_reference_validation_patterns_update audit with before/after patterns, required reference names, regex patterns, length rules, uniqueness rules, effective dates, New Load, tender intake, idempotency key, and correlation id",
+            dependencies: "customer existence check, customer_reference_validation_patterns, New Load reference validation, tender intake reference validation, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
             route: "GET /api/customers/:id/communication-preferences",
             route_kind: "api",
             request_fields: "customer id path parameter",
@@ -1284,6 +1643,66 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
             stable_errors: "not_found, missing_customer_communication_contact, duplicate_customer_communication_contact, invalid_customer_communication_channel, invalid_customer_quiet_hours, invalid_customer_communication_rule, customer_permission_denied, customer_communication_preferences_update_failed, customer_communication_preferences_audit_failed",
             audit_requirement: "customer_communication_preferences_update audit with before and after values",
             dependencies: "customer existence check, customer_communication_preferences table, customer audit, CSRF, idempotency, Tracking customer updates, Tasks notifications",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/communication-templates",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "communication templates for tracking updates, tender responses, document requests, billing notices, and escalation notices with approval status, active state, merge fields, and restricted merge fields redacted where required",
+            permissions: "authenticated session, company scope, search.network; restricted merge field content requires notification, billing, credit, invoice, or admin permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_communication_templates_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "customer existence check, customer_communication_templates, customer template redaction policy",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/communication-templates",
+            route_kind: "api",
+            request_fields: "templates with key, name, type, channel, subject, body, merge fields, restricted merge fields, approval status, active flag, notes, idempotency-key",
+            response_fields: "communication templates",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1; restricted merge fields require notification, billing, credit, invoice, or admin permission",
+            stable_errors: "not_found, missing_customer_communication_template_name, missing_customer_communication_template_body, invalid_customer_communication_template_type, invalid_customer_communication_channel, customer_communication_template_approval_required, customer_communication_template_restricted_field_forbidden, duplicate_customer_communication_template_key, too_many_customer_communication_templates, customer_permission_denied, customer_communication_templates_update_failed, customer_communication_templates_audit_failed",
+            audit_requirement: "customer_communication_templates_update audit with before and after templates, approval status, active count, template type, restricted merge fields, idempotency key, and correlation id",
+            dependencies: "customer existence check, customer_communication_templates, customer template redaction policy, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/notification-consents",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "notification_consents with email, SMS, portal, EDI, automated notifications, contact links, communication preferences, consent state, consent source, consented timestamp, revoked timestamp, and prevent sending state",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_notification_consents_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_notification_consents, contacts, customer_communication_preferences",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/notification-consents",
+            route_kind: "api",
+            request_fields: "consents with contact_id, communication_preference_id, notification_channel, consent_state, consent_source, consented_at, revoked_at, notes, idempotency-key",
+            response_fields: "customer_notification_consents for email, SMS, portal, EDI, and automated notifications",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_notification_consent_contact, invalid_customer_notification_consent_channel, invalid_customer_notification_consent_state, duplicate_customer_notification_consent, too_many_customer_notification_consents, customer_notification_consent_missing, customer_notification_consent_revoked, customer_notification_consent_required, customer_permission_denied, customer_notification_consents_update_failed, customer_notification_consents_audit_failed",
+            audit_requirement: "customer_notification_consents_update audit with before/after consent state, email, SMS, portal, EDI, automated notifications, communication preferences, revoked state, prevent sending evidence, idempotency key, and correlation id",
+            dependencies: "customer existence check, customer_notification_consents, contacts, customer_communication_preferences, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/security-incidents",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "security_incidents with owner, severity, affected systems, status, resolution, portal users, API subscriptions, audit events, tasks, and permission-gated incident details",
+            permissions: "authenticated session, company scope, search.network; incident details require customers.security_incidents, customers.admin, or search.admin",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_security_incidents_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "customer existence check, customer_security_incidents, customer portal users, customer_api_subscriptions, search audit events, customer tasks",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/security-incidents",
+            route_kind: "api",
+            request_fields: "incidents with incident key, title, owner, severity, affected systems, status, resolution, details, portal_user_ids, api_subscription_ids, audit_event_ids, task_ids, opened_at, resolved_at, notes, idempotency-key",
+            response_fields: "customer_security_incidents with permission-gated details",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1; incident details require customers.security_incidents, customers.admin, or search.admin",
+            stable_errors: "not_found, customer_security_incident_detail_forbidden, missing_customer_security_incident_title, invalid_customer_security_incident_severity, invalid_customer_security_incident_status, duplicate_customer_security_incident_key, too_many_customer_security_incidents, customer_permission_denied, customer_security_incidents_update_failed, customer_security_incidents_audit_failed",
+            audit_requirement: "customer_security_incidents_update audit with before/after owner, severity, affected systems, status, resolution, linked portal users, API subscriptions, audit events, tasks, permission-gated details evidence, idempotency key, and correlation id",
+            dependencies: "customer existence check, customer_security_incidents, customer portal users, customer_api_subscriptions, search audit events, customer tasks, customer audit, CSRF, idempotency",
         },
         CustomerRouteDocumentationEntry {
             route: "GET /api/customers/:id/compliance-records",
@@ -1306,6 +1725,46 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
             dependencies: "customer existence check, customer_compliance_records table, Documents links, customer audit, CSRF, idempotency",
         },
         CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/carrier-insurance-requirements",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "carrier insurance requirements with coverage type, minimum coverage amount, currency, required state, assignment validation, effective dates, blocker message, and notes",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_carrier_insurance_requirements_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_carrier_insurance_requirements table, carrier assignment compliance state used by Loads",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/carrier-insurance-requirements",
+            route_kind: "api",
+            request_fields: "requirements with coverage type, minimum coverage amount, currency, required flag, validate-before-assignment flag, effective date, expiration date, blocker message, notes, idempotency-key",
+            response_fields: "carrier insurance requirements",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_carrier_insurance_coverage_type, invalid_customer_carrier_insurance_coverage_type, invalid_customer_carrier_insurance_amount, invalid_customer_carrier_insurance_date_range, duplicate_customer_carrier_insurance_requirement, too_many_customer_carrier_insurance_requirements, customer_permission_denied, customer_carrier_insurance_requirements_update_failed, customer_carrier_insurance_requirements_audit_failed",
+            audit_requirement: "customer_carrier_insurance_requirements_update audit with before/after requirements and assignment blocker counts",
+            dependencies: "customer existence check, customer_carrier_insurance_requirements table, customer audit, CSRF, idempotency, Loads carrier assignment blocker surface",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/carrier-compliance-requirements",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "carrier compliance requirements with onboarding, safety, document, equipment, and certification controls plus carrier/document links and override state",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_carrier_compliance_requirements_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_carrier_compliance_requirements table, carrier records, Documents links, Loads carrier assignment blocker surface",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/carrier-compliance-requirements",
+            route_kind: "api",
+            request_fields: "requirements with type, key, label, required flag, block-assignment flag, carrier id, document id, equipment type, certification type, effective dates, override state, blocker message, notes, idempotency-key",
+            response_fields: "carrier compliance requirements",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_carrier_compliance_requirement_type, invalid_customer_carrier_compliance_requirement_type, missing_customer_carrier_compliance_requirement_key, missing_customer_carrier_compliance_requirement_label, duplicate_customer_carrier_compliance_requirement, too_many_customer_carrier_compliance_requirements, invalid_customer_carrier_compliance_date_range, missing_customer_carrier_compliance_override_reason, customer_permission_denied, customer_carrier_compliance_requirements_update_failed, customer_carrier_compliance_requirements_audit_failed",
+            audit_requirement: "customer_carrier_compliance_requirements_update audit with before/after requirements, blocker counts, override counts, and carrier/document link counts",
+            dependencies: "customer existence check, customer_carrier_compliance_requirements table, carrier records, Documents links, customer audit, CSRF, idempotency, Loads carrier assignment blocker surface",
+        },
+        CustomerRouteDocumentationEntry {
             route: "GET /api/customers/:id/scorecard",
             route_kind: "api",
             request_fields: "customer id path parameter",
@@ -1324,6 +1783,26 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
             stable_errors: "not_found, invalid_customer_scorecard_period, invalid_customer_scorecard_count, invalid_customer_scorecard_revenue, customer_scorecard_financial_forbidden, customer_permission_denied, customer_scorecard_update_failed, customer_scorecard_audit_failed",
             audit_requirement: "customer_scorecard_update audit with before and after values",
             dependencies: "customer existence check, customer_scorecards table, customer rate field permission, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/margin-policy",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "margin policy with minimum margin, approval threshold, exception approver, effective dates, New Load enforcement, pricing workflow requirement, pricing review queue, notes, and financial_restricted state",
+            permissions: "authenticated session, company scope, search.network; margin policy financial fields require customers.rates.read, customers.admin, or search.admin",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_margin_policy_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_margin_policies table, customer rate field permission, New Load pricing workflow",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/margin-policy",
+            route_kind: "api",
+            request_fields: "minimum margin, approval threshold, exception approver, effective date, expiration date, New Load enforcement flag, pricing workflow required flag, pricing review queue, notes, idempotency-key",
+            response_fields: "margin policy",
+            permissions: "customers.rates.read, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_margin_policy_approver, invalid_customer_margin_policy_margin, invalid_customer_margin_policy_threshold, invalid_customer_margin_policy_date_range, invalid_customer_task_queue, customer_margin_policy_forbidden, customer_permission_denied, customer_margin_policy_update_failed, customer_margin_policy_audit_failed",
+            audit_requirement: "customer_margin_policy_update audit with before/after policy and margin exception controls",
+            dependencies: "customer existence check, customer_margin_policies table, customer audit, CSRF, idempotency, New Load route POST /api/loadboard/loads, pricing-review workflow POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
         },
         CustomerRouteDocumentationEntry {
             route: "GET /api/customers/:id/claims",
@@ -1484,6 +1963,26 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
             stable_errors: "not_found, missing_customer_relationship_role, invalid_customer_relationship_role, missing_customer_relationship_owner, duplicate_customer_relationship_role, too_many_customer_relationship_roles, invalid_customer_task_queue, customer_permission_denied, customer_relationship_roles_update_failed, customer_relationship_roles_audit_failed",
             audit_requirement: "customer_relationship_roles_update audit with before and after role ownership",
             dependencies: "customer existence check, customer_relationship_roles table, task routing defaults, escalation ownership, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/segments",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "segments for strategic, transactional, high-touch, enterprise, inactive, at-risk, and custom segment ownership with service rule, automation rule, and saved-view links",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_segments_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_segments table, segment filters, saved views, customer service rules, customer automation rules",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/segments",
+            route_kind: "api",
+            request_fields: "segments with segment type, label, custom name, service rule ids, automation rule ids, saved view key, notes, idempotency-key",
+            response_fields: "segments",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_segment_type, invalid_customer_segment_type, missing_customer_custom_segment_name, duplicate_customer_segment, too_many_customer_segments, too_many_customer_segment_rule_links, invalid_customer_segment_saved_view, customer_permission_denied, customer_segments_update_failed, customer_segments_audit_failed",
+            audit_requirement: "customer_segments_update audit with before/after segments, saved-view keys, service rule links, and automation rule links",
+            dependencies: "customer existence check, customer_segments table, customer service rules, customer automation rules, customer audit, CSRF, idempotency",
         },
         CustomerRouteDocumentationEntry {
             route: "GET /api/customers/:id/external-identifiers",
@@ -2325,6 +2824,8 @@ struct CustomerFilters {
     edi_state: String,
     document_state: String,
     risk_state: String,
+    segment: String,
+    saved_view: String,
     missing_setup: bool,
     open_loads: bool,
     tenders: bool,
@@ -2368,11 +2869,41 @@ struct CustomerDetailResponse {
     #[serde(default)]
     portal_access: Vec<CustomerPortalUserRecord>,
     #[serde(default)]
+    portal_impersonation_sessions: Vec<CustomerPortalImpersonationSessionRecord>,
+    #[serde(default)]
+    api_subscriptions: Vec<CustomerApiSubscriptionRecord>,
+    #[serde(default)]
+    webhook_deliveries: Vec<CustomerWebhookDeliveryRecord>,
+    #[serde(default)]
+    reference_validation_patterns: Vec<CustomerReferenceValidationPatternRecord>,
+    #[serde(default)]
+    facility_appointment_scheduling: CustomerFacilityAppointmentSchedulingRecord,
+    #[serde(default)]
+    data_retention_policy: CustomerDataRetentionPolicyRecord,
+    #[serde(default)]
+    purge_workflow: CustomerPurgeWorkflowRecord,
+    #[serde(default)]
     communication_preferences: Vec<CustomerCommunicationPreferenceRecord>,
+    #[serde(default)]
+    communication_templates: Vec<CustomerCommunicationTemplateRecord>,
+    #[serde(default)]
+    notification_consents: Vec<CustomerNotificationConsentRecord>,
+    #[serde(default)]
+    security_incidents: Vec<CustomerSecurityIncidentRecord>,
     #[serde(default)]
     compliance_records: Vec<CustomerComplianceRecord>,
     #[serde(default)]
+    carrier_insurance_requirements: Vec<CustomerCarrierInsuranceRequirementRecord>,
+    #[serde(default)]
+    carrier_compliance_requirements: Vec<CustomerCarrierComplianceRequirementRecord>,
+    #[serde(default)]
     scorecard: CustomerScorecardRecord,
+    #[serde(default)]
+    margin_policy: CustomerMarginPolicyRecord,
+    #[serde(default)]
+    lane_profitability: Vec<CustomerLaneProfitabilityRecord>,
+    #[serde(default)]
+    lane_history: Vec<CustomerLaneHistoryRecord>,
     #[serde(default)]
     claims: Vec<CustomerClaimRecord>,
     #[serde(default)]
@@ -2390,6 +2921,8 @@ struct CustomerDetailResponse {
     #[serde(default)]
     relationship_roles: Vec<CustomerRelationshipRoleRecord>,
     #[serde(default)]
+    segments: Vec<CustomerSegmentRecord>,
+    #[serde(default)]
     external_identifiers: Vec<CustomerExternalIdentifierRecord>,
     #[serde(default)]
     privacy_classifications: Vec<CustomerPrivacyClassificationRecord>,
@@ -2397,6 +2930,8 @@ struct CustomerDetailResponse {
     load_defaults: CustomerLoadDefaultsRecord,
     #[serde(default)]
     sla_calendars: Vec<CustomerSlaCalendarRecord>,
+    #[serde(default)]
+    holiday_calendar_import: CustomerHolidayCalendarImportPreview,
     #[serde(default)]
     billing_rules: CustomerBillingRulesRecord,
     #[serde(default)]
@@ -2410,6 +2945,10 @@ struct CustomerDetailResponse {
     #[serde(default)]
     tasks: Vec<CustomerTaskRecord>,
     #[serde(default)]
+    onboarding_checklist_templates: Vec<CustomerOnboardingChecklistTemplateRecord>,
+    #[serde(default)]
+    offboarding_workflow: CustomerOffboardingWorkflowResponse,
+    #[serde(default)]
     field_change_history: Vec<CustomerFieldChangeHistoryRecord>,
     #[serde(default)]
     activity: Vec<CustomerActivityRecord>,
@@ -2420,7 +2959,119 @@ struct CustomerDetailResponse {
     #[serde(default)]
     risk_summary: CustomerRiskSummary,
     #[serde(default)]
+    account_health: CustomerAccountHealthRecord,
+    #[serde(default)]
+    churn_risk: CustomerChurnRiskRecord,
+    #[serde(default)]
     data_quality_issues: Vec<CustomerDataQualityIssue>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerAccountHealthRecord {
+    #[serde(default)]
+    score: i32,
+    #[serde(default)]
+    health_state: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    factors: Vec<CustomerAccountHealthFactorRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerAccountHealthFactorRecord {
+    factor_key: String,
+    label: String,
+    status: String,
+    #[serde(default)]
+    score_impact: i32,
+    source_href: String,
+    #[serde(default)]
+    source_record_ids: Vec<String>,
+    evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerChurnRiskRecord {
+    #[serde(default)]
+    score: i32,
+    #[serde(default)]
+    at_risk: bool,
+    #[serde(default)]
+    risk_state: String,
+    #[serde(default)]
+    at_risk_reason: Option<String>,
+    #[serde(default)]
+    reasons: Vec<CustomerChurnRiskReasonRecord>,
+    #[serde(default)]
+    account_owner_task_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerChurnRiskReasonRecord {
+    reason_key: String,
+    label: String,
+    severity: String,
+    #[serde(default)]
+    score_impact: i32,
+    source_href: String,
+    #[serde(default)]
+    source_record_ids: Vec<String>,
+    evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerLaneProfitabilityRecord {
+    lane_key: String,
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    destination: Option<String>,
+    #[serde(default)]
+    volume: i64,
+    #[serde(default)]
+    average_margin: Option<String>,
+    #[serde(default)]
+    accessorial_impact: Option<String>,
+    #[serde(default)]
+    claims_impact: Option<String>,
+    #[serde(default)]
+    dispute_impact: Option<String>,
+    pricing_workflow_href: String,
+    contract_href: String,
+    #[serde(default)]
+    financial_restricted: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerLaneHistoryRecord {
+    lane_key: String,
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    destination: Option<String>,
+    #[serde(default)]
+    equipment: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    volume: i64,
+    #[serde(default)]
+    last_shipment_at: Option<String>,
+    #[serde(default)]
+    service_performance: Option<String>,
+    #[serde(default)]
+    active: bool,
+    loads_href: String,
+    contracts_href: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum CustomerLaneHistoryFilter {
+    #[default]
+    All,
+    Active,
+    Inactive,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -2549,6 +3200,65 @@ struct CustomerComplianceRecord {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerCarrierInsuranceRequirementRecord {
+    id: String,
+    customer_id: String,
+    coverage_type: String,
+    #[serde(default)]
+    minimum_coverage_amount: Option<String>,
+    currency: String,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    validate_before_assignment: bool,
+    #[serde(default)]
+    effective_date: Option<String>,
+    #[serde(default)]
+    expiration_date: Option<String>,
+    #[serde(default)]
+    blocker_message: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerCarrierComplianceRequirementRecord {
+    id: String,
+    customer_id: String,
+    requirement_type: String,
+    requirement_key: String,
+    requirement_label: String,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    block_assignment: bool,
+    #[serde(default)]
+    carrier_id: Option<String>,
+    #[serde(default)]
+    document_id: Option<String>,
+    #[serde(default)]
+    equipment_type: Option<String>,
+    #[serde(default)]
+    certification_type: Option<String>,
+    #[serde(default)]
+    effective_date: Option<String>,
+    #[serde(default)]
+    expiration_date: Option<String>,
+    #[serde(default)]
+    override_allowed: bool,
+    #[serde(default)]
+    override_reason: Option<String>,
+    #[serde(default)]
+    blocker_message: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 struct CustomerScorecardRecord {
     id: String,
     customer_id: String,
@@ -2574,6 +3284,34 @@ struct CustomerScorecardRecord {
     shipment_volume: i64,
     #[serde(default)]
     service_sla_pct: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    financial_restricted: bool,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerMarginPolicyRecord {
+    id: String,
+    customer_id: String,
+    #[serde(default)]
+    minimum_margin_pct: Option<String>,
+    #[serde(default)]
+    approval_threshold_amount: Option<String>,
+    #[serde(default)]
+    exception_approver: Option<String>,
+    #[serde(default)]
+    effective_date: Option<String>,
+    #[serde(default)]
+    expiration_date: Option<String>,
+    #[serde(default)]
+    new_load_enforcement: bool,
+    #[serde(default)]
+    pricing_workflow_required: bool,
+    #[serde(default)]
+    pricing_review_queue: Option<String>,
     #[serde(default)]
     notes: Option<String>,
     #[serde(default)]
@@ -2815,6 +3553,26 @@ struct CustomerRelationshipRoleRecord {
     routes_tasks: bool,
     #[serde(default)]
     escalation_owner: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerSegmentRecord {
+    id: String,
+    customer_id: String,
+    segment_type: String,
+    segment_label: String,
+    #[serde(default)]
+    custom_segment_name: Option<String>,
+    #[serde(default)]
+    service_rule_ids: Vec<String>,
+    #[serde(default)]
+    automation_rule_ids: Vec<String>,
+    #[serde(default)]
+    saved_view_key: Option<String>,
     #[serde(default)]
     notes: Option<String>,
     created_at: String,
@@ -3066,6 +3824,60 @@ struct CustomerSlaCalendarRecord {
     updated_at: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct CustomerHolidayCalendarImportPreview {
+    #[serde(default)]
+    import_name: Option<String>,
+    #[serde(default)]
+    timezone: Option<String>,
+    #[serde(default)]
+    accepted_holidays: Vec<CustomerHolidayCalendarImportAcceptedHoliday>,
+    #[serde(default)]
+    rejected_holidays: Vec<CustomerHolidayCalendarImportRejectedHoliday>,
+    #[serde(default)]
+    duplicate_dates: Vec<String>,
+    #[serde(default)]
+    timezone_conflicts: Vec<String>,
+    #[serde(default)]
+    inactive_calendars: Vec<String>,
+    #[serde(default)]
+    customer_holiday_count: usize,
+    #[serde(default)]
+    location_holiday_count: usize,
+    #[serde(default)]
+    applies_to_customer_calendar: bool,
+    #[serde(default)]
+    applies_to_location_calendars: bool,
+    #[serde(default)]
+    validation_only: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct CustomerHolidayCalendarImportAcceptedHoliday {
+    calendar_scope: String,
+    #[serde(default)]
+    location_id: Option<String>,
+    date: String,
+    #[serde(default)]
+    label: Option<String>,
+    timezone: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct CustomerHolidayCalendarImportRejectedHoliday {
+    row_number: usize,
+    #[serde(default)]
+    calendar_scope: Option<String>,
+    #[serde(default)]
+    location_id: Option<String>,
+    #[serde(default)]
+    date: Option<String>,
+    reason: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[allow(dead_code)]
 struct CustomerDocumentRequirementsRecord {
@@ -3209,6 +4021,380 @@ struct CustomerTaskRecord {
     created_at: Option<String>,
     #[serde(default)]
     updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerOnboardingChecklistTemplateRecord {
+    id: String,
+    customer_id: String,
+    template_name: String,
+    #[serde(default)]
+    customer_type: Option<String>,
+    #[serde(default)]
+    segment_key: Option<String>,
+    #[serde(default)]
+    active: bool,
+    created_at: String,
+    updated_at: String,
+    #[serde(default)]
+    items: Vec<CustomerOnboardingChecklistItemRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerOnboardingChecklistItemRecord {
+    id: String,
+    template_id: String,
+    item_key: String,
+    title: String,
+    task_type: String,
+    #[serde(default)]
+    queue: Option<String>,
+    #[serde(default)]
+    owner_user_id: Option<String>,
+    #[serde(default)]
+    due_offset_days: Option<i32>,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    sort_order: i32,
+    #[serde(default)]
+    created_task_id: Option<String>,
+    #[serde(default)]
+    completed_at: Option<String>,
+    #[serde(default)]
+    completed_by_user_id: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerCommunicationTemplateRecord {
+    id: String,
+    customer_id: String,
+    template_key: String,
+    template_name: String,
+    template_type: String,
+    channel: String,
+    #[serde(default)]
+    subject_template: Option<String>,
+    #[serde(default)]
+    body_template: Option<String>,
+    #[serde(default)]
+    merge_fields: Vec<String>,
+    #[serde(default)]
+    restricted_merge_fields: Vec<String>,
+    approval_status: String,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    approved_by_user_id: Option<String>,
+    #[serde(default)]
+    approved_at: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    restricted_content_redacted: bool,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerNotificationConsentRecord {
+    id: String,
+    customer_id: String,
+    #[serde(default)]
+    contact_id: Option<String>,
+    #[serde(default)]
+    communication_preference_id: Option<String>,
+    notification_channel: String,
+    consent_state: String,
+    #[serde(default)]
+    consent_source: Option<String>,
+    #[serde(default)]
+    consented_at: Option<String>,
+    #[serde(default)]
+    revoked_at: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerSecurityIncidentRecord {
+    id: String,
+    customer_id: String,
+    incident_key: String,
+    title: String,
+    #[serde(default)]
+    owner_user_id: Option<String>,
+    severity: String,
+    #[serde(default)]
+    affected_systems: Vec<String>,
+    status: String,
+    #[serde(default)]
+    resolution: Option<String>,
+    #[serde(default)]
+    details: Option<String>,
+    #[serde(default)]
+    portal_user_ids: Vec<String>,
+    #[serde(default)]
+    api_subscription_ids: Vec<String>,
+    #[serde(default)]
+    audit_event_ids: Vec<String>,
+    #[serde(default)]
+    task_ids: Vec<String>,
+    #[serde(default)]
+    opened_at: Option<String>,
+    #[serde(default)]
+    resolved_at: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    details_restricted: bool,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerPortalImpersonationSessionRecord {
+    id: String,
+    customer_id: String,
+    target_portal_user_id: String,
+    target_portal_user_email: String,
+    actor_user_id: String,
+    reason: String,
+    state: String,
+    #[serde(default)]
+    mutation_allowed: bool,
+    started_at: String,
+    #[serde(default)]
+    ended_at: Option<String>,
+    #[serde(default)]
+    ended_by_user_id: Option<String>,
+    #[serde(default)]
+    end_reason: Option<String>,
+    #[serde(default)]
+    correlation_id: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerApiSubscriptionRecord {
+    id: String,
+    customer_id: String,
+    endpoint: String,
+    #[serde(default)]
+    event_types: Vec<String>,
+    status: String,
+    #[serde(default)]
+    owner_user_id: Option<String>,
+    #[serde(default)]
+    last_delivery_state: Option<String>,
+    #[serde(default)]
+    last_delivery_at: Option<String>,
+    #[serde(default)]
+    secret_ref: Option<String>,
+    #[serde(default)]
+    endpoint_redacted: bool,
+    #[serde(default)]
+    secret_ref_redacted: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerWebhookDeliveryRecord {
+    id: String,
+    customer_id: String,
+    #[serde(default)]
+    subscription_id: Option<String>,
+    event_type: String,
+    delivery_status: String,
+    attempt_number: i32,
+    #[serde(default)]
+    response_code: Option<i32>,
+    retry_count: i32,
+    #[serde(default)]
+    failure_reason: Option<String>,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    payload_redacted: bool,
+    #[serde(default)]
+    next_retry_at: Option<String>,
+    #[serde(default)]
+    delivered_at: Option<String>,
+    #[serde(default)]
+    suppressed_at: Option<String>,
+    #[serde(default)]
+    suppression_reason: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerReferenceValidationPatternRecord {
+    id: String,
+    customer_id: String,
+    reference_name: String,
+    #[serde(default)]
+    regex_pattern: Option<String>,
+    #[serde(default)]
+    min_length: Option<i32>,
+    #[serde(default)]
+    max_length: Option<i32>,
+    #[serde(default)]
+    unique_per_load: bool,
+    #[serde(default)]
+    required_for_new_load: bool,
+    #[serde(default)]
+    required_for_tender_intake: bool,
+    #[serde(default)]
+    operator_error_message: Option<String>,
+    #[serde(default)]
+    effective_start_date: Option<String>,
+    #[serde(default)]
+    effective_end_date: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CustomerFacilityAppointmentSchedulingRecord {
+    #[serde(default)]
+    id: Option<String>,
+    customer_id: String,
+    scheduling_provider: String,
+    #[serde(default)]
+    credentials_reference: Option<String>,
+    #[serde(default)]
+    scheduling_rules: serde_json::Value,
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    links_to_loads: bool,
+    #[serde(default)]
+    links_to_tracking: bool,
+    #[serde(default)]
+    last_failure_reason: Option<String>,
+    #[serde(default)]
+    last_failure_at: Option<String>,
+    #[serde(default)]
+    credentials_redacted: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CustomerDataRetentionPolicyRecord {
+    #[serde(default)]
+    id: Option<String>,
+    customer_id: String,
+    #[serde(default)]
+    retention_rules: serde_json::Value,
+    #[serde(default)]
+    legal_hold_override: bool,
+    #[serde(default)]
+    purge_policy: serde_json::Value,
+    #[serde(default)]
+    purge_eligible_after: serde_json::Value,
+    #[serde(default)]
+    purge_blocked_reason: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CustomerPurgeWorkflowRecord {
+    #[serde(default)]
+    id: Option<String>,
+    customer_id: String,
+    decision_state: String,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    confirmed: bool,
+    #[serde(default)]
+    retention_eligible: bool,
+    #[serde(default)]
+    legal_hold_active: bool,
+    #[serde(default)]
+    active_operational_references: serde_json::Value,
+    #[serde(default)]
+    affected_records: serde_json::Value,
+    #[serde(default)]
+    blockers: serde_json::Value,
+    #[serde(default)]
+    decided_by_user_id: Option<String>,
+    #[serde(default)]
+    decided_at: Option<String>,
+    #[serde(default)]
+    correlation_id: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerOffboardingWorkflowResponse {
+    #[serde(default)]
+    workflow: CustomerOffboardingWorkflowRecord,
+    #[serde(default)]
+    blockers: Vec<CustomerOffboardingBlocker>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerOffboardingWorkflowRecord {
+    #[serde(default)]
+    id: Option<String>,
+    customer_id: String,
+    state: String,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    owner_user_id: Option<String>,
+    #[serde(default)]
+    effective_date: Option<String>,
+    #[serde(default)]
+    open_load_review_completed: bool,
+    #[serde(default)]
+    open_invoice_review_completed: bool,
+    #[serde(default)]
+    document_retention_review_completed: bool,
+    #[serde(default)]
+    portal_access_removed: bool,
+    #[serde(default)]
+    completed_at: Option<String>,
+    #[serde(default)]
+    completed_by_user_id: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerOffboardingBlocker {
+    code: String,
+    label: String,
+    #[serde(default)]
+    count: i64,
+    review_field: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -3655,6 +4841,40 @@ pub fn CustomersPage() -> impl IntoView {
                             </select>
                         </label>
                         <label>
+                            <span>"Segment"</span>
+                            <select
+                                prop:value=move || filters.get().segment
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        let url = customer_filter_url_with(&query.get_untracked().to_query_string(), "segment", &value);
+                                        navigate(&url, Default::default());
+                                    }
+                                }
+                            >
+                                {CUSTOMER_SEGMENT_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
+                            <span>"View"</span>
+                            <select
+                                prop:value=move || filters.get().saved_view
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        let url = customer_filter_url_with(&query.get_untracked().to_query_string(), "saved_view", &value);
+                                        navigate(&url, Default::default());
+                                    }
+                                }
+                            >
+                                {CUSTOMER_SAVED_VIEW_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
                             <span>"Owner"</span>
                             <input
                                 type="search"
@@ -3825,6 +5045,7 @@ pub fn CustomersPage() -> impl IntoView {
 pub fn CustomerDetailPage() -> impl IntoView {
     let navigate = use_navigate();
     let params = use_params_map();
+    let query = use_query_map();
     let customer_id = create_memo(move |_| {
         params
             .get()
@@ -3982,7 +5203,12 @@ pub fn CustomerDetailPage() -> impl IntoView {
                         ("ID".to_string(), record.id),
                     ]),
                 )}
-                {move || customer_detail_sections_view(loading.get(), error.get(), detail_response.get())}
+                {move || customer_detail_sections_view(
+                    loading.get(),
+                    error.get(),
+                    detail_response.get(),
+                    customer_lane_history_filter_from_query(&query.get().to_query_string()),
+                )}
             </section>
         </section>
     }
@@ -4045,12 +5271,144 @@ fn customer_validation_error_label(code: &str) -> &'static str {
         "duplicate_customer_portal_user_email" => "Customer portal email is duplicated",
         "invalid_customer_portal_user_status" => "Customer portal status is invalid",
         "too_many_customer_portal_users" => "Too many customer portal users",
+        "missing_customer_portal_impersonation_reason" => "Portal impersonation reason is required",
+        "missing_customer_portal_impersonation_target_user" => {
+            "Portal impersonation target user is required"
+        }
+        "customer_portal_impersonation_permission_denied" => {
+            "Portal impersonation permission required"
+        }
+        "customer_portal_impersonation_mutation_not_allowed" => {
+            "Portal impersonation mutation is not allowed"
+        }
         "missing_customer_communication_contact" => "Communication contact is required",
         "duplicate_customer_communication_contact" => "Communication contact is duplicated",
         "invalid_customer_communication_channel" => "Communication channel is invalid",
         "invalid_customer_quiet_hours" => "Communication quiet hours are invalid",
         "invalid_customer_communication_rule" => "Communication rule is invalid",
         "too_many_customer_communication_preferences" => "Too many communication preferences",
+        "missing_customer_communication_template_name" => "Communication template name is required",
+        "missing_customer_communication_template_body" => "Communication template body is required",
+        "invalid_customer_communication_template_type" => "Communication template type is invalid",
+        "customer_communication_template_approval_required" => {
+            "Communication template approval is required before activation"
+        }
+        "customer_communication_template_restricted_field_forbidden" => {
+            "Restricted merge field permission required"
+        }
+        "duplicate_customer_communication_template_key" => {
+            "Communication template key is duplicated"
+        }
+        "too_many_customer_communication_templates" => "Too many communication templates",
+        "customer_notification_consent_missing" => {
+            "Notification consent is required before sending"
+        }
+        "customer_notification_consent_revoked" => {
+            "Notification consent was revoked; prevent sending"
+        }
+        "customer_notification_consent_required" => "Notification consent controls are required",
+        "customer_notification_consents_query_failed" => "Notification consents unavailable",
+        "customer_notification_consents_update_failed" => {
+            "Notification consents could not be saved"
+        }
+        "customer_notification_consents_audit_failed" => {
+            "Notification consent audit could not be saved"
+        }
+        "missing_customer_notification_consent_contact" => {
+            "Notification consent must link to a contact or communication preference"
+        }
+        "invalid_customer_notification_consent_channel" => {
+            "Notification consent channel is invalid"
+        }
+        "invalid_customer_notification_consent_state" => "Notification consent state is invalid",
+        "duplicate_customer_notification_consent" => "Notification consent is duplicated",
+        "too_many_customer_notification_consents" => "Too many notification consents",
+        "customer_security_incidents_query_failed" => "Security incidents unavailable",
+        "customer_security_incidents_update_failed" => "Security incidents could not be saved",
+        "customer_security_incidents_audit_failed" => "Security incident audit could not be saved",
+        "customer_security_incident_detail_forbidden" => {
+            "Security incident details require permission"
+        }
+        "missing_customer_security_incident_title" => "Security incident title is required",
+        "invalid_customer_security_incident_severity" => "Security incident severity is invalid",
+        "invalid_customer_security_incident_status" => "Security incident status is invalid",
+        "duplicate_customer_security_incident_key" => "Security incident key is duplicated",
+        "too_many_customer_security_incidents" => "Too many security incidents",
+        "missing_customer_api_subscription_endpoint" => "API subscription endpoint is required",
+        "invalid_customer_api_subscription_event_type" => "API subscription event type is invalid",
+        "invalid_customer_api_subscription_status" => "API subscription status is invalid",
+        "duplicate_customer_api_subscription_endpoint" => "API subscription endpoint is duplicated",
+        "customer_api_subscription_secret_forbidden" => {
+            "API subscription secret must use an approved secret reference"
+        }
+        "customer_api_subscription_secret_redacted" => "API subscription secret is redacted",
+        "too_many_customer_api_subscriptions" => "Too many API subscriptions",
+        "customer_api_subscriptions_update_failed" => "API subscriptions update failed",
+        "customer_webhook_delivery_retry_failed" => "Webhook delivery retry failed",
+        "customer_webhook_delivery_suppression_failed" => "Webhook delivery suppression failed",
+        "customer_webhook_delivery_audit_failed" => "Webhook delivery audit failed",
+        "missing_customer_webhook_delivery_reason" => "Webhook delivery action reason is required",
+        "customer_webhook_delivery_payload_redacted" => "Webhook delivery payload is redacted",
+        "customer_reference_validation_patterns_update_failed" => {
+            "Reference validation patterns update failed"
+        }
+        "customer_reference_validation_patterns_audit_failed" => {
+            "Reference validation patterns audit failed"
+        }
+        "missing_customer_reference_name" => "Reference name is required",
+        "invalid_customer_reference_regex_pattern" => "Reference regex pattern is invalid",
+        "invalid_customer_reference_length_rule" => "Reference length rule is invalid",
+        "duplicate_customer_reference_name" => "Reference name is duplicated",
+        "invalid_customer_reference_effective_date_range" => {
+            "Reference effective date range is invalid"
+        }
+        "too_many_customer_reference_validation_patterns" => {
+            "Too many reference validation patterns"
+        }
+        "customer_reference_validation_failed" => "Customer reference validation failed",
+        "customer_facility_appointment_scheduling_update_failed" => {
+            "Facility appointment scheduling update failed"
+        }
+        "customer_facility_appointment_scheduling_audit_failed" => {
+            "Facility appointment scheduling audit failed"
+        }
+        "missing_customer_facility_scheduling_provider" => {
+            "Facility scheduling provider is required"
+        }
+        "invalid_customer_facility_scheduling_credentials_reference" => {
+            "Facility scheduling credentials reference is invalid"
+        }
+        "invalid_customer_facility_scheduling_rules" => "Facility scheduling rules are invalid",
+        "customer_facility_scheduling_credentials_redacted" => {
+            "Facility scheduling credentials are redacted"
+        }
+        "customer_holiday_calendar_import_preview_failed" => {
+            "Holiday calendar import preview failed"
+        }
+        "customer_holiday_calendar_import_failed" => "Holiday calendar import failed",
+        "customer_holiday_calendar_import_audit_failed" => "Holiday calendar import audit failed",
+        "missing_customer_holiday_calendar_import_timezone" => {
+            "Holiday calendar import timezone is required"
+        }
+        "invalid_customer_holiday_calendar_import_timezone" => {
+            "Holiday calendar import timezone is invalid"
+        }
+        "invalid_customer_holiday_calendar_import_date" => {
+            "Holiday calendar import date is invalid"
+        }
+        "duplicate_customer_holiday_calendar_import_date" => {
+            "Holiday calendar import has duplicate dates"
+        }
+        "customer_holiday_calendar_timezone_conflict" => {
+            "Holiday calendar import has timezone conflicts"
+        }
+        "customer_holiday_calendar_inactive" => {
+            "Holiday calendar import includes inactive calendars"
+        }
+        "customer_holiday_calendar_location_not_found" => {
+            "Holiday calendar import location is unavailable"
+        }
+        "too_many_customer_holiday_calendar_import_rows" => "Too many holiday calendar import rows",
         "missing_customer_compliance_requirement" => "Compliance requirement is required",
         "duplicate_customer_compliance_requirement" => "Compliance requirement is duplicated",
         "invalid_customer_compliance_record_type" => "Compliance record type is invalid",
@@ -4382,6 +5740,7 @@ fn customer_detail_sections_view(
     loading: bool,
     error: Option<String>,
     detail: Option<CustomerDetailResponse>,
+    lane_history_filter: CustomerLaneHistoryFilter,
 ) -> View {
     if loading || error.is_some() || detail.is_none() {
         return view! { <div class="preview-message" aria-hidden="true"></div> }.into_view();
@@ -4389,13 +5748,39 @@ fn customer_detail_sections_view(
 
     let detail = detail.unwrap();
     let sections = customer_detail_section_rows(&detail);
+    let account_health = customer_account_health_table_rows(&detail.account_health);
+    let churn_risk = customer_churn_risk_table_rows(&detail.churn_risk);
     let contacts = customer_contact_table_rows(&detail.contacts);
     let locations = customer_location_table_rows(&detail.locations);
     let hierarchy = customer_hierarchy_table_rows(&detail.hierarchy);
     let portal_access = customer_portal_access_table_rows(&detail.portal_access);
+    let portal_impersonation =
+        customer_portal_impersonation_table_rows(&detail.portal_impersonation_sessions);
+    let api_subscriptions = customer_api_subscriptions_table_rows(&detail.api_subscriptions);
+    let webhook_deliveries = customer_webhook_deliveries_table_rows(&detail.webhook_deliveries);
+    let reference_validation_patterns =
+        customer_reference_validation_patterns_table_rows(&detail.reference_validation_patterns);
+    let facility_scheduling = customer_facility_appointment_scheduling_table_rows(
+        &detail.facility_appointment_scheduling,
+    );
+    let data_retention_policy =
+        customer_data_retention_policy_table_rows(&detail.data_retention_policy);
+    let purge_workflow = customer_purge_workflow_table_rows(&detail.purge_workflow);
     let communication =
         customer_communication_preferences_table_rows(&detail.communication_preferences);
+    let communication_templates =
+        customer_communication_template_table_rows(&detail.communication_templates);
+    let notification_consents =
+        customer_notification_consent_table_rows(&detail.notification_consents);
+    let security_incidents = customer_security_incident_table_rows(&detail.security_incidents);
     let compliance = customer_compliance_record_table_rows(&detail.compliance_records);
+    let carrier_insurance =
+        customer_carrier_insurance_requirement_table_rows(&detail.carrier_insurance_requirements);
+    let carrier_compliance =
+        customer_carrier_compliance_requirement_table_rows(&detail.carrier_compliance_requirements);
+    let margin_policy = customer_margin_policy_table_rows(&detail.margin_policy);
+    let lane_profitability = customer_lane_profitability_table_rows(&detail.lane_profitability);
+    let lane_history = customer_lane_history_table_rows(&detail.lane_history, lane_history_filter);
     let claims = customer_claim_table_rows(&detail.claims);
     let invoice_disputes = customer_invoice_dispute_table_rows(&detail.invoice_disputes);
     let service_failures = customer_service_failure_table_rows(&detail.service_failures);
@@ -4403,12 +5788,18 @@ fn customer_detail_sections_view(
     let automation = customer_automation_rule_table_rows(&detail.automation_rules);
     let approvals = customer_approval_workflow_table_rows(&detail.approval_workflows);
     let relationship_roles = customer_relationship_role_table_rows(&detail.relationship_roles);
+    let segments = customer_segment_table_rows(&detail.segments);
     let external_identifiers =
         customer_external_identifier_table_rows(&detail.external_identifiers);
     let privacy = customer_privacy_classification_table_rows(&detail.privacy_classifications);
     let sla_calendars = customer_sla_calendar_table_rows(&detail.sla_calendars);
+    let holiday_calendar_import =
+        customer_holiday_calendar_import_table_rows(&detail.holiday_calendar_import);
     let contracts = customer_contract_table_rows(&detail.contracts);
     let tasks = customer_task_table_rows(&detail.tasks);
+    let onboarding_checklist =
+        customer_onboarding_checklist_template_table_rows(&detail.onboarding_checklist_templates);
+    let offboarding = customer_offboarding_workflow_table_rows(&detail.offboarding_workflow);
     let field_change_history =
         customer_field_change_history_table_rows(&detail.field_change_history);
     let activity = customer_activity_table_rows(&detail.activity);
@@ -4430,12 +5821,29 @@ fn customer_detail_sections_view(
                     </dl>
                 </section>
             }).collect_view()}
+            {customer_detail_records_table("account-health", "Account Health", &["Factor", "Status", "Impact", "Source"], account_health)}
+            {customer_detail_records_table("churn-risk", "Churn Risk", &["Reason", "Severity", "Impact", "Source"], churn_risk)}
             {customer_detail_records_table("contacts", "Contacts", &["Name", "Role", "Email", "Phone"], contacts)}
             {customer_detail_records_table("locations", "Locations", &["Facility", "Type", "City", "Status"], locations)}
             {customer_detail_records_table("hierarchy", "Hierarchy", &["Relationship", "Customer", "Label", "Status"], hierarchy)}
             {customer_detail_records_table("portal-access", "Portal Access", &["User", "Status", "Visible Records", "Notes"], portal_access)}
+            {customer_detail_records_table("portal-impersonation", "Portal Impersonation", &["Target User", "State", "Actor / Time", "Controls"], portal_impersonation)}
+            {customer_detail_records_table("api-subscriptions", "API Subscriptions", &["Endpoint", "Event Types", "Status", "Delivery"], api_subscriptions)}
+            {customer_detail_records_table("webhook-deliveries", "Webhook Deliveries", &["Attempt", "Status", "Failure / Task", "Controls"], webhook_deliveries)}
+            {customer_detail_records_table("reference-validation", "Reference Validation", &["Reference", "Rules", "Applies To", "Dates"], reference_validation_patterns)}
+            {customer_detail_records_table("facility-scheduling", "Facility Scheduling", &["Provider", "State", "Links", "Failures"], facility_scheduling)}
+            {customer_detail_records_table("data-retention", "Data Retention", &["Category", "Retention", "Legal Hold", "Purge"], data_retention_policy)}
+            {customer_detail_records_table("purge-workflow", "Purge Workflow", &["Decision", "Eligibility", "References", "Affected"], purge_workflow)}
             {customer_detail_records_table("communication", "Communication", &["Contact", "Channel", "Rules", "Restrictions"], communication)}
+            {customer_detail_records_table("communication-templates", "Communication Templates", &["Template", "Use", "Approval", "Merge Fields"], communication_templates)}
+            {customer_detail_records_table("notification-consents", "Notification Consents", &["Channel", "Consent", "Links", "Controls"], notification_consents)}
+            {customer_detail_records_table("security-incidents", "Security Incidents", &["Incident", "Status", "Links", "Details"], security_incidents)}
             {customer_detail_records_table("compliance", "Compliance", &["Requirement", "Status", "Document", "Controls"], compliance)}
+            {customer_detail_records_table("carrier-insurance", "Carrier Insurance", &["Coverage", "Minimum", "Assignment", "Notes"], carrier_insurance)}
+            {customer_detail_records_table("carrier-compliance", "Carrier Compliance", &["Requirement", "Links", "Assignment", "Override"], carrier_compliance)}
+            {customer_detail_records_table("margin-policy", "Margin Policy", &["Policy", "Approval", "Workflow", "Notes"], margin_policy)}
+            {customer_detail_records_table("lane-profitability", "Lane Profitability", &["Lane", "Volume", "Financials", "Links"], lane_profitability)}
+            {customer_lane_history_section_view(lane_history_filter, lane_history)}
             {customer_detail_records_table("claims", "Claims", &["Claim", "Status", "Links", "Financials", "Resolution"], claims)}
             {customer_detail_records_table("invoice-disputes", "Invoice Disputes", &["Dispute", "Status", "Required Docs", "Financials", "Resolution"], invoice_disputes)}
             {customer_detail_records_table("service-failures", "Service Failures", &["Failure", "Status", "Links", "Root Cause", "Resolution"], service_failures)}
@@ -4443,13 +5851,17 @@ fn customer_detail_sections_view(
             {customer_detail_records_table("automation", "Automation", &["Rule", "Type", "State", "Action", "Evidence"], automation)}
             {customer_detail_records_table("approvals", "Approvals", &["Type", "Status", "Change", "Decision", "Route"], approvals)}
             {customer_detail_records_table("relationship-roles", "Roles", &["Role", "Owner", "Routing", "Notes"], relationship_roles)}
+            {customer_detail_records_table("segments", "Segments", &["Segment", "Rules", "Saved View", "Notes"], segments)}
             {customer_detail_records_table("external-identifiers", "Identifiers", &["Type", "Value", "Label", "Access"], external_identifiers)}
             {customer_detail_records_table("privacy", "Privacy", &["Field", "Class", "Surfaces", "Redaction"], privacy)}
             {customer_detail_records_table("sla-calendars", "SLA Calendars", &["Scope", "Timezone", "Applies To", "Inheritance", "Notes"], sla_calendars)}
+            {customer_detail_records_table("holiday-import", "Holiday Import", &["State", "Accepted", "Rejected", "Controls"], holiday_calendar_import)}
             {customer_detail_records_table("contracts", "Contracts", &["Contract", "Status", "Expiration", "Owner"], contracts)}
             {customer_detail_records_table("change-history", "Change History", &["Field", "Previous", "New", "Actor / Time", "Route / Reason"], field_change_history)}
             {customer_detail_records_table("activity", "Activity", &["When", "Operation", "Route", "Summary"], activity)}
             {customer_detail_records_table("audit", "Audit", &["When", "Operation", "Route", "Summary"], audit_events)}
+            {customer_detail_records_table("onboarding-checklist", "Onboarding Checklist", &["Template", "Item", "Owner / Due", "State"], onboarding_checklist)}
+            {customer_detail_records_table("offboarding", "Offboarding", &["State", "Owner / Date", "Reviews", "Blockers"], offboarding)}
             {customer_detail_records_table("tasks", "Tasks", &["Task", "Status", "Type", "Due"], tasks)}
             {customer_detail_records_table("data-quality", "Data Quality", &["Issue", "Owner", "Severity", "Section", "Correction"], data_quality)}
         </section>
@@ -4497,6 +5909,44 @@ fn customer_detail_section_rows(detail: &CustomerDetailResponse) -> Vec<Customer
                 (
                     "Phone".to_string(),
                     optional_value(detail.customer.phone.clone()),
+                ),
+            ],
+        },
+        CustomerDetailSectionRows {
+            id: "account-health-summary",
+            label: "Account Health",
+            rows: vec![
+                (
+                    "Health".to_string(),
+                    customer_account_health_status_label(&detail.account_health),
+                ),
+                ("Score".to_string(), detail.account_health.score.to_string()),
+                (
+                    "Summary".to_string(),
+                    optional_value(Some(detail.account_health.summary.clone())),
+                ),
+                (
+                    "Factors".to_string(),
+                    detail.account_health.factors.len().to_string(),
+                ),
+            ],
+        },
+        CustomerDetailSectionRows {
+            id: "churn-risk-summary",
+            label: "Churn Risk",
+            rows: vec![
+                (
+                    "Risk".to_string(),
+                    customer_churn_risk_state_label(&detail.churn_risk),
+                ),
+                ("Score".to_string(), detail.churn_risk.score.to_string()),
+                (
+                    "At-risk reason".to_string(),
+                    optional_value(detail.churn_risk.at_risk_reason.clone()),
+                ),
+                (
+                    "Account owner tasks".to_string(),
+                    detail.churn_risk.account_owner_task_ids.len().to_string(),
                 ),
             ],
         },
@@ -4914,6 +6364,109 @@ fn customer_scorecard_period_value(scorecard: &CustomerScorecardRecord) -> Strin
     }
 }
 
+fn customer_account_health_table_rows(health: &CustomerAccountHealthRecord) -> Vec<Vec<String>> {
+    health
+        .factors
+        .iter()
+        .map(|factor| {
+            vec![
+                customer_account_health_factor_label(factor),
+                factor.status.replace('_', " "),
+                customer_account_health_impact_label(factor.score_impact),
+                customer_account_health_source_label(factor),
+            ]
+        })
+        .collect()
+}
+
+fn customer_account_health_status_label(health: &CustomerAccountHealthRecord) -> String {
+    format!(
+        "{} ({})",
+        match health.health_state.as_str() {
+            "healthy" => "Healthy",
+            "watch" => "Watch",
+            "at_risk" => "At risk",
+            "critical" => "Critical",
+            _ => "Unknown",
+        },
+        health.score
+    )
+}
+
+fn customer_account_health_factor_label(factor: &CustomerAccountHealthFactorRecord) -> String {
+    let mut label = factor.label.clone();
+    if !factor.evidence.is_empty() {
+        label.push_str(": ");
+        label.push_str(&factor.evidence);
+    }
+    label
+}
+
+fn customer_account_health_impact_label(score_impact: i32) -> String {
+    if score_impact > 0 {
+        format!("+{score_impact}")
+    } else {
+        score_impact.to_string()
+    }
+}
+
+fn customer_account_health_source_label(factor: &CustomerAccountHealthFactorRecord) -> String {
+    let record_count = factor.source_record_ids.len();
+    if record_count > 0 {
+        format!("{} ({} source records)", factor.source_href, record_count)
+    } else {
+        format!("{} (source records)", factor.source_href)
+    }
+}
+
+fn customer_churn_risk_table_rows(churn_risk: &CustomerChurnRiskRecord) -> Vec<Vec<String>> {
+    churn_risk
+        .reasons
+        .iter()
+        .map(|reason| {
+            vec![
+                customer_churn_risk_reason_label(reason),
+                reason.severity.clone(),
+                customer_account_health_impact_label(reason.score_impact),
+                customer_churn_risk_source_label(reason),
+            ]
+        })
+        .collect()
+}
+
+fn customer_churn_risk_state_label(churn_risk: &CustomerChurnRiskRecord) -> String {
+    let state = match churn_risk.risk_state.as_str() {
+        "stable" => "Stable",
+        "watch" => "Watch",
+        "at_risk" => "At risk",
+        "critical" => "Critical",
+        _ => "Unknown",
+    };
+    if churn_risk.at_risk {
+        format!("{state} ({})", churn_risk.score)
+    } else {
+        format!("{state} ({})", churn_risk.score)
+    }
+}
+
+fn customer_churn_risk_reason_label(reason: &CustomerChurnRiskReasonRecord) -> String {
+    let mut label = reason.label.clone();
+    if !reason.evidence.is_empty() {
+        label.push_str(": ");
+        label.push_str(&reason.evidence);
+    }
+    label
+}
+
+fn customer_churn_risk_source_label(reason: &CustomerChurnRiskReasonRecord) -> String {
+    let record_count = reason.source_record_ids.len();
+    if record_count > 0 {
+        format!("{} ({} source records)", reason.source_href, record_count)
+    } else {
+        format!("{} (source records)", reason.source_href)
+    }
+}
+
 fn customer_detail_records_table(
     id: &'static str,
     label: &'static str,
@@ -5104,6 +6657,390 @@ fn customer_portal_visible_records(user: &CustomerPortalUserRecord) -> String {
     }
 }
 
+fn customer_portal_impersonation_table_rows(
+    sessions: &[CustomerPortalImpersonationSessionRecord],
+) -> Vec<Vec<String>> {
+    sessions
+        .iter()
+        .map(|session| {
+            vec![
+                session.target_portal_user_email.clone(),
+                customer_portal_impersonation_state_label(session),
+                customer_portal_impersonation_actor_time(session),
+                customer_portal_impersonation_controls(session),
+            ]
+        })
+        .collect()
+}
+
+fn customer_portal_impersonation_state_label(
+    session: &CustomerPortalImpersonationSessionRecord,
+) -> String {
+    let mut parts = vec![session.state.clone()];
+    if let Some(ended_at) = session.ended_at.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("ended {}", compact_date(ended_at)));
+    }
+    parts.push(format!("reason {}", session.reason));
+    parts.join(" | ")
+}
+
+fn customer_portal_impersonation_actor_time(
+    session: &CustomerPortalImpersonationSessionRecord,
+) -> String {
+    format!(
+        "{} / {}",
+        session.actor_user_id,
+        compact_date(&session.started_at)
+    )
+}
+
+fn customer_portal_impersonation_controls(
+    session: &CustomerPortalImpersonationSessionRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if session.mutation_allowed {
+        parts.push("mutation allowed".to_string());
+    } else {
+        parts.push("read only".to_string());
+    }
+    if let Some(correlation_id) = session
+        .correlation_id
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("correlation {correlation_id}"));
+    }
+    parts.join(", ")
+}
+
+fn customer_api_subscriptions_table_rows(
+    subscriptions: &[CustomerApiSubscriptionRecord],
+) -> Vec<Vec<String>> {
+    subscriptions
+        .iter()
+        .map(|subscription| {
+            vec![
+                customer_api_subscription_endpoint_label(subscription),
+                subscription.event_types.join(", "),
+                customer_api_subscription_state_label(subscription),
+                customer_api_subscription_delivery_label(subscription),
+            ]
+        })
+        .collect()
+}
+
+fn customer_api_subscription_endpoint_label(
+    subscription: &CustomerApiSubscriptionRecord,
+) -> String {
+    let mut parts = vec![subscription.endpoint.clone()];
+    if subscription.endpoint_redacted {
+        parts.push("endpoint_redacted".to_string());
+    }
+    if subscription.secret_ref_redacted || subscription.secret_ref.is_some() {
+        parts.push("secret_ref_redacted".to_string());
+    }
+    parts.join(" | ")
+}
+
+fn customer_api_subscription_state_label(subscription: &CustomerApiSubscriptionRecord) -> String {
+    let mut parts = vec![subscription.status.clone()];
+    if let Some(owner) = subscription
+        .owner_user_id
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("owner {owner}"));
+    }
+    parts.join(" | ")
+}
+
+fn customer_api_subscription_delivery_label(
+    subscription: &CustomerApiSubscriptionRecord,
+) -> String {
+    let mut parts = Vec::new();
+    parts.push(
+        subscription
+            .last_delivery_state
+            .clone()
+            .unwrap_or_else(|| "never_sent".to_string()),
+    );
+    if let Some(last_delivery_at) = subscription
+        .last_delivery_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(compact_date(last_delivery_at));
+    }
+    if let Some(notes) = subscription
+        .notes
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(notes.clone());
+    }
+    parts.join(" | ")
+}
+
+fn customer_webhook_deliveries_table_rows(
+    deliveries: &[CustomerWebhookDeliveryRecord],
+) -> Vec<Vec<String>> {
+    deliveries
+        .iter()
+        .map(|delivery| {
+            vec![
+                format!(
+                    "{} attempt {} retry count {}",
+                    delivery.event_type, delivery.attempt_number, delivery.retry_count
+                ),
+                customer_webhook_delivery_state_label(delivery),
+                customer_webhook_delivery_failure_label(delivery),
+                customer_webhook_delivery_controls_label(delivery),
+            ]
+        })
+        .collect()
+}
+
+fn customer_webhook_delivery_state_label(delivery: &CustomerWebhookDeliveryRecord) -> String {
+    let mut parts = vec![delivery.delivery_status.clone()];
+    if let Some(response_code) = delivery.response_code {
+        parts.push(format!("response code {response_code}"));
+    }
+    if let Some(delivered_at) = delivery
+        .delivered_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("delivered {}", compact_date(delivered_at)));
+    }
+    if let Some(suppressed_at) = delivery
+        .suppressed_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("suppressed {}", compact_date(suppressed_at)));
+    }
+    parts.join(" | ")
+}
+
+fn customer_webhook_delivery_failure_label(delivery: &CustomerWebhookDeliveryRecord) -> String {
+    let mut parts = Vec::new();
+    if let Some(reason) = delivery
+        .failure_reason
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("failure reason {reason}"));
+    }
+    if let Some(task_id) = delivery.task_id.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("task {task_id}"));
+    } else if delivery.delivery_status == "failed" {
+        parts.push("Link failed deliveries to Tasks".to_string());
+    }
+    if parts.is_empty() {
+        "-".to_string()
+    } else {
+        parts.join(" | ")
+    }
+}
+
+fn customer_webhook_delivery_controls_label(delivery: &CustomerWebhookDeliveryRecord) -> String {
+    let mut parts = vec!["retry".to_string(), "suppression".to_string()];
+    if delivery.payload_redacted {
+        parts.push("payload_redacted".to_string());
+        parts.push("Redact payloads unless permissioned".to_string());
+    }
+    if let Some(next_retry_at) = delivery
+        .next_retry_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("next retry {}", compact_date(next_retry_at)));
+    }
+    if let Some(reason) = delivery
+        .suppression_reason
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("suppression reason {reason}"));
+    }
+    parts.join(" | ")
+}
+
+fn customer_reference_validation_patterns_table_rows(
+    patterns: &[CustomerReferenceValidationPatternRecord],
+) -> Vec<Vec<String>> {
+    patterns
+        .iter()
+        .map(|pattern| {
+            vec![
+                pattern.reference_name.clone(),
+                customer_reference_validation_pattern_rule_label(pattern),
+                customer_reference_validation_pattern_surface_label(pattern),
+                customer_reference_validation_pattern_date_label(pattern),
+            ]
+        })
+        .collect()
+}
+
+fn customer_reference_validation_pattern_rule_label(
+    pattern: &CustomerReferenceValidationPatternRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(regex_pattern) = pattern
+        .regex_pattern
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("regex patterns {regex_pattern}"));
+    }
+    match (pattern.min_length, pattern.max_length) {
+        (Some(min), Some(max)) => parts.push(format!("length rules {min}-{max}")),
+        (Some(min), None) => parts.push(format!("min length {min}")),
+        (None, Some(max)) => parts.push(format!("max length {max}")),
+        (None, None) => {}
+    }
+    if pattern.unique_per_load {
+        parts.push("uniqueness rules".to_string());
+    }
+    if parts.is_empty() {
+        "-".to_string()
+    } else {
+        parts.join(" | ")
+    }
+}
+
+fn customer_reference_validation_pattern_surface_label(
+    pattern: &CustomerReferenceValidationPatternRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if pattern.required_for_new_load {
+        parts.push("New Load");
+    }
+    if pattern.required_for_tender_intake {
+        parts.push("tender intake");
+    }
+    if let Some(message) = pattern
+        .operator_error_message
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(message.as_str());
+    } else {
+        parts.push("operator-facing validation errors");
+    }
+    parts.join(" | ")
+}
+
+fn customer_reference_validation_pattern_date_label(
+    pattern: &CustomerReferenceValidationPatternRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(start) = pattern
+        .effective_start_date
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("effective dates start {}", compact_date(start)));
+    }
+    if let Some(end) = pattern
+        .effective_end_date
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("end {}", compact_date(end)));
+    }
+    if let Some(notes) = pattern.notes.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(notes.clone());
+    }
+    if parts.is_empty() {
+        "-".to_string()
+    } else {
+        parts.join(" | ")
+    }
+}
+
+fn customer_facility_appointment_scheduling_table_rows(
+    scheduling: &CustomerFacilityAppointmentSchedulingRecord,
+) -> Vec<Vec<String>> {
+    vec![vec![
+        customer_facility_appointment_scheduling_provider_label(scheduling),
+        customer_facility_appointment_scheduling_state_label(scheduling),
+        customer_facility_appointment_scheduling_links_label(scheduling),
+        customer_facility_appointment_scheduling_failure_label(scheduling),
+    ]]
+}
+
+fn customer_facility_appointment_scheduling_provider_label(
+    scheduling: &CustomerFacilityAppointmentSchedulingRecord,
+) -> String {
+    let mut parts = vec![if scheduling.scheduling_provider.is_empty() {
+        "none".to_string()
+    } else {
+        scheduling.scheduling_provider.replace('_', " ")
+    }];
+    if scheduling.credentials_redacted || scheduling.credentials_reference.is_some() {
+        parts.push("customer_facility_scheduling_credentials_redacted".to_string());
+    }
+    parts.push(format!(
+        "scheduling rules {}",
+        scheduling
+            .scheduling_rules
+            .as_object()
+            .map(|rules| rules.len())
+            .unwrap_or(0)
+    ));
+    parts.join(" | ")
+}
+
+fn customer_facility_appointment_scheduling_state_label(
+    scheduling: &CustomerFacilityAppointmentSchedulingRecord,
+) -> String {
+    if scheduling.enabled {
+        "enabled state active".to_string()
+    } else {
+        "enabled state disabled".to_string()
+    }
+}
+
+fn customer_facility_appointment_scheduling_links_label(
+    scheduling: &CustomerFacilityAppointmentSchedulingRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if scheduling.links_to_loads {
+        parts.push("Loads");
+    }
+    if scheduling.links_to_tracking {
+        parts.push("Tracking");
+    }
+    if parts.is_empty() {
+        "-".to_string()
+    } else {
+        parts.join(" | ")
+    }
+}
+
+fn customer_facility_appointment_scheduling_failure_label(
+    scheduling: &CustomerFacilityAppointmentSchedulingRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(reason) = scheduling
+        .last_failure_reason
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("scheduling failures {reason}"));
+    } else {
+        parts.push("scheduling failures none".to_string());
+    }
+    if scheduling.credentials_redacted {
+        parts.push("without exposing credentials".to_string());
+    }
+    if let Some(notes) = scheduling.notes.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(notes.clone());
+    }
+    parts.join(" | ")
+}
+
 fn customer_communication_preferences_table_rows(
     preferences: &[CustomerCommunicationPreferenceRecord],
 ) -> Vec<Vec<String>> {
@@ -5146,6 +7083,269 @@ fn customer_communication_restrictions(
         "-".to_string()
     } else {
         restrictions.join(", ")
+    }
+}
+
+fn customer_communication_template_table_rows(
+    templates: &[CustomerCommunicationTemplateRecord],
+) -> Vec<Vec<String>> {
+    templates
+        .iter()
+        .map(|template| {
+            vec![
+                template.template_name.clone(),
+                customer_communication_template_use(template),
+                customer_communication_template_approval_label(template),
+                customer_communication_template_merge_fields(template),
+            ]
+        })
+        .collect()
+}
+
+fn customer_communication_template_use(template: &CustomerCommunicationTemplateRecord) -> String {
+    format!(
+        "{} / {}",
+        template.template_type.replace('_', " "),
+        template.channel
+    )
+}
+
+fn customer_communication_template_approval_label(
+    template: &CustomerCommunicationTemplateRecord,
+) -> String {
+    let mut parts = vec![template.approval_status.replace('_', " ")];
+    if template.active {
+        parts.push("active".to_string());
+    }
+    if let Some(approved_at) = template
+        .approved_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("approved {}", compact_date(approved_at)));
+    }
+    parts.join(", ")
+}
+
+fn customer_communication_template_merge_fields(
+    template: &CustomerCommunicationTemplateRecord,
+) -> String {
+    if template.restricted_content_redacted {
+        return "restricted merge fields redacted".to_string();
+    }
+    let mut parts = Vec::new();
+    if !template.merge_fields.is_empty() {
+        parts.push(format!("fields {}", template.merge_fields.join(", ")));
+    }
+    if !template.restricted_merge_fields.is_empty() {
+        parts.push(format!(
+            "restricted {}",
+            template.restricted_merge_fields.join(", ")
+        ));
+    }
+    if parts.is_empty() {
+        "-".to_string()
+    } else {
+        parts.join(" | ")
+    }
+}
+
+fn customer_notification_consent_table_rows(
+    notification_consents: &[CustomerNotificationConsentRecord],
+) -> Vec<Vec<String>> {
+    notification_consents
+        .iter()
+        .map(|consent| {
+            vec![
+                customer_notification_consent_channel_label(&consent.notification_channel),
+                customer_notification_consent_state_label(consent),
+                customer_notification_consent_links_label(consent),
+                customer_notification_consent_controls_label(consent),
+            ]
+        })
+        .collect()
+}
+
+fn customer_notification_consent_channel_label(channel: &str) -> String {
+    match channel {
+        "email" => "email".to_string(),
+        "sms" => "SMS".to_string(),
+        "portal" => "portal".to_string(),
+        "edi" => "EDI".to_string(),
+        "automated" => "automated notifications".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn customer_notification_consent_state_label(
+    consent: &CustomerNotificationConsentRecord,
+) -> String {
+    let mut parts = vec![consent.consent_state.replace('_', " ")];
+    if let Some(source) = consent
+        .consent_source
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("source {source}"));
+    }
+    if let Some(consented_at) = consent
+        .consented_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("consented {}", compact_date(consented_at)));
+    }
+    if let Some(revoked_at) = consent
+        .revoked_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("revoked {}", compact_date(revoked_at)));
+    }
+    parts.join(", ")
+}
+
+fn customer_notification_consent_links_label(
+    consent: &CustomerNotificationConsentRecord,
+) -> String {
+    let mut links = Vec::new();
+    if let Some(contact_id) = consent
+        .contact_id
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        links.push(format!("contact {contact_id}"));
+    }
+    if let Some(preference_id) = consent
+        .communication_preference_id
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        links.push(format!("communication preferences {preference_id}"));
+    }
+    if links.is_empty() {
+        "-".to_string()
+    } else {
+        links.join(" | ")
+    }
+}
+
+fn customer_notification_consent_controls_label(
+    consent: &CustomerNotificationConsentRecord,
+) -> String {
+    let mut controls = Vec::new();
+    match consent.consent_state.as_str() {
+        "granted" | "not_required" => controls.push("sending allowed".to_string()),
+        "revoked" => controls.push("prevent sending: revoked".to_string()),
+        _ => controls.push("prevent sending: consent missing or pending".to_string()),
+    }
+    if let Some(notes) = consent.notes.as_ref().filter(|value| !value.is_empty()) {
+        controls.push(notes.clone());
+    }
+    controls.join(" | ")
+}
+
+fn customer_security_incident_table_rows(
+    incidents: &[CustomerSecurityIncidentRecord],
+) -> Vec<Vec<String>> {
+    incidents
+        .iter()
+        .map(|incident| {
+            vec![
+                customer_security_incident_summary_label(incident),
+                customer_security_incident_status_label(incident),
+                customer_security_incident_links_label(incident),
+                customer_security_incident_details_label(incident),
+            ]
+        })
+        .collect()
+}
+
+fn customer_security_incident_summary_label(incident: &CustomerSecurityIncidentRecord) -> String {
+    let mut parts = vec![incident.title.clone()];
+    parts.push(format!("key {}", incident.incident_key));
+    if let Some(owner) = incident
+        .owner_user_id
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("owner {owner}"));
+    }
+    parts.push(format!("severity {}", incident.severity));
+    parts.join(", ")
+}
+
+fn customer_security_incident_status_label(incident: &CustomerSecurityIncidentRecord) -> String {
+    let mut parts = vec![incident.status.clone()];
+    if let Some(opened_at) = incident
+        .opened_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("opened {}", compact_date(opened_at)));
+    }
+    if let Some(resolved_at) = incident
+        .resolved_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("resolved {}", compact_date(resolved_at)));
+    }
+    parts.join(", ")
+}
+
+fn customer_security_incident_links_label(incident: &CustomerSecurityIncidentRecord) -> String {
+    let mut links = Vec::new();
+    if !incident.portal_user_ids.is_empty() {
+        links.push(format!("portal users {}", incident.portal_user_ids.len()));
+    }
+    if !incident.api_subscription_ids.is_empty() {
+        links.push(format!(
+            "API subscriptions {}",
+            incident.api_subscription_ids.len()
+        ));
+    }
+    if !incident.audit_event_ids.is_empty() {
+        links.push(format!("audit events {}", incident.audit_event_ids.len()));
+    }
+    if !incident.task_ids.is_empty() {
+        links.push(format!("tasks {}", incident.task_ids.len()));
+    }
+    if links.is_empty() {
+        "-".to_string()
+    } else {
+        links.join(" | ")
+    }
+}
+
+fn customer_security_incident_details_label(incident: &CustomerSecurityIncidentRecord) -> String {
+    if incident.details_restricted {
+        return "permission-gated incident details".to_string();
+    }
+    let mut details = Vec::new();
+    if !incident.affected_systems.is_empty() {
+        details.push(format!(
+            "affected systems {}",
+            incident.affected_systems.join(", ")
+        ));
+    }
+    if let Some(resolution) = incident
+        .resolution
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        details.push(format!("resolution {resolution}"));
+    }
+    if let Some(detail) = incident.details.as_ref().filter(|value| !value.is_empty()) {
+        details.push(detail.clone());
+    }
+    if let Some(notes) = incident.notes.as_ref().filter(|value| !value.is_empty()) {
+        details.push(notes.clone());
+    }
+    if details.is_empty() {
+        "-".to_string()
+    } else {
+        details.join(" | ")
     }
 }
 
@@ -5199,6 +7399,262 @@ fn customer_sla_calendar_inheritance(calendar: &CustomerSlaCalendarRecord) -> St
     }
 }
 
+fn customer_holiday_calendar_import_table_rows(
+    preview: &CustomerHolidayCalendarImportPreview,
+) -> Vec<Vec<String>> {
+    vec![vec![
+        customer_holiday_calendar_import_state_label(preview),
+        format!(
+            "customer and location holidays: {} customer | {} location",
+            preview.customer_holiday_count, preview.location_holiday_count
+        ),
+        customer_holiday_calendar_import_rejection_label(preview),
+        customer_holiday_calendar_import_controls_label(preview),
+    ]]
+}
+
+fn customer_holiday_calendar_import_state_label(
+    preview: &CustomerHolidayCalendarImportPreview,
+) -> String {
+    if preview.validation_only {
+        "holiday_calendar_import preview".to_string()
+    } else if preview.rejected_holidays.is_empty() {
+        "holiday_calendar_import ready".to_string()
+    } else {
+        "holiday_calendar_import blocked".to_string()
+    }
+}
+
+fn customer_holiday_calendar_import_rejection_label(
+    preview: &CustomerHolidayCalendarImportPreview,
+) -> String {
+    let mut parts = Vec::new();
+    if !preview.duplicate_dates.is_empty() {
+        parts.push(format!("duplicate dates {}", preview.duplicate_dates.len()));
+    }
+    if !preview.timezone_conflicts.is_empty() {
+        parts.push(format!(
+            "timezone conflicts {}",
+            preview.timezone_conflicts.len()
+        ));
+    }
+    if !preview.inactive_calendars.is_empty() {
+        parts.push(format!(
+            "inactive calendars {}",
+            preview.inactive_calendars.len()
+        ));
+    }
+    let invalid_dates = preview
+        .rejected_holidays
+        .iter()
+        .filter(|row| row.reason == "invalid_customer_holiday_calendar_import_date")
+        .count();
+    if invalid_dates > 0 {
+        parts.push(format!("invalid dates {invalid_dates}"));
+    }
+    if parts.is_empty() {
+        "-".to_string()
+    } else {
+        parts.join(" | ")
+    }
+}
+
+fn customer_holiday_calendar_import_controls_label(
+    preview: &CustomerHolidayCalendarImportPreview,
+) -> String {
+    let mut parts = Vec::new();
+    parts.push("Preview changes before import".to_string());
+    parts.push("Audit imported calendar changes".to_string());
+    if let Some(timezone) = preview.timezone.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("timezone {timezone}"));
+    }
+    if preview.applies_to_customer_calendar {
+        parts.push("customer calendar".to_string());
+    }
+    if preview.applies_to_location_calendars {
+        parts.push("location calendars".to_string());
+    }
+    parts.join(" | ")
+}
+
+fn customer_data_retention_policy_table_rows(
+    policy: &CustomerDataRetentionPolicyRecord,
+) -> Vec<Vec<String>> {
+    customer_data_retention_policy_categories()
+        .iter()
+        .map(|category| {
+            vec![
+                category.replace('_', " "),
+                customer_data_retention_period_label(policy, category),
+                customer_data_retention_policy_state_label(policy, category),
+                customer_data_retention_purge_label(policy, category),
+            ]
+        })
+        .collect()
+}
+
+fn customer_data_retention_policy_categories() -> [&'static str; 8] {
+    [
+        "profile",
+        "contacts",
+        "locations",
+        "documents",
+        "notes",
+        "audit",
+        "api_events",
+        "portal_users",
+    ]
+}
+
+fn customer_data_retention_period_label(
+    policy: &CustomerDataRetentionPolicyRecord,
+    category: &str,
+) -> String {
+    let days = policy
+        .retention_rules
+        .get(category)
+        .and_then(|rule| rule.get("retention_period_days"))
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0);
+    if days > 0 {
+        format!("retention_period_days {days}")
+    } else {
+        "retention_period_days -".to_string()
+    }
+}
+
+fn customer_data_retention_policy_state_label(
+    policy: &CustomerDataRetentionPolicyRecord,
+    category: &str,
+) -> String {
+    let category_hold = policy
+        .retention_rules
+        .get(category)
+        .and_then(|rule| rule.get("legal_hold_override"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if policy.legal_hold_override || category_hold {
+        "legal_hold_override active | legal hold overrides enforced".to_string()
+    } else {
+        "legal_hold_override inactive".to_string()
+    }
+}
+
+fn customer_data_retention_purge_label(
+    policy: &CustomerDataRetentionPolicyRecord,
+    category: &str,
+) -> String {
+    let purge_rule = policy.purge_eligible_after.get(category).or_else(|| {
+        policy
+            .purge_policy
+            .get("purge_eligibility")
+            .and_then(|eligibility| eligibility.get(category))
+    });
+    let mut parts = vec!["purge eligibility".to_string()];
+    if let Some(after) = purge_rule
+        .and_then(|rule| rule.get("purge_eligible_after"))
+        .and_then(serde_json::Value::as_i64)
+    {
+        parts.push(format!("purge_eligible_after {after}"));
+    }
+    if let Some(reason) = purge_rule
+        .and_then(|rule| rule.get("purge_blocked_reason"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("purge_blocked_reason {reason}"));
+    } else if let Some(reason) = policy
+        .purge_blocked_reason
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("purge_blocked_reason {reason}"));
+    } else {
+        parts.push("purge_blocked_reason none".to_string());
+    }
+    if let Some(notes) = policy.notes.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(notes.clone());
+    }
+    parts.join(" | ")
+}
+
+fn customer_purge_workflow_table_rows(workflow: &CustomerPurgeWorkflowRecord) -> Vec<Vec<String>> {
+    vec![vec![
+        customer_purge_workflow_state_label(workflow),
+        customer_purge_workflow_eligibility_label(workflow),
+        customer_purge_workflow_references_label(workflow),
+        customer_purge_workflow_affected_records_label(workflow),
+    ]]
+}
+
+fn customer_purge_workflow_state_label(workflow: &CustomerPurgeWorkflowRecord) -> String {
+    let mut parts = vec![if workflow.decision_state.is_empty() {
+        "not_previewed".to_string()
+    } else {
+        workflow.decision_state.replace('_', " ")
+    }];
+    if workflow.confirmed {
+        parts.push("confirmed".to_string());
+    }
+    if let Some(reason) = workflow.reason.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("purge decisions {reason}"));
+    } else {
+        parts.push("purge decisions pending".to_string());
+    }
+    parts.join(" | ")
+}
+
+fn customer_purge_workflow_eligibility_label(workflow: &CustomerPurgeWorkflowRecord) -> String {
+    let mut parts = vec![format!(
+        "retention eligibility {}",
+        yes_no(workflow.retention_eligible)
+    )];
+    parts.push(format!("legal hold {}", yes_no(workflow.legal_hold_active)));
+    if let Some(blockers) = workflow.blockers.as_array() {
+        parts.push(format!("blockers {}", blockers.len()));
+    }
+    parts.join(" | ")
+}
+
+fn customer_purge_workflow_references_label(workflow: &CustomerPurgeWorkflowRecord) -> String {
+    let count = workflow
+        .active_operational_references
+        .get("active operational references")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0);
+    format!("active operational references {count}")
+}
+
+fn customer_purge_workflow_affected_records_label(
+    workflow: &CustomerPurgeWorkflowRecord,
+) -> String {
+    let affected = &workflow.affected_records;
+    let fields = [
+        "profile",
+        "contacts",
+        "locations",
+        "documents",
+        "notes",
+        "audit",
+        "api_events",
+        "portal_users",
+    ];
+    let summary = fields
+        .iter()
+        .map(|field| {
+            format!(
+                "{field} {}",
+                affected
+                    .get(*field)
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    format!("affected records before purge | {summary}")
+}
+
 fn customer_compliance_record_table_rows(records: &[CustomerComplianceRecord]) -> Vec<Vec<String>> {
     records
         .iter()
@@ -5241,6 +7697,167 @@ fn customer_compliance_controls(record: &CustomerComplianceRecord) -> String {
         "-".to_string()
     } else {
         controls.join(", ")
+    }
+}
+
+fn customer_carrier_insurance_requirement_table_rows(
+    requirements: &[CustomerCarrierInsuranceRequirementRecord],
+) -> Vec<Vec<String>> {
+    requirements
+        .iter()
+        .map(|requirement| {
+            vec![
+                customer_carrier_insurance_coverage_label(requirement),
+                customer_carrier_insurance_minimum(requirement),
+                customer_carrier_insurance_assignment(requirement),
+                optional_value(
+                    requirement
+                        .blocker_message
+                        .clone()
+                        .or_else(|| requirement.notes.clone()),
+                ),
+            ]
+        })
+        .collect()
+}
+
+fn customer_carrier_insurance_coverage_label(
+    requirement: &CustomerCarrierInsuranceRequirementRecord,
+) -> String {
+    match requirement.coverage_type.as_str() {
+        "auto_liability" => "Auto liability".to_string(),
+        "cargo" => "Cargo".to_string(),
+        "general_liability" => "General liability".to_string(),
+        "trailer_interchange" => "Trailer interchange".to_string(),
+        "workers_comp" => "Workers comp".to_string(),
+        "hazmat" => "Hazmat".to_string(),
+        "custom" => "Custom".to_string(),
+        value => value.replace('_', " "),
+    }
+}
+
+fn customer_carrier_insurance_minimum(
+    requirement: &CustomerCarrierInsuranceRequirementRecord,
+) -> String {
+    requirement
+        .minimum_coverage_amount
+        .as_ref()
+        .filter(|value| !value.is_empty())
+        .map(|amount| format!("{} {}", requirement.currency, amount))
+        .unwrap_or_else(|| "Required".to_string())
+}
+
+fn customer_carrier_insurance_assignment(
+    requirement: &CustomerCarrierInsuranceRequirementRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if requirement.required {
+        parts.push("required".to_string());
+    } else {
+        parts.push("optional".to_string());
+    }
+    if requirement.validate_before_assignment {
+        parts.push("blocks assignment".to_string());
+    }
+    if let Some(effective) = requirement.effective_date.as_deref() {
+        parts.push(format!("from {effective}"));
+    }
+    if let Some(expiration) = requirement.expiration_date.as_deref() {
+        parts.push(format!("until {expiration}"));
+    }
+    parts.join(", ")
+}
+
+fn customer_carrier_compliance_requirement_table_rows(
+    requirements: &[CustomerCarrierComplianceRequirementRecord],
+) -> Vec<Vec<String>> {
+    requirements
+        .iter()
+        .map(|requirement| {
+            vec![
+                customer_carrier_compliance_requirement_label(requirement),
+                customer_carrier_compliance_links(requirement),
+                customer_carrier_compliance_assignment(requirement),
+                customer_carrier_compliance_override(requirement),
+            ]
+        })
+        .collect()
+}
+
+fn customer_carrier_compliance_requirement_label(
+    requirement: &CustomerCarrierComplianceRequirementRecord,
+) -> String {
+    format!(
+        "{} - {}",
+        requirement.requirement_type.replace('_', " "),
+        requirement.requirement_label
+    )
+}
+
+fn customer_carrier_compliance_links(
+    requirement: &CustomerCarrierComplianceRequirementRecord,
+) -> String {
+    let mut links = Vec::new();
+    if requirement.carrier_id.is_some() {
+        links.push("Carrier".to_string());
+    }
+    if requirement.document_id.is_some() {
+        links.push("Document".to_string());
+    }
+    if let Some(equipment) = requirement
+        .equipment_type
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        links.push(format!("equipment {equipment}"));
+    }
+    if let Some(certification) = requirement
+        .certification_type
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        links.push(format!("cert {certification}"));
+    }
+    if links.is_empty() {
+        "-".to_string()
+    } else {
+        links.join(", ")
+    }
+}
+
+fn customer_carrier_compliance_assignment(
+    requirement: &CustomerCarrierComplianceRequirementRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if requirement.required {
+        parts.push("required".to_string());
+    } else {
+        parts.push("optional".to_string());
+    }
+    if requirement.block_assignment {
+        parts.push("blocks assignment".to_string());
+    }
+    if let Some(effective) = requirement.effective_date.as_deref() {
+        parts.push(format!("from {effective}"));
+    }
+    if let Some(expiration) = requirement.expiration_date.as_deref() {
+        parts.push(format!("until {expiration}"));
+    }
+    parts.join(", ")
+}
+
+fn customer_carrier_compliance_override(
+    requirement: &CustomerCarrierComplianceRequirementRecord,
+) -> String {
+    if requirement.override_allowed {
+        optional_value(requirement.override_reason.clone())
+    } else {
+        optional_value(
+            requirement
+                .blocker_message
+                .clone()
+                .or_else(|| requirement.notes.clone()),
+        )
     }
 }
 
@@ -5547,6 +8164,279 @@ fn customer_notification_state_change_summary(
     parts.join(" | ")
 }
 
+fn customer_margin_policy_table_rows(policy: &CustomerMarginPolicyRecord) -> Vec<Vec<String>> {
+    vec![vec![
+        customer_margin_policy_limits(policy),
+        customer_margin_policy_approval(policy),
+        customer_margin_policy_workflow(policy),
+        optional_value(policy.notes.clone()),
+    ]]
+}
+
+fn customer_margin_policy_limits(policy: &CustomerMarginPolicyRecord) -> String {
+    if policy.financial_restricted {
+        return "Restricted".to_string();
+    }
+    let mut parts = Vec::new();
+    if let Some(margin) = policy
+        .minimum_margin_pct
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("minimum {margin}%"));
+    }
+    if let Some(threshold) = policy
+        .approval_threshold_amount
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("threshold {threshold}"));
+    }
+    if let Some(effective) = policy
+        .effective_date
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("effective {}", compact_date(effective)));
+    }
+    if let Some(expiration) = policy
+        .expiration_date
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("expires {}", compact_date(expiration)));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_margin_policy_approval(policy: &CustomerMarginPolicyRecord) -> String {
+    if policy.financial_restricted {
+        return "Restricted".to_string();
+    }
+    policy
+        .exception_approver
+        .clone()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn customer_margin_policy_workflow(policy: &CustomerMarginPolicyRecord) -> String {
+    let mut parts = Vec::new();
+    if policy.new_load_enforcement {
+        parts.push("New Load".to_string());
+    }
+    if policy.pricing_workflow_required {
+        parts.push("pricing approval".to_string());
+    }
+    if let Some(queue) = policy
+        .pricing_review_queue
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("queue {queue}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_lane_profitability_table_rows(
+    lanes: &[CustomerLaneProfitabilityRecord],
+) -> Vec<Vec<String>> {
+    lanes
+        .iter()
+        .map(|lane| {
+            vec![
+                customer_lane_profitability_lane_label(lane),
+                format!("volume {}", lane.volume),
+                customer_lane_profitability_financial_label(lane),
+                customer_lane_profitability_links_label(lane),
+            ]
+        })
+        .collect()
+}
+
+fn customer_lane_profitability_lane_label(lane: &CustomerLaneProfitabilityRecord) -> String {
+    let origin = lane.origin.as_deref().filter(|value| !value.is_empty());
+    let destination = lane
+        .destination
+        .as_deref()
+        .filter(|value| !value.is_empty());
+    match (origin, destination) {
+        (Some(origin), Some(destination)) => format!("{origin} to {destination}"),
+        _ => lane.lane_key.clone(),
+    }
+}
+
+fn customer_lane_profitability_financial_label(lane: &CustomerLaneProfitabilityRecord) -> String {
+    if lane.financial_restricted {
+        return "redact financial fields".to_string();
+    }
+
+    let mut parts = Vec::new();
+    if let Some(value) = lane
+        .average_margin
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("average margin {value}"));
+    }
+    if let Some(value) = lane
+        .accessorial_impact
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("accessorial impact {value}"));
+    }
+    if let Some(value) = lane
+        .claims_impact
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("claims impact {value}"));
+    }
+    if let Some(value) = lane
+        .dispute_impact
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("dispute impact {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_lane_profitability_links_label(lane: &CustomerLaneProfitabilityRecord) -> String {
+    let mut links = Vec::new();
+    if !lane.pricing_workflow_href.is_empty() {
+        links.push(format!("pricing workflow {}", lane.pricing_workflow_href));
+    }
+    if !lane.contract_href.is_empty() {
+        links.push(format!("contract {}", lane.contract_href));
+    }
+    list_or_dash(&links)
+}
+
+fn customer_lane_history_filter_from_query(query: &str) -> CustomerLaneHistoryFilter {
+    match customer_query_value(query, "lane_state").as_str() {
+        "active" => CustomerLaneHistoryFilter::Active,
+        "inactive" => CustomerLaneHistoryFilter::Inactive,
+        _ => CustomerLaneHistoryFilter::All,
+    }
+}
+
+fn customer_lane_history_section_view(
+    filter: CustomerLaneHistoryFilter,
+    rows: Vec<Vec<String>>,
+) -> View {
+    view! {
+        <section id="lane-history" class="detail-section">
+            <div class="grid-header">
+                <h3>"Lane History"</h3>
+                <div class="grid-tools" aria-label="Lane history filters">
+                    <a class:active=move || filter == CustomerLaneHistoryFilter::All href="?lane_state=#lane-history">"All lanes"</a>
+                    <a class:active=move || filter == CustomerLaneHistoryFilter::Active href="?lane_state=active#lane-history">"Active lanes"</a>
+                    <a class:active=move || filter == CustomerLaneHistoryFilter::Inactive href="?lane_state=inactive#lane-history">"Inactive lanes"</a>
+                </div>
+            </div>
+            <table class="data-grid compact-grid">
+                <thead>
+                    <tr>
+                        <th>"Lane"</th>
+                        <th>"Equipment / Mode"</th>
+                        <th>"Volume"</th>
+                        <th>"Last Shipment"</th>
+                        <th>"Service"</th>
+                        <th>"Links"</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {if rows.is_empty() {
+                        view! { <tr><td colspan="6">"No records"</td></tr> }.into_view()
+                    } else {
+                        rows.into_iter().map(|row| view! {
+                            <tr>{row.into_iter().map(|cell| view! { <td>{cell}</td> }).collect_view()}</tr>
+                        }).collect_view().into_view()
+                    }}
+                </tbody>
+            </table>
+        </section>
+    }
+    .into_view()
+}
+
+fn customer_lane_history_table_rows(
+    lanes: &[CustomerLaneHistoryRecord],
+    filter: CustomerLaneHistoryFilter,
+) -> Vec<Vec<String>> {
+    lanes
+        .iter()
+        .filter(|lane| match filter {
+            CustomerLaneHistoryFilter::All => true,
+            CustomerLaneHistoryFilter::Active => lane.active,
+            CustomerLaneHistoryFilter::Inactive => !lane.active,
+        })
+        .map(|lane| {
+            vec![
+                customer_lane_history_lane_label(lane),
+                customer_lane_history_equipment_mode_label(lane),
+                format!("volume {}", lane.volume),
+                customer_lane_history_last_shipment_label(lane),
+                customer_lane_history_service_performance_label(lane),
+                customer_lane_history_links_label(lane),
+            ]
+        })
+        .collect()
+}
+
+fn customer_lane_history_lane_label(lane: &CustomerLaneHistoryRecord) -> String {
+    let origin = lane.origin.as_deref().filter(|value| !value.is_empty());
+    let destination = lane
+        .destination
+        .as_deref()
+        .filter(|value| !value.is_empty());
+    let state = if lane.active { "active" } else { "inactive" };
+    match (origin, destination) {
+        (Some(origin), Some(destination)) => format!("{origin} to {destination} ({state})"),
+        _ => format!("{} ({state})", lane.lane_key),
+    }
+}
+
+fn customer_lane_history_equipment_mode_label(lane: &CustomerLaneHistoryRecord) -> String {
+    let mut parts = Vec::new();
+    if let Some(equipment) = lane.equipment.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("equipment {equipment}"));
+    }
+    if let Some(mode) = lane.mode.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("mode {mode}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_lane_history_last_shipment_label(lane: &CustomerLaneHistoryRecord) -> String {
+    lane.last_shipment_at
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("last shipment {}", compact_date(value)))
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn customer_lane_history_service_performance_label(lane: &CustomerLaneHistoryRecord) -> String {
+    lane.service_performance
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("service performance {value}%"))
+        .unwrap_or_else(|| "service performance -".to_string())
+}
+
+fn customer_lane_history_links_label(lane: &CustomerLaneHistoryRecord) -> String {
+    let mut links = Vec::new();
+    if !lane.loads_href.is_empty() {
+        links.push(format!("Loads {}", lane.loads_href));
+    }
+    if !lane.contracts_href.is_empty() {
+        links.push(format!("Contracts {}", lane.contracts_href));
+    }
+    list_or_dash(&links)
+}
+
 fn customer_automation_rule_table_rows(rules: &[CustomerAutomationRuleRecord]) -> Vec<Vec<String>> {
     rules
         .iter()
@@ -5675,6 +8565,50 @@ fn customer_relationship_role_routing(role: &CustomerRelationshipRoleRecord) -> 
     }
     if let Some(queue) = role.owner_queue.as_ref().filter(|value| !value.is_empty()) {
         parts.push(format!("queue {queue}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_segment_table_rows(segments: &[CustomerSegmentRecord]) -> Vec<Vec<String>> {
+    segments
+        .iter()
+        .map(|segment| {
+            vec![
+                customer_segment_label(segment),
+                customer_segment_rule_summary(segment),
+                optional_value(segment.saved_view_key.clone()),
+                optional_value(segment.notes.clone()),
+            ]
+        })
+        .collect()
+}
+
+fn customer_segment_label(segment: &CustomerSegmentRecord) -> String {
+    if segment.segment_type == "custom" {
+        return segment
+            .custom_segment_name
+            .clone()
+            .unwrap_or_else(|| segment.segment_label.clone());
+    }
+    match segment.segment_type.as_str() {
+        "strategic" => "Strategic",
+        "transactional" => "Transactional",
+        "high_touch" => "High touch",
+        "enterprise" => "Enterprise",
+        "inactive" => "Inactive",
+        "at_risk" => "At risk",
+        _ => segment.segment_label.as_str(),
+    }
+    .to_string()
+}
+
+fn customer_segment_rule_summary(segment: &CustomerSegmentRecord) -> String {
+    let mut parts = Vec::new();
+    if !segment.service_rule_ids.is_empty() {
+        parts.push(format!("service {}", segment.service_rule_ids.len()));
+    }
+    if !segment.automation_rule_ids.is_empty() {
+        parts.push(format!("automation {}", segment.automation_rule_ids.len()));
     }
     list_or_dash(&parts)
 }
@@ -5822,6 +8756,177 @@ fn customer_task_table_rows(tasks: &[CustomerTaskRecord]) -> Vec<Vec<String>> {
             ]
         })
         .collect()
+}
+
+fn customer_onboarding_checklist_template_table_rows(
+    templates: &[CustomerOnboardingChecklistTemplateRecord],
+) -> Vec<Vec<String>> {
+    templates
+        .iter()
+        .flat_map(|template| {
+            if template.items.is_empty() {
+                vec![vec![
+                    customer_onboarding_checklist_template_label(template),
+                    "-".to_string(),
+                    "-".to_string(),
+                    customer_onboarding_checklist_template_state(template),
+                ]]
+            } else {
+                template
+                    .items
+                    .iter()
+                    .map(|item| {
+                        vec![
+                            customer_onboarding_checklist_template_label(template),
+                            customer_onboarding_checklist_item_label(item),
+                            customer_onboarding_checklist_item_owner_due(item),
+                            customer_onboarding_checklist_item_state(item),
+                        ]
+                    })
+                    .collect::<Vec<_>>()
+            }
+        })
+        .collect()
+}
+
+fn customer_onboarding_checklist_template_label(
+    template: &CustomerOnboardingChecklistTemplateRecord,
+) -> String {
+    let mut parts = vec![template.template_name.clone()];
+    if let Some(customer_type) = template
+        .customer_type
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("type {customer_type}"));
+    }
+    if let Some(segment) = template
+        .segment_key
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("segment {segment}"));
+    }
+    parts.join(", ")
+}
+
+fn customer_onboarding_checklist_template_state(
+    template: &CustomerOnboardingChecklistTemplateRecord,
+) -> String {
+    if template.active {
+        "active".to_string()
+    } else {
+        "inactive".to_string()
+    }
+}
+
+fn customer_onboarding_checklist_item_label(
+    item: &CustomerOnboardingChecklistItemRecord,
+) -> String {
+    let required = if item.required {
+        "required"
+    } else {
+        "optional"
+    };
+    format!("{} ({})", item.title, required)
+}
+
+fn customer_onboarding_checklist_item_owner_due(
+    item: &CustomerOnboardingChecklistItemRecord,
+) -> String {
+    let owner = optional_value(item.owner_user_id.clone());
+    let due = item
+        .due_offset_days
+        .map(|days| format!("due offset {days}d"))
+        .unwrap_or_else(|| "no offset".to_string());
+    format!("{owner} / {due}")
+}
+
+fn customer_onboarding_checklist_item_state(
+    item: &CustomerOnboardingChecklistItemRecord,
+) -> String {
+    if item.completed_at.is_some() {
+        format!(
+            "completed by {}",
+            optional_value(item.completed_by_user_id.clone())
+        )
+    } else if item.created_task_id.is_some() {
+        "task created".to_string()
+    } else {
+        "not applied".to_string()
+    }
+}
+
+fn customer_offboarding_workflow_table_rows(
+    response: &CustomerOffboardingWorkflowResponse,
+) -> Vec<Vec<String>> {
+    let workflow = &response.workflow;
+    vec![vec![
+        customer_offboarding_state_label(workflow),
+        customer_offboarding_owner_date(workflow),
+        customer_offboarding_reviews(workflow),
+        customer_offboarding_blocker_label(&response.blockers),
+    ]]
+}
+
+fn customer_offboarding_state_label(workflow: &CustomerOffboardingWorkflowRecord) -> String {
+    let mut parts = vec![workflow.state.replace('_', " ")];
+    if let Some(reason) = workflow.reason.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(reason.clone());
+    }
+    if workflow.completed_at.is_some() {
+        parts.push("historical records preserved".to_string());
+    }
+    parts.join(" | ")
+}
+
+fn customer_offboarding_owner_date(workflow: &CustomerOffboardingWorkflowRecord) -> String {
+    let owner = optional_value(workflow.owner_user_id.clone());
+    let effective = workflow
+        .effective_date
+        .clone()
+        .map(|date| format!("effective {date}"))
+        .unwrap_or_else(|| "no effective date".to_string());
+    format!("{owner} / {effective}")
+}
+
+fn customer_offboarding_reviews(workflow: &CustomerOffboardingWorkflowRecord) -> String {
+    let mut reviews = Vec::new();
+    if workflow.open_load_review_completed {
+        reviews.push("open load review");
+    }
+    if workflow.open_invoice_review_completed {
+        reviews.push("open invoice review");
+    }
+    if workflow.document_retention_review_completed {
+        reviews.push("document retention review");
+    }
+    if workflow.portal_access_removed {
+        reviews.push("portal access removal");
+    }
+    if reviews.is_empty() {
+        "-".to_string()
+    } else {
+        reviews.join(", ")
+    }
+}
+
+fn customer_offboarding_blocker_label(blockers: &[CustomerOffboardingBlocker]) -> String {
+    if blockers.is_empty() {
+        "clear".to_string()
+    } else {
+        blockers
+            .iter()
+            .map(|blocker| {
+                if blocker.count > 1 {
+                    format!("{} ({})", blocker.label, blocker.count)
+                } else {
+                    blocker.label.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 fn customer_field_change_history_table_rows(
@@ -6635,6 +9740,14 @@ fn customer_filters_from_query(query: &str) -> CustomerFilters {
             &customer_query_value(query, "risk_state"),
             RISK_STATE_FILTERS,
         ),
+        segment: customer_filter_token(
+            &customer_query_value(query, "segment"),
+            CUSTOMER_SEGMENT_FILTERS,
+        ),
+        saved_view: customer_filter_token(
+            &customer_query_value(query, "saved_view"),
+            CUSTOMER_SAVED_VIEW_FILTERS,
+        ),
         missing_setup: customer_bool_filter(&customer_query_value(query, "missing_setup")),
         open_loads: customer_bool_filter(&customer_query_value(query, "open_loads")),
         tenders: customer_bool_filter(&customer_query_value(query, "tenders")),
@@ -6667,6 +9780,8 @@ fn customer_filter_url_with(query: &str, key: &str, value: &str) -> String {
                         | "edi_state"
                         | "document_state"
                         | "risk_state"
+                        | "segment"
+                        | "saved_view"
                         | "status"
                         | "missing_setup"
                         | "open_loads"
@@ -6699,6 +9814,8 @@ fn customer_filter_url_with(query: &str, key: &str, value: &str) -> String {
         "edi_state" => customer_filter_token(&value, EDI_STATE_FILTERS),
         "document_state" => customer_filter_token(&value, DOCUMENT_STATE_FILTERS),
         "risk_state" => customer_filter_token(&value, RISK_STATE_FILTERS),
+        "segment" => customer_filter_token(&value, CUSTOMER_SEGMENT_FILTERS),
+        "saved_view" => customer_filter_token(&value, CUSTOMER_SAVED_VIEW_FILTERS),
         "missing_setup" | "open_loads" | "tenders" | "edi_enabled" | "documents_missing" => {
             if customer_bool_filter(&value) {
                 "yes".to_string()
@@ -6738,6 +9855,8 @@ fn customer_filters_clear_url(query: &str) -> String {
     filters.edi_state.clear();
     filters.document_state.clear();
     filters.risk_state.clear();
+    filters.segment.clear();
+    filters.saved_view.clear();
     filters.missing_setup = false;
     filters.open_loads = false;
     filters.tenders = false;
@@ -6759,6 +9878,8 @@ fn customer_filters_url(filters: &CustomerFilters) -> String {
     customer_push_query_param(&mut params, "edi_state", &filters.edi_state);
     customer_push_query_param(&mut params, "document_state", &filters.document_state);
     customer_push_query_param(&mut params, "risk_state", &filters.risk_state);
+    customer_push_query_param(&mut params, "segment", &filters.segment);
+    customer_push_query_param(&mut params, "saved_view", &filters.saved_view);
     customer_push_bool_param(&mut params, "missing_setup", filters.missing_setup);
     customer_push_bool_param(&mut params, "open_loads", filters.open_loads);
     customer_push_bool_param(&mut params, "tenders", filters.tenders);
@@ -6795,6 +9916,8 @@ fn customer_api_route_from_filters(filters: &CustomerFilters) -> String {
     customer_push_query_param(&mut params, "edi_state", &filters.edi_state);
     customer_push_query_param(&mut params, "document_state", &filters.document_state);
     customer_push_query_param(&mut params, "risk_state", &filters.risk_state);
+    customer_push_query_param(&mut params, "segment", &filters.segment);
+    customer_push_query_param(&mut params, "saved_view", &filters.saved_view);
     if filters.sort != customer_default_sort() {
         customer_push_query_param(&mut params, "sort", &filters.sort);
     }
@@ -7054,8 +10177,44 @@ mod tests {
             "CustomerPerformanceDashboardMetric",
             "customer_detail_records_table",
             "performance-dashboard",
+            "account_health: CustomerAccountHealthRecord",
+            "customer_account_health_table_rows",
+            "customer_account_health_status_label",
+            "customer_account_health_factor_label",
+            "credit state",
+            "service SLA",
+            "tender performance",
+            "claims",
+            "disputes",
+            "missing setup",
+            "communication failures",
+            "volume trend",
+            "source_href",
+            "Account Health",
+            "churn_risk: CustomerChurnRiskRecord",
+            "customer_churn_risk_table_rows",
+            "customer_churn_risk_state_label",
+            "customer_churn_risk_reason_label",
+            "declining volume",
+            "poor service",
+            "failed tenders",
+            "account inactivity",
+            "account owner tasks",
+            "Churn Risk",
             "compact-dashboard",
             "metric-card",
+            "notification_consents: Vec<CustomerNotificationConsentRecord>",
+            "customer_notification_consent_table_rows",
+            "customer_notification_consent_state_label",
+            "Notification Consents",
+            "customer_notification_consents_update_failed",
+            "prevent sending",
+            "security_incidents: Vec<CustomerSecurityIncidentRecord>",
+            "customer_security_incident_table_rows",
+            "customer_security_incident_details_label",
+            "Security Incidents",
+            "customer_security_incidents_update_failed",
+            "permission-gated",
             "notification_audit: Vec<CustomerNotificationAuditRecord>",
             "customer_notification_audit_table_rows",
             "message_content_redacted",
@@ -7087,13 +10246,25 @@ mod tests {
             vec![
                 "Profile",
                 "Performance Dashboard",
+                "Account Health",
+                "Churn Risk",
                 "Contacts",
                 "Locations",
                 "Hierarchy",
                 "Portal Access",
+                "Portal Impersonation",
+                "API Subscriptions",
+                "Webhook Deliveries",
+                "Reference Validation",
                 "Communication",
+                "Communication Templates",
+                "Notification Consents",
+                "Security Incidents",
                 "Compliance",
+                "Carrier Insurance",
+                "Carrier Compliance",
                 "Scorecard",
+                "Margin Policy",
                 "Claims",
                 "Invoice Disputes",
                 "Service Failures",
@@ -7103,11 +10274,16 @@ mod tests {
                 "Governance",
                 "Change History",
                 "Roles",
+                "Segments",
                 "Identifiers",
                 "Privacy",
                 "Billing",
                 "Load Defaults",
+                "Onboarding Checklist",
+                "Offboarding",
                 "SLA Calendars",
+                "Holiday Import",
+                "Data Retention",
                 "Documents",
                 "Service",
                 "Tenders",

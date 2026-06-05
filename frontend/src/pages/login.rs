@@ -122,7 +122,17 @@ pub fn LoginPage() -> impl IntoView {
 
             match request.send().await {
                 Ok(response) if response.ok() => {
-                    navigate(post_auth_destination(), Default::default())
+                    loading.set(false);
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        if let Some(window) = web_sys::window() {
+                            if window.location().assign(post_auth_destination()).is_ok() {
+                                return;
+                            }
+                        }
+                    }
+                    navigate(post_auth_destination(), Default::default());
+                    return;
                 }
                 Ok(response) if response.status() == 409 => {
                     error.set(Some("Account already exists".to_string()))

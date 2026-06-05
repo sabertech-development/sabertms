@@ -42,11 +42,15 @@ $RequiredSmokeDocs = @(
 $RequiredRouteDocs = @(
     'docs/operations-post-deploy-browser-smoke.md',
     'scripts/operations-post-deploy-browser-smoke-check.ps1',
+    'scripts/operations-authenticated-post-deploy-smoke.ps1',
     'operations_post_deploy_browser_smoke_has_repeatable_gate',
+    'operations_authenticated_post_deploy_smoke_runner',
     'GET /api/health',
     'GET /api/dashboard/health',
     'GET /api/auth/session',
+    'POST /api/auth/login',
     'GET /api/operations/command-center',
+    'GET /api/operations/preferences',
     'GET /api/operations/observability',
     '/operations',
     '/loads',
@@ -65,12 +69,43 @@ $RequiredRouteDocs = @(
 $RequiredScriptTerms = @(
     'PUBLIC_BASE_URL',
     'SMOKE_EMAIL',
+    'SMOKE_PASSWORD',
+    'SMOKE_COMPANY',
+    'SMOKE_EXPECT_DEMO',
     'GET /api/health',
     'GET /api/dashboard/health',
+    'POST /api/auth/login',
     'docs/operations-post-deploy-browser-smoke.md',
+    'scripts/operations-authenticated-post-deploy-smoke.ps1',
     'apiroutes.md',
     'Operations post-deploy browser smoke check passed.',
     'operations_post_deploy_browser_smoke_has_repeatable_gate'
+)
+
+$RunnerPath = Join-Path $Root 'scripts/operations-authenticated-post-deploy-smoke.ps1'
+$RunnerDocs = if (Test-Path -LiteralPath $RunnerPath) {
+    Get-Content -Raw -LiteralPath $RunnerPath
+} else {
+    ''
+}
+
+$RequiredRunnerTerms = @(
+    'PUBLIC_BASE_URL',
+    'SMOKE_EMAIL',
+    'SMOKE_PASSWORD',
+    'SMOKE_COMPANY',
+    'SMOKE_EXPECT_DEMO',
+    'POST /api/auth/login',
+    'GET /api/auth/session',
+    'GET /api/operations/command-center',
+    'GET /api/operations/preferences',
+    'GET /api/operations/activity',
+    'GET /api/operations/audit',
+    '/operations',
+    'Invoke-WebRequest',
+    'WebRequestSession',
+    'Do not store smoke credentials',
+    'Operations authenticated post-deploy smoke passed.'
 )
 
 $ForbiddenSmokeTerms = @(
@@ -97,6 +132,12 @@ foreach ($Fragment in $RequiredRouteDocs) {
 foreach ($Fragment in $RequiredScriptTerms) {
     if ($PSCommandPath -and ((Get-Content -Raw -LiteralPath $PSCommandPath).IndexOf($Fragment, [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
         $Missing += "post-deploy smoke script: $Fragment"
+    }
+}
+
+foreach ($Fragment in $RequiredRunnerTerms) {
+    if ($RunnerDocs.IndexOf($Fragment, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        $Missing += "authenticated post-deploy smoke runner: $Fragment"
     }
 }
 

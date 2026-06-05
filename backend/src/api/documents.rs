@@ -17373,7 +17373,7 @@ fn validate_document_correction_request(
 
 fn normalize_document_link_record_type(value: &str) -> Option<String> {
     match normalize_document_token(value).as_str() {
-        "load" | "task" | "invoice" | "claim" | "tracking_event" => {
+        "load" | "location" | "task" | "invoice" | "claim" | "tracking_event" => {
             Some(normalize_document_token(value))
         }
         "tracking" | "load_event" => Some("tracking_event".to_string()),
@@ -21840,9 +21840,8 @@ fn document_duplicate_match_reasons(
 
 fn normalize_linked_record_type(value: &str) -> Option<String> {
     match normalize_document_token(value).as_str() {
-        "load" | "carrier" | "customer" | "task" | "claim" | "invoice" | "tracking_event" => {
-            Some(normalize_document_token(value))
-        }
+        "load" | "carrier" | "customer" | "location" | "task" | "claim" | "invoice"
+        | "tracking_event" => Some(normalize_document_token(value)),
         "tracking" | "load_event" => Some("tracking_event".to_string()),
         _ => None,
     }
@@ -22204,6 +22203,7 @@ async fn linked_record_exists(
         }
         "carrier" => "select exists(select 1 from carriers where company_name = $1 and id = $2)",
         "customer" => "select exists(select 1 from customers where company_name = $1 and id = $2)",
+        "location" => "select exists(select 1 from locations where company_name = $1 and id = $2)",
         "task" => "select exists(select 1 from tasks where company_name = $1 and id = $2)",
         "invoice" => "select exists(select 1 from invoices where company_name = $1 and id = $2)",
         "claim" => {

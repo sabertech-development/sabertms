@@ -2,15 +2,18 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch},
+    routing::{get, patch, post, put},
     Json, Router,
 };
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     api::auth::{api_error, require_user, AuthUser},
-    api::permissions::{require_permission, SEARCH_NETWORK},
+    api::permissions::{
+        has_permission, require_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_NETWORK,
+    },
     search::audit::{correlation_id_from_headers, write_search_audit, SearchAuditEvent},
     state::AppState,
 };
@@ -19,10 +22,39 @@ pub fn asset_routes() -> Router<AppState> {
     // Route contract: .route("/:id/assignments", get(list_asset_assignments).post(create_asset_assignment))
     Router::new()
         .route("/", get(list_assets).post(create_asset))
+        .route(
+            "/compliance/alerts/sync",
+            post(sync_asset_compliance_expiration_alerts),
+        )
         .route("/:id", patch(update_asset))
+        .route(
+            "/:id/maintenance",
+            get(get_asset_maintenance_summary).post(create_asset_maintenance_issue),
+        )
+        .route(
+            "/:id/maintenance/:maintenance_id",
+            patch(update_asset_maintenance_issue),
+        )
+        .route(
+            "/:id/maintenance-schedule",
+            put(update_asset_preventive_maintenance_schedule),
+        )
+        .route(
+            "/:id/maintenance-documents",
+            get(list_asset_maintenance_documents).put(update_asset_maintenance_documents),
+        )
+        .route("/:id/documents", get(list_asset_documents))
+        .route(
+            "/:id/compliance",
+            get(get_asset_compliance_summary).put(update_asset_compliance_summary),
+        )
         .route(
             "/:id/assignments",
             get(list_asset_assignments).post(create_asset_assignment),
+        )
+        .route(
+            "/:id/assignments/:assignment_id",
+            patch(unassign_asset_assignment),
         )
 }
 
@@ -303,6 +335,428 @@ pub struct AssetAssignmentCreateRequest {
 pub struct AssetAssignmentCreateResponse {
     pub assignment: AssetAssignmentRecord,
     pub asset: AssetRecord,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetUnassignmentRequest {
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetUnassignmentResponse {
+    pub assignment: AssetAssignmentRecord,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Serialize, sqlx::FromRow)]
+pub struct AssetMaintenanceSummaryRecord {
+    pub asset_id: String,
+    pub unit_number: String,
+    pub maintenance_status: Option<String>,
+    pub pm_schedule: Option<String>,
+    pub next_service_due: Option<String>,
+    pub last_service_date: Option<String>,
+    pub mileage: Option<i32>,
+    pub engine_hours: Option<i32>,
+    pub open_issues: Option<i32>,
+    pub repair_orders: Option<String>,
+    pub shop_vendor: Option<String>,
+    pub estimated_return_to_service: Option<String>,
+    pub notes: Option<String>,
+    pub documents: Option<String>,
+    pub maintenance_due: Option<bool>,
+    pub maintenance_overdue: Option<bool>,
+    pub availability_status: Option<String>,
+    pub available_now: Option<bool>,
+    pub maintenance_hold: Option<bool>,
+    pub compliance_hold: Option<bool>,
+    pub dispatch_hold: Option<bool>,
+    pub current_load: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetMaintenanceSummaryResponse {
+    pub maintenance: AssetMaintenanceSummaryRecord,
+}
+
+#[derive(Clone, Debug, Default, Serialize, sqlx::FromRow)]
+pub struct AssetMaintenanceIssueRecord {
+    pub id: String,
+    pub asset_id: String,
+    pub issue_type: String,
+    pub severity: String,
+    pub status: Option<String>,
+    pub reported_by: Option<String>,
+    pub reported_at: Option<String>,
+    pub description: String,
+    pub vendor: Option<String>,
+    pub estimated_return: Option<String>,
+    pub hold: Option<bool>,
+    pub notes: Option<String>,
+    pub closed_at: Option<String>,
+    pub created_by: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetMaintenanceIssueCreateRequest {
+    pub issue_type: Option<String>,
+    pub severity: Option<String>,
+    pub reported_by: Option<String>,
+    pub reported_at: Option<String>,
+    pub description: Option<String>,
+    pub vendor: Option<String>,
+    pub estimated_return: Option<String>,
+    pub hold: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetMaintenanceIssueCreateResponse {
+    pub issue: AssetMaintenanceIssueRecord,
+    pub maintenance: AssetMaintenanceSummaryRecord,
+    pub asset: AssetRecord,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetMaintenanceIssueUpdateRequest {
+    pub status: Option<String>,
+    pub vendor: Option<String>,
+    pub estimated_return: Option<String>,
+    pub notes: Option<String>,
+    pub hold: Option<bool>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetMaintenanceIssueUpdateResponse {
+    pub issue: AssetMaintenanceIssueRecord,
+    pub maintenance: AssetMaintenanceSummaryRecord,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Serialize, sqlx::FromRow)]
+pub struct AssetPreventiveMaintenanceScheduleRecord {
+    pub id: String,
+    pub asset_id: String,
+    pub schedule_name: String,
+    pub interval_days: Option<i32>,
+    pub interval_miles: Option<i32>,
+    pub interval_engine_hours: Option<i32>,
+    pub interval_reefer_hours: Option<i32>,
+    pub last_service_date: Option<String>,
+    pub last_service_mileage: Option<i32>,
+    pub last_service_engine_hours: Option<i32>,
+    pub last_service_reefer_hours: Option<i32>,
+    pub current_mileage: Option<i32>,
+    pub current_engine_hours: Option<i32>,
+    pub current_reefer_hours: Option<i32>,
+    pub next_service_due: Option<String>,
+    pub next_service_mileage: Option<i32>,
+    pub next_service_engine_hours: Option<i32>,
+    pub next_service_reefer_hours: Option<i32>,
+    pub reminder_lead_days: Option<i32>,
+    pub reminder_lead_miles: Option<i32>,
+    pub reminder_lead_engine_hours: Option<i32>,
+    pub reminder_lead_reefer_hours: Option<i32>,
+    pub due_state: String,
+    pub task_title: Option<String>,
+    pub task_queue: Option<String>,
+    pub task_route: Option<String>,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetPreventiveMaintenanceScheduleUpdateRequest {
+    pub schedule_name: Option<String>,
+    pub interval_days: Option<i32>,
+    pub interval_miles: Option<i32>,
+    pub interval_engine_hours: Option<i32>,
+    pub interval_reefer_hours: Option<i32>,
+    pub last_service_date: Option<String>,
+    pub last_service_mileage: Option<i32>,
+    pub last_service_engine_hours: Option<i32>,
+    pub last_service_reefer_hours: Option<i32>,
+    pub current_mileage: Option<i32>,
+    pub current_engine_hours: Option<i32>,
+    pub current_reefer_hours: Option<i32>,
+    pub reminder_lead_days: Option<i32>,
+    pub reminder_lead_miles: Option<i32>,
+    pub reminder_lead_engine_hours: Option<i32>,
+    pub reminder_lead_reefer_hours: Option<i32>,
+    pub task_queue: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct AssetPreventiveMaintenanceReminder {
+    pub trigger: String,
+    pub state: String,
+    pub due_at: Option<String>,
+    pub route: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetPreventiveMaintenanceScheduleUpdateResponse {
+    pub schedule: AssetPreventiveMaintenanceScheduleRecord,
+    pub reminders: Vec<AssetPreventiveMaintenanceReminder>,
+    pub maintenance: AssetMaintenanceSummaryRecord,
+}
+
+#[derive(Clone, Debug, Default, Serialize, sqlx::FromRow)]
+pub struct AssetMaintenanceDocumentRecord {
+    pub id: String,
+    pub asset_id: String,
+    pub document_id: String,
+    pub document_type: String,
+    pub file_name: Option<String>,
+    pub document_status: Option<String>,
+    pub virus_scan_status: Option<String>,
+    pub blocked_state: Option<String>,
+    pub repair_order_number: Option<String>,
+    pub invoice_number: Option<String>,
+    pub vendor: Option<String>,
+    pub notes: Option<String>,
+    pub linked_by: Option<String>,
+    pub linked_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetMaintenanceDocumentsResponse {
+    pub documents: Vec<AssetMaintenanceDocumentRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetMaintenanceDocumentLinkRequest {
+    pub document_id: Option<String>,
+    pub document_type: Option<String>,
+    pub repair_order_number: Option<String>,
+    pub invoice_number: Option<String>,
+    pub vendor: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetMaintenanceDocumentsUpdateRequest {
+    pub documents: Vec<AssetMaintenanceDocumentLinkRequest>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetMaintenanceDocumentsUpdateResponse {
+    pub documents: Vec<AssetMaintenanceDocumentRecord>,
+    pub maintenance: AssetMaintenanceSummaryRecord,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AssetDocumentRecord {
+    pub id: Option<Uuid>,
+    pub asset_id: Uuid,
+    pub file_name: Option<String>,
+    pub document_type: String,
+    pub document_label: String,
+    pub status: String,
+    pub virus_scan_status: String,
+    pub uploaded_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub document_url: Option<String>,
+    pub link_source: String,
+    pub sensitive: bool,
+    pub restricted: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetDocumentsResponse {
+    pub asset_id: Uuid,
+    pub documents: Vec<AssetDocumentRecord>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct AssetDocumentRow {
+    id: Uuid,
+    asset_id: Uuid,
+    file_name: String,
+    document_type: String,
+    status: String,
+    virus_scan_status: String,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    link_source: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AssetDocumentClassification {
+    document_type: &'static str,
+    label: &'static str,
+    sensitive: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, sqlx::FromRow)]
+pub struct AssetComplianceSummaryRecord {
+    pub asset_id: String,
+    pub unit_number: String,
+    pub compliance_status: Option<String>,
+    pub registration_status: Option<String>,
+    pub registration_expires_at: Option<String>,
+    pub registration_document_id: Option<String>,
+    pub annual_inspection_status: Option<String>,
+    pub annual_inspection_expires_at: Option<String>,
+    pub annual_inspection_document_id: Option<String>,
+    pub insurance_status: Option<String>,
+    pub insurance_expires_at: Option<String>,
+    pub insurance_document_id: Option<String>,
+    pub lease_agreement_status: Option<String>,
+    pub lease_agreement_expires_at: Option<String>,
+    pub lease_agreement_document_id: Option<String>,
+    pub ifta_status: Option<String>,
+    pub ifta_expires_at: Option<String>,
+    pub ifta_document_id: Option<String>,
+    pub permits_status: Option<String>,
+    pub permits_expires_at: Option<String>,
+    pub permits_document_id: Option<String>,
+    pub hazmat_cert_status: Option<String>,
+    pub hazmat_cert_expires_at: Option<String>,
+    pub hazmat_cert_document_id: Option<String>,
+    pub reefer_calibration_status: Option<String>,
+    pub reefer_calibration_expires_at: Option<String>,
+    pub reefer_calibration_document_id: Option<String>,
+    pub temperature_validation_status: Option<String>,
+    pub temperature_validation_expires_at: Option<String>,
+    pub temperature_validation_document_id: Option<String>,
+    pub tire_brake_inspection_status: Option<String>,
+    pub tire_brake_inspection_expires_at: Option<String>,
+    pub tire_brake_inspection_document_id: Option<String>,
+    pub dot_inspection_history: Option<String>,
+    pub compliance_hold_reason: Option<String>,
+    pub expired_items: Option<i32>,
+    pub expiring_items: Option<i32>,
+    pub compliance_due: Option<bool>,
+    pub compliance_expired: Option<bool>,
+    pub availability_status: Option<String>,
+    pub available_now: Option<bool>,
+    pub maintenance_hold: Option<bool>,
+    pub compliance_hold: Option<bool>,
+    pub dispatch_hold: Option<bool>,
+    pub current_load: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetComplianceSummaryResponse {
+    pub compliance: AssetComplianceSummaryRecord,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetComplianceSummaryUpdateRequest {
+    pub compliance_status: Option<String>,
+    pub registration_status: Option<String>,
+    pub registration_expires_at: Option<String>,
+    pub registration_document_id: Option<String>,
+    pub annual_inspection_status: Option<String>,
+    pub annual_inspection_expires_at: Option<String>,
+    pub annual_inspection_document_id: Option<String>,
+    pub insurance_status: Option<String>,
+    pub insurance_expires_at: Option<String>,
+    pub insurance_document_id: Option<String>,
+    pub lease_agreement_status: Option<String>,
+    pub lease_agreement_expires_at: Option<String>,
+    pub lease_agreement_document_id: Option<String>,
+    pub ifta_status: Option<String>,
+    pub ifta_expires_at: Option<String>,
+    pub ifta_document_id: Option<String>,
+    pub permits_status: Option<String>,
+    pub permits_expires_at: Option<String>,
+    pub permits_document_id: Option<String>,
+    pub hazmat_cert_status: Option<String>,
+    pub hazmat_cert_expires_at: Option<String>,
+    pub hazmat_cert_document_id: Option<String>,
+    pub reefer_calibration_status: Option<String>,
+    pub reefer_calibration_expires_at: Option<String>,
+    pub reefer_calibration_document_id: Option<String>,
+    pub temperature_validation_status: Option<String>,
+    pub temperature_validation_expires_at: Option<String>,
+    pub temperature_validation_document_id: Option<String>,
+    pub tire_brake_inspection_status: Option<String>,
+    pub tire_brake_inspection_expires_at: Option<String>,
+    pub tire_brake_inspection_document_id: Option<String>,
+    pub dot_inspection_history: Option<String>,
+    pub compliance_hold: Option<bool>,
+    pub compliance_hold_reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetComplianceSummaryUpdateResponse {
+    pub compliance: AssetComplianceSummaryRecord,
+    pub asset: AssetRecord,
+    pub changed_fields: Vec<String>,
+    pub alerts: Vec<AssetComplianceExpirationAlert>,
+    pub duplicate_alerts_suppressed: i32,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetComplianceExpirationAlertSyncRequest {
+    pub alert_days_before: Option<i64>,
+    pub queue: Option<String>,
+    pub owner_email: Option<String>,
+    pub dry_run: Option<bool>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct AssetComplianceExpirationAlert {
+    pub asset_id: String,
+    pub unit_number: String,
+    pub item: String,
+    pub state: String,
+    pub expires_at: String,
+    pub days_until_expiration: i64,
+    pub title: String,
+    pub priority: String,
+    pub queue: String,
+    pub source_record_ref: String,
+    pub due_at: Option<String>,
+    pub task_id: Option<String>,
+    pub duplicate_suppressed: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetComplianceExpirationAlertSyncResponse {
+    pub alert_days_before: i64,
+    pub dry_run: bool,
+    pub alerts: Vec<AssetComplianceExpirationAlert>,
+    pub created_count: i32,
+    pub duplicate_suppressed_count: i32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AssetComplianceComputation {
+    status: String,
+    expired_items: i32,
+    expiring_items: i32,
+    compliance_due: bool,
+    compliance_expired: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, sqlx::FromRow)]
+struct AssetMaintenanceDocumentCandidate {
+    id: String,
+    document_type: String,
+    file_name: Option<String>,
+    status: Option<String>,
+    virus_scan_status: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AssetPreventiveMaintenanceComputation {
+    due_state: String,
+    next_service_due: Option<String>,
+    next_service_mileage: Option<i32>,
+    next_service_engine_hours: Option<i32>,
+    next_service_reefer_hours: Option<i32>,
+    reminders: Vec<AssetPreventiveMaintenanceReminder>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1116,7 +1570,7 @@ async fn create_asset_assignment(
     .bind(&yard)
     .bind(&reason)
     .bind(user.email.as_str())
-    .fetch_one(&mut *tx)
+    .fetch_one(tx.as_mut())
     .await
     {
         Ok(assignment) => assignment,
@@ -1184,6 +1638,1193 @@ async fn create_asset_assignment(
         Json(AssetAssignmentCreateResponse { assignment, asset }),
     )
         .into_response()
+}
+
+async fn unassign_asset_assignment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, assignment_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<AssetUnassignmentRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let reason = normalize_asset_text(request.reason.as_deref());
+
+    let before = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+    };
+
+    let existing = match fetch_asset_assignment(db, company_name, id, assignment_id).await {
+        Ok(Some(assignment)) => assignment,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_assignment_lookup_failed",
+            )
+        }
+    };
+
+    if existing.status.as_deref() == Some("active") && reason.is_none() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "asset_unassignment_reason_required",
+        );
+    }
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_unassignment_failed",
+            )
+        }
+    };
+
+    let assignment =
+        match end_asset_assignment(&mut tx, company_name, id, assignment_id, &reason).await {
+            Ok(Some(assignment)) => assignment,
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_unassignment_failed",
+                )
+            }
+        };
+
+    let updated = match clear_asset_assignment(&mut tx, company_name, id, &existing).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_unassignment_apply_failed",
+            )
+        }
+    };
+
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_unassignment_failed",
+        );
+    }
+
+    if write_asset_unassignment_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &updated,
+        &assignment,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_unassignment_audit_failed",
+        );
+    }
+
+    let mut asset = updated;
+    redact_asset_ownership_financials(&mut asset, &user);
+
+    Json(AssetUnassignmentResponse { assignment, asset }).into_response()
+}
+
+async fn get_asset_maintenance_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let maintenance = match fetch_asset_maintenance_summary(db, company_name, id).await {
+        Ok(Some(maintenance)) => maintenance,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_maintenance_summary_lookup_failed",
+            )
+        }
+    };
+
+    Json(AssetMaintenanceSummaryResponse { maintenance }).into_response()
+}
+
+async fn create_asset_maintenance_issue(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetMaintenanceIssueCreateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(error) = validate_asset_maintenance_issue_create_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    let before = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+    };
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_maintenance_issue_create_failed",
+            )
+        }
+    };
+
+    let issue =
+        match insert_asset_maintenance_issue(&mut tx, company_name, id, &request, &user).await {
+            Ok(issue) => issue,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_maintenance_issue_create_failed",
+                )
+            }
+        };
+
+    if upsert_asset_maintenance_summary_for_issue(&mut tx, company_name, id, &issue)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_summary_update_failed",
+        );
+    }
+
+    let updated =
+        match apply_asset_maintenance_hold(&mut tx, company_name, id, issue.hold == Some(true))
+            .await
+        {
+            Ok(Some(asset)) => asset,
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_maintenance_hold_update_failed",
+                )
+            }
+        };
+
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_issue_create_failed",
+        );
+    }
+
+    let maintenance = match fetch_asset_maintenance_summary(db, company_name, id).await {
+        Ok(Some(maintenance)) => maintenance,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_maintenance_summary_lookup_failed",
+            )
+        }
+    };
+
+    if write_asset_maintenance_issue_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &updated,
+        &issue,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_issue_audit_failed",
+        );
+    }
+
+    let mut asset = updated;
+    redact_asset_ownership_financials(&mut asset, &user);
+
+    (
+        StatusCode::CREATED,
+        Json(AssetMaintenanceIssueCreateResponse {
+            issue,
+            maintenance,
+            asset,
+        }),
+    )
+        .into_response()
+}
+
+async fn update_asset_maintenance_issue(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, maintenance_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<AssetMaintenanceIssueUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(error) = validate_asset_maintenance_issue_update_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+    };
+
+    let before_issue =
+        match fetch_asset_maintenance_issue(db, company_name, id, maintenance_id).await {
+            Ok(Some(issue)) => issue,
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_maintenance_issue_lookup_failed",
+                )
+            }
+        };
+
+    if asset_maintenance_issue_update_requires_reason(&before_issue, &request)
+        && normalize_asset_text(request.reason.as_deref()).is_none()
+    {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "asset_maintenance_issue_reason_required",
+        );
+    }
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_maintenance_issue_update_failed",
+            )
+        }
+    };
+
+    let issue = match update_asset_maintenance_issue_row(
+        &mut tx,
+        company_name,
+        id,
+        maintenance_id,
+        &request,
+        &user,
+    )
+    .await
+    {
+        Ok(Some(issue)) => issue,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_maintenance_issue_update_failed",
+            )
+        }
+    };
+
+    if refresh_asset_maintenance_summary_from_issues(&mut tx, company_name, id, &issue)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_summary_update_failed",
+        );
+    }
+
+    let updated_asset = match apply_asset_maintenance_hold_update(&mut tx, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_maintenance_hold_update_failed",
+            )
+        }
+    };
+
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_issue_update_failed",
+        );
+    }
+
+    let maintenance = match fetch_asset_maintenance_summary(db, company_name, id).await {
+        Ok(Some(maintenance)) => maintenance,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_maintenance_summary_lookup_failed",
+            )
+        }
+    };
+
+    let audit_reason = normalize_asset_text(request.reason.as_deref());
+    if write_asset_maintenance_issue_update_audit(
+        db,
+        &user,
+        company_name,
+        &before_asset,
+        &updated_asset,
+        &before_issue,
+        &issue,
+        audit_reason.as_deref(),
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_issue_update_audit_failed",
+        );
+    }
+
+    let mut asset = updated_asset;
+    redact_asset_ownership_financials(&mut asset, &user);
+
+    Json(AssetMaintenanceIssueUpdateResponse {
+        issue,
+        maintenance,
+        asset,
+    })
+    .into_response()
+}
+
+async fn update_asset_preventive_maintenance_schedule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetPreventiveMaintenanceScheduleUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(error) = validate_asset_preventive_maintenance_schedule_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    let before = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+    };
+
+    let computation = compute_asset_preventive_maintenance_schedule(&request);
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_pm_schedule_update_failed",
+            )
+        }
+    };
+
+    let schedule = match upsert_asset_preventive_maintenance_schedule(
+        &mut tx,
+        company_name,
+        id,
+        &request,
+        &computation,
+        &user,
+    )
+    .await
+    {
+        Ok(schedule) => schedule,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_pm_schedule_update_failed",
+            )
+        }
+    };
+
+    if update_asset_maintenance_summary_for_schedule(
+        &mut tx,
+        company_name,
+        id,
+        &request,
+        &computation,
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_summary_update_failed",
+        );
+    }
+
+    if create_asset_preventive_maintenance_reminder_tasks(
+        &mut tx,
+        company_name,
+        id,
+        &before.unit_number,
+        &schedule,
+        &computation.reminders,
+        &user,
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_pm_reminder_task_create_failed",
+        );
+    }
+
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_pm_schedule_update_failed",
+        );
+    }
+
+    let maintenance = match fetch_asset_maintenance_summary(db, company_name, id).await {
+        Ok(Some(maintenance)) => maintenance,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_maintenance_summary_lookup_failed",
+            )
+        }
+    };
+
+    if write_asset_preventive_maintenance_schedule_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &schedule,
+        &computation.reminders,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_pm_schedule_audit_failed",
+        );
+    }
+
+    Json(AssetPreventiveMaintenanceScheduleUpdateResponse {
+        schedule,
+        reminders: computation.reminders,
+        maintenance,
+    })
+    .into_response()
+}
+
+async fn list_asset_maintenance_documents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !asset_document_permission_allowed(&user, false) {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "asset_maintenance_document_permission_required",
+        );
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+    }
+
+    match fetch_asset_maintenance_documents(db, company_name, id, &user).await {
+        Ok(documents) => Json(AssetMaintenanceDocumentsResponse { documents }).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_documents_lookup_failed",
+        ),
+    }
+}
+
+async fn list_asset_documents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/documents
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !asset_document_permission_allowed(&user, false) {
+        return api_error(StatusCode::FORBIDDEN, "asset_document_permission_required");
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+    }
+
+    let rows = match fetch_asset_documents(db, company_name, id).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_documents_query_failed",
+            )
+        }
+    };
+    let documents = rows
+        .into_iter()
+        .filter_map(|row| asset_document_record_from_row(row, &user).ok())
+        .collect::<Vec<_>>();
+
+    Json(AssetDocumentsResponse {
+        asset_id: id,
+        documents,
+    })
+    .into_response()
+}
+
+async fn update_asset_maintenance_documents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetMaintenanceDocumentsUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !asset_document_permission_allowed(&user, true) {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "asset_maintenance_document_permission_required",
+        );
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(error) = validate_asset_maintenance_documents_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+    };
+
+    let document_ids = asset_maintenance_document_request_ids(&request);
+    let candidates =
+        match fetch_asset_maintenance_document_candidates(db, company_name, &document_ids).await {
+            Ok(candidates) => candidates,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_maintenance_document_lookup_failed",
+                )
+            }
+        };
+    if candidates.len() != document_ids.len() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "asset_maintenance_document_not_found",
+        );
+    }
+    if candidates
+        .iter()
+        .any(|candidate| asset_maintenance_document_blocked_state(candidate).is_some())
+    {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "asset_maintenance_document_scan_blocked",
+        );
+    }
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_maintenance_documents_update_failed",
+            )
+        }
+    };
+
+    if replace_asset_maintenance_document_links(&mut tx, company_name, id, &request, &user)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_documents_update_failed",
+        );
+    }
+    if update_asset_maintenance_summary_documents(&mut tx, company_name, id, &request)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_summary_update_failed",
+        );
+    }
+
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_documents_update_failed",
+        );
+    }
+
+    let documents = match fetch_asset_maintenance_documents(db, company_name, id, &user).await {
+        Ok(documents) => documents,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_maintenance_documents_lookup_failed",
+            )
+        }
+    };
+    let maintenance = match fetch_asset_maintenance_summary(db, company_name, id).await {
+        Ok(Some(maintenance)) => maintenance,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_maintenance_summary_lookup_failed",
+            )
+        }
+    };
+
+    let audit_reason = normalize_asset_text(request.reason.as_deref());
+    if write_asset_maintenance_documents_audit(
+        db,
+        &user,
+        company_name,
+        &before_asset,
+        &documents,
+        audit_reason.as_deref(),
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_documents_audit_failed",
+        );
+    }
+
+    Json(AssetMaintenanceDocumentsUpdateResponse {
+        documents,
+        maintenance,
+    })
+    .into_response()
+}
+
+async fn get_asset_compliance_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_asset_compliance_summary(db, company_name, id).await {
+        Ok(Some(compliance)) => Json(AssetComplianceSummaryResponse { compliance }).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_compliance_summary_lookup_failed",
+        ),
+    }
+}
+
+async fn update_asset_compliance_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetComplianceSummaryUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(error) = validate_asset_compliance_summary_update_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    if asset_compliance_update_requires_hold_reason(&request)
+        && normalize_asset_text(request.compliance_hold_reason.as_deref()).is_none()
+    {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "asset_compliance_hold_reason_required",
+        );
+    }
+
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+    };
+    let before_compliance = match fetch_asset_compliance_summary(db, company_name, id).await {
+        Ok(compliance) => compliance,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_compliance_summary_lookup_failed",
+            )
+        }
+    };
+
+    let document_ids = asset_compliance_document_ids(&request);
+    let candidates =
+        match fetch_asset_maintenance_document_candidates(db, company_name, &document_ids).await {
+            Ok(candidates) => candidates,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_compliance_document_lookup_failed",
+                )
+            }
+        };
+    if candidates.len() != document_ids.len() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "asset_compliance_document_link_invalid",
+        );
+    }
+    if candidates
+        .iter()
+        .any(|candidate| asset_maintenance_document_blocked_state(candidate).is_some())
+    {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "asset_compliance_document_link_invalid",
+        );
+    }
+
+    let computation = compute_asset_compliance_summary(&request, before_compliance.as_ref());
+    let changed_fields = asset_compliance_changed_fields(&request);
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_compliance_update_failed",
+            )
+        }
+    };
+
+    if upsert_asset_compliance_summary(
+        &mut tx,
+        company_name,
+        id,
+        &request,
+        before_compliance.as_ref(),
+        &computation,
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_compliance_update_failed",
+        );
+    }
+
+    let hold_reason = normalize_asset_text(request.compliance_hold_reason.as_deref());
+    let updated_asset = match apply_asset_compliance_hold_update(
+        &mut tx,
+        company_name,
+        id,
+        asset_compliance_hold_update(&request),
+        hold_reason.as_deref(),
+    )
+    .await
+    {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_compliance_hold_update_failed",
+            )
+        }
+    };
+
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_compliance_update_failed",
+        );
+    }
+
+    let compliance = match fetch_asset_compliance_summary(db, company_name, id).await {
+        Ok(Some(compliance)) => compliance,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_compliance_summary_lookup_failed",
+            )
+        }
+    };
+    let (alerts, duplicate_alerts_suppressed) =
+        match create_asset_compliance_expiration_alert_tasks(
+            db,
+            company_name,
+            &[compliance.clone()],
+            &AssetComplianceExpirationAlertSyncRequest::default(),
+            &user,
+            Utc::now().date_naive(),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_compliance_alert_task_failed",
+                )
+            }
+        };
+
+    if write_asset_compliance_update_audit(
+        db,
+        &user,
+        company_name,
+        before_compliance.as_ref(),
+        &compliance,
+        &before_asset,
+        &updated_asset,
+        &changed_fields,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_compliance_update_audit_failed",
+        );
+    }
+
+    let mut asset = updated_asset;
+    redact_asset_ownership_financials(&mut asset, &user);
+
+    Json(AssetComplianceSummaryUpdateResponse {
+        compliance,
+        asset,
+        changed_fields,
+        alerts,
+        duplicate_alerts_suppressed,
+    })
+    .into_response()
+}
+
+async fn sync_asset_compliance_expiration_alerts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<AssetComplianceExpirationAlertSyncRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let alert_days_before = asset_compliance_alert_days_before(&request);
+    let summaries = match fetch_asset_compliance_alert_summaries(db, company_name).await {
+        Ok(summaries) => summaries,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_compliance_alert_lookup_failed",
+            )
+        }
+    };
+
+    let (alerts, duplicate_suppressed_count) = match create_asset_compliance_expiration_alert_tasks(
+        db,
+        company_name,
+        &summaries,
+        &request,
+        &user,
+        Utc::now().date_naive(),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_compliance_alert_task_failed",
+            )
+        }
+    };
+
+    if write_asset_compliance_alert_sync_audit(
+        db,
+        &user,
+        company_name,
+        alert_days_before,
+        request.dry_run.unwrap_or(false),
+        alerts.len(),
+        duplicate_suppressed_count,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_compliance_alert_audit_failed",
+        );
+    }
+
+    let created_count = alerts
+        .iter()
+        .filter(|alert| alert.task_id.is_some() && !alert.duplicate_suppressed)
+        .count() as i32;
+
+    Json(AssetComplianceExpirationAlertSyncResponse {
+        alert_days_before,
+        dry_run: request.dry_run.unwrap_or(false),
+        alerts,
+        created_count,
+        duplicate_suppressed_count,
+    })
+    .into_response()
 }
 
 fn validate_asset_create_request(request: &AssetCreateRequest) -> Result<(), &'static str> {
@@ -1376,6 +3017,207 @@ fn validate_asset_update_request(request: &AssetUpdateRequest) -> Result<(), &'s
     Ok(())
 }
 
+fn validate_asset_maintenance_issue_create_request(
+    request: &AssetMaintenanceIssueCreateRequest,
+) -> Result<(), &'static str> {
+    if normalize_asset_maintenance_issue_type(request.issue_type.as_deref()).is_none() {
+        return Err("asset_maintenance_issue_type_required");
+    }
+    if normalize_asset_maintenance_severity(request.severity.as_deref()).is_none() {
+        return Err("asset_maintenance_severity_required");
+    }
+    if normalize_asset_text(request.description.as_deref()).is_none() {
+        return Err("asset_maintenance_description_required");
+    }
+    if request.reported_at.is_some()
+        && normalize_asset_timestamp_text(request.reported_at.as_deref()).is_none()
+    {
+        return Err("asset_maintenance_reported_at_invalid");
+    }
+    if request.estimated_return.is_some()
+        && normalize_asset_timestamp_text(request.estimated_return.as_deref()).is_none()
+    {
+        return Err("asset_maintenance_estimated_return_invalid");
+    }
+
+    Ok(())
+}
+
+fn validate_asset_maintenance_issue_update_request(
+    request: &AssetMaintenanceIssueUpdateRequest,
+) -> Result<(), &'static str> {
+    let has_update = request.status.is_some()
+        || request.vendor.is_some()
+        || request.estimated_return.is_some()
+        || request.notes.is_some()
+        || request.hold.is_some();
+    if !has_update {
+        return Err("asset_maintenance_issue_update_required");
+    }
+
+    if request.status.is_some()
+        && normalize_asset_maintenance_issue_status(request.status.as_deref()).is_none()
+    {
+        return Err("asset_maintenance_status_invalid");
+    }
+    if request.estimated_return.is_some()
+        && normalize_asset_timestamp_text(request.estimated_return.as_deref()).is_none()
+    {
+        return Err("asset_maintenance_estimated_return_invalid");
+    }
+
+    Ok(())
+}
+
+fn validate_asset_preventive_maintenance_schedule_request(
+    request: &AssetPreventiveMaintenanceScheduleUpdateRequest,
+) -> Result<(), &'static str> {
+    if normalize_asset_text(request.schedule_name.as_deref()).is_none() {
+        return Err("asset_pm_schedule_name_required");
+    }
+    if request.interval_days.is_none()
+        && request.interval_miles.is_none()
+        && request.interval_engine_hours.is_none()
+        && request.interval_reefer_hours.is_none()
+    {
+        return Err("asset_pm_schedule_interval_required");
+    }
+    for value in [
+        request.interval_days,
+        request.interval_miles,
+        request.interval_engine_hours,
+        request.interval_reefer_hours,
+        request.last_service_mileage,
+        request.last_service_engine_hours,
+        request.last_service_reefer_hours,
+        request.current_mileage,
+        request.current_engine_hours,
+        request.current_reefer_hours,
+        request.reminder_lead_days,
+        request.reminder_lead_miles,
+        request.reminder_lead_engine_hours,
+        request.reminder_lead_reefer_hours,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if value < 0 {
+            return Err("asset_pm_schedule_meter_invalid");
+        }
+    }
+    for value in [
+        request.interval_days,
+        request.interval_miles,
+        request.interval_engine_hours,
+        request.interval_reefer_hours,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if value == 0 {
+            return Err("asset_pm_schedule_interval_invalid");
+        }
+    }
+    if request.last_service_date.is_some()
+        && normalize_asset_date_text(request.last_service_date.as_deref()).is_none()
+    {
+        return Err("asset_pm_schedule_last_service_date_invalid");
+    }
+
+    Ok(())
+}
+
+fn validate_asset_maintenance_documents_request(
+    request: &AssetMaintenanceDocumentsUpdateRequest,
+) -> Result<(), &'static str> {
+    if request.documents.is_empty() {
+        return Err("asset_maintenance_documents_required");
+    }
+    if request.documents.len() > 50 {
+        return Err("asset_maintenance_documents_too_many");
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    for document in &request.documents {
+        let Some(document_id) = document
+            .document_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value.trim()).ok())
+        else {
+            return Err("asset_maintenance_document_id_required");
+        };
+        if !seen.insert(document_id) {
+            return Err("asset_maintenance_document_duplicate");
+        }
+        if normalize_asset_maintenance_document_type(document.document_type.as_deref()).is_none() {
+            return Err("asset_maintenance_document_type_invalid");
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_asset_compliance_summary_update_request(
+    request: &AssetComplianceSummaryUpdateRequest,
+) -> Result<(), &'static str> {
+    if !asset_compliance_update_has_fields(request) {
+        return Err("asset_compliance_update_required");
+    }
+    if request.compliance_status.is_some()
+        && normalize_asset_compliance_status(request.compliance_status.as_deref()).is_none()
+    {
+        return Err("asset_compliance_status_invalid");
+    }
+
+    for status in [
+        request.registration_status.as_deref(),
+        request.annual_inspection_status.as_deref(),
+        request.insurance_status.as_deref(),
+        request.lease_agreement_status.as_deref(),
+        request.ifta_status.as_deref(),
+        request.permits_status.as_deref(),
+        request.hazmat_cert_status.as_deref(),
+        request.reefer_calibration_status.as_deref(),
+        request.temperature_validation_status.as_deref(),
+        request.tire_brake_inspection_status.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if normalize_asset_compliance_item_status(Some(status)).is_none() {
+            return Err("asset_compliance_item_status_invalid");
+        }
+    }
+
+    for date in [
+        request.registration_expires_at.as_deref(),
+        request.annual_inspection_expires_at.as_deref(),
+        request.insurance_expires_at.as_deref(),
+        request.lease_agreement_expires_at.as_deref(),
+        request.ifta_expires_at.as_deref(),
+        request.permits_expires_at.as_deref(),
+        request.hazmat_cert_expires_at.as_deref(),
+        request.reefer_calibration_expires_at.as_deref(),
+        request.temperature_validation_expires_at.as_deref(),
+        request.tire_brake_inspection_expires_at.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if normalize_asset_date_text(Some(date)).is_none() {
+            return Err("asset_compliance_date_invalid");
+        }
+    }
+
+    for document_id in asset_compliance_document_id_strings(request) {
+        if Uuid::parse_str(document_id.trim()).is_err() {
+            return Err("asset_compliance_document_link_invalid");
+        }
+    }
+
+    Ok(())
+}
+
 fn validate_asset_assignment_create_request(
     request: &AssetAssignmentCreateRequest,
 ) -> Result<(), &'static str> {
@@ -1503,6 +3345,863 @@ fn normalize_asset_assignment_type(value: Option<&str>) -> Option<String> {
         "load" | "driver" | "carrier" | "terminal" | "yard" => Some(token),
         _ => None,
     }
+}
+
+fn normalize_asset_maintenance_issue_type(value: Option<&str>) -> Option<String> {
+    let token = normalize_asset_text(value)?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+
+    match token.as_str() {
+        "preventive" | "mechanical" | "tire" | "brake" | "reefer" | "body" | "inspection"
+        | "damage" | "electrical" | "other" => Some(token),
+        _ => None,
+    }
+}
+
+fn normalize_asset_maintenance_severity(value: Option<&str>) -> Option<String> {
+    let token = normalize_asset_text(value)?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+
+    match token.as_str() {
+        "low" | "medium" | "high" | "critical" | "out_of_service" => Some(token),
+        _ => None,
+    }
+}
+
+fn normalize_asset_maintenance_issue_status(value: Option<&str>) -> Option<String> {
+    let token = normalize_asset_text(value)?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+
+    match token.as_str() {
+        "open" | "in_progress" | "waiting_parts" | "closed" | "cancelled" => Some(token),
+        _ => None,
+    }
+}
+
+fn asset_maintenance_issue_update_requires_reason(
+    issue: &AssetMaintenanceIssueRecord,
+    request: &AssetMaintenanceIssueUpdateRequest,
+) -> bool {
+    let closes_issue = request
+        .status
+        .as_deref()
+        .and_then(|value| normalize_asset_maintenance_issue_status(Some(value)))
+        .is_some_and(|status| matches!(status.as_str(), "closed" | "cancelled"));
+    let clears_hold = issue.hold == Some(true) && request.hold == Some(false);
+
+    closes_issue || clears_hold
+}
+
+fn compute_asset_preventive_maintenance_schedule(
+    request: &AssetPreventiveMaintenanceScheduleUpdateRequest,
+) -> AssetPreventiveMaintenanceComputation {
+    let today = Utc::now().date_naive();
+    compute_asset_preventive_maintenance_schedule_on(request, today)
+}
+
+fn compute_asset_preventive_maintenance_schedule_on(
+    request: &AssetPreventiveMaintenanceScheduleUpdateRequest,
+    today: NaiveDate,
+) -> AssetPreventiveMaintenanceComputation {
+    let mut state_rank = 0;
+    let mut reminders = Vec::new();
+    let mut next_service_due = None;
+    let mut next_service_mileage = None;
+    let mut next_service_engine_hours = None;
+    let mut next_service_reefer_hours = None;
+    let route = "/tasks?source=asset_pm_schedule".to_string();
+
+    if let (Some(last), Some(interval)) = (
+        request
+            .last_service_date
+            .as_deref()
+            .and_then(|value| normalize_asset_date_text(Some(value)))
+            .and_then(|value| NaiveDate::parse_from_str(&value, "%Y-%m-%d").ok()),
+        request.interval_days,
+    ) {
+        let due = last + chrono::Duration::days(interval as i64);
+        let lead_days = request.reminder_lead_days.unwrap_or(14);
+        next_service_due = Some(due.to_string());
+        let rank = if today > due {
+            2
+        } else if today + chrono::Duration::days(lead_days as i64) >= due {
+            1
+        } else {
+            0
+        };
+        push_asset_pm_reminder(&mut reminders, "date", rank, Some(due.to_string()), &route);
+        state_rank = state_rank.max(rank);
+    }
+
+    state_rank = state_rank.max(compute_asset_pm_meter_due_state(
+        "mileage",
+        request.last_service_mileage,
+        request.current_mileage,
+        request.interval_miles,
+        request.reminder_lead_miles.unwrap_or(1_000),
+        &mut next_service_mileage,
+        &mut reminders,
+        &route,
+    ));
+    state_rank = state_rank.max(compute_asset_pm_meter_due_state(
+        "engine_hours",
+        request.last_service_engine_hours,
+        request.current_engine_hours,
+        request.interval_engine_hours,
+        request.reminder_lead_engine_hours.unwrap_or(50),
+        &mut next_service_engine_hours,
+        &mut reminders,
+        &route,
+    ));
+    state_rank = state_rank.max(compute_asset_pm_meter_due_state(
+        "reefer_hours",
+        request.last_service_reefer_hours,
+        request.current_reefer_hours,
+        request.interval_reefer_hours,
+        request.reminder_lead_reefer_hours.unwrap_or(50),
+        &mut next_service_reefer_hours,
+        &mut reminders,
+        &route,
+    ));
+
+    AssetPreventiveMaintenanceComputation {
+        due_state: match state_rank {
+            2 => "overdue",
+            1 => "due_soon",
+            _ => "clear",
+        }
+        .to_string(),
+        next_service_due,
+        next_service_mileage,
+        next_service_engine_hours,
+        next_service_reefer_hours,
+        reminders,
+    }
+}
+
+fn compute_asset_pm_meter_due_state(
+    trigger: &str,
+    last_value: Option<i32>,
+    current_value: Option<i32>,
+    interval: Option<i32>,
+    lead: i32,
+    next_value: &mut Option<i32>,
+    reminders: &mut Vec<AssetPreventiveMaintenanceReminder>,
+    route: &str,
+) -> i32 {
+    let Some(interval) = interval else {
+        return 0;
+    };
+    let Some(last_value) = last_value else {
+        return 0;
+    };
+    let due_value = last_value + interval;
+    *next_value = Some(due_value);
+    let rank = match current_value {
+        Some(current) if current >= due_value => 2,
+        Some(current) if current + lead >= due_value => 1,
+        _ => 0,
+    };
+    push_asset_pm_reminder(reminders, trigger, rank, None, route);
+    rank
+}
+
+fn push_asset_pm_reminder(
+    reminders: &mut Vec<AssetPreventiveMaintenanceReminder>,
+    trigger: &str,
+    rank: i32,
+    due_at: Option<String>,
+    route: &str,
+) {
+    if rank == 0 {
+        return;
+    }
+    reminders.push(AssetPreventiveMaintenanceReminder {
+        trigger: trigger.to_string(),
+        state: if rank == 2 { "overdue" } else { "due_soon" }.to_string(),
+        due_at,
+        route: route.to_string(),
+    });
+}
+
+fn normalize_asset_maintenance_document_type(value: Option<&str>) -> Option<String> {
+    let token = normalize_asset_text(value)?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+
+    match token.as_str() {
+        "repair_order" | "repair_orders" | "ro" => Some("repair_order".to_string()),
+        "maintenance_invoice" | "invoice" | "invoices" => Some("maintenance_invoice".to_string()),
+        "photo" | "photos" | "repair_photo" => Some("photo".to_string()),
+        "inspection_form" | "inspection" | "inspection_forms" => {
+            Some("inspection_form".to_string())
+        }
+        "vendor_document" | "vendor" | "vendor_docs" => Some("vendor_document".to_string()),
+        _ => None,
+    }
+}
+
+fn asset_document_permission_allowed(user: &AuthUser, write: bool) -> bool {
+    has_permission(user, SEARCH_DOCUMENTS)
+        || has_permission(user, "search.admin")
+        || has_permission(user, "documents.admin")
+        || has_permission(
+            user,
+            if write {
+                "documents.link"
+            } else {
+                "documents.view"
+            },
+        )
+}
+
+fn asset_maintenance_document_request_ids(
+    request: &AssetMaintenanceDocumentsUpdateRequest,
+) -> Vec<Uuid> {
+    request
+        .documents
+        .iter()
+        .filter_map(|document| {
+            document
+                .document_id
+                .as_deref()
+                .and_then(|value| Uuid::parse_str(value.trim()).ok())
+        })
+        .collect()
+}
+
+fn asset_maintenance_document_blocked_state(
+    document: &AssetMaintenanceDocumentCandidate,
+) -> Option<String> {
+    let scan = document
+        .virus_scan_status
+        .as_deref()
+        .unwrap_or("pending")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(scan.as_str(), "failed" | "infected") {
+        return Some("scan_failed".to_string());
+    }
+    if scan != "clean" {
+        return Some("scan_pending".to_string());
+    }
+
+    let status = document
+        .status
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match status.as_str() {
+        "rejected" | "void" | "voided" | "deleted" | "purged" => {
+            Some("document_unusable".to_string())
+        }
+        "legal_hold" | "legalhold" | "hold" => Some("legal_hold".to_string()),
+        "expired" | "retention_expired" | "retention_blocked" => Some("expired".to_string()),
+        _ => None,
+    }
+}
+
+fn asset_maintenance_document_visible_to_user(document_type: &str, user: &AuthUser) -> bool {
+    document_type != "maintenance_invoice"
+        || has_permission(user, SEARCH_ACCOUNTING)
+        || has_permission(user, "search.admin")
+        || has_permission(user, "documents.admin")
+}
+
+fn asset_compliance_update_has_fields(request: &AssetComplianceSummaryUpdateRequest) -> bool {
+    request.compliance_status.is_some()
+        || request.registration_status.is_some()
+        || request.registration_expires_at.is_some()
+        || request.registration_document_id.is_some()
+        || request.annual_inspection_status.is_some()
+        || request.annual_inspection_expires_at.is_some()
+        || request.annual_inspection_document_id.is_some()
+        || request.insurance_status.is_some()
+        || request.insurance_expires_at.is_some()
+        || request.insurance_document_id.is_some()
+        || request.lease_agreement_status.is_some()
+        || request.lease_agreement_expires_at.is_some()
+        || request.lease_agreement_document_id.is_some()
+        || request.ifta_status.is_some()
+        || request.ifta_expires_at.is_some()
+        || request.ifta_document_id.is_some()
+        || request.permits_status.is_some()
+        || request.permits_expires_at.is_some()
+        || request.permits_document_id.is_some()
+        || request.hazmat_cert_status.is_some()
+        || request.hazmat_cert_expires_at.is_some()
+        || request.hazmat_cert_document_id.is_some()
+        || request.reefer_calibration_status.is_some()
+        || request.reefer_calibration_expires_at.is_some()
+        || request.reefer_calibration_document_id.is_some()
+        || request.temperature_validation_status.is_some()
+        || request.temperature_validation_expires_at.is_some()
+        || request.temperature_validation_document_id.is_some()
+        || request.tire_brake_inspection_status.is_some()
+        || request.tire_brake_inspection_expires_at.is_some()
+        || request.tire_brake_inspection_document_id.is_some()
+        || request.dot_inspection_history.is_some()
+        || request.compliance_hold.is_some()
+        || request.compliance_hold_reason.is_some()
+}
+
+fn normalize_asset_compliance_status(value: Option<&str>) -> Option<String> {
+    let token = normalize_asset_text(value)?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+
+    match token.as_str() {
+        "clear" | "expiring" | "expired" | "hold" | "blocked" | "missing" => Some(token),
+        _ => None,
+    }
+}
+
+fn normalize_asset_compliance_item_status(value: Option<&str>) -> Option<String> {
+    let token = normalize_asset_text(value)?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+
+    match token.as_str() {
+        "active" | "clear" | "valid" => Some("active".to_string()),
+        "expiring" | "due_soon" => Some("expiring".to_string()),
+        "expired" => Some("expired".to_string()),
+        "missing" => Some("missing".to_string()),
+        "pending" | "pending_review" => Some("pending".to_string()),
+        "waived" | "not_required" => Some("waived".to_string()),
+        _ => None,
+    }
+}
+
+fn asset_compliance_update_requires_hold_reason(
+    request: &AssetComplianceSummaryUpdateRequest,
+) -> bool {
+    request.compliance_hold == Some(true)
+        || request
+            .compliance_status
+            .as_deref()
+            .and_then(|value| normalize_asset_compliance_status(Some(value)))
+            .as_deref()
+            == Some("hold")
+}
+
+fn asset_compliance_document_id_strings(
+    request: &AssetComplianceSummaryUpdateRequest,
+) -> Vec<&str> {
+    [
+        request.registration_document_id.as_deref(),
+        request.annual_inspection_document_id.as_deref(),
+        request.insurance_document_id.as_deref(),
+        request.lease_agreement_document_id.as_deref(),
+        request.ifta_document_id.as_deref(),
+        request.permits_document_id.as_deref(),
+        request.hazmat_cert_document_id.as_deref(),
+        request.reefer_calibration_document_id.as_deref(),
+        request.temperature_validation_document_id.as_deref(),
+        request.tire_brake_inspection_document_id.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn asset_compliance_document_ids(request: &AssetComplianceSummaryUpdateRequest) -> Vec<Uuid> {
+    asset_compliance_document_id_strings(request)
+        .into_iter()
+        .filter_map(|value| Uuid::parse_str(value.trim()).ok())
+        .collect()
+}
+
+fn parse_optional_uuid(value: Option<&str>) -> Option<Uuid> {
+    value.and_then(|value| Uuid::parse_str(value.trim()).ok())
+}
+
+fn merge_asset_text(update: Option<&str>, existing: Option<&String>) -> Option<String> {
+    update
+        .and_then(|value| normalize_asset_text(Some(value)))
+        .or_else(|| existing.cloned())
+}
+
+fn merge_asset_date_text(update: Option<&str>, existing: Option<&String>) -> Option<String> {
+    update
+        .and_then(|value| normalize_asset_date_text(Some(value)))
+        .or_else(|| existing.cloned())
+}
+
+fn merge_asset_uuid_text(update: Option<&str>, existing: Option<&String>) -> Option<Uuid> {
+    update
+        .and_then(|value| parse_optional_uuid(Some(value)))
+        .or_else(|| {
+            existing
+                .as_deref()
+                .and_then(|value| parse_optional_uuid(Some(value)))
+        })
+}
+
+fn merge_asset_compliance_item_status(
+    update: Option<&str>,
+    existing: Option<&String>,
+) -> Option<String> {
+    update
+        .and_then(|value| normalize_asset_compliance_item_status(Some(value)))
+        .or_else(|| existing.cloned())
+}
+
+fn compute_asset_compliance_summary(
+    request: &AssetComplianceSummaryUpdateRequest,
+    before: Option<&AssetComplianceSummaryRecord>,
+) -> AssetComplianceComputation {
+    let statuses = asset_compliance_item_statuses(request, before);
+    let expired_items = statuses
+        .iter()
+        .filter(|status| status.as_deref() == Some("expired"))
+        .count() as i32;
+    let expiring_items = statuses
+        .iter()
+        .filter(|status| status.as_deref() == Some("expiring"))
+        .count() as i32;
+    let requested_status = request
+        .compliance_status
+        .as_deref()
+        .and_then(|value| normalize_asset_compliance_status(Some(value)));
+    let status = requested_status.unwrap_or_else(|| {
+        if request.compliance_hold == Some(true) {
+            "hold".to_string()
+        } else if request.compliance_hold.is_none()
+            && !asset_compliance_update_has_item_status_fields(request)
+        {
+            before
+                .and_then(|summary| summary.compliance_status.clone())
+                .unwrap_or_else(|| {
+                    asset_compliance_status_from_item_counts(expired_items, expiring_items)
+                })
+        } else if expired_items > 0 {
+            "expired".to_string()
+        } else if expiring_items > 0 {
+            "expiring".to_string()
+        } else {
+            "clear".to_string()
+        }
+    });
+
+    AssetComplianceComputation {
+        compliance_due: expiring_items > 0
+            || expired_items > 0
+            || matches!(
+                status.as_str(),
+                "expiring" | "expired" | "hold" | "blocked" | "missing"
+            ),
+        compliance_expired: expired_items > 0 || status == "expired",
+        status,
+        expired_items,
+        expiring_items,
+    }
+}
+
+fn asset_compliance_item_statuses(
+    request: &AssetComplianceSummaryUpdateRequest,
+    before: Option<&AssetComplianceSummaryRecord>,
+) -> Vec<Option<String>> {
+    vec![
+        merge_asset_compliance_item_status(
+            request.registration_status.as_deref(),
+            before.and_then(|summary| summary.registration_status.as_ref()),
+        ),
+        merge_asset_compliance_item_status(
+            request.annual_inspection_status.as_deref(),
+            before.and_then(|summary| summary.annual_inspection_status.as_ref()),
+        ),
+        merge_asset_compliance_item_status(
+            request.insurance_status.as_deref(),
+            before.and_then(|summary| summary.insurance_status.as_ref()),
+        ),
+        merge_asset_compliance_item_status(
+            request.lease_agreement_status.as_deref(),
+            before.and_then(|summary| summary.lease_agreement_status.as_ref()),
+        ),
+        merge_asset_compliance_item_status(
+            request.ifta_status.as_deref(),
+            before.and_then(|summary| summary.ifta_status.as_ref()),
+        ),
+        merge_asset_compliance_item_status(
+            request.permits_status.as_deref(),
+            before.and_then(|summary| summary.permits_status.as_ref()),
+        ),
+        merge_asset_compliance_item_status(
+            request.hazmat_cert_status.as_deref(),
+            before.and_then(|summary| summary.hazmat_cert_status.as_ref()),
+        ),
+        merge_asset_compliance_item_status(
+            request.reefer_calibration_status.as_deref(),
+            before.and_then(|summary| summary.reefer_calibration_status.as_ref()),
+        ),
+        merge_asset_compliance_item_status(
+            request.temperature_validation_status.as_deref(),
+            before.and_then(|summary| summary.temperature_validation_status.as_ref()),
+        ),
+        merge_asset_compliance_item_status(
+            request.tire_brake_inspection_status.as_deref(),
+            before.and_then(|summary| summary.tire_brake_inspection_status.as_ref()),
+        ),
+    ]
+}
+
+fn asset_compliance_status_from_item_counts(expired_items: i32, expiring_items: i32) -> String {
+    if expired_items > 0 {
+        "expired".to_string()
+    } else if expiring_items > 0 {
+        "expiring".to_string()
+    } else {
+        "clear".to_string()
+    }
+}
+
+fn asset_compliance_update_has_item_status_fields(
+    request: &AssetComplianceSummaryUpdateRequest,
+) -> bool {
+    request.registration_status.is_some()
+        || request.annual_inspection_status.is_some()
+        || request.insurance_status.is_some()
+        || request.lease_agreement_status.is_some()
+        || request.ifta_status.is_some()
+        || request.permits_status.is_some()
+        || request.hazmat_cert_status.is_some()
+        || request.reefer_calibration_status.is_some()
+        || request.temperature_validation_status.is_some()
+        || request.tire_brake_inspection_status.is_some()
+}
+
+fn asset_compliance_hold_update(request: &AssetComplianceSummaryUpdateRequest) -> Option<bool> {
+    if let Some(hold) = request.compliance_hold {
+        return Some(hold);
+    }
+
+    request
+        .compliance_status
+        .as_deref()
+        .and_then(|value| normalize_asset_compliance_status(Some(value)))
+        .map(|status| status == "hold")
+}
+
+fn asset_compliance_alert_days_before(request: &AssetComplianceExpirationAlertSyncRequest) -> i64 {
+    request.alert_days_before.unwrap_or(30).clamp(0, 365)
+}
+
+fn asset_compliance_expiration_alerts_for_summary(
+    summary: &AssetComplianceSummaryRecord,
+    today: NaiveDate,
+    alert_days_before: i64,
+) -> Vec<AssetComplianceExpirationAlert> {
+    let mut alerts = asset_compliance_expiration_items(summary)
+        .into_iter()
+        .filter_map(|item| {
+            asset_compliance_expiration_alert(summary, item, today, alert_days_before)
+        })
+        .collect::<Vec<_>>();
+    alerts.sort_by(|left, right| {
+        left.expires_at
+            .cmp(&right.expires_at)
+            .then_with(|| left.item.cmp(&right.item))
+    });
+    alerts
+}
+
+fn asset_compliance_expiration_items<'a>(
+    summary: &'a AssetComplianceSummaryRecord,
+) -> Vec<(
+    &'static str,
+    &'static str,
+    Option<&'a String>,
+    Option<&'a String>,
+)> {
+    vec![
+        (
+            "registration",
+            "Registration",
+            summary.registration_status.as_ref(),
+            summary.registration_expires_at.as_ref(),
+        ),
+        (
+            "annual_inspection",
+            "Annual inspection",
+            summary.annual_inspection_status.as_ref(),
+            summary.annual_inspection_expires_at.as_ref(),
+        ),
+        (
+            "insurance",
+            "Insurance",
+            summary.insurance_status.as_ref(),
+            summary.insurance_expires_at.as_ref(),
+        ),
+        (
+            "lease_agreement",
+            "Lease agreement",
+            summary.lease_agreement_status.as_ref(),
+            summary.lease_agreement_expires_at.as_ref(),
+        ),
+        (
+            "ifta",
+            "IFTA",
+            summary.ifta_status.as_ref(),
+            summary.ifta_expires_at.as_ref(),
+        ),
+        (
+            "permits",
+            "Permits",
+            summary.permits_status.as_ref(),
+            summary.permits_expires_at.as_ref(),
+        ),
+        (
+            "hazmat_cert",
+            "Hazmat certification",
+            summary.hazmat_cert_status.as_ref(),
+            summary.hazmat_cert_expires_at.as_ref(),
+        ),
+        (
+            "reefer_calibration",
+            "Reefer calibration",
+            summary.reefer_calibration_status.as_ref(),
+            summary.reefer_calibration_expires_at.as_ref(),
+        ),
+        (
+            "temperature_validation",
+            "Temperature validation",
+            summary.temperature_validation_status.as_ref(),
+            summary.temperature_validation_expires_at.as_ref(),
+        ),
+        (
+            "tire_brake_inspection",
+            "Tire/brake inspection",
+            summary.tire_brake_inspection_status.as_ref(),
+            summary.tire_brake_inspection_expires_at.as_ref(),
+        ),
+    ]
+}
+
+fn asset_compliance_expiration_alert(
+    summary: &AssetComplianceSummaryRecord,
+    item: (&'static str, &'static str, Option<&String>, Option<&String>),
+    today: NaiveDate,
+    alert_days_before: i64,
+) -> Option<AssetComplianceExpirationAlert> {
+    let (key, label, status, expires_at) = item;
+    let expires_at = expires_at?;
+    let expiration_date = NaiveDate::parse_from_str(expires_at, "%Y-%m-%d").ok()?;
+    let days_until_expiration = expiration_date.signed_duration_since(today).num_days();
+    let normalized_status = status
+        .and_then(|value| normalize_asset_compliance_item_status(Some(value)))
+        .unwrap_or_else(|| {
+            if days_until_expiration < 0 {
+                "expired".to_string()
+            } else if days_until_expiration <= alert_days_before {
+                "expiring".to_string()
+            } else {
+                "active".to_string()
+            }
+        });
+    let state = if normalized_status == "expired" || days_until_expiration < 0 {
+        "expired"
+    } else if matches!(normalized_status.as_str(), "missing" | "pending")
+        || days_until_expiration <= alert_days_before
+    {
+        "expiring"
+    } else {
+        return None;
+    };
+    let priority = if state == "expired" { "high" } else { "normal" };
+    let due_at = asset_compliance_alert_due_at(expiration_date, state);
+    let source_record_ref = format!("asset_compliance:{}:{key}", summary.unit_number);
+    let title = format!(
+        "{} compliance {} {} on {}",
+        summary.unit_number,
+        label,
+        if state == "expired" {
+            "expired"
+        } else {
+            "expires"
+        },
+        expiration_date
+    )
+    .chars()
+    .take(200)
+    .collect::<String>();
+
+    Some(AssetComplianceExpirationAlert {
+        asset_id: summary.asset_id.clone(),
+        unit_number: summary.unit_number.clone(),
+        item: key.to_string(),
+        state: state.to_string(),
+        expires_at: expiration_date.to_string(),
+        days_until_expiration,
+        title,
+        priority: priority.to_string(),
+        queue: "compliance".to_string(),
+        source_record_ref,
+        due_at: Some(due_at.to_rfc3339()),
+        task_id: None,
+        duplicate_suppressed: false,
+    })
+}
+
+fn asset_compliance_alert_due_at(expiration_date: NaiveDate, state: &str) -> DateTime<Utc> {
+    let due_date = if state == "expired" {
+        Utc::now().date_naive()
+    } else {
+        expiration_date
+            .checked_sub_signed(Duration::days(7))
+            .unwrap_or(expiration_date)
+    };
+    DateTime::from_naive_utc_and_offset(due_date.and_hms_opt(14, 0, 0).unwrap(), Utc)
+}
+
+fn asset_document_record_from_row(
+    row: AssetDocumentRow,
+    user: &AuthUser,
+) -> Result<AssetDocumentRecord, &'static str> {
+    let classification = asset_document_classification(&row.document_type)?;
+    let restricted = classification.sensitive && !asset_can_view_sensitive_documents(user);
+    let id = (!restricted).then_some(row.id);
+    let file_name = (!restricted).then_some(row.file_name);
+    let document_url = id.map(|id| format!("/documents/{id}"));
+
+    Ok(AssetDocumentRecord {
+        id,
+        asset_id: row.asset_id,
+        file_name,
+        document_type: classification.document_type.to_string(),
+        document_label: classification.label.to_string(),
+        status: row.status,
+        virus_scan_status: row.virus_scan_status,
+        uploaded_at: row.created_at,
+        updated_at: row.updated_at,
+        document_url,
+        link_source: row.link_source,
+        sensitive: classification.sensitive,
+        restricted,
+    })
+}
+
+fn asset_can_view_sensitive_documents(user: &AuthUser) -> bool {
+    has_permission(user, "assets.documents.sensitive")
+        || has_permission(user, "assets.sensitive")
+        || has_permission(user, "assets.admin")
+        || has_permission(user, SEARCH_DOCUMENTS)
+        || has_permission(user, "search.admin")
+}
+
+fn asset_document_classification(value: &str) -> Result<AssetDocumentClassification, &'static str> {
+    let token = value.trim().replace([' ', '-'], "_").to_ascii_lowercase();
+    match token.as_str() {
+        "registration" | "asset_registration" => Ok(AssetDocumentClassification {
+            document_type: "registration",
+            label: "Registration",
+            sensitive: false,
+        }),
+        "insurance" | "insurance_certificate" | "certificate_of_insurance" => {
+            Ok(AssetDocumentClassification {
+                document_type: "insurance",
+                label: "Insurance",
+                sensitive: true,
+            })
+        }
+        "inspection" | "annual_inspection" | "inspection_form" => Ok(AssetDocumentClassification {
+            document_type: "inspection",
+            label: "Inspection",
+            sensitive: false,
+        }),
+        "lease" | "lease_agreement" => Ok(AssetDocumentClassification {
+            document_type: "lease",
+            label: "Lease",
+            sensitive: true,
+        }),
+        "maintenance_invoice" | "invoice" => Ok(AssetDocumentClassification {
+            document_type: "maintenance_invoice",
+            label: "Maintenance invoice",
+            sensitive: true,
+        }),
+        "repair_order" | "work_order" => Ok(AssetDocumentClassification {
+            document_type: "repair_order",
+            label: "Repair order",
+            sensitive: false,
+        }),
+        "photo" | "photos" | "image" => Ok(AssetDocumentClassification {
+            document_type: "photo",
+            label: "Photo",
+            sensitive: false,
+        }),
+        "reefer_cert" | "reefer_certificate" | "reefer_calibration" => {
+            Ok(AssetDocumentClassification {
+                document_type: "reefer_cert",
+                label: "Reefer cert",
+                sensitive: false,
+            })
+        }
+        "permit" | "permits" => Ok(AssetDocumentClassification {
+            document_type: "permit",
+            label: "Permit",
+            sensitive: false,
+        }),
+        "accident_document" | "accident" | "incident_document" => Ok(AssetDocumentClassification {
+            document_type: "accident_document",
+            label: "Accident document",
+            sensitive: true,
+        }),
+        "claim_document" | "claim" => Ok(AssetDocumentClassification {
+            document_type: "claim_document",
+            label: "Claim document",
+            sensitive: true,
+        }),
+        _ => Err("unsupported_asset_document_type"),
+    }
+}
+
+fn asset_compliance_changed_fields(request: &AssetComplianceSummaryUpdateRequest) -> Vec<String> {
+    let mut fields = Vec::new();
+    macro_rules! push_field {
+        ($field:ident) => {
+            if request.$field.is_some() {
+                fields.push(stringify!($field).to_string());
+            }
+        };
+    }
+    push_field!(compliance_status);
+    push_field!(registration_status);
+    push_field!(registration_expires_at);
+    push_field!(registration_document_id);
+    push_field!(annual_inspection_status);
+    push_field!(annual_inspection_expires_at);
+    push_field!(annual_inspection_document_id);
+    push_field!(insurance_status);
+    push_field!(insurance_expires_at);
+    push_field!(insurance_document_id);
+    push_field!(lease_agreement_status);
+    push_field!(lease_agreement_expires_at);
+    push_field!(lease_agreement_document_id);
+    push_field!(ifta_status);
+    push_field!(ifta_expires_at);
+    push_field!(ifta_document_id);
+    push_field!(permits_status);
+    push_field!(permits_expires_at);
+    push_field!(permits_document_id);
+    push_field!(hazmat_cert_status);
+    push_field!(hazmat_cert_expires_at);
+    push_field!(hazmat_cert_document_id);
+    push_field!(reefer_calibration_status);
+    push_field!(reefer_calibration_expires_at);
+    push_field!(reefer_calibration_document_id);
+    push_field!(temperature_validation_status);
+    push_field!(temperature_validation_expires_at);
+    push_field!(temperature_validation_document_id);
+    push_field!(tire_brake_inspection_status);
+    push_field!(tire_brake_inspection_expires_at);
+    push_field!(tire_brake_inspection_document_id);
+    push_field!(dot_inspection_history);
+    push_field!(compliance_hold);
+    push_field!(compliance_hold_reason);
+    fields
 }
 
 fn asset_update_has_availability_fields(request: &AssetUpdateRequest) -> bool {
@@ -2168,6 +4867,1463 @@ async fn fetch_asset_record(
     .await
 }
 
+async fn fetch_asset_maintenance_summary(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetMaintenanceSummaryRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetMaintenanceSummaryRecord>(
+        r#"
+        select a.id::text as asset_id,
+            a.unit_number,
+            coalesce(
+                ms.maintenance_status,
+                case
+                    when coalesce(a.maintenance_hold, false) then 'hold'
+                    when a.status = 'maintenance' then 'maintenance'
+                    when a.maintenance_due = 'overdue' then 'overdue'
+                    when a.maintenance_due = 'due' then 'due'
+                    else 'clear'
+                end
+            ) as maintenance_status,
+            ms.pm_schedule,
+            ms.next_service_due::text as next_service_due,
+            ms.last_service_date::text as last_service_date,
+            ms.mileage,
+            ms.engine_hours,
+            coalesce(ms.open_issues, 0) as open_issues,
+            ms.repair_orders,
+            ms.shop_vendor,
+            ms.estimated_return_to_service::text as estimated_return_to_service,
+            ms.notes,
+            ms.documents,
+            coalesce(ms.maintenance_due, a.maintenance_due in ('due', 'overdue'), false) as maintenance_due,
+            coalesce(ms.maintenance_overdue, a.maintenance_due = 'overdue', false) as maintenance_overdue,
+            case
+                when coalesce(a.maintenance_hold, false) then 'maintenance_hold'
+                when coalesce(a.available_now, false) then 'available'
+                when a.current_load is not null then 'assigned'
+                when coalesce(a.dispatch_hold, false) then 'dispatch_hold'
+                when coalesce(a.compliance_hold, false) then 'compliance_hold'
+                else 'unavailable'
+            end as availability_status,
+            a.available_now,
+            a.maintenance_hold,
+            a.compliance_hold,
+            a.dispatch_hold,
+            a.current_load,
+            coalesce(ms.updated_at, a.updated_at)::text as updated_at
+        from assets a
+        left join asset_maintenance_summaries ms
+            on ms.company_name = a.company_name and ms.asset_id = a.id
+        where a.company_name = $1 and a.id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn fetch_asset_compliance_summary(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetComplianceSummaryRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetComplianceSummaryRecord>(
+        r#"
+        select a.id::text as asset_id,
+            a.unit_number,
+            coalesce(
+                cs.compliance_status,
+                case
+                    when coalesce(a.compliance_hold, false) then 'hold'
+                    when a.compliance_flags ilike '%expired%' then 'expired'
+                    when a.compliance_flags ilike '%due%' then 'expiring'
+                    else 'clear'
+                end
+            ) as compliance_status,
+            cs.registration_status,
+            cs.registration_expires_at::text as registration_expires_at,
+            cs.registration_document_id::text as registration_document_id,
+            cs.annual_inspection_status,
+            cs.annual_inspection_expires_at::text as annual_inspection_expires_at,
+            cs.annual_inspection_document_id::text as annual_inspection_document_id,
+            cs.insurance_status,
+            cs.insurance_expires_at::text as insurance_expires_at,
+            cs.insurance_document_id::text as insurance_document_id,
+            cs.lease_agreement_status,
+            cs.lease_agreement_expires_at::text as lease_agreement_expires_at,
+            cs.lease_agreement_document_id::text as lease_agreement_document_id,
+            cs.ifta_status,
+            cs.ifta_expires_at::text as ifta_expires_at,
+            cs.ifta_document_id::text as ifta_document_id,
+            cs.permits_status,
+            cs.permits_expires_at::text as permits_expires_at,
+            cs.permits_document_id::text as permits_document_id,
+            cs.hazmat_cert_status,
+            cs.hazmat_cert_expires_at::text as hazmat_cert_expires_at,
+            cs.hazmat_cert_document_id::text as hazmat_cert_document_id,
+            cs.reefer_calibration_status,
+            cs.reefer_calibration_expires_at::text as reefer_calibration_expires_at,
+            cs.reefer_calibration_document_id::text as reefer_calibration_document_id,
+            cs.temperature_validation_status,
+            cs.temperature_validation_expires_at::text as temperature_validation_expires_at,
+            cs.temperature_validation_document_id::text as temperature_validation_document_id,
+            cs.tire_brake_inspection_status,
+            cs.tire_brake_inspection_expires_at::text as tire_brake_inspection_expires_at,
+            cs.tire_brake_inspection_document_id::text as tire_brake_inspection_document_id,
+            coalesce(cs.dot_inspection_history, a.last_inspection) as dot_inspection_history,
+            coalesce(cs.compliance_hold_reason, a.status_reason) as compliance_hold_reason,
+            coalesce(cs.expired_items, 0) as expired_items,
+            coalesce(cs.expiring_items, 0) as expiring_items,
+            coalesce(cs.compliance_due, a.compliance_flags ilike '%due%', false) as compliance_due,
+            coalesce(cs.compliance_expired, a.compliance_flags ilike '%expired%', false) as compliance_expired,
+            case
+                when coalesce(a.compliance_hold, false) then 'compliance_hold'
+                when coalesce(a.maintenance_hold, false) then 'maintenance_hold'
+                when coalesce(a.available_now, false) then 'available'
+                when a.current_load is not null then 'assigned'
+                when coalesce(a.dispatch_hold, false) then 'dispatch_hold'
+                else 'unavailable'
+            end as availability_status,
+            a.available_now,
+            a.maintenance_hold,
+            a.compliance_hold,
+            a.dispatch_hold,
+            a.current_load,
+            coalesce(cs.updated_at, a.updated_at)::text as updated_at
+        from assets a
+        left join asset_compliance_summaries cs
+            on cs.company_name = a.company_name and cs.asset_id = a.id
+        where a.company_name = $1 and a.id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn fetch_asset_compliance_alert_summaries(
+    db: &sqlx::PgPool,
+    company_name: &str,
+) -> Result<Vec<AssetComplianceSummaryRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetComplianceSummaryRecord>(
+        r#"
+        select a.id::text as asset_id,
+            a.unit_number,
+            coalesce(
+                cs.compliance_status,
+                case
+                    when coalesce(a.compliance_hold, false) then 'hold'
+                    when a.compliance_flags ilike '%expired%' then 'expired'
+                    when a.compliance_flags ilike '%due%' then 'expiring'
+                    else 'clear'
+                end
+            ) as compliance_status,
+            cs.registration_status,
+            cs.registration_expires_at::text as registration_expires_at,
+            cs.registration_document_id::text as registration_document_id,
+            cs.annual_inspection_status,
+            cs.annual_inspection_expires_at::text as annual_inspection_expires_at,
+            cs.annual_inspection_document_id::text as annual_inspection_document_id,
+            cs.insurance_status,
+            cs.insurance_expires_at::text as insurance_expires_at,
+            cs.insurance_document_id::text as insurance_document_id,
+            cs.lease_agreement_status,
+            cs.lease_agreement_expires_at::text as lease_agreement_expires_at,
+            cs.lease_agreement_document_id::text as lease_agreement_document_id,
+            cs.ifta_status,
+            cs.ifta_expires_at::text as ifta_expires_at,
+            cs.ifta_document_id::text as ifta_document_id,
+            cs.permits_status,
+            cs.permits_expires_at::text as permits_expires_at,
+            cs.permits_document_id::text as permits_document_id,
+            cs.hazmat_cert_status,
+            cs.hazmat_cert_expires_at::text as hazmat_cert_expires_at,
+            cs.hazmat_cert_document_id::text as hazmat_cert_document_id,
+            cs.reefer_calibration_status,
+            cs.reefer_calibration_expires_at::text as reefer_calibration_expires_at,
+            cs.reefer_calibration_document_id::text as reefer_calibration_document_id,
+            cs.temperature_validation_status,
+            cs.temperature_validation_expires_at::text as temperature_validation_expires_at,
+            cs.temperature_validation_document_id::text as temperature_validation_document_id,
+            cs.tire_brake_inspection_status,
+            cs.tire_brake_inspection_expires_at::text as tire_brake_inspection_expires_at,
+            cs.tire_brake_inspection_document_id::text as tire_brake_inspection_document_id,
+            coalesce(cs.dot_inspection_history, a.last_inspection) as dot_inspection_history,
+            coalesce(cs.compliance_hold_reason, a.status_reason) as compliance_hold_reason,
+            coalesce(cs.expired_items, 0) as expired_items,
+            coalesce(cs.expiring_items, 0) as expiring_items,
+            coalesce(cs.compliance_due, a.compliance_flags ilike '%due%', false) as compliance_due,
+            coalesce(cs.compliance_expired, a.compliance_flags ilike '%expired%', false) as compliance_expired,
+            case
+                when coalesce(a.compliance_hold, false) then 'compliance_hold'
+                when coalesce(a.maintenance_hold, false) then 'maintenance_hold'
+                when coalesce(a.available_now, false) then 'available'
+                when a.current_load is not null then 'assigned'
+                when coalesce(a.dispatch_hold, false) then 'dispatch_hold'
+                else 'unavailable'
+            end as availability_status,
+            a.available_now,
+            a.maintenance_hold,
+            a.compliance_hold,
+            a.dispatch_hold,
+            a.current_load,
+            coalesce(cs.updated_at, a.updated_at)::text as updated_at
+        from assets a
+        left join asset_compliance_summaries cs
+            on cs.company_name = a.company_name and cs.asset_id = a.id
+        where a.company_name = $1
+          and (
+            coalesce(cs.compliance_due, false)
+            or coalesce(cs.compliance_expired, false)
+            or cs.registration_expires_at is not null
+            or cs.annual_inspection_expires_at is not null
+            or cs.insurance_expires_at is not null
+            or cs.lease_agreement_expires_at is not null
+            or cs.ifta_expires_at is not null
+            or cs.permits_expires_at is not null
+            or cs.hazmat_cert_expires_at is not null
+            or cs.reefer_calibration_expires_at is not null
+            or cs.temperature_validation_expires_at is not null
+            or cs.tire_brake_inspection_expires_at is not null
+          )
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+}
+
+async fn upsert_asset_compliance_summary(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    request: &AssetComplianceSummaryUpdateRequest,
+    before: Option<&AssetComplianceSummaryRecord>,
+    computation: &AssetComplianceComputation,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into asset_compliance_summaries (
+            id, company_name, asset_id, compliance_status,
+            registration_status, registration_expires_at, registration_document_id,
+            annual_inspection_status, annual_inspection_expires_at, annual_inspection_document_id,
+            insurance_status, insurance_expires_at, insurance_document_id,
+            lease_agreement_status, lease_agreement_expires_at, lease_agreement_document_id,
+            ifta_status, ifta_expires_at, ifta_document_id,
+            permits_status, permits_expires_at, permits_document_id,
+            hazmat_cert_status, hazmat_cert_expires_at, hazmat_cert_document_id,
+            reefer_calibration_status, reefer_calibration_expires_at, reefer_calibration_document_id,
+            temperature_validation_status, temperature_validation_expires_at, temperature_validation_document_id,
+            tire_brake_inspection_status, tire_brake_inspection_expires_at, tire_brake_inspection_document_id,
+            dot_inspection_history, compliance_hold_reason, expired_items, expiring_items,
+            compliance_due, compliance_expired
+        )
+        values (
+            $1, $2, $3, $4,
+            $5, $6::date, $7,
+            $8, $9::date, $10,
+            $11, $12::date, $13,
+            $14, $15::date, $16,
+            $17, $18::date, $19,
+            $20, $21::date, $22,
+            $23, $24::date, $25,
+            $26, $27::date, $28,
+            $29, $30::date, $31,
+            $32, $33::date, $34,
+            $35, $36, $37, $38, $39, $40
+        )
+        on conflict (company_name, asset_id) do update
+        set compliance_status = excluded.compliance_status,
+            registration_status = excluded.registration_status,
+            registration_expires_at = excluded.registration_expires_at,
+            registration_document_id = excluded.registration_document_id,
+            annual_inspection_status = excluded.annual_inspection_status,
+            annual_inspection_expires_at = excluded.annual_inspection_expires_at,
+            annual_inspection_document_id = excluded.annual_inspection_document_id,
+            insurance_status = excluded.insurance_status,
+            insurance_expires_at = excluded.insurance_expires_at,
+            insurance_document_id = excluded.insurance_document_id,
+            lease_agreement_status = excluded.lease_agreement_status,
+            lease_agreement_expires_at = excluded.lease_agreement_expires_at,
+            lease_agreement_document_id = excluded.lease_agreement_document_id,
+            ifta_status = excluded.ifta_status,
+            ifta_expires_at = excluded.ifta_expires_at,
+            ifta_document_id = excluded.ifta_document_id,
+            permits_status = excluded.permits_status,
+            permits_expires_at = excluded.permits_expires_at,
+            permits_document_id = excluded.permits_document_id,
+            hazmat_cert_status = excluded.hazmat_cert_status,
+            hazmat_cert_expires_at = excluded.hazmat_cert_expires_at,
+            hazmat_cert_document_id = excluded.hazmat_cert_document_id,
+            reefer_calibration_status = excluded.reefer_calibration_status,
+            reefer_calibration_expires_at = excluded.reefer_calibration_expires_at,
+            reefer_calibration_document_id = excluded.reefer_calibration_document_id,
+            temperature_validation_status = excluded.temperature_validation_status,
+            temperature_validation_expires_at = excluded.temperature_validation_expires_at,
+            temperature_validation_document_id = excluded.temperature_validation_document_id,
+            tire_brake_inspection_status = excluded.tire_brake_inspection_status,
+            tire_brake_inspection_expires_at = excluded.tire_brake_inspection_expires_at,
+            tire_brake_inspection_document_id = excluded.tire_brake_inspection_document_id,
+            dot_inspection_history = excluded.dot_inspection_history,
+            compliance_hold_reason = excluded.compliance_hold_reason,
+            expired_items = excluded.expired_items,
+            expiring_items = excluded.expiring_items,
+            compliance_due = excluded.compliance_due,
+            compliance_expired = excluded.compliance_expired,
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&computation.status)
+    .bind(merge_asset_compliance_item_status(
+        request.registration_status.as_deref(),
+        before.and_then(|summary| summary.registration_status.as_ref()),
+    ))
+    .bind(merge_asset_date_text(
+        request.registration_expires_at.as_deref(),
+        before.and_then(|summary| summary.registration_expires_at.as_ref()),
+    ))
+    .bind(merge_asset_uuid_text(
+        request.registration_document_id.as_deref(),
+        before.and_then(|summary| summary.registration_document_id.as_ref()),
+    ))
+    .bind(merge_asset_compliance_item_status(
+        request.annual_inspection_status.as_deref(),
+        before.and_then(|summary| summary.annual_inspection_status.as_ref()),
+    ))
+    .bind(merge_asset_date_text(
+        request.annual_inspection_expires_at.as_deref(),
+        before.and_then(|summary| summary.annual_inspection_expires_at.as_ref()),
+    ))
+    .bind(merge_asset_uuid_text(
+        request.annual_inspection_document_id.as_deref(),
+        before.and_then(|summary| summary.annual_inspection_document_id.as_ref()),
+    ))
+    .bind(merge_asset_compliance_item_status(
+        request.insurance_status.as_deref(),
+        before.and_then(|summary| summary.insurance_status.as_ref()),
+    ))
+    .bind(merge_asset_date_text(
+        request.insurance_expires_at.as_deref(),
+        before.and_then(|summary| summary.insurance_expires_at.as_ref()),
+    ))
+    .bind(merge_asset_uuid_text(
+        request.insurance_document_id.as_deref(),
+        before.and_then(|summary| summary.insurance_document_id.as_ref()),
+    ))
+    .bind(merge_asset_compliance_item_status(
+        request.lease_agreement_status.as_deref(),
+        before.and_then(|summary| summary.lease_agreement_status.as_ref()),
+    ))
+    .bind(merge_asset_date_text(
+        request.lease_agreement_expires_at.as_deref(),
+        before.and_then(|summary| summary.lease_agreement_expires_at.as_ref()),
+    ))
+    .bind(merge_asset_uuid_text(
+        request.lease_agreement_document_id.as_deref(),
+        before.and_then(|summary| summary.lease_agreement_document_id.as_ref()),
+    ))
+    .bind(merge_asset_compliance_item_status(
+        request.ifta_status.as_deref(),
+        before.and_then(|summary| summary.ifta_status.as_ref()),
+    ))
+    .bind(merge_asset_date_text(
+        request.ifta_expires_at.as_deref(),
+        before.and_then(|summary| summary.ifta_expires_at.as_ref()),
+    ))
+    .bind(merge_asset_uuid_text(
+        request.ifta_document_id.as_deref(),
+        before.and_then(|summary| summary.ifta_document_id.as_ref()),
+    ))
+    .bind(merge_asset_compliance_item_status(
+        request.permits_status.as_deref(),
+        before.and_then(|summary| summary.permits_status.as_ref()),
+    ))
+    .bind(merge_asset_date_text(
+        request.permits_expires_at.as_deref(),
+        before.and_then(|summary| summary.permits_expires_at.as_ref()),
+    ))
+    .bind(merge_asset_uuid_text(
+        request.permits_document_id.as_deref(),
+        before.and_then(|summary| summary.permits_document_id.as_ref()),
+    ))
+    .bind(merge_asset_compliance_item_status(
+        request.hazmat_cert_status.as_deref(),
+        before.and_then(|summary| summary.hazmat_cert_status.as_ref()),
+    ))
+    .bind(merge_asset_date_text(
+        request.hazmat_cert_expires_at.as_deref(),
+        before.and_then(|summary| summary.hazmat_cert_expires_at.as_ref()),
+    ))
+    .bind(merge_asset_uuid_text(
+        request.hazmat_cert_document_id.as_deref(),
+        before.and_then(|summary| summary.hazmat_cert_document_id.as_ref()),
+    ))
+    .bind(merge_asset_compliance_item_status(
+        request.reefer_calibration_status.as_deref(),
+        before.and_then(|summary| summary.reefer_calibration_status.as_ref()),
+    ))
+    .bind(merge_asset_date_text(
+        request.reefer_calibration_expires_at.as_deref(),
+        before.and_then(|summary| summary.reefer_calibration_expires_at.as_ref()),
+    ))
+    .bind(merge_asset_uuid_text(
+        request.reefer_calibration_document_id.as_deref(),
+        before.and_then(|summary| summary.reefer_calibration_document_id.as_ref()),
+    ))
+    .bind(merge_asset_compliance_item_status(
+        request.temperature_validation_status.as_deref(),
+        before.and_then(|summary| summary.temperature_validation_status.as_ref()),
+    ))
+    .bind(merge_asset_date_text(
+        request.temperature_validation_expires_at.as_deref(),
+        before.and_then(|summary| summary.temperature_validation_expires_at.as_ref()),
+    ))
+    .bind(merge_asset_uuid_text(
+        request.temperature_validation_document_id.as_deref(),
+        before.and_then(|summary| summary.temperature_validation_document_id.as_ref()),
+    ))
+    .bind(merge_asset_compliance_item_status(
+        request.tire_brake_inspection_status.as_deref(),
+        before.and_then(|summary| summary.tire_brake_inspection_status.as_ref()),
+    ))
+    .bind(merge_asset_date_text(
+        request.tire_brake_inspection_expires_at.as_deref(),
+        before.and_then(|summary| summary.tire_brake_inspection_expires_at.as_ref()),
+    ))
+    .bind(merge_asset_uuid_text(
+        request.tire_brake_inspection_document_id.as_deref(),
+        before.and_then(|summary| summary.tire_brake_inspection_document_id.as_ref()),
+    ))
+    .bind(merge_asset_text(
+        request.dot_inspection_history.as_deref(),
+        before.and_then(|summary| summary.dot_inspection_history.as_ref()),
+    ))
+    .bind(merge_asset_text(
+        request.compliance_hold_reason.as_deref(),
+        before.and_then(|summary| summary.compliance_hold_reason.as_ref()),
+    ))
+    .bind(computation.expired_items)
+    .bind(computation.expiring_items)
+    .bind(computation.compliance_due)
+    .bind(computation.compliance_expired)
+    .execute(tx.as_mut())
+    .await
+    .map(|_| ())
+}
+
+async fn insert_asset_maintenance_issue(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    request: &AssetMaintenanceIssueCreateRequest,
+    user: &AuthUser,
+) -> Result<AssetMaintenanceIssueRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetMaintenanceIssueRecord>(
+        r#"
+        insert into asset_maintenance_issues (
+            id, company_name, asset_id, issue_type, severity, status, reported_by,
+            reported_at, description, vendor, estimated_return, hold, created_by
+        )
+        values (
+            $1, $2, $3, $4, $5, 'open', $6, coalesce($7::timestamptz, now()),
+            $8, $9, $10::timestamptz, $11, $12
+        )
+        returning id::text as id, asset_id::text as asset_id, issue_type, severity, status,
+            reported_by, reported_at::text as reported_at, description, vendor,
+            estimated_return::text as estimated_return, hold, created_by,
+            null::text as notes, null::text as closed_at, created_at::text as created_at,
+            null::text as updated_by, updated_at::text as updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(normalize_asset_maintenance_issue_type(
+        request.issue_type.as_deref(),
+    ))
+    .bind(normalize_asset_maintenance_severity(
+        request.severity.as_deref(),
+    ))
+    .bind(normalize_asset_text(request.reported_by.as_deref()).or_else(|| Some(user.email.clone())))
+    .bind(normalize_asset_timestamp_text(
+        request.reported_at.as_deref(),
+    ))
+    .bind(normalize_asset_text(request.description.as_deref()).unwrap_or_default())
+    .bind(normalize_asset_text(request.vendor.as_deref()))
+    .bind(normalize_asset_timestamp_text(
+        request.estimated_return.as_deref(),
+    ))
+    .bind(request.hold.unwrap_or(false))
+    .bind(user.email.as_str())
+    .fetch_one(tx.as_mut())
+    .await
+}
+
+async fn fetch_asset_maintenance_issue(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    maintenance_id: Uuid,
+) -> Result<Option<AssetMaintenanceIssueRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetMaintenanceIssueRecord>(
+        r#"
+        select id::text as id, asset_id::text as asset_id, issue_type, severity, status,
+            reported_by, reported_at::text as reported_at, description, vendor,
+            estimated_return::text as estimated_return, hold, notes,
+            closed_at::text as closed_at, created_by, created_at::text as created_at,
+            updated_by, updated_at::text as updated_at
+        from asset_maintenance_issues
+        where company_name = $1 and asset_id = $2 and id = $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(maintenance_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_preventive_maintenance_schedule(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    request: &AssetPreventiveMaintenanceScheduleUpdateRequest,
+    computation: &AssetPreventiveMaintenanceComputation,
+    user: &AuthUser,
+) -> Result<AssetPreventiveMaintenanceScheduleRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetPreventiveMaintenanceScheduleRecord>(
+        r#"
+        insert into asset_preventive_maintenance_schedules (
+            id, company_name, asset_id, schedule_name, interval_days,
+            interval_miles, interval_engine_hours, interval_reefer_hours,
+            last_service_date, last_service_mileage, last_service_engine_hours,
+            last_service_reefer_hours, current_mileage, current_engine_hours,
+            current_reefer_hours, next_service_due, next_service_mileage,
+            next_service_engine_hours, next_service_reefer_hours, reminder_lead_days,
+            reminder_lead_miles, reminder_lead_engine_hours, reminder_lead_reefer_hours,
+            due_state, task_title, task_queue, task_route, notes, updated_by
+        )
+        values (
+            $1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, $13, $14,
+            $15, $16::date, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
+            $27, $28, $29
+        )
+        on conflict (company_name, asset_id) do update
+        set schedule_name = excluded.schedule_name,
+            interval_days = excluded.interval_days,
+            interval_miles = excluded.interval_miles,
+            interval_engine_hours = excluded.interval_engine_hours,
+            interval_reefer_hours = excluded.interval_reefer_hours,
+            last_service_date = excluded.last_service_date,
+            last_service_mileage = excluded.last_service_mileage,
+            last_service_engine_hours = excluded.last_service_engine_hours,
+            last_service_reefer_hours = excluded.last_service_reefer_hours,
+            current_mileage = excluded.current_mileage,
+            current_engine_hours = excluded.current_engine_hours,
+            current_reefer_hours = excluded.current_reefer_hours,
+            next_service_due = excluded.next_service_due,
+            next_service_mileage = excluded.next_service_mileage,
+            next_service_engine_hours = excluded.next_service_engine_hours,
+            next_service_reefer_hours = excluded.next_service_reefer_hours,
+            reminder_lead_days = excluded.reminder_lead_days,
+            reminder_lead_miles = excluded.reminder_lead_miles,
+            reminder_lead_engine_hours = excluded.reminder_lead_engine_hours,
+            reminder_lead_reefer_hours = excluded.reminder_lead_reefer_hours,
+            due_state = excluded.due_state,
+            task_title = excluded.task_title,
+            task_queue = excluded.task_queue,
+            task_route = excluded.task_route,
+            notes = excluded.notes,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning id::text as id, asset_id::text as asset_id, schedule_name,
+            interval_days, interval_miles, interval_engine_hours, interval_reefer_hours,
+            last_service_date::text as last_service_date, last_service_mileage,
+            last_service_engine_hours, last_service_reefer_hours, current_mileage,
+            current_engine_hours, current_reefer_hours, next_service_due::text as next_service_due,
+            next_service_mileage, next_service_engine_hours, next_service_reefer_hours,
+            reminder_lead_days, reminder_lead_miles, reminder_lead_engine_hours,
+            reminder_lead_reefer_hours, due_state, task_title, task_queue, task_route,
+            notes, updated_by, updated_at::text as updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(normalize_asset_text(request.schedule_name.as_deref()).unwrap_or_default())
+    .bind(request.interval_days)
+    .bind(request.interval_miles)
+    .bind(request.interval_engine_hours)
+    .bind(request.interval_reefer_hours)
+    .bind(normalize_asset_date_text(
+        request.last_service_date.as_deref(),
+    ))
+    .bind(request.last_service_mileage)
+    .bind(request.last_service_engine_hours)
+    .bind(request.last_service_reefer_hours)
+    .bind(request.current_mileage)
+    .bind(request.current_engine_hours)
+    .bind(request.current_reefer_hours)
+    .bind(&computation.next_service_due)
+    .bind(computation.next_service_mileage)
+    .bind(computation.next_service_engine_hours)
+    .bind(computation.next_service_reefer_hours)
+    .bind(request.reminder_lead_days)
+    .bind(request.reminder_lead_miles)
+    .bind(request.reminder_lead_engine_hours)
+    .bind(request.reminder_lead_reefer_hours)
+    .bind(&computation.due_state)
+    .bind(Some(format!(
+        "Preventive maintenance: {}",
+        normalize_asset_text(request.schedule_name.as_deref()).unwrap_or_default()
+    )))
+    .bind(
+        normalize_asset_text(request.task_queue.as_deref())
+            .or_else(|| Some("maintenance".to_string())),
+    )
+    .bind(Some(format!(
+        "/tasks?source=asset_pm_schedule&related={asset_id}"
+    )))
+    .bind(normalize_asset_text(request.notes.as_deref()))
+    .bind(user.email.as_str())
+    .fetch_one(tx.as_mut())
+    .await
+}
+
+async fn update_asset_maintenance_issue_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    maintenance_id: Uuid,
+    request: &AssetMaintenanceIssueUpdateRequest,
+    user: &AuthUser,
+) -> Result<Option<AssetMaintenanceIssueRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetMaintenanceIssueRecord>(
+        r#"
+        update asset_maintenance_issues
+        set status = coalesce($4, status),
+            vendor = coalesce($5, vendor),
+            estimated_return = coalesce($6::timestamptz, estimated_return),
+            notes = coalesce($7, notes),
+            hold = coalesce($8, hold),
+            closed_at = case
+                when coalesce($4, status) in ('closed', 'cancelled') then coalesce(closed_at, now())
+                else closed_at
+            end,
+            updated_by = $9,
+            updated_at = now()
+        where company_name = $1 and asset_id = $2 and id = $3
+        returning id::text as id, asset_id::text as asset_id, issue_type, severity, status,
+            reported_by, reported_at::text as reported_at, description, vendor,
+            estimated_return::text as estimated_return, hold, notes,
+            closed_at::text as closed_at, created_by, created_at::text as created_at,
+            updated_by, updated_at::text as updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(maintenance_id)
+    .bind(normalize_asset_maintenance_issue_status(
+        request.status.as_deref(),
+    ))
+    .bind(normalize_asset_text(request.vendor.as_deref()))
+    .bind(normalize_asset_timestamp_text(
+        request.estimated_return.as_deref(),
+    ))
+    .bind(normalize_asset_text(request.notes.as_deref()))
+    .bind(request.hold)
+    .bind(user.email.as_str())
+    .fetch_optional(tx.as_mut())
+    .await
+}
+
+async fn update_asset_maintenance_summary_for_schedule(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    request: &AssetPreventiveMaintenanceScheduleUpdateRequest,
+    computation: &AssetPreventiveMaintenanceComputation,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into asset_maintenance_summaries (
+            id, company_name, asset_id, maintenance_status, pm_schedule,
+            next_service_due, last_service_date, mileage, engine_hours,
+            notes, maintenance_due, maintenance_overdue
+        )
+        values (
+            $1, $2, $3, $4, $5, $6::date, $7::date, $8, $9, $10, $11, $12
+        )
+        on conflict (company_name, asset_id) do update
+        set maintenance_status = case
+                when asset_maintenance_summaries.maintenance_status = 'hold' then 'hold'
+                when asset_maintenance_summaries.maintenance_status = 'maintenance' then 'maintenance'
+                else excluded.maintenance_status
+            end,
+            pm_schedule = excluded.pm_schedule,
+            next_service_due = excluded.next_service_due,
+            last_service_date = excluded.last_service_date,
+            mileage = excluded.mileage,
+            engine_hours = excluded.engine_hours,
+            notes = coalesce(excluded.notes, asset_maintenance_summaries.notes),
+            maintenance_due = excluded.maintenance_due
+                or coalesce(asset_maintenance_summaries.open_issues, 0) > 0,
+            maintenance_overdue = excluded.maintenance_overdue,
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(match computation.due_state.as_str() {
+        "overdue" => "overdue",
+        "due_soon" => "due",
+        _ => "clear",
+    })
+    .bind(normalize_asset_text(request.schedule_name.as_deref()))
+    .bind(&computation.next_service_due)
+    .bind(normalize_asset_date_text(request.last_service_date.as_deref()))
+    .bind(request.current_mileage)
+    .bind(request.current_engine_hours)
+    .bind(normalize_asset_text(request.notes.as_deref()))
+    .bind(computation.due_state != "clear")
+    .bind(computation.due_state == "overdue")
+    .execute(tx.as_mut())
+    .await
+    .map(|_| ())
+}
+
+async fn create_asset_preventive_maintenance_reminder_tasks(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    unit_number: &str,
+    schedule: &AssetPreventiveMaintenanceScheduleRecord,
+    reminders: &[AssetPreventiveMaintenanceReminder],
+    user: &AuthUser,
+) -> Result<(), sqlx::Error> {
+    for reminder in reminders {
+        let title = format!(
+            "{} preventive maintenance {} by {}",
+            unit_number, reminder.state, reminder.trigger
+        );
+        let exists: Option<(Uuid,)> = sqlx::query_as(
+            r#"
+            select id
+            from tasks
+            where company_name = $1
+                and entity_type = 'asset'
+                and entity_id = $2
+                and source = 'asset_pm_schedule'
+                and source_record_ref = $3
+                and title = $4
+                and status not in ('completed', 'cancelled', 'closed', 'done')
+            limit 1
+            "#,
+        )
+        .bind(company_name)
+        .bind(asset_id)
+        .bind(&schedule.id)
+        .bind(&title)
+        .fetch_optional(tx.as_mut())
+        .await?;
+
+        if exists.is_some() {
+            continue;
+        }
+
+        sqlx::query(
+            r#"
+            insert into tasks (
+                id, company_name, entity_type, entity_id, title, status,
+                priority, queue, source, source_record_ref, created_by_user_id, due_at
+            )
+            values (
+                $1, $2, 'asset', $3, $4, 'open', $5, $6, 'asset_pm_schedule',
+                $7, $8, $9::timestamptz
+            )
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(asset_id)
+        .bind(title)
+        .bind(if reminder.state == "overdue" {
+            "high"
+        } else {
+            "normal"
+        })
+        .bind(schedule.task_queue.as_deref().or(Some("maintenance")))
+        .bind(&schedule.id)
+        .bind(user.id)
+        .bind(reminder.due_at.as_deref())
+        .execute(tx.as_mut())
+        .await?;
+    }
+
+    Ok(())
+}
+
+async fn create_asset_compliance_expiration_alert_tasks(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    summaries: &[AssetComplianceSummaryRecord],
+    request: &AssetComplianceExpirationAlertSyncRequest,
+    user: &AuthUser,
+    today: NaiveDate,
+) -> Result<(Vec<AssetComplianceExpirationAlert>, i32), sqlx::Error> {
+    let alert_days_before = asset_compliance_alert_days_before(request);
+    let mut alerts = summaries
+        .iter()
+        .flat_map(|summary| {
+            asset_compliance_expiration_alerts_for_summary(summary, today, alert_days_before)
+        })
+        .collect::<Vec<_>>();
+    let queue =
+        normalize_asset_text(request.queue.as_deref()).unwrap_or_else(|| "compliance".to_string());
+    let owner_id = match normalize_asset_text(request.owner_email.as_deref()) {
+        Some(owner_email) => {
+            fetch_asset_compliance_alert_owner_id(db, company_name, &owner_email).await?
+        }
+        None => None,
+    };
+    let dry_run = request.dry_run.unwrap_or(false);
+    let mut duplicate_suppressed = 0;
+
+    for alert in &mut alerts {
+        alert.queue = queue.clone();
+        if dry_run {
+            continue;
+        }
+
+        let Some(asset_id) = parse_optional_uuid(Some(&alert.asset_id)) else {
+            continue;
+        };
+
+        let existing: Option<(Uuid,)> = sqlx::query_as(
+            r#"
+            select id
+            from tasks
+            where company_name = $1
+                and entity_type = 'asset'
+                and entity_id = $2
+                and source = 'asset_compliance_alert'
+                and source_record_ref = $3
+                and status not in ('completed', 'cancelled', 'closed', 'done')
+            limit 1
+            "#,
+        )
+        .bind(company_name)
+        .bind(asset_id)
+        .bind(&alert.source_record_ref)
+        .fetch_optional(db)
+        .await?;
+
+        if existing.is_some() {
+            alert.duplicate_suppressed = true;
+            duplicate_suppressed += 1;
+            continue;
+        }
+
+        let task_id = Uuid::new_v4();
+        sqlx::query(
+            r#"
+            insert into tasks (
+                id, company_name, entity_type, entity_id, title, status,
+                assigned_user_id, due_at, priority, queue, source, source_record_ref,
+                task_type, created_by_user_id
+            )
+            values (
+                $1, $2, 'asset', $3, $4, 'open',
+                $5, $6::timestamptz, $7, $8, 'asset_compliance_alert', $9,
+                'document_request', $10
+            )
+            "#,
+        )
+        .bind(task_id)
+        .bind(company_name)
+        .bind(asset_id)
+        .bind(&alert.title)
+        .bind(owner_id)
+        .bind(alert.due_at.as_deref())
+        .bind(&alert.priority)
+        .bind(&alert.queue)
+        .bind(&alert.source_record_ref)
+        .bind(user.id)
+        .execute(db)
+        .await?;
+        alert.task_id = Some(task_id.to_string());
+    }
+
+    if !dry_run {
+        update_asset_compliance_alert_sync_metadata(
+            db,
+            company_name,
+            summaries,
+            alert_days_before,
+            user.email.as_str(),
+        )
+        .await?;
+    }
+
+    Ok((alerts, duplicate_suppressed))
+}
+
+async fn update_asset_compliance_alert_sync_metadata(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    summaries: &[AssetComplianceSummaryRecord],
+    alert_days_before: i64,
+    user_email: &str,
+) -> Result<(), sqlx::Error> {
+    let asset_ids = summaries
+        .iter()
+        .filter_map(|summary| parse_optional_uuid(Some(&summary.asset_id)))
+        .collect::<Vec<_>>();
+    if asset_ids.is_empty() {
+        return Ok(());
+    }
+
+    sqlx::query(
+        r#"
+        update asset_compliance_summaries
+        set asset_compliance_alert_days_before = $3,
+            asset_compliance_alerts_last_synced_at = now(),
+            asset_compliance_alerts_synced_by = $4,
+            updated_at = now()
+        where company_name = $1
+          and asset_id = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_ids)
+    .bind(alert_days_before as i32)
+    .bind(user_email)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+async fn fetch_asset_compliance_alert_owner_id(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    owner_email: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar::<_, Uuid>(
+        r#"
+        select id
+        from users
+        where lower(email) = lower($1)
+          and coalesce(company_name, '') = $2
+        limit 1
+        "#,
+    )
+    .bind(owner_email)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await
+}
+
+async fn fetch_asset_maintenance_document_candidates(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    document_ids: &[Uuid],
+) -> Result<Vec<AssetMaintenanceDocumentCandidate>, sqlx::Error> {
+    if document_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    sqlx::query_as::<_, AssetMaintenanceDocumentCandidate>(
+        r#"
+        select id::text as id, document_type, file_name, status,
+            coalesce(nullif(virus_scan_status, ''), 'pending') as virus_scan_status
+        from documents
+        where company_name = $1 and id = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(document_ids)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_asset_maintenance_documents(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    user: &AuthUser,
+) -> Result<Vec<AssetMaintenanceDocumentRecord>, sqlx::Error> {
+    let mut documents = sqlx::query_as::<_, AssetMaintenanceDocumentRecord>(
+        r#"
+        select amd.id::text as id,
+            amd.asset_id::text as asset_id,
+            amd.document_id::text as document_id,
+            amd.document_type,
+            d.file_name,
+            d.status as document_status,
+            coalesce(nullif(d.virus_scan_status, ''), 'pending') as virus_scan_status,
+            case
+                when lower(coalesce(nullif(d.virus_scan_status, ''), 'pending')) in ('failed', 'infected') then 'scan_failed'
+                when lower(coalesce(nullif(d.virus_scan_status, ''), 'pending')) <> 'clean' then 'scan_pending'
+                when lower(coalesce(d.status, '')) in ('rejected', 'void', 'voided', 'deleted', 'purged') then 'document_unusable'
+                when lower(coalesce(d.status, '')) in ('legal_hold', 'legalhold', 'hold') then 'legal_hold'
+                when lower(coalesce(d.status, '')) in ('expired', 'retention_expired', 'retention_blocked') then 'expired'
+                else null
+            end as blocked_state,
+            amd.repair_order_number,
+            amd.invoice_number,
+            amd.vendor,
+            amd.notes,
+            amd.linked_by,
+            amd.linked_at::text as linked_at
+        from asset_maintenance_documents amd
+        join documents d on d.company_name = amd.company_name and d.id = amd.document_id
+        where amd.company_name = $1 and amd.asset_id = $2
+        order by amd.linked_at desc, amd.id asc
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await?;
+
+    for document in &mut documents {
+        if !asset_maintenance_document_visible_to_user(&document.document_type, user) {
+            document.file_name = Some("Restricted".to_string());
+            document.invoice_number = None;
+            document.vendor = None;
+            document.notes = None;
+        }
+    }
+
+    Ok(documents)
+}
+
+async fn fetch_asset_documents(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetDocumentRow>, sqlx::Error> {
+    sqlx::query_as::<_, AssetDocumentRow>(
+        r#"
+        with asset_document_rows as (
+            select distinct on (documents.id)
+                   documents.id,
+                   $2::uuid as asset_id,
+                   documents.file_name,
+                   documents.document_type,
+                   documents.status,
+                   coalesce(nullif(documents.virus_scan_status, ''), 'pending') as virus_scan_status,
+                   documents.created_at,
+                   documents.updated_at,
+                   case
+                       when documents.entity_type = 'asset' and documents.entity_id = $2 then 'direct'
+                       else 'document_link'
+                   end as link_source
+            from documents
+            left join document_links
+              on document_links.company_name = documents.company_name
+             and document_links.document_id = documents.id
+             and document_links.linked_record_type = 'asset'
+             and document_links.linked_record_id = $2
+             and document_links.removed_at is null
+            where documents.company_name = $1
+              and (
+                  (documents.entity_type = 'asset' and documents.entity_id = $2)
+                  or document_links.id is not null
+              )
+            order by documents.id, documents.updated_at desc
+        )
+        select id, asset_id, file_name, document_type, status, virus_scan_status,
+               created_at, updated_at, link_source
+        from asset_document_rows
+        order by updated_at desc, id
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn replace_asset_maintenance_document_links(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    request: &AssetMaintenanceDocumentsUpdateRequest,
+    user: &AuthUser,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        delete from asset_maintenance_documents
+        where company_name = $1 and asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .execute(tx.as_mut())
+    .await?;
+
+    for document in &request.documents {
+        let Some(document_id) = document
+            .document_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value.trim()).ok())
+        else {
+            continue;
+        };
+
+        sqlx::query(
+            r#"
+            insert into asset_maintenance_documents (
+                id, company_name, asset_id, document_id, document_type,
+                repair_order_number, invoice_number, vendor, notes, linked_by_user_id, linked_by
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(asset_id)
+        .bind(document_id)
+        .bind(normalize_asset_maintenance_document_type(
+            document.document_type.as_deref(),
+        ))
+        .bind(normalize_asset_text(
+            document.repair_order_number.as_deref(),
+        ))
+        .bind(normalize_asset_text(document.invoice_number.as_deref()))
+        .bind(normalize_asset_text(document.vendor.as_deref()))
+        .bind(normalize_asset_text(document.notes.as_deref()))
+        .bind(user.id)
+        .bind(user.email.as_str())
+        .execute(tx.as_mut())
+        .await?;
+    }
+
+    Ok(())
+}
+
+async fn update_asset_maintenance_summary_documents(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    request: &AssetMaintenanceDocumentsUpdateRequest,
+) -> Result<(), sqlx::Error> {
+    let repair_orders = request
+        .documents
+        .iter()
+        .filter_map(|document| normalize_asset_text(document.repair_order_number.as_deref()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let document_summary = request
+        .documents
+        .iter()
+        .filter_map(|document| {
+            normalize_asset_maintenance_document_type(document.document_type.as_deref())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    sqlx::query(
+        r#"
+        insert into asset_maintenance_summaries (
+            id, company_name, asset_id, maintenance_status, repair_orders, documents
+        )
+        values ($1, $2, $3, 'clear', $4, $5)
+        on conflict (company_name, asset_id) do update
+        set repair_orders = excluded.repair_orders,
+            documents = excluded.documents,
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind((!repair_orders.is_empty()).then_some(repair_orders))
+    .bind((!document_summary.is_empty()).then_some(document_summary))
+    .execute(tx.as_mut())
+    .await
+    .map(|_| ())
+}
+
+async fn upsert_asset_maintenance_summary_for_issue(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    issue: &AssetMaintenanceIssueRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into asset_maintenance_summaries (
+            id, company_name, asset_id, maintenance_status, open_issues,
+            shop_vendor, estimated_return_to_service, notes, maintenance_due,
+            maintenance_overdue
+        )
+        values (
+            $1, $2, $3, $4, 1, $5, $6::timestamptz, $7, true, $8
+        )
+        on conflict (company_name, asset_id) do update
+        set maintenance_status = excluded.maintenance_status,
+            open_issues = asset_maintenance_summaries.open_issues + 1,
+            shop_vendor = coalesce(excluded.shop_vendor, asset_maintenance_summaries.shop_vendor),
+            estimated_return_to_service = coalesce(
+                excluded.estimated_return_to_service,
+                asset_maintenance_summaries.estimated_return_to_service
+            ),
+            notes = coalesce(excluded.notes, asset_maintenance_summaries.notes),
+            maintenance_due = true,
+            maintenance_overdue = asset_maintenance_summaries.maintenance_overdue or excluded.maintenance_overdue,
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(asset_maintenance_status_for_issue(issue))
+    .bind(&issue.vendor)
+    .bind(&issue.estimated_return)
+    .bind(Some(issue.description.clone()))
+    .bind(issue.severity == "critical" || issue.severity == "out_of_service")
+    .execute(tx.as_mut())
+    .await
+    .map(|_| ())
+}
+
+async fn refresh_asset_maintenance_summary_from_issues(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    issue: &AssetMaintenanceIssueRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        with issue_rollup as (
+            select
+                count(*) filter (where status not in ('closed', 'cancelled'))::int as open_count,
+                count(*) filter (
+                    where status not in ('closed', 'cancelled') and hold is true
+                )::int as hold_count,
+                count(*) filter (
+                    where status not in ('closed', 'cancelled')
+                        and severity in ('critical', 'out_of_service')
+                )::int as critical_count
+            from asset_maintenance_issues
+            where company_name = $2 and asset_id = $3
+        )
+        insert into asset_maintenance_summaries (
+            id, company_name, asset_id, maintenance_status, open_issues,
+            shop_vendor, estimated_return_to_service, notes, maintenance_due,
+            maintenance_overdue
+        )
+        select
+            $1, $2, $3,
+            case
+                when issue_rollup.hold_count > 0 then 'hold'
+                when issue_rollup.critical_count > 0 then 'overdue'
+                when issue_rollup.open_count > 0 then 'due'
+                else 'clear'
+            end,
+            issue_rollup.open_count,
+            $4,
+            $5::timestamptz,
+            $6,
+            issue_rollup.open_count > 0,
+            issue_rollup.critical_count > 0
+        from issue_rollup
+        on conflict (company_name, asset_id) do update
+        set maintenance_status = excluded.maintenance_status,
+            open_issues = excluded.open_issues,
+            shop_vendor = coalesce(excluded.shop_vendor, asset_maintenance_summaries.shop_vendor),
+            estimated_return_to_service = coalesce(
+                excluded.estimated_return_to_service,
+                asset_maintenance_summaries.estimated_return_to_service
+            ),
+            notes = coalesce(excluded.notes, asset_maintenance_summaries.notes),
+            maintenance_due = excluded.maintenance_due,
+            maintenance_overdue = excluded.maintenance_overdue,
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&issue.vendor)
+    .bind(&issue.estimated_return)
+    .bind(&issue.notes)
+    .execute(tx.as_mut())
+    .await
+    .map(|_| ())
+}
+
+async fn apply_asset_maintenance_hold(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    hold: bool,
+) -> Result<Option<AssetRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetRecord>(
+        r#"
+        update assets
+        set maintenance_hold = case when $3 then true else maintenance_hold end,
+            available_now = case when $3 then false else available_now end,
+            out_of_service_reason = case
+                when $3 then coalesce(out_of_service_reason, 'Maintenance hold')
+                else out_of_service_reason
+            end,
+            updated_at = now()
+        where id = $1 and company_name = $2
+        returning id::text as id, unit_number, asset_type, status, status_reason, current_location,
+            assigned_driver, assigned_carrier, terminal, home_base, yard, operating_region, current_load,
+            next_planned_load, available_now, available_after::text as available_after, out_of_service_reason,
+            maintenance_hold, compliance_hold, dispatch_hold, location_confidence, last_known_location, equipment_type,
+            vin_or_serial, plate, compliance_flags, maintenance_due, last_inspection,
+            last_movement, owner, risk_flags, updated_at::text as updated_at, plate_state,
+            make, model, year, equipment_class, dimensions, weight_capacity,
+            length_inches, width_inches, height_inches, door_width_inches, door_height_inches,
+            weight_capacity_lbs, pallet_capacity, volume_capacity_cuft, temperature_min_f,
+            temperature_max_f, capabilities,
+            operational_capabilities, reefer_capable, hazmat_capable, liftgate, pallet_jack,
+            straps, e_track, team_capable, temperature_controlled, high_value_capable,
+            oversized_capable, ownership_type, lease_start::text as lease_start,
+            lease_end::text as lease_end, lessor, ownership_notes, ownership_cost, dispatch_blocked
+        "#,
+    )
+    .bind(asset_id)
+    .bind(company_name)
+    .bind(hold)
+    .fetch_optional(tx.as_mut())
+    .await
+}
+
+async fn apply_asset_maintenance_hold_update(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetRecord>(
+        r#"
+        with active_hold as (
+            select exists (
+                select 1
+                from asset_maintenance_issues
+                where company_name = $2
+                    and asset_id = $1
+                    and status not in ('closed', 'cancelled')
+                    and hold is true
+            ) as has_hold
+        )
+        update assets
+        set maintenance_hold = active_hold.has_hold,
+            available_now = case
+                when active_hold.has_hold then false
+                when not active_hold.has_hold
+                    and coalesce(maintenance_hold, false)
+                    and current_load is null
+                    and not coalesce(dispatch_blocked, false)
+                    and not coalesce(compliance_hold, false)
+                    and not coalesce(dispatch_hold, false)
+                    then true
+                else available_now
+            end,
+            out_of_service_reason = case
+                when active_hold.has_hold then coalesce(out_of_service_reason, 'Maintenance hold')
+                when not active_hold.has_hold and out_of_service_reason = 'Maintenance hold' then null
+                else out_of_service_reason
+            end,
+            updated_at = now()
+        from active_hold
+        where id = $1 and company_name = $2
+        returning id::text as id, unit_number, asset_type, status, status_reason, current_location,
+            assigned_driver, assigned_carrier, terminal, home_base, yard, operating_region, current_load,
+            next_planned_load, available_now, available_after::text as available_after, out_of_service_reason,
+            maintenance_hold, compliance_hold, dispatch_hold, location_confidence, last_known_location, equipment_type,
+            vin_or_serial, plate, compliance_flags, maintenance_due, last_inspection,
+            last_movement, owner, risk_flags, updated_at::text as updated_at, plate_state,
+            make, model, year, equipment_class, dimensions, weight_capacity,
+            length_inches, width_inches, height_inches, door_width_inches, door_height_inches,
+            weight_capacity_lbs, pallet_capacity, volume_capacity_cuft, temperature_min_f,
+            temperature_max_f, capabilities,
+            operational_capabilities, reefer_capable, hazmat_capable, liftgate, pallet_jack,
+            straps, e_track, team_capable, temperature_controlled, high_value_capable,
+            oversized_capable, ownership_type, lease_start::text as lease_start,
+            lease_end::text as lease_end, lessor, ownership_notes, ownership_cost, dispatch_blocked
+        "#,
+    )
+    .bind(asset_id)
+    .bind(company_name)
+    .fetch_optional(tx.as_mut())
+    .await
+}
+
+async fn apply_asset_compliance_hold_update(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    hold: Option<bool>,
+    hold_reason: Option<&str>,
+) -> Result<Option<AssetRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetRecord>(
+        r#"
+        update assets
+        set compliance_hold = coalesce($3, compliance_hold),
+            available_now = case
+                when $3 is true then false
+                when $3 is false
+                    and current_load is null
+                    and not coalesce(dispatch_blocked, false)
+                    and not coalesce(maintenance_hold, false)
+                    and not coalesce(dispatch_hold, false)
+                    then true
+                else available_now
+            end,
+            status_reason = case
+                when $3 is true then coalesce($4, status_reason)
+                else status_reason
+            end,
+            updated_at = now()
+        where id = $1 and company_name = $2
+        returning id::text as id, unit_number, asset_type, status, status_reason, current_location,
+            assigned_driver, assigned_carrier, terminal, home_base, yard, operating_region, current_load,
+            next_planned_load, available_now, available_after::text as available_after, out_of_service_reason,
+            maintenance_hold, compliance_hold, dispatch_hold, location_confidence, last_known_location, equipment_type,
+            vin_or_serial, plate, compliance_flags, maintenance_due, last_inspection,
+            last_movement, owner, risk_flags, updated_at::text as updated_at, plate_state,
+            make, model, year, equipment_class, dimensions, weight_capacity,
+            length_inches, width_inches, height_inches, door_width_inches, door_height_inches,
+            weight_capacity_lbs, pallet_capacity, volume_capacity_cuft, temperature_min_f,
+            temperature_max_f, capabilities,
+            operational_capabilities, reefer_capable, hazmat_capable, liftgate, pallet_jack,
+            straps, e_track, team_capable, temperature_controlled, high_value_capable,
+            oversized_capable, ownership_type, lease_start::text as lease_start,
+            lease_end::text as lease_end, lessor, ownership_notes, ownership_cost, dispatch_blocked
+        "#,
+    )
+    .bind(asset_id)
+    .bind(company_name)
+    .bind(hold)
+    .bind(hold_reason)
+    .fetch_optional(tx.as_mut())
+    .await
+}
+
+fn asset_maintenance_status_for_issue(issue: &AssetMaintenanceIssueRecord) -> String {
+    if issue.hold == Some(true) {
+        "hold".to_string()
+    } else if matches!(issue.severity.as_str(), "critical" | "out_of_service") {
+        "overdue".to_string()
+    } else {
+        "due".to_string()
+    }
+}
+
 async fn fetch_asset_assignments(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -2193,6 +6349,67 @@ async fn fetch_asset_assignments(
     .bind(company_name)
     .bind(asset_id)
     .fetch_all(db)
+    .await
+}
+
+async fn fetch_asset_assignment(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    assignment_id: Uuid,
+) -> Result<Option<AssetAssignmentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetAssignmentRecord>(
+        r#"
+        select id::text as id, asset_id::text as asset_id, assignment_type,
+            load_id, driver, carrier, terminal, yard, status, reason,
+            assigned_at::text as assigned_at, ended_at::text as ended_at,
+            created_by, created_at::text as created_at,
+            case when load_id is not null then '/loads?selected_id=' || load_id else null end as load_href,
+            case
+                when load_id is not null then '/tracking?load=' || load_id
+                else '/tracking?asset=' || asset_id::text
+            end as tracking_href
+        from asset_assignments
+        where company_name = $1 and asset_id = $2 and id = $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(assignment_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn end_asset_assignment(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    assignment_id: Uuid,
+    reason: &Option<String>,
+) -> Result<Option<AssetAssignmentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetAssignmentRecord>(
+        r#"
+        update asset_assignments
+        set status = 'ended',
+            ended_at = coalesce(ended_at, now()),
+            reason = coalesce($4, reason)
+        where company_name = $1 and asset_id = $2 and id = $3
+        returning id::text as id, asset_id::text as asset_id, assignment_type,
+            load_id, driver, carrier, terminal, yard, status, reason,
+            assigned_at::text as assigned_at, ended_at::text as ended_at,
+            created_by, created_at::text as created_at,
+            case when load_id is not null then '/loads?selected_id=' || load_id else null end as load_href,
+            case
+                when load_id is not null then '/tracking?load=' || load_id
+                else '/tracking?asset=' || asset_id::text
+            end as tracking_href
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(assignment_id)
+    .bind(reason)
+    .fetch_optional(tx.as_mut())
     .await
 }
 
@@ -2246,6 +6463,73 @@ async fn apply_asset_assignment(
     .await
 }
 
+async fn clear_asset_assignment(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    assignment: &AssetAssignmentRecord,
+) -> Result<Option<AssetRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetRecord>(
+        r#"
+        update assets
+        set current_load = case
+                when $3 = 'load' and current_load is not distinct from $4 then null
+                else current_load
+            end,
+            assigned_driver = case
+                when $3 = 'driver' and assigned_driver is not distinct from $5 then null
+                else assigned_driver
+            end,
+            assigned_carrier = case
+                when $3 = 'carrier' and assigned_carrier is not distinct from $6 then null
+                else assigned_carrier
+            end,
+            terminal = case
+                when $3 = 'terminal' and terminal is not distinct from $7 then null
+                else terminal
+            end,
+            yard = case
+                when $3 = 'yard' and yard is not distinct from $8 then null
+                else yard
+            end,
+            available_now = case
+                when $3 = 'load' and current_load is not distinct from $4
+                    then not coalesce(dispatch_blocked, false)
+                        and not coalesce(maintenance_hold, false)
+                        and not coalesce(compliance_hold, false)
+                        and not coalesce(dispatch_hold, false)
+                else available_now
+            end,
+            updated_at = now()
+        where id = $1 and company_name = $2
+        returning id::text as id, unit_number, asset_type, status, status_reason, current_location,
+            assigned_driver, assigned_carrier, terminal, home_base, yard, operating_region, current_load,
+            next_planned_load, available_now, available_after::text as available_after, out_of_service_reason,
+            maintenance_hold, compliance_hold, dispatch_hold, location_confidence, last_known_location, equipment_type,
+            vin_or_serial, plate, compliance_flags, maintenance_due, last_inspection,
+            last_movement, owner, risk_flags, updated_at::text as updated_at, plate_state,
+            make, model, year, equipment_class, dimensions, weight_capacity,
+            length_inches, width_inches, height_inches, door_width_inches, door_height_inches,
+            weight_capacity_lbs, pallet_capacity, volume_capacity_cuft, temperature_min_f,
+            temperature_max_f, capabilities,
+            operational_capabilities, reefer_capable, hazmat_capable, liftgate, pallet_jack,
+            straps, e_track, team_capable, temperature_controlled, high_value_capable,
+            oversized_capable, ownership_type, lease_start::text as lease_start,
+            lease_end::text as lease_end, lessor, ownership_notes, ownership_cost, dispatch_blocked
+        "#,
+    )
+    .bind(asset_id)
+    .bind(company_name)
+    .bind(&assignment.assignment_type)
+    .bind(&assignment.load_id)
+    .bind(&assignment.driver)
+    .bind(&assignment.carrier)
+    .bind(&assignment.terminal)
+    .bind(&assignment.yard)
+    .fetch_optional(tx.as_mut())
+    .await
+}
+
 async fn write_asset_create_audit(
     db: &sqlx::PgPool,
     actor: &AuthUser,
@@ -2277,6 +6561,177 @@ async fn write_asset_assignment_audit(
             before,
             after,
             assignment,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_asset_unassignment_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &AssetRecord,
+    after: &AssetRecord,
+    assignment: &AssetAssignmentRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        asset_unassignment_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            assignment,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_asset_maintenance_issue_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &AssetRecord,
+    after: &AssetRecord,
+    issue: &AssetMaintenanceIssueRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        asset_maintenance_issue_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            issue,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_asset_maintenance_issue_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before_issue: &AssetMaintenanceIssueRecord,
+    after_issue: &AssetMaintenanceIssueRecord,
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        asset_maintenance_issue_update_audit_event(
+            actor,
+            company_name,
+            before_asset,
+            after_asset,
+            before_issue,
+            after_issue,
+            reason,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_asset_preventive_maintenance_schedule_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    asset: &AssetRecord,
+    schedule: &AssetPreventiveMaintenanceScheduleRecord,
+    reminders: &[AssetPreventiveMaintenanceReminder],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        asset_preventive_maintenance_schedule_audit_event(
+            actor,
+            company_name,
+            asset,
+            schedule,
+            reminders,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_asset_maintenance_documents_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    asset: &AssetRecord,
+    documents: &[AssetMaintenanceDocumentRecord],
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        asset_maintenance_documents_audit_event(
+            actor,
+            company_name,
+            asset,
+            documents,
+            reason,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_asset_compliance_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: Option<&AssetComplianceSummaryRecord>,
+    after: &AssetComplianceSummaryRecord,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        asset_compliance_update_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            before_asset,
+            after_asset,
+            changed_fields,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_asset_compliance_alert_sync_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    alert_days_before: i64,
+    dry_run: bool,
+    alert_count: usize,
+    duplicate_suppressed_count: i32,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        asset_compliance_alert_sync_audit_event(
+            actor,
+            company_name,
+            alert_days_before,
+            dry_run,
+            alert_count,
+            duplicate_suppressed_count,
             correlation_id,
         ),
     )
@@ -2354,6 +6809,330 @@ fn asset_assignment_audit_event(
     .with_operation("asset_assigned")
     .with_record(Some("asset"), Some(after.id.as_str()))
     .with_correlation_id(correlation_id)
+}
+
+fn asset_unassignment_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &AssetRecord,
+    after: &AssetRecord,
+    assignment: &AssetAssignmentRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "assignment": asset_assignment_audit_snapshot(assignment),
+            "before": asset_update_audit_snapshot(before),
+            "after": asset_update_audit_snapshot(after),
+            "changes": asset_change_audit_map(&asset_update_changes(before, after)),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PATCH /api/assets/:id/assignments/:assignment_id")
+    .with_operation("asset_unassigned")
+    .with_record(Some("asset"), Some(after.id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_maintenance_issue_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &AssetRecord,
+    after: &AssetRecord,
+    issue: &AssetMaintenanceIssueRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "issue": asset_maintenance_issue_audit_snapshot(issue),
+            "before": asset_update_audit_snapshot(before),
+            "after": asset_update_audit_snapshot(after),
+            "changes": asset_change_audit_map(&asset_update_changes(before, after)),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/assets/:id/maintenance")
+    .with_operation("asset_maintenance_issue_created")
+    .with_record(Some("asset"), Some(after.id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_maintenance_issue_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before_issue: &AssetMaintenanceIssueRecord,
+    after_issue: &AssetMaintenanceIssueRecord,
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "reason": reason,
+            "issue_before": asset_maintenance_issue_audit_snapshot(before_issue),
+            "issue_after": asset_maintenance_issue_audit_snapshot(after_issue),
+            "before": asset_update_audit_snapshot(before_asset),
+            "after": asset_update_audit_snapshot(after_asset),
+            "changes": asset_change_audit_map(&asset_update_changes(before_asset, after_asset)),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PATCH /api/assets/:id/maintenance/:maintenance_id")
+    .with_operation("asset_maintenance_issue_updated")
+    .with_record(Some("asset"), Some(after_asset.id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_preventive_maintenance_schedule_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    asset: &AssetRecord,
+    schedule: &AssetPreventiveMaintenanceScheduleRecord,
+    reminders: &[AssetPreventiveMaintenanceReminder],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "asset": asset_update_audit_snapshot(asset),
+            "schedule": asset_preventive_maintenance_schedule_audit_snapshot(schedule),
+            "reminders": reminders,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/maintenance-schedule")
+    .with_operation("asset_pm_schedule_updated")
+    .with_record(Some("asset"), Some(asset.id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_preventive_maintenance_schedule_audit_snapshot(
+    schedule: &AssetPreventiveMaintenanceScheduleRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": schedule.id,
+        "asset_id": schedule.asset_id,
+        "schedule_name": schedule.schedule_name,
+        "interval_days": schedule.interval_days,
+        "interval_miles": schedule.interval_miles,
+        "interval_engine_hours": schedule.interval_engine_hours,
+        "interval_reefer_hours": schedule.interval_reefer_hours,
+        "last_service_date": schedule.last_service_date,
+        "last_service_mileage": schedule.last_service_mileage,
+        "last_service_engine_hours": schedule.last_service_engine_hours,
+        "last_service_reefer_hours": schedule.last_service_reefer_hours,
+        "current_mileage": schedule.current_mileage,
+        "current_engine_hours": schedule.current_engine_hours,
+        "current_reefer_hours": schedule.current_reefer_hours,
+        "next_service_due": schedule.next_service_due,
+        "next_service_mileage": schedule.next_service_mileage,
+        "next_service_engine_hours": schedule.next_service_engine_hours,
+        "next_service_reefer_hours": schedule.next_service_reefer_hours,
+        "due_state": schedule.due_state,
+        "task_title": schedule.task_title,
+        "task_queue": schedule.task_queue,
+        "task_route": schedule.task_route,
+        "notes": schedule.notes,
+        "updated_by": schedule.updated_by,
+        "updated_at": schedule.updated_at,
+    })
+}
+
+fn asset_maintenance_documents_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    asset: &AssetRecord,
+    documents: &[AssetMaintenanceDocumentRecord],
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "asset": asset_update_audit_snapshot(asset),
+            "reason": reason,
+            "documents": documents.iter().map(asset_maintenance_document_audit_snapshot).collect::<Vec<_>>(),
+            "document_count": documents.len(),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/maintenance-documents")
+    .with_operation("asset_maintenance_documents_updated")
+    .with_record(Some("asset"), Some(asset.id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_maintenance_document_audit_snapshot(
+    document: &AssetMaintenanceDocumentRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": document.id,
+        "asset_id": document.asset_id,
+        "document_id": document.document_id,
+        "document_type": document.document_type,
+        "document_status": document.document_status,
+        "virus_scan_status": document.virus_scan_status,
+        "blocked_state": document.blocked_state,
+        "repair_order_number": document.repair_order_number,
+        "invoice_number_present": document.invoice_number.is_some(),
+        "vendor": document.vendor,
+        "linked_by": document.linked_by,
+        "linked_at": document.linked_at,
+    })
+}
+
+fn asset_compliance_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: Option<&AssetComplianceSummaryRecord>,
+    after: &AssetComplianceSummaryRecord,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_compliance_audit_snapshot),
+            "after": asset_compliance_audit_snapshot(after),
+            "asset_before": asset_update_audit_snapshot(before_asset),
+            "asset_after": asset_update_audit_snapshot(after_asset),
+            "asset_changes": asset_change_audit_map(&asset_update_changes(before_asset, after_asset)),
+            "changed_fields": changed_fields,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/compliance")
+    .with_operation("asset_compliance_updated")
+    .with_record(Some("asset"), Some(after.asset_id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_compliance_alert_sync_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    alert_days_before: i64,
+    dry_run: bool,
+    alert_count: usize,
+    duplicate_suppressed_count: i32,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "alert_days_before": alert_days_before,
+            "dry_run": dry_run,
+            "alert_count": alert_count,
+            "duplicate_suppressed_count": duplicate_suppressed_count,
+            "duplicate_marker": "asset_compliance_alert_duplicate_suppressed",
+            "source": "asset_compliance_alert",
+        }),
+        alert_count,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/assets/compliance/alerts/sync")
+    .with_operation("asset_compliance_alerts_synced")
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_compliance_audit_snapshot(summary: &AssetComplianceSummaryRecord) -> serde_json::Value {
+    serde_json::json!({
+        "asset_id": summary.asset_id,
+        "unit_number": summary.unit_number,
+        "compliance_status": summary.compliance_status,
+        "registration_status": summary.registration_status,
+        "registration_expires_at": summary.registration_expires_at,
+        "annual_inspection_status": summary.annual_inspection_status,
+        "annual_inspection_expires_at": summary.annual_inspection_expires_at,
+        "insurance_status": summary.insurance_status,
+        "insurance_expires_at": summary.insurance_expires_at,
+        "lease_agreement_status": summary.lease_agreement_status,
+        "lease_agreement_expires_at": summary.lease_agreement_expires_at,
+        "ifta_status": summary.ifta_status,
+        "ifta_expires_at": summary.ifta_expires_at,
+        "permits_status": summary.permits_status,
+        "permits_expires_at": summary.permits_expires_at,
+        "hazmat_cert_status": summary.hazmat_cert_status,
+        "hazmat_cert_expires_at": summary.hazmat_cert_expires_at,
+        "reefer_calibration_status": summary.reefer_calibration_status,
+        "reefer_calibration_expires_at": summary.reefer_calibration_expires_at,
+        "temperature_validation_status": summary.temperature_validation_status,
+        "temperature_validation_expires_at": summary.temperature_validation_expires_at,
+        "tire_brake_inspection_status": summary.tire_brake_inspection_status,
+        "tire_brake_inspection_expires_at": summary.tire_brake_inspection_expires_at,
+        "dot_inspection_history": summary.dot_inspection_history,
+        "compliance_hold_reason": summary.compliance_hold_reason,
+        "expired_items": summary.expired_items,
+        "expiring_items": summary.expiring_items,
+        "compliance_due": summary.compliance_due,
+        "compliance_expired": summary.compliance_expired,
+        "availability_status": summary.availability_status,
+        "compliance_hold": summary.compliance_hold,
+        "updated_at": summary.updated_at,
+    })
+}
+
+fn asset_maintenance_issue_audit_snapshot(
+    issue: &AssetMaintenanceIssueRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": issue.id,
+        "asset_id": issue.asset_id,
+        "issue_type": issue.issue_type,
+        "severity": issue.severity,
+        "status": issue.status,
+        "reported_by": issue.reported_by,
+        "reported_at": issue.reported_at,
+        "description": issue.description,
+        "vendor": issue.vendor,
+        "estimated_return": issue.estimated_return,
+        "hold": issue.hold,
+        "notes": issue.notes,
+        "closed_at": issue.closed_at,
+        "created_by": issue.created_by,
+        "created_at": issue.created_at,
+        "updated_by": issue.updated_by,
+        "updated_at": issue.updated_at,
+    })
 }
 
 fn asset_assignment_audit_snapshot(assignment: &AssetAssignmentRecord) -> serde_json::Value {
@@ -3996,6 +8775,1198 @@ mod tests {
         ] {
             assert!(migration.contains(token), "missing {token}");
         }
+    }
+
+    #[test]
+    fn asset_unassignment_route_requires_reason_and_preserves_history() {
+        let source = include_str!("assets.rs");
+
+        assert!(source.contains(
+            ".route(\"/:id/assignments/:assignment_id\", patch(unassign_asset_assignment))"
+        ));
+        assert!(source.contains("AssetUnassignmentRequest"));
+        assert!(source.contains("asset_unassignment_reason_required"));
+        assert!(source.contains("status = 'ended'"));
+        assert!(source.contains("ended_at = coalesce(ended_at, now())"));
+        assert!(source.contains("PATCH /api/assets/:id/assignments/:assignment_id"));
+
+        let active = super::AssetAssignmentRecord {
+            status: Some("active".to_string()),
+            ..Default::default()
+        };
+        assert!(active.status.as_deref() == Some("active"));
+    }
+
+    #[test]
+    fn asset_unassignment_clears_matching_assignment_fields_only() {
+        let source = include_str!("assets.rs");
+
+        for token in [
+            "current_load = case",
+            "assigned_driver = case",
+            "assigned_carrier = case",
+            "terminal = case",
+            "yard = case",
+            "is not distinct from",
+            "available_now = case",
+            "not coalesce(maintenance_hold, false)",
+        ] {
+            assert!(source.contains(token), "missing clear token {token}");
+        }
+    }
+
+    #[test]
+    fn asset_unassignment_audit_records_route_assignment_and_changes() {
+        let actor_id = uuid::Uuid::from_u128(62);
+        let actor = crate::api::auth::AuthUser {
+            id: actor_id,
+            email: "asset-release@saber.test".to_string(),
+            display_name: "Asset Release".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let before = super::AssetRecord {
+            id: "asset-unassign-1".to_string(),
+            unit_number: "UNASN-1".to_string(),
+            current_load: Some("LD-88".to_string()),
+            available_now: Some(false),
+            ..Default::default()
+        };
+        let after = super::AssetRecord {
+            current_load: None,
+            available_now: Some(true),
+            ..before.clone()
+        };
+        let assignment = super::AssetAssignmentRecord {
+            id: "assignment-88".to_string(),
+            asset_id: before.id.clone(),
+            assignment_type: "load".to_string(),
+            load_id: Some("LD-88".to_string()),
+            status: Some("ended".to_string()),
+            reason: Some("Load delivered".to_string()),
+            ended_at: Some("2026-06-06T10:00:00Z".to_string()),
+            ..Default::default()
+        };
+
+        let event = super::asset_unassignment_audit_event(
+            &actor,
+            "Saber Logistics",
+            &before,
+            &after,
+            &assignment,
+            Some("corr-unassign"),
+        );
+
+        assert_eq!(event.user_id, Some(actor_id));
+        assert_eq!(
+            event.route,
+            "PATCH /api/assets/:id/assignments/:assignment_id"
+        );
+        assert_eq!(event.operation, "asset_unassigned");
+        assert_eq!(event.filters["assignment"]["status"], "ended");
+        assert_eq!(event.filters["assignment"]["reason"], "Load delivered");
+        assert_eq!(event.filters["changes"]["current_load"]["before"], "LD-88");
+        assert_eq!(event.filters["changes"]["available_now"]["after"], "true");
+    }
+
+    #[test]
+    fn asset_maintenance_summary_route_contract_joins_availability() {
+        let source = include_str!("assets.rs");
+
+        assert!(source.contains(".route(\"/:id/maintenance\", get(get_asset_maintenance_summary))"));
+        assert!(source.contains("AssetMaintenanceSummaryRecord"));
+        assert!(source.contains("asset_maintenance_summary_lookup_failed"));
+        assert!(source.contains("left join asset_maintenance_summaries"));
+        assert!(source.contains("availability_status"));
+        assert!(source.contains("maintenance_due"));
+        assert!(source.contains("maintenance_overdue"));
+
+        for field in [
+            "pm_schedule",
+            "next_service_due",
+            "last_service_date",
+            "mileage",
+            "engine_hours",
+            "open_issues",
+            "repair_orders",
+            "shop_vendor",
+            "estimated_return_to_service",
+            "documents",
+            "maintenance_hold",
+            "available_now",
+        ] {
+            assert!(source.contains(field), "missing maintenance field {field}");
+        }
+    }
+
+    #[test]
+    fn asset_maintenance_summary_migration_adds_table_and_indexes() {
+        let migration = include_str!("../../migrations/0211_asset_maintenance_summary.sql")
+            .to_ascii_lowercase();
+
+        for token in [
+            "create table if not exists asset_maintenance_summaries",
+            "maintenance_status",
+            "pm_schedule",
+            "next_service_due",
+            "last_service_date",
+            "mileage",
+            "engine_hours",
+            "open_issues",
+            "repair_orders",
+            "shop_vendor",
+            "estimated_return_to_service",
+            "documents",
+            "asset_maintenance_summary_company_asset_idx",
+            "asset_maintenance_summary_company_due_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
+        }
+    }
+
+    #[test]
+    fn asset_pm_schedule_validates_intervals_and_dates() {
+        let valid = super::AssetPreventiveMaintenanceScheduleUpdateRequest {
+            schedule_name: Some("A Service".to_string()),
+            interval_days: Some(90),
+            interval_miles: Some(25_000),
+            interval_engine_hours: Some(500),
+            interval_reefer_hours: Some(300),
+            last_service_date: Some("2026-03-01".to_string()),
+            last_service_mileage: Some(100_000),
+            last_service_engine_hours: Some(4_500),
+            last_service_reefer_hours: Some(900),
+            current_mileage: Some(124_500),
+            current_engine_hours: Some(4_980),
+            current_reefer_hours: Some(1_180),
+            reminder_lead_days: Some(14),
+            reminder_lead_miles: Some(1_000),
+            reminder_lead_engine_hours: Some(50),
+            reminder_lead_reefer_hours: Some(25),
+            task_queue: Some("maintenance".to_string()),
+            notes: Some("Quarterly PM".to_string()),
+        };
+
+        assert_eq!(
+            super::validate_asset_preventive_maintenance_schedule_request(&valid),
+            Ok(())
+        );
+
+        let missing_interval = super::AssetPreventiveMaintenanceScheduleUpdateRequest {
+            schedule_name: Some("A Service".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_preventive_maintenance_schedule_request(&missing_interval),
+            Err("asset_pm_schedule_interval_required")
+        );
+
+        let invalid_meter = super::AssetPreventiveMaintenanceScheduleUpdateRequest {
+            schedule_name: Some("A Service".to_string()),
+            interval_miles: Some(25_000),
+            current_mileage: Some(-1),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_preventive_maintenance_schedule_request(&invalid_meter),
+            Err("asset_pm_schedule_meter_invalid")
+        );
+
+        let invalid_date = super::AssetPreventiveMaintenanceScheduleUpdateRequest {
+            last_service_date: Some("next quarter".to_string()),
+            ..valid
+        };
+        assert_eq!(
+            super::validate_asset_preventive_maintenance_schedule_request(&invalid_date),
+            Err("asset_pm_schedule_last_service_date_invalid")
+        );
+    }
+
+    #[test]
+    fn asset_pm_schedule_calculates_due_soon_and_overdue_states() {
+        let schedule = super::AssetPreventiveMaintenanceScheduleUpdateRequest {
+            schedule_name: Some("A Service".to_string()),
+            interval_days: Some(90),
+            interval_miles: Some(25_000),
+            interval_engine_hours: Some(500),
+            interval_reefer_hours: Some(300),
+            last_service_date: Some("2026-03-01".to_string()),
+            last_service_mileage: Some(100_000),
+            last_service_engine_hours: Some(4_500),
+            last_service_reefer_hours: Some(900),
+            current_mileage: Some(124_250),
+            current_engine_hours: Some(4_990),
+            current_reefer_hours: Some(1_205),
+            reminder_lead_days: Some(14),
+            reminder_lead_miles: Some(1_000),
+            reminder_lead_engine_hours: Some(25),
+            reminder_lead_reefer_hours: Some(25),
+            ..Default::default()
+        };
+
+        let computed = super::compute_asset_preventive_maintenance_schedule_on(
+            &schedule,
+            chrono::NaiveDate::from_ymd_opt(2026, 5, 20).unwrap(),
+        );
+
+        assert_eq!(computed.due_state, "overdue");
+        assert_eq!(computed.next_service_due.as_deref(), Some("2026-05-30"));
+        assert_eq!(computed.next_service_mileage, Some(125_000));
+        assert_eq!(computed.next_service_engine_hours, Some(5_000));
+        assert_eq!(computed.next_service_reefer_hours, Some(1_200));
+        assert!(computed
+            .reminders
+            .iter()
+            .any(|reminder| reminder.trigger == "reefer_hours" && reminder.state == "overdue"));
+        assert!(computed
+            .reminders
+            .iter()
+            .any(|reminder| reminder.trigger == "date" && reminder.state == "due_soon"));
+    }
+
+    #[test]
+    fn asset_pm_schedule_audit_records_schedule_and_reminders() {
+        let actor_id = uuid::Uuid::from_u128(65);
+        let actor = crate::api::auth::AuthUser {
+            id: actor_id,
+            email: "maintenance@saber.test".to_string(),
+            display_name: "Maintenance".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let asset = super::AssetRecord {
+            id: "asset-pm-1".to_string(),
+            unit_number: "PM-1".to_string(),
+            ..Default::default()
+        };
+        let schedule = super::AssetPreventiveMaintenanceScheduleRecord {
+            id: "schedule-1".to_string(),
+            asset_id: asset.id.clone(),
+            schedule_name: "A Service".to_string(),
+            interval_days: Some(90),
+            interval_miles: Some(25_000),
+            due_state: "due_soon".to_string(),
+            task_route: Some("/tasks?source=asset_pm_schedule&related=asset-pm-1".to_string()),
+            updated_by: Some(actor.email.clone()),
+            ..Default::default()
+        };
+        let reminders = vec![super::AssetPreventiveMaintenanceReminder {
+            trigger: "mileage".to_string(),
+            state: "due_soon".to_string(),
+            due_at: None,
+            route: "/tasks?source=asset_pm_schedule".to_string(),
+        }];
+
+        let event = super::asset_preventive_maintenance_schedule_audit_event(
+            &actor,
+            "Saber Logistics",
+            &asset,
+            &schedule,
+            &reminders,
+            Some("corr-pm"),
+        );
+
+        assert_eq!(event.user_id, Some(actor_id));
+        assert_eq!(event.route, "PUT /api/assets/:id/maintenance-schedule");
+        assert_eq!(event.operation, "asset_pm_schedule_updated");
+        assert_eq!(event.filters["schedule"]["schedule_name"], "A Service");
+        assert_eq!(event.filters["schedule"]["due_state"], "due_soon");
+        assert_eq!(event.filters["reminders"][0]["trigger"], "mileage");
+    }
+
+    #[test]
+    fn asset_pm_schedule_migration_adds_schedule_table_and_indexes() {
+        let migration =
+            include_str!("../../migrations/0215_asset_preventive_maintenance_schedules.sql")
+                .to_ascii_lowercase();
+
+        for token in [
+            "create table if not exists asset_preventive_maintenance_schedules",
+            "interval_days",
+            "interval_miles",
+            "interval_engine_hours",
+            "interval_reefer_hours",
+            "due_state",
+            "task_route",
+            "asset_pm_schedule_company_asset_idx",
+            "asset_pm_schedule_company_due_idx",
+            "asset_pm_schedule_company_reefer_hours_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
+        }
+    }
+
+    #[test]
+    fn asset_pm_schedule_route_contract_is_registered() {
+        let source = include_str!("assets.rs");
+
+        assert!(source.contains(r#""/:id/maintenance-schedule""#));
+        assert!(source.contains("put(update_asset_preventive_maintenance_schedule)"));
+    }
+
+    #[test]
+    fn asset_maintenance_documents_validate_supported_document_types() {
+        let request = super::AssetMaintenanceDocumentsUpdateRequest {
+            documents: vec![super::AssetMaintenanceDocumentLinkRequest {
+                document_id: Some("00000000-0000-4000-8000-000000000201".to_string()),
+                document_type: Some("repair order".to_string()),
+                repair_order_number: Some("RO-1024".to_string()),
+                vendor: Some("Dallas Fleet Shop".to_string()),
+                ..Default::default()
+            }],
+            reason: Some("Packet updated".to_string()),
+        };
+
+        assert_eq!(
+            super::validate_asset_maintenance_documents_request(&request),
+            Ok(())
+        );
+        assert_eq!(
+            super::normalize_asset_maintenance_document_type(Some("inspection-forms")).as_deref(),
+            Some("inspection_form")
+        );
+        assert_eq!(
+            super::normalize_asset_maintenance_document_type(Some("invoice")).as_deref(),
+            Some("maintenance_invoice")
+        );
+
+        let invalid_type = super::AssetMaintenanceDocumentsUpdateRequest {
+            documents: vec![super::AssetMaintenanceDocumentLinkRequest {
+                document_id: Some("00000000-0000-4000-8000-000000000201".to_string()),
+                document_type: Some("contract".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_maintenance_documents_request(&invalid_type),
+            Err("asset_maintenance_document_type_invalid")
+        );
+    }
+
+    #[test]
+    fn asset_maintenance_documents_surface_blocked_scan_states() {
+        let pending = super::AssetMaintenanceDocumentCandidate {
+            id: "doc-1".to_string(),
+            document_type: "repair_order".to_string(),
+            file_name: Some("ro.pdf".to_string()),
+            status: Some("uploaded".to_string()),
+            virus_scan_status: Some("pending".to_string()),
+        };
+        let infected = super::AssetMaintenanceDocumentCandidate {
+            virus_scan_status: Some("infected".to_string()),
+            ..pending.clone()
+        };
+        let legal_hold = super::AssetMaintenanceDocumentCandidate {
+            status: Some("legal_hold".to_string()),
+            virus_scan_status: Some("clean".to_string()),
+            ..pending
+        };
+
+        assert_eq!(
+            super::asset_maintenance_document_blocked_state(&infected).as_deref(),
+            Some("scan_failed")
+        );
+        assert_eq!(
+            super::asset_maintenance_document_blocked_state(&legal_hold).as_deref(),
+            Some("legal_hold")
+        );
+    }
+
+    #[test]
+    fn asset_maintenance_documents_restrict_invoice_metadata_without_accounting_permission() {
+        let viewer = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(66),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string(), "search.documents".to_string()],
+        };
+        let accountant = crate::api::auth::AuthUser {
+            permissions: vec![
+                "search.network".to_string(),
+                "search.documents".to_string(),
+                "search.accounting".to_string(),
+            ],
+            ..viewer.clone()
+        };
+
+        assert!(!super::asset_maintenance_document_visible_to_user(
+            "maintenance_invoice",
+            &viewer
+        ));
+        assert!(super::asset_maintenance_document_visible_to_user(
+            "maintenance_invoice",
+            &accountant
+        ));
+        assert!(super::asset_maintenance_document_visible_to_user(
+            "repair_order",
+            &viewer
+        ));
+    }
+
+    #[test]
+    fn asset_maintenance_documents_audit_records_document_links() {
+        let actor_id = uuid::Uuid::from_u128(67);
+        let actor = crate::api::auth::AuthUser {
+            id: actor_id,
+            email: "maintenance@saber.test".to_string(),
+            display_name: "Maintenance".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string(), "search.documents".to_string()],
+        };
+        let asset = super::AssetRecord {
+            id: "asset-doc-1".to_string(),
+            unit_number: "DOC-1".to_string(),
+            ..Default::default()
+        };
+        let documents = vec![super::AssetMaintenanceDocumentRecord {
+            id: "asset-doc-link-1".to_string(),
+            asset_id: asset.id.clone(),
+            document_id: "doc-1".to_string(),
+            document_type: "repair_order".to_string(),
+            file_name: Some("ro.pdf".to_string()),
+            document_status: Some("approved".to_string()),
+            virus_scan_status: Some("clean".to_string()),
+            repair_order_number: Some("RO-1024".to_string()),
+            vendor: Some("Dallas Fleet Shop".to_string()),
+            linked_by: Some(actor.email.clone()),
+            ..Default::default()
+        }];
+
+        let event = super::asset_maintenance_documents_audit_event(
+            &actor,
+            "Saber Logistics",
+            &asset,
+            &documents,
+            Some("Packet updated"),
+            Some("corr-docs"),
+        );
+
+        assert_eq!(event.user_id, Some(actor_id));
+        assert_eq!(event.route, "PUT /api/assets/:id/maintenance-documents");
+        assert_eq!(event.operation, "asset_maintenance_documents_updated");
+        assert_eq!(event.filters["document_count"], 1);
+        assert_eq!(
+            event.filters["documents"][0]["document_type"],
+            "repair_order"
+        );
+        assert_eq!(
+            event.filters["documents"][0]["repair_order_number"],
+            "RO-1024"
+        );
+    }
+
+    #[test]
+    fn asset_maintenance_documents_migration_adds_link_table_and_indexes() {
+        let migration = include_str!("../../migrations/0217_asset_maintenance_documents.sql")
+            .to_ascii_lowercase();
+
+        for token in [
+            "create table if not exists asset_maintenance_documents",
+            "repair_order",
+            "maintenance_invoice",
+            "inspection_form",
+            "vendor_document",
+            "asset_maintenance_documents_company_asset_document_idx",
+            "asset_maintenance_documents_company_repair_order_idx",
+            "asset_maintenance_documents_company_invoice_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
+        }
+    }
+
+    #[test]
+    fn asset_maintenance_documents_route_contract_is_registered() {
+        let source = include_str!("assets.rs");
+
+        assert!(source.contains(r#""/:id/maintenance-documents""#));
+        assert!(source.contains(
+            "get(list_asset_maintenance_documents).put(update_asset_maintenance_documents)"
+        ));
+    }
+
+    #[test]
+    fn asset_compliance_summary_route_contract_joins_availability() {
+        let source = include_str!("assets.rs");
+
+        assert!(source.contains(r#""/:id/compliance""#));
+        assert!(source.contains("get(get_asset_compliance_summary)"));
+        assert!(source.contains("AssetComplianceSummaryRecord"));
+        assert!(source.contains("asset_compliance_summary_lookup_failed"));
+        assert!(source.contains("left join asset_compliance_summaries"));
+        assert!(source.contains("registration_expires_at"));
+        assert!(source.contains("annual_inspection_expires_at"));
+        assert!(source.contains("hazmat_cert_expires_at"));
+        assert!(source.contains("reefer_calibration_expires_at"));
+        assert!(source.contains("temperature_validation_expires_at"));
+        assert!(source.contains("tire_brake_inspection_expires_at"));
+        assert!(source.contains("availability_status"));
+        assert!(source.contains("compliance_hold_reason"));
+    }
+
+    #[test]
+    fn asset_compliance_summary_migration_adds_table_and_indexes() {
+        let migration =
+            include_str!("../../migrations/0218_asset_compliance_summary.sql").to_ascii_lowercase();
+
+        for token in [
+            "create table if not exists asset_compliance_summaries",
+            "registration_status",
+            "annual_inspection_status",
+            "insurance_status",
+            "lease_agreement_status",
+            "ifta_status",
+            "permits_status",
+            "hazmat_cert_status",
+            "reefer_calibration_status",
+            "temperature_validation_status",
+            "tire_brake_inspection_status",
+            "dot_inspection_history",
+            "compliance_hold_reason",
+            "asset_compliance_summary_company_asset_idx",
+            "asset_compliance_summary_company_due_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
+        }
+    }
+
+    #[test]
+    fn asset_compliance_update_validates_status_dates_and_hold_reason() {
+        let valid = super::AssetComplianceSummaryUpdateRequest {
+            compliance_status: Some("hold".to_string()),
+            registration_status: Some("active".to_string()),
+            registration_expires_at: Some("2027-06-01".to_string()),
+            annual_inspection_status: Some("due soon".to_string()),
+            annual_inspection_expires_at: Some("2026-06-20".to_string()),
+            compliance_hold: Some(true),
+            compliance_hold_reason: Some("Annual inspection review pending".to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            super::validate_asset_compliance_summary_update_request(&valid),
+            Ok(())
+        );
+        assert!(super::asset_compliance_update_requires_hold_reason(&valid));
+        assert_eq!(
+            super::normalize_asset_compliance_item_status(Some("due-soon")).as_deref(),
+            Some("expiring")
+        );
+
+        let invalid_status = super::AssetComplianceSummaryUpdateRequest {
+            registration_status: Some("maybe".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_compliance_summary_update_request(&invalid_status),
+            Err("asset_compliance_item_status_invalid")
+        );
+
+        let invalid_date = super::AssetComplianceSummaryUpdateRequest {
+            registration_expires_at: Some("next year".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_compliance_summary_update_request(&invalid_date),
+            Err("asset_compliance_date_invalid")
+        );
+    }
+
+    #[test]
+    fn asset_compliance_update_calculates_expired_and_expiring_counts() {
+        let request = super::AssetComplianceSummaryUpdateRequest {
+            registration_status: Some("active".to_string()),
+            annual_inspection_status: Some("expiring".to_string()),
+            insurance_status: Some("expired".to_string()),
+            compliance_hold: Some(false),
+            ..Default::default()
+        };
+
+        let computed = super::compute_asset_compliance_summary(&request, None);
+
+        assert_eq!(computed.status, "expired");
+        assert_eq!(computed.expired_items, 1);
+        assert_eq!(computed.expiring_items, 1);
+        assert!(computed.compliance_due);
+        assert!(computed.compliance_expired);
+    }
+
+    #[test]
+    fn asset_compliance_update_audit_records_changed_fields_and_asset_hold() {
+        let actor_id = uuid::Uuid::from_u128(68);
+        let actor = crate::api::auth::AuthUser {
+            id: actor_id,
+            email: "compliance@saber.test".to_string(),
+            display_name: "Compliance".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let before_asset = super::AssetRecord {
+            id: "asset-comp-1".to_string(),
+            unit_number: "COMP-1".to_string(),
+            compliance_hold: Some(false),
+            available_now: Some(true),
+            ..Default::default()
+        };
+        let after_asset = super::AssetRecord {
+            compliance_hold: Some(true),
+            available_now: Some(false),
+            status_reason: Some("Annual inspection review pending".to_string()),
+            ..before_asset.clone()
+        };
+        let before = super::AssetComplianceSummaryRecord {
+            asset_id: before_asset.id.clone(),
+            unit_number: before_asset.unit_number.clone(),
+            compliance_status: Some("clear".to_string()),
+            ..Default::default()
+        };
+        let after = super::AssetComplianceSummaryRecord {
+            compliance_status: Some("hold".to_string()),
+            annual_inspection_status: Some("expiring".to_string()),
+            compliance_hold_reason: Some("Annual inspection review pending".to_string()),
+            compliance_hold: Some(true),
+            ..before.clone()
+        };
+        let changed_fields = vec![
+            "compliance_status".to_string(),
+            "annual_inspection_status".to_string(),
+            "compliance_hold".to_string(),
+            "compliance_hold_reason".to_string(),
+        ];
+
+        let event = super::asset_compliance_update_audit_event(
+            &actor,
+            "Saber Logistics",
+            Some(&before),
+            &after,
+            &before_asset,
+            &after_asset,
+            &changed_fields,
+            Some("corr-comp"),
+        );
+
+        assert_eq!(event.user_id, Some(actor_id));
+        assert_eq!(event.route, "PUT /api/assets/:id/compliance");
+        assert_eq!(event.operation, "asset_compliance_updated");
+        assert_eq!(event.filters["after"]["compliance_status"], "hold");
+        assert_eq!(event.filters["changed_fields"][0], "compliance_status");
+        assert_eq!(
+            event.filters["asset_changes"]["compliance_hold"]["after"],
+            "true"
+        );
+    }
+
+    #[test]
+    fn asset_compliance_update_migration_adds_document_link_columns() {
+        let migration = include_str!("../../migrations/0221_asset_compliance_update_workflow.sql")
+            .to_ascii_lowercase();
+
+        for token in [
+            "alter table asset_compliance_summaries",
+            "registration_document_id",
+            "annual_inspection_document_id",
+            "insurance_document_id",
+            "lease_agreement_document_id",
+            "hazmat_cert_document_id",
+            "temperature_validation_document_id",
+            "asset_compliance_summary_company_registration_document_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
+        }
+    }
+
+    #[test]
+    fn asset_compliance_update_route_contract_is_registered() {
+        let source = include_str!("assets.rs");
+
+        assert!(source.contains(r#""/:id/compliance""#));
+        assert!(source
+            .contains("get(get_asset_compliance_summary).put(update_asset_compliance_summary)"));
+    }
+
+    #[test]
+    fn asset_compliance_alerts_calculate_due_expired_and_task_keys() {
+        let summary = super::AssetComplianceSummaryRecord {
+            asset_id: uuid::Uuid::from_u128(70).to_string(),
+            unit_number: "COMP-ALERT-1".to_string(),
+            registration_status: Some("active".to_string()),
+            registration_expires_at: Some("2026-06-20".to_string()),
+            annual_inspection_status: Some("expired".to_string()),
+            annual_inspection_expires_at: Some("2026-06-01".to_string()),
+            insurance_status: Some("active".to_string()),
+            insurance_expires_at: Some("2026-12-01".to_string()),
+            ..Default::default()
+        };
+
+        let alerts = super::asset_compliance_expiration_alerts_for_summary(
+            &summary,
+            chrono::NaiveDate::from_ymd_opt(2026, 6, 5).unwrap(),
+            30,
+        );
+
+        assert_eq!(alerts.len(), 2);
+        assert_eq!(alerts[0].state, "expired");
+        assert_eq!(
+            alerts[0].source_record_ref,
+            "asset_compliance:COMP-ALERT-1:annual_inspection"
+        );
+        assert_eq!(alerts[0].priority, "high");
+        assert_eq!(alerts[1].state, "expiring");
+        assert_eq!(
+            alerts[1].source_record_ref,
+            "asset_compliance:COMP-ALERT-1:registration"
+        );
+        assert_eq!(alerts[1].queue, "compliance");
+    }
+
+    #[test]
+    fn asset_compliance_alert_sync_route_contract_is_registered() {
+        let source = include_str!("assets.rs");
+
+        assert!(source.contains(r#""/compliance/alerts/sync""#));
+        assert!(source.contains("sync_asset_compliance_expiration_alerts"));
+        assert!(source.contains("asset_compliance_alert_duplicate_suppressed"));
+        assert!(source.contains("asset_compliance_alerts_synced"));
+    }
+
+    #[test]
+    fn asset_compliance_alert_migration_adds_policy_and_indexes() {
+        let migration =
+            include_str!("../../migrations/0224_asset_compliance_expiration_alerts.sql")
+                .to_ascii_lowercase();
+
+        for token in [
+            "asset_compliance_alert_days_before",
+            "asset_compliance_alerts_last_synced_at",
+            "asset_compliance_alerts_synced_by",
+            "tasks_asset_compliance_alert_dedupe_idx",
+            "asset_compliance_summary_company_alert_scan_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
+        }
+    }
+
+    #[test]
+    fn asset_document_library_classifies_supported_types_and_sensitive_gate() {
+        let supported = [
+            ("registration", "registration", false),
+            ("insurance", "insurance", true),
+            ("inspection", "inspection", false),
+            ("lease", "lease", true),
+            ("maintenance invoice", "maintenance_invoice", true),
+            ("repair-order", "repair_order", false),
+            ("photos", "photo", false),
+            ("reefer cert", "reefer_cert", false),
+            ("permit", "permit", false),
+            ("accident document", "accident_document", true),
+            ("claim document", "claim_document", true),
+        ];
+
+        for (raw, expected_type, expected_sensitive) in supported {
+            let classification = super::asset_document_classification(raw).unwrap();
+            assert_eq!(classification.document_type, expected_type);
+            assert_eq!(classification.sensitive, expected_sensitive);
+        }
+
+        assert_eq!(
+            super::asset_document_classification("unicorn").unwrap_err(),
+            "unsupported_asset_document_type"
+        );
+    }
+
+    #[test]
+    fn asset_document_library_redacts_sensitive_metadata_without_permission() {
+        let user = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(71),
+            email: "dispatcher@saber.test".to_string(),
+            display_name: "Dispatcher".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let permitted = crate::api::auth::AuthUser {
+            permissions: vec!["assets.documents.sensitive".to_string()],
+            ..user.clone()
+        };
+        let row = super::AssetDocumentRow {
+            id: uuid::Uuid::from_u128(72),
+            asset_id: uuid::Uuid::from_u128(73),
+            file_name: "insurance policy limits.pdf".to_string(),
+            document_type: "insurance".to_string(),
+            status: "uploaded".to_string(),
+            virus_scan_status: "clean".to_string(),
+            created_at: chrono::DateTime::from_naive_utc_and_offset(
+                chrono::NaiveDate::from_ymd_opt(2026, 6, 5)
+                    .unwrap()
+                    .and_hms_opt(12, 0, 0)
+                    .unwrap(),
+                chrono::Utc,
+            ),
+            updated_at: chrono::DateTime::from_naive_utc_and_offset(
+                chrono::NaiveDate::from_ymd_opt(2026, 6, 5)
+                    .unwrap()
+                    .and_hms_opt(12, 0, 0)
+                    .unwrap(),
+                chrono::Utc,
+            ),
+            link_source: "direct".to_string(),
+        };
+
+        let restricted = super::asset_document_record_from_row(row.clone(), &user).unwrap();
+        assert!(restricted.sensitive);
+        assert!(restricted.restricted);
+        assert_eq!(restricted.id, None);
+        assert_eq!(restricted.file_name, None);
+        assert_eq!(restricted.document_url, None);
+
+        let visible = super::asset_document_record_from_row(row, &permitted).unwrap();
+        assert!(visible.sensitive);
+        assert!(!visible.restricted);
+        assert!(visible.id.is_some());
+        assert_eq!(
+            visible.file_name.as_deref(),
+            Some("insurance policy limits.pdf")
+        );
+    }
+
+    #[test]
+    fn asset_document_library_route_contract_is_registered() {
+        let source = include_str!("assets.rs");
+
+        assert!(source.contains(r#""/:id/documents""#));
+        assert!(source.contains("get(list_asset_documents)"));
+        assert!(source.contains("GET /api/assets/:id/documents"));
+        assert!(source.contains("asset_documents_query_failed"));
+    }
+
+    #[test]
+    fn asset_document_library_migration_allows_asset_document_links() {
+        let migration =
+            include_str!("../../migrations/0225_asset_document_library.sql").to_ascii_lowercase();
+
+        for token in [
+            "document_links_record_type_check",
+            "'asset'",
+            "asset_document_links_company_record_idx",
+            "documents_asset_library_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
+        }
+    }
+
+    #[test]
+    fn asset_maintenance_issue_workflow_validates_create_payloads() {
+        let valid = super::AssetMaintenanceIssueCreateRequest {
+            issue_type: Some("mechanical".to_string()),
+            severity: Some("high".to_string()),
+            reported_by: Some("dispatcher@saber.test".to_string()),
+            reported_at: Some("2026-06-05T12:00:00Z".to_string()),
+            description: Some("Oil pressure warning during pre-trip".to_string()),
+            vendor: Some("Dallas Fleet Shop".to_string()),
+            estimated_return: Some("2026-06-06T18:00:00Z".to_string()),
+            hold: Some(true),
+        };
+
+        assert_eq!(
+            super::validate_asset_maintenance_issue_create_request(&valid),
+            Ok(())
+        );
+        assert_eq!(
+            super::normalize_asset_maintenance_issue_type(Some("out of scope")),
+            None
+        );
+        assert_eq!(
+            super::normalize_asset_maintenance_severity(Some("out-of-service")).as_deref(),
+            Some("out_of_service")
+        );
+
+        let invalid = super::AssetMaintenanceIssueCreateRequest {
+            issue_type: Some("mechanical".to_string()),
+            severity: Some("high".to_string()),
+            description: Some(" ".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_maintenance_issue_create_request(&invalid),
+            Err("asset_maintenance_description_required")
+        );
+
+        let invalid_return = super::AssetMaintenanceIssueCreateRequest {
+            estimated_return: Some("soon".to_string()),
+            ..valid
+        };
+        assert_eq!(
+            super::validate_asset_maintenance_issue_create_request(&invalid_return),
+            Err("asset_maintenance_estimated_return_invalid")
+        );
+    }
+
+    #[test]
+    fn asset_maintenance_issue_audit_records_issue_and_hold_changes() {
+        let actor_id = uuid::Uuid::from_u128(63);
+        let actor = crate::api::auth::AuthUser {
+            id: actor_id,
+            email: "maintenance@saber.test".to_string(),
+            display_name: "Maintenance".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let before = super::AssetRecord {
+            id: "asset-maint-1".to_string(),
+            unit_number: "MAIN-1".to_string(),
+            maintenance_hold: Some(false),
+            available_now: Some(true),
+            ..Default::default()
+        };
+        let after = super::AssetRecord {
+            maintenance_hold: Some(true),
+            available_now: Some(false),
+            out_of_service_reason: Some("Maintenance hold".to_string()),
+            ..before.clone()
+        };
+        let issue = super::AssetMaintenanceIssueRecord {
+            id: "issue-1".to_string(),
+            asset_id: before.id.clone(),
+            issue_type: "mechanical".to_string(),
+            severity: "high".to_string(),
+            status: Some("open".to_string()),
+            reported_by: Some("dispatcher@saber.test".to_string()),
+            reported_at: Some("2026-06-05T12:00:00Z".to_string()),
+            description: "Oil pressure warning".to_string(),
+            vendor: Some("Dallas Fleet Shop".to_string()),
+            estimated_return: Some("2026-06-06T18:00:00Z".to_string()),
+            hold: Some(true),
+            created_by: Some(actor.email.clone()),
+            ..Default::default()
+        };
+
+        let event = super::asset_maintenance_issue_audit_event(
+            &actor,
+            "Saber Logistics",
+            &before,
+            &after,
+            &issue,
+            Some("corr-maint"),
+        );
+
+        assert_eq!(event.user_id, Some(actor_id));
+        assert_eq!(event.route, "POST /api/assets/:id/maintenance");
+        assert_eq!(event.operation, "asset_maintenance_issue_created");
+        assert_eq!(event.filters["issue"]["issue_type"], "mechanical");
+        assert_eq!(event.filters["issue"]["hold"], true);
+        assert_eq!(
+            event.filters["changes"]["maintenance_hold"]["after"],
+            "true"
+        );
+        assert_eq!(event.filters["changes"]["available_now"]["after"], "false");
+    }
+
+    #[test]
+    fn asset_maintenance_issue_edit_workflow_validates_patch_payloads() {
+        let valid = super::AssetMaintenanceIssueUpdateRequest {
+            status: Some("waiting parts".to_string()),
+            vendor: Some("Dallas Fleet Shop".to_string()),
+            estimated_return: Some("2026-06-06T18:00:00Z".to_string()),
+            notes: Some("Waiting on oil pressure sensor".to_string()),
+            hold: Some(true),
+            reason: None,
+        };
+
+        assert_eq!(
+            super::validate_asset_maintenance_issue_update_request(&valid),
+            Ok(())
+        );
+        assert_eq!(
+            super::normalize_asset_maintenance_issue_status(Some("in-progress")).as_deref(),
+            Some("in_progress")
+        );
+
+        let empty = super::AssetMaintenanceIssueUpdateRequest::default();
+        assert_eq!(
+            super::validate_asset_maintenance_issue_update_request(&empty),
+            Err("asset_maintenance_issue_update_required")
+        );
+
+        let invalid_status = super::AssetMaintenanceIssueUpdateRequest {
+            status: Some("resolved-ish".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_maintenance_issue_update_request(&invalid_status),
+            Err("asset_maintenance_status_invalid")
+        );
+
+        let invalid_return = super::AssetMaintenanceIssueUpdateRequest {
+            estimated_return: Some("soon".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_maintenance_issue_update_request(&invalid_return),
+            Err("asset_maintenance_estimated_return_invalid")
+        );
+    }
+
+    #[test]
+    fn asset_maintenance_issue_edit_workflow_requires_reason_for_close_or_hold_clear() {
+        let held_issue = super::AssetMaintenanceIssueRecord {
+            id: "issue-1".to_string(),
+            asset_id: "asset-1".to_string(),
+            issue_type: "mechanical".to_string(),
+            severity: "high".to_string(),
+            status: Some("open".to_string()),
+            description: "Oil pressure warning".to_string(),
+            hold: Some(true),
+            ..Default::default()
+        };
+
+        let clear_hold = super::AssetMaintenanceIssueUpdateRequest {
+            hold: Some(false),
+            ..Default::default()
+        };
+        assert!(super::asset_maintenance_issue_update_requires_reason(
+            &held_issue,
+            &clear_hold
+        ));
+
+        let close_issue = super::AssetMaintenanceIssueUpdateRequest {
+            status: Some("closed".to_string()),
+            ..Default::default()
+        };
+        assert!(super::asset_maintenance_issue_update_requires_reason(
+            &held_issue,
+            &close_issue
+        ));
+
+        let vendor_update = super::AssetMaintenanceIssueUpdateRequest {
+            vendor: Some("Dallas Fleet Shop".to_string()),
+            ..Default::default()
+        };
+        assert!(!super::asset_maintenance_issue_update_requires_reason(
+            &held_issue,
+            &vendor_update
+        ));
+    }
+
+    #[test]
+    fn asset_maintenance_issue_update_audit_records_reason_and_issue_snapshots() {
+        let actor_id = uuid::Uuid::from_u128(64);
+        let actor = crate::api::auth::AuthUser {
+            id: actor_id,
+            email: "maintenance@saber.test".to_string(),
+            display_name: "Maintenance".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let before_asset = super::AssetRecord {
+            id: "asset-maint-2".to_string(),
+            unit_number: "MAIN-2".to_string(),
+            maintenance_hold: Some(true),
+            available_now: Some(false),
+            out_of_service_reason: Some("Maintenance hold".to_string()),
+            ..Default::default()
+        };
+        let after_asset = super::AssetRecord {
+            maintenance_hold: Some(false),
+            available_now: Some(true),
+            out_of_service_reason: None,
+            ..before_asset.clone()
+        };
+        let before_issue = super::AssetMaintenanceIssueRecord {
+            id: "issue-2".to_string(),
+            asset_id: before_asset.id.clone(),
+            issue_type: "mechanical".to_string(),
+            severity: "critical".to_string(),
+            status: Some("open".to_string()),
+            description: "Oil pressure warning".to_string(),
+            hold: Some(true),
+            ..Default::default()
+        };
+        let after_issue = super::AssetMaintenanceIssueRecord {
+            status: Some("closed".to_string()),
+            hold: Some(false),
+            notes: Some("Repair complete and road-tested".to_string()),
+            closed_at: Some("2026-06-06 18:00:00+00".to_string()),
+            updated_by: Some(actor.email.clone()),
+            updated_at: Some("2026-06-06 18:05:00+00".to_string()),
+            ..before_issue.clone()
+        };
+
+        let event = super::asset_maintenance_issue_update_audit_event(
+            &actor,
+            "Saber Logistics",
+            &before_asset,
+            &after_asset,
+            &before_issue,
+            &after_issue,
+            Some("Repair complete"),
+            Some("corr-maint-edit"),
+        );
+
+        assert_eq!(event.user_id, Some(actor_id));
+        assert_eq!(
+            event.route,
+            "PATCH /api/assets/:id/maintenance/:maintenance_id"
+        );
+        assert_eq!(event.operation, "asset_maintenance_issue_updated");
+        assert_eq!(event.filters["reason"], "Repair complete");
+        assert_eq!(event.filters["issue_before"]["hold"], true);
+        assert_eq!(event.filters["issue_after"]["status"], "closed");
+        assert_eq!(
+            event.filters["issue_after"]["notes"],
+            "Repair complete and road-tested"
+        );
+        assert_eq!(
+            event.filters["changes"]["maintenance_hold"]["after"],
+            "false"
+        );
+    }
+
+    #[test]
+    fn asset_maintenance_issue_migration_adds_issue_table_and_indexes() {
+        let migration =
+            include_str!("../../migrations/0212_asset_maintenance_issues.sql").to_ascii_lowercase();
+
+        for token in [
+            "create table if not exists asset_maintenance_issues",
+            "issue_type",
+            "severity",
+            "reported_by",
+            "reported_at",
+            "description",
+            "vendor",
+            "estimated_return",
+            "hold",
+            "asset_maintenance_issues_company_asset_idx",
+            "asset_maintenance_issues_company_hold_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
+        }
+    }
+
+    #[test]
+    fn asset_maintenance_issue_edit_migration_adds_update_fields_and_indexes() {
+        let migration = include_str!("../../migrations/0213_asset_maintenance_issue_updates.sql")
+            .to_ascii_lowercase();
+
+        for token in [
+            "alter table asset_maintenance_issues",
+            "notes text",
+            "closed_at timestamptz",
+            "updated_by text",
+            "asset_maintenance_issues_company_closed_idx",
+            "asset_maintenance_issues_company_updated_idx",
+            "asset_maintenance_issues_company_updated_by_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
+        }
+    }
+
+    #[test]
+    fn asset_maintenance_issue_edit_route_contract_is_registered() {
+        let source = include_str!("assets.rs");
+
+        assert!(source.contains(r#""/:id/maintenance/:maintenance_id""#));
+        assert!(source.contains("patch(update_asset_maintenance_issue)"));
     }
 
     #[test]

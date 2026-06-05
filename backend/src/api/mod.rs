@@ -271,6 +271,56 @@ mod route_integration_tests {
                     r#"{"terminal":"ATL","home_base":"Atlanta","yard":"Door 7","operating_region":"Southeast","current_load":"LD-400","next_planned_load":"LD-500","available_now":false,"available_after":"2026-06-07T12:00:00Z","dispatch_hold":true,"location_confidence":"telematics","ownership_type":"leased","owner":"Asset Desk","lessor":"LeaseCo","lease_start":"2026-01-01","lease_end":"2026-12-31","ownership_notes":"Lease reviewed"}"#,
                 ),
             ),
+            (
+                Method::POST,
+                "/api/assets/compliance/alerts/sync".to_string(),
+                Some(
+                    r#"{"alert_days_before":30,"queue":"compliance","owner_email":"compliance@saber.test","dry_run":false}"#,
+                ),
+            ),
+            (Method::GET, format!("/api/assets/{id}/maintenance"), None),
+            (Method::GET, format!("/api/assets/{id}/documents"), None),
+            (
+                Method::POST,
+                format!("/api/assets/{id}/maintenance"),
+                Some(
+                    r#"{"issue_type":"mechanical","severity":"high","reported_by":"dispatcher@saber.test","reported_at":"2026-06-05T12:00:00Z","description":"Oil pressure warning during pre-trip","vendor":"Dallas Fleet Shop","estimated_return":"2026-06-06T18:00:00Z","hold":true}"#,
+                ),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/assets/{id}/maintenance/{{maintenance_id}}"),
+                Some(
+                    r#"{"status":"closed","vendor":"Dallas Fleet Shop","estimated_return":"2026-06-06T18:00:00Z","notes":"Repair complete and asset released","hold":false,"reason":"Repair complete"}"#,
+                ),
+            ),
+            (
+                Method::PUT,
+                format!("/api/assets/{id}/maintenance-schedule"),
+                Some(
+                    r#"{"schedule_name":"A Service","interval_days":90,"interval_miles":25000,"interval_engine_hours":500,"interval_reefer_hours":300,"last_service_date":"2026-03-01","last_service_mileage":100000,"last_service_engine_hours":4500,"last_service_reefer_hours":900,"current_mileage":124500,"current_engine_hours":4980,"current_reefer_hours":1180,"reminder_lead_days":14,"reminder_lead_miles":1000,"reminder_lead_engine_hours":50,"reminder_lead_reefer_hours":25,"task_queue":"maintenance","notes":"Quarterly PM"}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                format!("/api/assets/{id}/maintenance-documents"),
+                None,
+            ),
+            (
+                Method::PUT,
+                format!("/api/assets/{id}/maintenance-documents"),
+                Some(
+                    r#"{"documents":[{"document_id":"00000000-0000-4000-8000-000000000201","document_type":"repair_order","repair_order_number":"RO-1024","vendor":"Dallas Fleet Shop","notes":"Brake service order"}],"reason":"Maintenance packet updated"}"#,
+                ),
+            ),
+            (Method::GET, format!("/api/assets/{id}/compliance"), None),
+            (
+                Method::PUT,
+                format!("/api/assets/{id}/compliance"),
+                Some(
+                    r#"{"compliance_status":"hold","registration_status":"active","registration_expires_at":"2027-06-01","annual_inspection_status":"expiring","annual_inspection_expires_at":"2026-06-20","insurance_status":"active","insurance_expires_at":"2027-01-01","hazmat_cert_status":"active","hazmat_cert_expires_at":"2027-03-01","compliance_hold":true,"compliance_hold_reason":"Annual inspection review pending"}"#,
+                ),
+            ),
             (Method::GET, format!("/api/assets/{id}/assignments"), None),
             (
                 Method::POST,
@@ -278,6 +328,11 @@ mod route_integration_tests {
                 Some(
                     r#"{"assignment_type":"load","load_id":"LD-400","reason":"Dispatch tendered","reefer_required":true}"#,
                 ),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/assets/{id}/assignments/{{assignment_id}}"),
+                Some(r#"{"reason":"Load delivered and asset released"}"#),
             ),
             (Method::GET, "/api/loadboard/search?q=SBR".to_string(), None),
             (
