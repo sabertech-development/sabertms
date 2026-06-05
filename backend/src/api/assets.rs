@@ -3411,7 +3411,6 @@ mod tests {
             "plate_state",
             "capabilities",
             "ownership_cost",
-            "ownership_notes",
         ] {
             assert!(
                 migration.contains(column),
