@@ -5832,7 +5832,7 @@ mod tests {
     fn shipper_linked_customer_contract_is_company_scoped_and_rule_profiled() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0175_shippers_create_profile.sql");
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
 
         for required in [
             "create table if not exists shipper_customer_links",
@@ -5888,7 +5888,7 @@ mod tests {
     fn shipper_pickup_locations_routes_are_company_scoped_and_durable() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0175_shippers_create_profile.sql");
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
 
         for required in [
             "\"/:id/locations\"",
@@ -6197,7 +6197,7 @@ mod tests {
     fn shipper_pickup_rules_routes_are_company_scoped_durable_and_audited() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0175_shippers_create_profile.sql");
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
 
         for required in [
             "\"/:id/pickup-rules\"",
@@ -6388,7 +6388,7 @@ mod tests {
     fn shipper_appointment_rules_routes_are_company_scoped_durable_and_audited() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0175_shippers_create_profile.sql");
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
 
         for required in [
             "\"/:id/appointment-rules\"",
@@ -6581,7 +6581,7 @@ mod tests {
     fn shipper_access_rules_routes_are_company_scoped_durable_and_audited() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0175_shippers_create_profile.sql");
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
 
         for required in [
             "\"/:id/access-rules\"",
