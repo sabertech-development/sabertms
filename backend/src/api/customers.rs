@@ -26337,7 +26337,7 @@ mod tests {
 
         for required in [
             "create table if not exists customer_communication_preferences",
-            "contact_id uuid references customer_contacts(id) on delete set null",
+            "contact_id uuid references contacts(id) on delete set null",
             "preferred_channel text not null default 'email'",
             "notification_rules text[] not null default '{}'",
             "quiet_hours_start text",

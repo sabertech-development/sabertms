@@ -7,7 +7,7 @@ create table if not exists customer_communication_preferences (
     id uuid primary key,
     company_name text not null,
     customer_id uuid not null references customers(id) on delete cascade,
-    contact_id uuid references customer_contacts(id) on delete set null,
+    contact_id uuid references contacts(id) on delete set null,
     contact_label text not null,
     preferred_channel text not null default 'email',
     notification_rules text[] not null default '{}',
