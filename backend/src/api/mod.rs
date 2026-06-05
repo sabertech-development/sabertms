@@ -324,6 +324,18 @@ mod route_integration_tests {
                     r#"{"legal_name":"Blue Line Transport","status":"onboarding","owner":"Ops","carrier_type":"motor_carrier","dispatch_contact":"dispatch@saber.test","mc_number":"123456"}"#,
                 ),
             ),
+            (
+                Method::POST,
+                "/api/shippers".to_string(),
+                Some(
+                    r#"{"name":"Acme Foods","status":"onboarding","shipper_type":"customer_shipper","owner":"Ops","primary_contact":"shipper@saber.test","approved_pending_setup":true}"#,
+                ),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/shippers/{id}"),
+                Some(r#"{"status":"needs_review","owner":"Risk","notes":"Review pickup setup"}"#),
+            ),
             (Method::GET, format!("/api/carriers/{id}"), None),
             (
                 Method::PATCH,

@@ -82,6 +82,19 @@ test.describe('Operations protected-route smoke contract', () => {
       'GET /api/auth/session',
       'GET /api/operations/command-center',
       'GET /api/operations/preferences',
+      'POST /api/operations/exports',
+      'GET /api/operations/exceptions',
+      'GET /api/operations/saved-views',
+      'GET /api/operations/sla-rules',
+      'GET /api/operations/reason-codes',
+      'GET /api/operations/handoffs',
+      'GET /api/operations/supervisor-reviews',
+      'GET /api/operations/data-quality',
+      'GET /api/operations/retention-policy',
+      'GET /api/operations/activity',
+      'GET /api/operations/visibility-contract',
+      'GET /api/operations/observability',
+      'GET /api/operations/audit',
       'GET /api/search/views',
       'GET /api/search/recent',
       'GET /api/search/alerts',
@@ -125,9 +138,71 @@ async function assertOperationsVisualContract(page: Page, routePath: string) {
   await assertOperatorActionTimingFeedback(page, routePath);
   await assertStandardOperationsStates(page, routePath);
   await assertPrintExportVisualSanity(page, routePath);
+  await assertOperationsExportControls(page, routePath);
+  await assertOperationsWorkflowControls(page, routePath);
   await expectIconAndAbbreviationContract(page, routePath);
   await expectStableFocusStates(page, routePath);
   await expectNoLayoutShift(page, routePath);
+}
+
+async function assertOperationsExportControls(page: Page, routePath: string) {
+  if (routePath !== '/operations') return;
+
+  for (const label of ['Export command center', 'Export exceptions', 'Export data quality']) {
+    const button = page.getByRole('button', { name: label, exact: true });
+    await expect(button).toBeVisible();
+    await expect(button).toBeEnabled();
+    await expect(button).not.toHaveCSS('text-decoration-line', /underline/);
+  }
+
+  const exportRequest = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/operations/exports' && request.method() === 'POST';
+  });
+  await page.getByRole('button', { name: 'Export command center', exact: true }).click();
+  const request = await exportRequest;
+  const payload = request.postDataJSON();
+  expect(payload.dataset).toBe('command_center');
+  expect(payload.format).toBe('csv');
+  expect(payload.limit).toBe(75);
+  await expect(page.getByText('Download ready').first()).toBeVisible();
+  await expect(page.locator('.operations-export-download[href="/api/operations/exports/operations-export-1/download"]')).toBeVisible();
+}
+
+async function assertOperationsWorkflowControls(page: Page, routePath: string) {
+  if (routePath !== '/operations') return;
+
+  const readControls = [
+    { label: 'Review exceptions', path: '/api/operations/exceptions' },
+    { label: 'Saved views', path: '/api/operations/saved-views' },
+    { label: 'SLA rules', path: '/api/operations/sla-rules' },
+    { label: 'Reason codes', path: '/api/operations/reason-codes' },
+    { label: 'Handoffs', path: '/api/operations/handoffs' },
+    { label: 'Supervisor reviews', path: '/api/operations/supervisor-reviews' },
+    { label: 'Data quality', path: '/api/operations/data-quality' },
+    { label: 'Legal hold policy', path: '/api/operations/retention-policy' },
+    { label: 'Activity', path: '/api/operations/activity' },
+    { label: 'Visibility contract', path: '/api/operations/visibility-contract' },
+    { label: 'Observability', path: '/api/operations/observability' },
+    { label: 'Audit', path: '/api/operations/audit' },
+  ];
+
+  for (const control of readControls) {
+    const button = page.getByRole('button', { name: control.label, exact: true });
+    await expect(button).toBeVisible();
+    await expect(button).toBeEnabled();
+    const requestPromise = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return url.pathname === control.path && request.method() === 'GET';
+    });
+    await button.click();
+    await requestPromise;
+  }
+
+  const bulkReview = page.getByRole('button', { name: 'Bulk review', exact: true });
+  await expect(bulkReview).toBeVisible();
+  await expect(bulkReview).toBeDisabled();
+  await expect(bulkReview).toHaveAttribute('data-mutation-route', '/api/operations/bulk-review');
 }
 
 async function expectProductionCopyContract(page: Page, routePath: string) {
@@ -786,6 +861,7 @@ function bodyFor(request: Request, url: URL): string {
         company_name: 'Northstar Freight LLC',
         permissions: [
           'search.read', 'search.loads', 'search.network', 'search.documents', 'search.accounting', 'search.admin',
+          'operations.export',
           'loads.read', 'loads.create', 'loads.export', 'loads.documents', 'loads.stloads', 'loads.admin',
           'tasks.read', 'tasks.write', 'dashboard.read', 'dashboard.write',
           'documents.view', 'documents.upload', 'documents.preview', 'documents.download', 'documents.approve', 'documents.export', 'documents.admin',
@@ -795,6 +871,27 @@ function bodyFor(request: Request, url: URL): string {
         ],
       },
     });
+  }
+  if (path === '/api/operations/exports') {
+    return json({
+      export_id: 'operations-export-1',
+      dataset: 'command_center',
+      format: 'csv',
+      row_count: 1,
+      limit: 75,
+      redaction_state: 'redacted',
+      redaction_profile: 'operations_standard_redacted',
+      retention_class: 'operations_export_metadata_3_years',
+      download_expires_at: '2026-06-03T15:00:00Z',
+      download_url: '/api/operations/exports/operations-export-1/download',
+      filename: 'saber-operations-command-center-operations-export-1.csv',
+      content_type: 'text/csv; charset=utf-8',
+      filter_metadata: {},
+      rows: [],
+    });
+  }
+  if (path.startsWith('/api/operations/exports/') && path.endsWith('/download')) {
+    return 'id,module\nops-1,Loads\n';
   }
   if (path === '/api/operations/command-center') {
     return json({
@@ -830,6 +927,18 @@ function bodyFor(request: Request, url: URL): string {
     });
   }
   if (path === '/api/operations/preferences') return json({ sort: 'priority_desc' });
+  if (path === '/api/operations/exceptions') return json({ route: 'GET /api/operations/exceptions', exceptions: [{ id: 'exception-1', status: 'open' }], next_cursor: null });
+  if (path === '/api/operations/saved-views') return json({ route: 'GET /api/operations/saved-views', views: [{ id: 'view-1', label: 'My queue' }], reset_route: 'DELETE /api/operations/saved-views/:view_id' });
+  if (path === '/api/operations/sla-rules') return json({ route: 'GET /api/operations/sla-rules', rules: [{ id: 'sla-1', label: 'Pickup risk' }] });
+  if (path === '/api/operations/reason-codes') return json({ route: 'GET /api/operations/reason-codes', reason_codes: [{ id: 'reason-1', label: 'Customer hold' }] });
+  if (path === '/api/operations/handoffs') return json({ route: 'GET /api/operations/handoffs', handoffs: [{ id: 'handoff-1', status: 'open' }] });
+  if (path === '/api/operations/supervisor-reviews') return json({ route: 'GET /api/operations/supervisor-reviews', reviews: [{ id: 'review-1', status: 'pending' }] });
+  if (path === '/api/operations/data-quality') return json({ route: 'GET /api/operations/data-quality', issues: [{ id: 'issue-1', status: 'open' }] });
+  if (path === '/api/operations/retention-policy') return json({ route: 'GET /api/operations/retention-policy', legal_hold_policy: { blocks_legal_hold_records: true }, policies: [] });
+  if (path === '/api/operations/activity') return json({ route: 'GET /api/operations/activity', activity: [{ id: 'activity-1', activity_type: 'load' }] });
+  if (path === '/api/operations/visibility-contract') return json({ route: 'GET /api/operations/visibility-contract', allowed_fields: ['module', 'status'], internal_only: [], customer_visible: [] });
+  if (path === '/api/operations/observability') return json({ route: 'GET /api/operations/observability', metrics: [{ name: 'latency', value: 20 }], alerts: [] });
+  if (path === '/api/operations/audit') return json({ route: 'GET /api/operations/audit', audit: [{ id: 'audit-1', operation: 'read' }] });
   if (path === '/api/search') return json(searchResponse());
   if (path === '/api/search/views') return json({ views: [] });
   if (path === '/api/search/recent') return json({ searches: [] });
@@ -1028,14 +1137,14 @@ function routePattern(pathname: string): string {
 }
 
 function headersFor(pathname: string): Record<string, string> {
-  if (pathname.includes('/export')) {
+  if (pathname.includes('/export') && pathname.endsWith('/download')) {
     return { 'content-disposition': 'attachment; filename="operations-smoke.csv"' };
   }
   return {};
 }
 
 function contentTypeFor(pathname: string): string {
-  return pathname.includes('/export') ? 'text/csv; charset=utf-8' : 'application/json';
+  return pathname.includes('/export') && pathname.endsWith('/download') ? 'text/csv; charset=utf-8' : 'application/json';
 }
 
 function json(value: unknown): string {

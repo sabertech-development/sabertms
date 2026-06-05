@@ -5755,6 +5755,163 @@ tr:focus-visible td {
   color: var(--ops-text-primary);
 }
 
+.operations-workflow-surface {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.operations-workflow-control {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 8px;
+  align-items: center;
+  min-height: 58px;
+  padding: 8px;
+  border: 1px solid var(--ops-border);
+  border-radius: var(--ops-control-radius);
+  background: var(--ops-panel-bg);
+}
+
+.operations-workflow-control[data-workflow-state="pending"] {
+  border-color: var(--ops-border-accent);
+}
+
+.operations-workflow-control[data-workflow-state="success"] {
+  border-color: var(--ops-border-success);
+}
+
+.operations-workflow-control[data-workflow-state="failure"] {
+  border-color: var(--ops-border-danger);
+}
+
+.operations-workflow-button {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--ops-border-strong);
+  border-radius: var(--ops-control-radius);
+  background: var(--ops-control-bg);
+  color: var(--ops-text-primary);
+  font-size: 0.78rem;
+  font-weight: 850;
+  text-align: left;
+  text-decoration: none;
+}
+
+.operations-workflow-button:disabled {
+  color: var(--ops-text-muted);
+  cursor: not-allowed;
+}
+
+.operations-workflow-family,
+.operations-workflow-status {
+  min-width: 0;
+  color: var(--ops-text-secondary);
+  font-size: 0.68rem;
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.operations-workflow-family {
+  text-align: right;
+}
+
+.operations-workflow-status {
+  grid-column: 1 / -1;
+}
+
+.operations-workflow-status[data-workflow-state="pending"] {
+  color: var(--ops-text-primary);
+}
+
+.operations-workflow-status[data-workflow-state="success"] {
+  color: var(--ops-text-success);
+}
+
+.operations-workflow-status[data-workflow-state="failure"] {
+  color: var(--ops-text-danger);
+}
+
+.operations-export-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px;
+  border: 1px solid var(--ops-border);
+  border-radius: var(--ops-control-radius);
+  background: var(--ops-panel-bg);
+}
+
+.operations-export-button {
+  min-height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--ops-border-strong);
+  border-radius: var(--ops-control-radius);
+  background: var(--ops-control-bg);
+  color: var(--ops-text-primary);
+  font-size: 0.78rem;
+  font-weight: 850;
+  text-decoration: none;
+}
+
+.operations-export-button[data-export-state="pending"] {
+  border-color: var(--ops-border-accent);
+  background: var(--ops-action-pending-bg);
+}
+
+.operations-export-button[data-export-state="success"] {
+  border-color: var(--ops-border-success);
+  background: var(--ops-action-saved-bg);
+}
+
+.operations-export-button[data-export-state="failure"] {
+  border-color: var(--ops-border-danger);
+  background: var(--ops-action-failed-bg);
+}
+
+.operations-export-button[data-export-state="disabled"] {
+  color: var(--ops-text-muted);
+  cursor: not-allowed;
+}
+
+.operations-export-status,
+.operations-export-download {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--ops-border);
+  border-radius: var(--ops-control-radius);
+  color: var(--ops-text-secondary);
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.operations-export-status[data-export-state="pending"] {
+  border-color: var(--ops-border-accent);
+  color: var(--ops-text-primary);
+}
+
+.operations-export-status[data-export-state="success"],
+.operations-export-download[data-export-state="success"] {
+  border-color: var(--ops-border-success);
+  color: var(--ops-text-primary);
+}
+
+.operations-export-status[data-export-state="failure"] {
+  border-color: var(--ops-border-danger);
+  color: var(--ops-text-primary);
+}
+
+.operations-export-status[data-export-state="disabled"] {
+  color: var(--ops-text-muted);
+}
+
 .operations-export-redacted {
   display: inline-flex;
   align-items: center;

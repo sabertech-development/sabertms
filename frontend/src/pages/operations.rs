@@ -6,6 +6,22 @@ use wasm_bindgen_futures::spawn_local;
 
 const COMMAND_CENTER_BASE_ROUTE: &str = "/api/operations/command-center?limit=75";
 const OPERATIONS_PREFERENCES_ROUTE: &str = "/api/operations/preferences";
+const OPERATIONS_SESSION_ROUTE: &str = "/api/auth/session";
+const OPERATIONS_EXPORTS_ROUTE: &str = "/api/operations/exports";
+const OPERATIONS_EXCEPTIONS_ROUTE: &str = "/api/operations/exceptions";
+const OPERATIONS_SAVED_VIEWS_ROUTE: &str = "/api/operations/saved-views";
+const OPERATIONS_SLA_RULES_ROUTE: &str = "/api/operations/sla-rules";
+const OPERATIONS_REASON_CODES_ROUTE: &str = "/api/operations/reason-codes";
+const OPERATIONS_HANDOFFS_ROUTE: &str = "/api/operations/handoffs";
+const OPERATIONS_SUPERVISOR_REVIEWS_ROUTE: &str = "/api/operations/supervisor-reviews";
+const OPERATIONS_DATA_QUALITY_ROUTE: &str = "/api/operations/data-quality";
+const OPERATIONS_RETENTION_POLICY_ROUTE: &str = "/api/operations/retention-policy";
+const OPERATIONS_ACTIVITY_ROUTE: &str = "/api/operations/activity";
+const OPERATIONS_VISIBILITY_CONTRACT_ROUTE: &str = "/api/operations/visibility-contract";
+const OPERATIONS_OBSERVABILITY_ROUTE: &str = "/api/operations/observability";
+const OPERATIONS_AUDIT_ROUTE: &str = "/api/operations/audit";
+const OPERATIONS_LEGAL_HOLDS_ROUTE: &str = "/api/operations/legal-holds";
+const OPERATIONS_BULK_REVIEW_ROUTE: &str = "/api/operations/bulk-review";
 const DEFAULT_SORT: &str = "priority_desc";
 
 #[derive(Clone, Debug, Deserialize)]
@@ -53,6 +69,75 @@ struct OperationsPreferences {
     sort: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct OperationsSessionResponse {
+    authenticated: bool,
+    user: Option<OperationsSessionUser>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct OperationsSessionUser {
+    #[serde(default)]
+    permissions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct OperationsExportRequest {
+    dataset: String,
+    format: String,
+    filters: serde_json::Value,
+    selected_record_ids: Vec<String>,
+    limit: Option<i64>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct OperationsExportResponse {
+    download_url: String,
+    filename: String,
+    content_type: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OperationsExportState {
+    Idle,
+    Pending,
+    Ready,
+    Failed,
+    Denied,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OperationsExportControlState {
+    dataset: &'static str,
+    label: &'static str,
+    state: OperationsExportState,
+    download_url: Option<String>,
+    filename: Option<String>,
+    content_type: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OperationsWorkflowState {
+    Idle,
+    Pending,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OperationsWorkflowControlState {
+    id: &'static str,
+    label: &'static str,
+    route: &'static str,
+    mutation_route: Option<&'static str>,
+    family: &'static str,
+    admin_only: bool,
+    mutation_only: bool,
+    state: OperationsWorkflowState,
+    summary: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OperatorActionFeedback {
     state: &'static str,
@@ -91,9 +176,14 @@ pub fn OperationsPage() -> impl IntoView {
     let refresh_version = create_rw_signal(0_u32);
     let refresh_pending = create_rw_signal(false);
     let preferences_pending = create_rw_signal(false);
+    let can_export_operations = create_rw_signal(false);
+    let export_states = create_rw_signal(operations_export_initial_states());
+    let operations_permissions = create_rw_signal(Vec::<String>::new());
+    let workflow_states = create_rw_signal(operations_workflow_initial_states());
     let operator_feedback = create_rw_signal(None::<OperatorActionFeedback>);
     let command_center_navigate = navigate.clone();
     let preferences_navigate = navigate.clone();
+    let session_navigate = navigate.clone();
 
     create_effect(move |_| {
         loading.set(true);
@@ -193,6 +283,36 @@ pub fn OperationsPage() -> impl IntoView {
         });
     });
 
+    create_effect(move |_| {
+        let auth_navigate = session_navigate.clone();
+        spawn_local(async move {
+            match Request::get(OPERATIONS_SESSION_ROUTE).send().await {
+                Ok(response) if response.ok() => {
+                    if let Ok(session) = response.json::<OperationsSessionResponse>().await {
+                        if !session.authenticated {
+                            auth_navigate("/login", Default::default());
+                            return;
+                        }
+                        let permissions = session
+                            .user
+                            .map(|user| user.permissions)
+                            .unwrap_or_default();
+                        operations_permissions.set(permissions.clone());
+                        can_export_operations
+                            .set(operations_permissions_allow_export(&permissions));
+                    }
+                }
+                Ok(response) if matches!(response.status(), 401 | 403) => {
+                    auth_navigate("/login", Default::default());
+                }
+                _ => {
+                    operations_permissions.set(Vec::new());
+                    can_export_operations.set(false);
+                }
+            }
+        });
+    });
+
     view! {
         <section class="feature-page operations-visual-contract">
             <header class="feature-header">
@@ -238,6 +358,33 @@ pub fn OperationsPage() -> impl IntoView {
             <div class="operator-action-feedback-stack" aria-live="polite">
                 {move || operator_feedback.get().map(operator_action_feedback_view)}
             </div>
+
+            <section class="operations-export-controls" aria-label="Operations exports">
+                {move || export_states.get().into_iter().map(|control| {
+                    operations_export_control_view(
+                        control,
+                        can_export_operations,
+                        export_states,
+                        operator_feedback,
+                        sort,
+                        active_queue,
+                        active_module,
+                        ownership_filters,
+                        data,
+                    )
+                }).collect_view()}
+            </section>
+
+            <section class="operations-workflow-surface" aria-label="Operations workflows">
+                {move || workflow_states.get().into_iter().filter_map(|control| {
+                    operations_workflow_control_view(
+                        control,
+                        operations_permissions,
+                        workflow_states,
+                        operator_feedback,
+                    )
+                }).collect_view()}
+            </section>
 
             <section class="operations-kpi-strip" aria-label="Operations module summary">
                 {move || data.get().map(|payload| payload.modules.into_iter().map(|module| module_card(module, active_module)).collect_view()).unwrap_or_else(|| view! {
@@ -593,6 +740,715 @@ fn operator_action_feedback_view(feedback: OperatorActionFeedback) -> impl IntoV
         >
             {feedback.message}
         </p>
+    }
+}
+
+fn operations_workflow_initial_states() -> Vec<OperationsWorkflowControlState> {
+    vec![
+        operations_workflow_control(
+            "exceptions",
+            "Review exceptions",
+            OPERATIONS_EXCEPTIONS_ROUTE,
+            None,
+            "Exceptions",
+            false,
+            false,
+        ),
+        operations_workflow_control(
+            "saved_views",
+            "Saved views",
+            OPERATIONS_SAVED_VIEWS_ROUTE,
+            None,
+            "Saved views",
+            false,
+            false,
+        ),
+        operations_workflow_control(
+            "sla_rules",
+            "SLA rules",
+            OPERATIONS_SLA_RULES_ROUTE,
+            None,
+            "SLA rules",
+            false,
+            false,
+        ),
+        operations_workflow_control(
+            "reason_codes",
+            "Reason codes",
+            OPERATIONS_REASON_CODES_ROUTE,
+            None,
+            "Reason codes",
+            false,
+            false,
+        ),
+        operations_workflow_control(
+            "handoffs",
+            "Handoffs",
+            OPERATIONS_HANDOFFS_ROUTE,
+            None,
+            "Handoffs",
+            false,
+            false,
+        ),
+        operations_workflow_control(
+            "supervisor_reviews",
+            "Supervisor reviews",
+            OPERATIONS_SUPERVISOR_REVIEWS_ROUTE,
+            None,
+            "Supervisor reviews",
+            false,
+            false,
+        ),
+        operations_workflow_control(
+            "data_quality",
+            "Data quality",
+            OPERATIONS_DATA_QUALITY_ROUTE,
+            None,
+            "Data quality",
+            false,
+            false,
+        ),
+        operations_workflow_control(
+            "legal_holds",
+            "Legal hold policy",
+            OPERATIONS_RETENTION_POLICY_ROUTE,
+            Some(OPERATIONS_LEGAL_HOLDS_ROUTE),
+            "Legal holds",
+            true,
+            false,
+        ),
+        operations_workflow_control(
+            "activity",
+            "Activity",
+            OPERATIONS_ACTIVITY_ROUTE,
+            None,
+            "Activity",
+            false,
+            false,
+        ),
+        operations_workflow_control(
+            "visibility",
+            "Visibility contract",
+            OPERATIONS_VISIBILITY_CONTRACT_ROUTE,
+            None,
+            "Visibility",
+            true,
+            false,
+        ),
+        operations_workflow_control(
+            "observability",
+            "Observability",
+            OPERATIONS_OBSERVABILITY_ROUTE,
+            None,
+            "Observability",
+            true,
+            false,
+        ),
+        operations_workflow_control(
+            "audit",
+            "Audit",
+            OPERATIONS_AUDIT_ROUTE,
+            None,
+            "Audit",
+            true,
+            false,
+        ),
+        operations_workflow_control(
+            "bulk_review",
+            "Bulk review",
+            OPERATIONS_BULK_REVIEW_ROUTE,
+            Some(OPERATIONS_BULK_REVIEW_ROUTE),
+            "Bulk review",
+            true,
+            true,
+        ),
+    ]
+}
+
+fn operations_workflow_control(
+    id: &'static str,
+    label: &'static str,
+    route: &'static str,
+    mutation_route: Option<&'static str>,
+    family: &'static str,
+    admin_only: bool,
+    mutation_only: bool,
+) -> OperationsWorkflowControlState {
+    OperationsWorkflowControlState {
+        id,
+        label,
+        route,
+        mutation_route,
+        family,
+        admin_only,
+        mutation_only,
+        state: OperationsWorkflowState::Idle,
+        summary: "Ready".to_string(),
+    }
+}
+
+fn operations_workflow_control_view(
+    control: OperationsWorkflowControlState,
+    permissions: RwSignal<Vec<String>>,
+    workflow_states: RwSignal<Vec<OperationsWorkflowControlState>>,
+    operator_feedback: RwSignal<Option<OperatorActionFeedback>>,
+) -> Option<View> {
+    let allowed = operations_workflow_control_allowed(&control, &permissions.get());
+    if control.admin_only && !allowed {
+        return None;
+    }
+
+    let id = control.id;
+    let route = control.route;
+    let family = control.family;
+    let state = control.state.clone();
+    let disabled = matches!(state, OperationsWorkflowState::Pending)
+        || (control.mutation_only && allowed)
+        || !allowed;
+    let title = if !allowed {
+        "Workflow not available"
+    } else if control.mutation_only {
+        "Select records before bulk review"
+    } else {
+        ""
+    };
+
+    Some(
+        view! {
+            <article
+                class="operations-workflow-control"
+                data-workflow-family=control.id
+                data-workflow-state=operations_workflow_state_token(&state)
+            >
+                <button
+                    class="operations-workflow-button operator-action-button"
+                    type="button"
+                    disabled=disabled
+                    title=title
+                    data-workflow-route=route
+                    data-mutation-route=control.mutation_route.unwrap_or("")
+                    data-action-state=operations_workflow_action_state(&state)
+                    on:click=move |_| {
+                        if disabled {
+                            operator_feedback.set(Some(operator_action_feedback(
+                                "blocked",
+                                if allowed { "Select records before bulk review." } else { "Workflow not available." },
+                                false,
+                                true,
+                            )));
+                            return;
+                        }
+                        operations_workflow_set_state(
+                            workflow_states,
+                            id,
+                            OperationsWorkflowState::Pending,
+                            "Loading",
+                        );
+                        operator_feedback.set(Some(operator_action_feedback(
+                            "pending",
+                            "Loading workflow.",
+                            false,
+                            false,
+                        )));
+                        spawn_local(async move {
+                            let result = get_operations_workflow_summary(route, family).await;
+                            match result {
+                                Ok(summary) => {
+                                    operations_workflow_set_state(
+                                        workflow_states,
+                                        id,
+                                        OperationsWorkflowState::Ready,
+                                        &summary,
+                                    );
+                                    operator_feedback.set(Some(operator_action_feedback(
+                                        "saved",
+                                        "Workflow loaded.",
+                                        false,
+                                        false,
+                                    )));
+                                }
+                                Err(_) => {
+                                    operations_workflow_set_state(
+                                        workflow_states,
+                                        id,
+                                        OperationsWorkflowState::Failed,
+                                        "Retry",
+                                    );
+                                    operator_feedback.set(Some(operator_action_feedback(
+                                        "failed",
+                                        "Workflow failed. Retry available.",
+                                        true,
+                                        false,
+                                    )));
+                                }
+                            }
+                        });
+                    }
+                >
+                    {control.label}
+                </button>
+                <span class="operations-workflow-family">{control.family}</span>
+                <span class="operations-workflow-status" data-workflow-state=operations_workflow_state_token(&state)>
+                    {control.summary}
+                </span>
+            </article>
+        }
+        .into_view(),
+    )
+}
+
+async fn get_operations_workflow_summary(
+    route: &'static str,
+    family: &'static str,
+) -> Result<String, String> {
+    let response = Request::get(route)
+        .send()
+        .await
+        .map_err(|_| "operations_workflow_request_failed".to_string())?;
+    if !response.ok() {
+        return Err("operations_workflow_request_failed".to_string());
+    }
+    let payload = response
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|_| "operations_workflow_response_invalid".to_string())?;
+    Ok(operations_workflow_summary_label(family, &payload))
+}
+
+fn operations_workflow_summary_label(family: &str, payload: &serde_json::Value) -> String {
+    let count = [
+        "exceptions",
+        "views",
+        "rules",
+        "reason_codes",
+        "handoffs",
+        "reviews",
+        "issues",
+        "activity",
+        "audit",
+        "metrics",
+        "alerts",
+    ]
+    .iter()
+    .find_map(|key| {
+        payload
+            .get(key)
+            .and_then(|value| value.as_array())
+            .map(Vec::len)
+    });
+
+    match count {
+        Some(1) => format!("{family}: 1 item"),
+        Some(value) => format!("{family}: {value} items"),
+        None => format!("{family}: ready"),
+    }
+}
+
+fn operations_workflow_control_allowed(
+    control: &OperationsWorkflowControlState,
+    permissions: &[String],
+) -> bool {
+    if control.mutation_only {
+        return operations_permissions_allow_admin(permissions)
+            || operations_permissions_contain(permissions, "operations.bulk_review")
+            || operations_permissions_contain(permissions, "operations.bulk_actions");
+    }
+    if control.admin_only {
+        return operations_permissions_allow_admin(permissions)
+            || match control.id {
+                "legal_holds" => {
+                    operations_permissions_contain(permissions, "operations.legal_hold")
+                }
+                "visibility" => {
+                    operations_permissions_contain(permissions, "operations.visibility")
+                }
+                "observability" => {
+                    operations_permissions_contain(permissions, "operations.observability")
+                }
+                "audit" => operations_permissions_contain(permissions, "operations.audit"),
+                _ => false,
+            };
+    }
+    true
+}
+
+fn operations_permissions_allow_admin(permissions: &[String]) -> bool {
+    operations_permissions_contain(permissions, "operations.admin")
+        || operations_permissions_contain(permissions, "search.admin")
+}
+
+fn operations_permissions_contain(permissions: &[String], needle: &str) -> bool {
+    permissions
+        .iter()
+        .any(|permission| permission.as_str() == needle)
+}
+
+fn operations_workflow_set_state(
+    workflow_states: RwSignal<Vec<OperationsWorkflowControlState>>,
+    id: &'static str,
+    state: OperationsWorkflowState,
+    summary: &str,
+) {
+    workflow_states.update(|controls| {
+        if let Some(control) = controls.iter_mut().find(|control| control.id == id) {
+            control.state = state;
+            control.summary = summary.to_string();
+        }
+    });
+}
+
+fn operations_workflow_state_token(state: &OperationsWorkflowState) -> &'static str {
+    match state {
+        OperationsWorkflowState::Idle => "idle",
+        OperationsWorkflowState::Pending => "pending",
+        OperationsWorkflowState::Ready => "success",
+        OperationsWorkflowState::Failed => "failure",
+    }
+}
+
+fn operations_workflow_action_state(state: &OperationsWorkflowState) -> &'static str {
+    match state {
+        OperationsWorkflowState::Pending => "pending",
+        OperationsWorkflowState::Ready => "saved",
+        OperationsWorkflowState::Failed => "retry",
+        OperationsWorkflowState::Idle => "idle",
+    }
+}
+
+fn operations_export_initial_states() -> Vec<OperationsExportControlState> {
+    vec![
+        OperationsExportControlState {
+            dataset: "command_center",
+            label: "command center",
+            state: OperationsExportState::Idle,
+            download_url: None,
+            filename: None,
+            content_type: None,
+        },
+        OperationsExportControlState {
+            dataset: "exceptions",
+            label: "exceptions",
+            state: OperationsExportState::Idle,
+            download_url: None,
+            filename: None,
+            content_type: None,
+        },
+        OperationsExportControlState {
+            dataset: "data_quality",
+            label: "data quality",
+            state: OperationsExportState::Idle,
+            download_url: None,
+            filename: None,
+            content_type: None,
+        },
+    ]
+}
+
+fn operations_export_control_view(
+    control: OperationsExportControlState,
+    can_export_operations: RwSignal<bool>,
+    export_states: RwSignal<Vec<OperationsExportControlState>>,
+    operator_feedback: RwSignal<Option<OperatorActionFeedback>>,
+    sort: RwSignal<String>,
+    active_queue: RwSignal<String>,
+    active_module: RwSignal<Option<String>>,
+    ownership_filters: RwSignal<OperationsOwnershipFilters>,
+    data: RwSignal<Option<CommandCenterResponse>>,
+) -> impl IntoView {
+    let dataset = control.dataset;
+    let label = control.label;
+    let state = control.state;
+    let download_url = control.download_url;
+    let filename = control.filename;
+    let content_type = control.content_type;
+    let button_dataset = dataset;
+    let button_state = state.clone();
+    let button_disabled_state = state.clone();
+    let status_state = state.clone();
+    let can_export_for_title = can_export_operations;
+    let can_export_for_click = can_export_operations;
+    let can_export_for_disabled = can_export_operations;
+    let export_states_for_click = export_states;
+    let operator_feedback_for_click = operator_feedback;
+
+    view! {
+        <div
+            class="operations-export-control"
+            data-export-dataset=dataset
+            data-export-state=operations_export_state_token(&status_state)
+        >
+            <button
+                class="operations-export-button operator-action-button"
+                type="button"
+                data-export-dataset=dataset
+                data-export-state=operations_export_state_token(&button_state)
+                data-action-state=operations_export_action_state(&button_state)
+                title=move || operations_export_permission_denied_message(can_export_for_title.get()).unwrap_or("")
+                disabled=move || !can_export_for_disabled.get() || matches!(button_disabled_state, OperationsExportState::Pending)
+                on:click=move |_| {
+                    if !can_export_for_click.get_untracked() {
+                        operations_export_set_state(export_states_for_click, button_dataset, OperationsExportState::Denied, None);
+                        operator_feedback_for_click.set(Some(operator_action_feedback(
+                            "blocked",
+                            "Export not available.",
+                            false,
+                            true,
+                        )));
+                        return;
+                    }
+
+                    operations_export_set_state(export_states_for_click, button_dataset, OperationsExportState::Pending, None);
+                    operator_feedback_for_click.set(Some(operator_action_feedback(
+                        "pending",
+                        "Preparing export.",
+                        false,
+                        false,
+                    )));
+                    let payload = operations_export_payload_for_state(
+                        button_dataset,
+                        "csv",
+                        75,
+                        &sort.get_untracked(),
+                        &active_queue.get_untracked(),
+                        active_module.get_untracked(),
+                        &ownership_filters.get_untracked(),
+                        data.get_untracked(),
+                    );
+                    spawn_local(async move {
+                        let result = post_operations_export(payload).await;
+                        match result {
+                            Ok(export) => {
+                                operations_export_set_state(
+                                    export_states_for_click,
+                                    button_dataset,
+                                    OperationsExportState::Ready,
+                                    Some(export.clone()),
+                                );
+                                operator_feedback_for_click.set(Some(operator_action_feedback(
+                                    "saved",
+                                    "Download ready.",
+                                    false,
+                                    false,
+                                )));
+                            }
+                            Err(code) if code == "operations_export_not_permitted" => {
+                                operations_export_set_state(export_states_for_click, button_dataset, OperationsExportState::Denied, None);
+                                operator_feedback_for_click.set(Some(operator_action_feedback(
+                                    "blocked",
+                                    "Export not available.",
+                                    false,
+                                    true,
+                                )));
+                            }
+                            Err(_) => {
+                                operations_export_set_state(export_states_for_click, button_dataset, OperationsExportState::Failed, None);
+                                operator_feedback_for_click.set(Some(operator_action_feedback(
+                                    "failed",
+                                    "Export failed. Retry available.",
+                                    true,
+                                    false,
+                                )));
+                            }
+                        }
+                    });
+                }
+            >
+                {operations_export_control_button_label(label, &state)}
+            </button>
+            <span class="operations-export-status" data-export-state=operations_export_state_token(&state)>
+                {operations_export_status_label(&state)}
+            </span>
+            {download_url.map(|href| view! {
+                <a
+                    class="operations-export-download"
+                    href=href
+                    download=filename.clone().unwrap_or_else(|| "saber-operations-export.csv".to_string())
+                    data-content-type=content_type.unwrap_or_else(|| "text/csv; charset=utf-8".to_string())
+                >
+                    "Download"
+                </a>
+            })}
+        </div>
+    }
+}
+
+async fn post_operations_export(
+    payload: OperationsExportRequest,
+) -> Result<OperationsExportResponse, String> {
+    let request = Request::post(OPERATIONS_EXPORTS_ROUTE)
+        .json(&payload)
+        .map_err(|_| "operations_export_request_failed".to_string())?;
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "operations_export_request_failed".to_string())?;
+
+    if response.ok() {
+        response
+            .json::<OperationsExportResponse>()
+            .await
+            .map_err(|_| "operations_export_response_invalid".to_string())
+    } else if response.status() == 403 {
+        Err("operations_export_not_permitted".to_string())
+    } else {
+        Err("operations_export_request_failed".to_string())
+    }
+}
+
+fn operations_export_payload(dataset: &str, format: &str, limit: i64) -> OperationsExportRequest {
+    OperationsExportRequest {
+        dataset: operations_export_dataset_token(dataset).to_string(),
+        format: operations_export_format_token(format).to_string(),
+        filters: serde_json::json!({}),
+        selected_record_ids: Vec::new(),
+        limit: Some(limit.clamp(1, 1000)),
+        reason: "Operations panel export".to_string(),
+    }
+}
+
+fn operations_export_payload_for_state(
+    dataset: &str,
+    format: &str,
+    limit: i64,
+    sort: &str,
+    queue: &str,
+    module: Option<String>,
+    ownership_filters: &OperationsOwnershipFilters,
+    data: Option<CommandCenterResponse>,
+) -> OperationsExportRequest {
+    let mut payload = operations_export_payload(dataset, format, limit);
+    payload.filters = serde_json::json!({
+        "sort": operations_sort_token(sort),
+        "queue": operations_queue_token(queue),
+        "module": module.unwrap_or_default(),
+        "responsible_role": ownership_filter_token(&ownership_filters.responsible_role),
+        "assignment_state": ownership_filter_token(&ownership_filters.assignment_state),
+        "assignment_source": ownership_filter_token(&ownership_filters.assignment_source),
+        "blocked_state": ownership_filter_token(&ownership_filters.blocked_state),
+    });
+    payload.selected_record_ids = data
+        .map(|payload| {
+            payload
+                .queue
+                .into_iter()
+                .map(|item| item.id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .take(100)
+                .collect()
+        })
+        .unwrap_or_default();
+    payload
+}
+
+fn operations_export_dataset_token(value: &str) -> &'static str {
+    match value.trim() {
+        "exceptions" => "exceptions",
+        "data_quality" => "data_quality",
+        _ => "command_center",
+    }
+}
+
+fn operations_export_format_token(value: &str) -> &'static str {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "json" => "json",
+        "excel" | "xls" | "xlsx" => "excel",
+        _ => "csv",
+    }
+}
+
+fn operations_queue_token(value: &str) -> &'static str {
+    match value.trim() {
+        "blocked" => "blocked",
+        "due_soon" => "due_soon",
+        "unassigned" => "unassigned",
+        "revenue" => "revenue",
+        _ => "all",
+    }
+}
+
+fn operations_permissions_allow_export(permissions: &[String]) -> bool {
+    permissions
+        .iter()
+        .any(|permission| matches!(permission.as_str(), "operations.export" | "search.admin"))
+}
+
+fn operations_export_permission_denied_message(can_export: bool) -> Option<&'static str> {
+    if can_export {
+        None
+    } else {
+        Some("Export not available")
+    }
+}
+
+fn operations_export_set_state(
+    export_states: RwSignal<Vec<OperationsExportControlState>>,
+    dataset: &'static str,
+    state: OperationsExportState,
+    response: Option<OperationsExportResponse>,
+) {
+    export_states.update(|controls| {
+        if let Some(control) = controls
+            .iter_mut()
+            .find(|control| control.dataset == dataset)
+        {
+            control.state = state;
+            control.download_url = response
+                .as_ref()
+                .map(|response| response.download_url.clone());
+            control.filename = response.as_ref().map(|response| response.filename.clone());
+            control.content_type = response.map(|response| response.content_type);
+        }
+    });
+}
+
+fn operations_export_button_label(title_case: bool, state: &OperationsExportState) -> &'static str {
+    match state {
+        OperationsExportState::Pending => "Exporting",
+        OperationsExportState::Ready => "Download ready",
+        OperationsExportState::Failed => "Retry export",
+        OperationsExportState::Denied => "Export not available",
+        OperationsExportState::Idle if title_case => "Export Command Center",
+        OperationsExportState::Idle => "Export command center",
+    }
+}
+
+fn operations_export_control_button_label(
+    label: &'static str,
+    state: &OperationsExportState,
+) -> String {
+    match state {
+        OperationsExportState::Idle => format!("Export {label}"),
+        _ => operations_export_button_label(false, state).to_string(),
+    }
+}
+
+fn operations_export_status_label(state: &OperationsExportState) -> &'static str {
+    match state {
+        OperationsExportState::Pending => "Pending",
+        OperationsExportState::Ready => "Ready",
+        OperationsExportState::Failed => "Failed",
+        OperationsExportState::Denied => "Denied",
+        OperationsExportState::Idle => "Ready",
+    }
+}
+
+fn operations_export_state_token(state: &OperationsExportState) -> &'static str {
+    match state {
+        OperationsExportState::Idle => "idle",
+        OperationsExportState::Pending => "pending",
+        OperationsExportState::Ready => "success",
+        OperationsExportState::Failed => "failure",
+        OperationsExportState::Denied => "disabled",
+    }
+}
+
+fn operations_export_action_state(state: &OperationsExportState) -> &'static str {
+    match state {
+        OperationsExportState::Pending => "pending",
+        OperationsExportState::Failed => "retry",
+        OperationsExportState::Denied => "blocked",
+        OperationsExportState::Ready => "saved",
+        OperationsExportState::Idle => "idle",
     }
 }
 
@@ -1854,6 +2710,269 @@ mod tests {
         assert!(route_docs.contains("POST /api/documents/export"));
         assert!(route_docs.contains("POST /api/documents/:id/download"));
         assert!(route_docs.contains("POST /api/document-templates/:template_id/export"));
+    }
+
+    #[test]
+    fn operations_panel_export_controls_are_wired_permission_aware_and_smoked() {
+        let source = include_str!("operations.rs");
+        let styles = include_str!("../../styles.css");
+        let smoke = include_str!("../../../e2e/operations_smoke.spec.ts");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "OPERATIONS_EXPORTS_ROUTE",
+            "OperationsExportRequest",
+            "OperationsExportResponse",
+            "OperationsExportState",
+            "operations_export_payload",
+            "post_operations_export",
+            "operations_export_permission_denied_message",
+            "operations_export_button_label",
+            "operations-export-controls",
+            "data-export-dataset",
+            "Download ready",
+            "Export not available",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations panel export UI contract {required}"
+            );
+        }
+
+        for required in [
+            ".operations-export-controls",
+            ".operations-export-button",
+            ".operations-export-status",
+            "data-export-state",
+            "--ops-action-pending-bg",
+            "--ops-action-saved-bg",
+            "--ops-action-failed-bg",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing Operations panel export style contract {required}"
+            );
+        }
+
+        for required in [
+            "POST /api/operations/exports",
+            "GET /api/operations/exports/:export_id/download",
+            "Operations panel export controls",
+            "command_center",
+            "exceptions",
+            "data_quality",
+            "operations.export",
+            "permission-aware",
+            "disabled",
+            "pending",
+            "success",
+            "failure",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Operations panel export route doc {required}"
+            );
+        }
+
+        for required in [
+            "assertOperationsExportControls",
+            "Export command center",
+            "Export exceptions",
+            "Export data quality",
+            "/api/operations/exports",
+            "download_url",
+        ] {
+            assert!(
+                smoke.contains(required),
+                "missing Operations panel export smoke coverage {required}"
+            );
+        }
+
+        let payload = operations_export_payload("command_center", "csv", 75);
+        assert_eq!(payload.dataset, "command_center");
+        assert_eq!(payload.format, "csv");
+        assert_eq!(payload.limit, Some(75));
+        assert_eq!(payload.reason, "Operations panel export");
+
+        assert_eq!(
+            operations_export_permission_denied_message(false),
+            Some("Export not available")
+        );
+        assert_eq!(operations_export_permission_denied_message(true), None);
+
+        assert_eq!(
+            operations_export_button_label(false, &OperationsExportState::Idle),
+            "Export command center"
+        );
+        assert_eq!(
+            operations_export_button_label(false, &OperationsExportState::Pending),
+            "Exporting"
+        );
+        assert_eq!(
+            operations_export_button_label(false, &OperationsExportState::Ready),
+            "Download ready"
+        );
+        assert_eq!(
+            operations_export_button_label(false, &OperationsExportState::Failed),
+            "Retry export"
+        );
+        assert_eq!(
+            operations_export_button_label(false, &OperationsExportState::Denied),
+            "Export not available"
+        );
+    }
+
+    #[test]
+    fn operations_required_subroute_workflows_are_surfaced_and_smoked() {
+        let source = include_str!("operations.rs");
+        let styles = include_str!("../../styles.css");
+        let smoke = include_str!("../../../e2e/operations_smoke.spec.ts");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "operations_workflow_initial_states",
+            "operations_workflow_control_view",
+            "get_operations_workflow_summary",
+            "operations_workflow_control_allowed",
+            "operations-workflow-surface",
+            "operations-workflow-control",
+            "data-workflow-route",
+            "data-mutation-route",
+            "Review exceptions",
+            "Saved views",
+            "SLA rules",
+            "Reason codes",
+            "Handoffs",
+            "Supervisor reviews",
+            "Data quality",
+            "Legal hold policy",
+            "Activity",
+            "Visibility contract",
+            "Observability",
+            "Audit",
+            "Bulk review",
+            OPERATIONS_EXCEPTIONS_ROUTE,
+            OPERATIONS_SAVED_VIEWS_ROUTE,
+            OPERATIONS_SLA_RULES_ROUTE,
+            OPERATIONS_REASON_CODES_ROUTE,
+            OPERATIONS_HANDOFFS_ROUTE,
+            OPERATIONS_SUPERVISOR_REVIEWS_ROUTE,
+            OPERATIONS_DATA_QUALITY_ROUTE,
+            OPERATIONS_RETENTION_POLICY_ROUTE,
+            OPERATIONS_ACTIVITY_ROUTE,
+            OPERATIONS_VISIBILITY_CONTRACT_ROUTE,
+            OPERATIONS_OBSERVABILITY_ROUTE,
+            OPERATIONS_AUDIT_ROUTE,
+            OPERATIONS_LEGAL_HOLDS_ROUTE,
+            OPERATIONS_BULK_REVIEW_ROUTE,
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Operations subroute workflow source contract {required}"
+            );
+        }
+
+        for required in [
+            ".operations-workflow-surface",
+            ".operations-workflow-control",
+            ".operations-workflow-button",
+            ".operations-workflow-status",
+            "data-workflow-state",
+            "--ops-border-strong",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing Operations subroute workflow style contract {required}"
+            );
+        }
+
+        for required in [
+            "assertOperationsWorkflowControls",
+            "Review exceptions",
+            "Saved views",
+            "SLA rules",
+            "Reason codes",
+            "Handoffs",
+            "Supervisor reviews",
+            "Data quality",
+            "Legal hold policy",
+            "Activity",
+            "Visibility contract",
+            "Observability",
+            "Audit",
+            "Bulk review",
+            "/api/operations/exceptions",
+            "/api/operations/saved-views",
+            "/api/operations/sla-rules",
+            "/api/operations/reason-codes",
+            "/api/operations/handoffs",
+            "/api/operations/supervisor-reviews",
+            "/api/operations/data-quality",
+            "/api/operations/retention-policy",
+            "/api/operations/activity",
+            "/api/operations/visibility-contract",
+            "/api/operations/observability",
+            "/api/operations/audit",
+        ] {
+            assert!(
+                smoke.contains(required),
+                "missing Operations subroute workflow smoke contract {required}"
+            );
+        }
+
+        for required in [
+            "Operations panel workflow controls",
+            "GET /api/operations/exceptions",
+            "GET /api/operations/saved-views",
+            "GET /api/operations/sla-rules",
+            "GET /api/operations/reason-codes",
+            "GET /api/operations/handoffs",
+            "GET /api/operations/supervisor-reviews",
+            "GET /api/operations/data-quality",
+            "GET /api/operations/retention-policy",
+            "POST /api/operations/legal-holds",
+            "GET /api/operations/activity",
+            "GET /api/operations/visibility-contract",
+            "GET /api/operations/observability",
+            "POST /api/operations/bulk-review",
+            "GET /api/operations/audit",
+            "permission-aware",
+            "admin/governance-only",
+            "plain-English",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Operations subroute workflow route doc {required}"
+            );
+        }
+
+        let controls = operations_workflow_initial_states();
+        assert_eq!(controls.len(), 13);
+        assert!(controls.iter().any(|control| control.id == "exceptions"));
+        assert!(controls
+            .iter()
+            .any(|control| control.id == "bulk_review" && control.mutation_only));
+        assert!(operations_workflow_control_allowed(
+            controls
+                .iter()
+                .find(|control| control.id == "audit")
+                .unwrap(),
+            &["search.admin".to_string()]
+        ));
+        assert!(!operations_workflow_control_allowed(
+            controls
+                .iter()
+                .find(|control| control.id == "audit")
+                .unwrap(),
+            &["search.read".to_string()]
+        ));
+        assert_eq!(
+            operations_workflow_summary_label(
+                "Exceptions",
+                &serde_json::json!({"exceptions": [{ "id": "one" }]})
+            ),
+            "Exceptions: 1 item"
+        );
     }
 
     #[test]

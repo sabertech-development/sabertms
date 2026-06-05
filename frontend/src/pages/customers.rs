@@ -27,6 +27,51 @@ const CUSTOMER_VALIDATION_ERROR_CODES: &[&str] = &[
     "duplicate_customer_portal_user_email",
     "invalid_customer_portal_user_status",
     "too_many_customer_portal_users",
+    "missing_customer_communication_contact",
+    "duplicate_customer_communication_contact",
+    "invalid_customer_communication_channel",
+    "invalid_customer_quiet_hours",
+    "invalid_customer_communication_rule",
+    "too_many_customer_communication_preferences",
+    "missing_customer_compliance_requirement",
+    "duplicate_customer_compliance_requirement",
+    "invalid_customer_compliance_record_type",
+    "invalid_customer_compliance_status",
+    "invalid_customer_compliance_date_range",
+    "too_many_customer_compliance_records",
+    "invalid_customer_scorecard_period",
+    "invalid_customer_scorecard_count",
+    "invalid_customer_scorecard_revenue",
+    "customer_scorecard_financial_forbidden",
+    "missing_customer_claim_number",
+    "duplicate_customer_claim_number",
+    "invalid_customer_claim_status",
+    "invalid_customer_claim_amount",
+    "too_many_customer_claims",
+    "customer_claim_financial_forbidden",
+    "missing_customer_invoice_dispute_number",
+    "duplicate_customer_invoice_dispute_number",
+    "missing_customer_invoice_dispute_reason",
+    "invalid_customer_invoice_dispute_status",
+    "invalid_customer_invoice_dispute_amount",
+    "too_many_customer_invoice_disputes",
+    "too_many_customer_invoice_dispute_documents",
+    "customer_invoice_dispute_financial_forbidden",
+    "missing_customer_service_failure_number",
+    "duplicate_customer_service_failure_number",
+    "missing_customer_service_failure_type",
+    "invalid_customer_service_failure_status",
+    "invalid_customer_service_failure_resolution_date",
+    "too_many_customer_service_failures",
+    "missing_customer_automation_rule_key",
+    "duplicate_customer_automation_rule_key",
+    "invalid_customer_automation_rule_type",
+    "missing_customer_automation_condition",
+    "missing_customer_automation_action",
+    "invalid_customer_automation_priority",
+    "invalid_customer_automation_escalation",
+    "customer_automation_dry_run_required",
+    "too_many_customer_automation_rules",
     "customer_permission_denied",
     "customer_cross_company_forbidden",
 ];
@@ -44,6 +89,13 @@ const CUSTOMER_DETAIL_TABS: &[(&str, &str)] = &[
     ("locations", "Locations"),
     ("hierarchy", "Hierarchy"),
     ("portal-access", "Portal Access"),
+    ("communication", "Communication"),
+    ("compliance", "Compliance"),
+    ("scorecard", "Scorecard"),
+    ("claims", "Claims"),
+    ("invoice-disputes", "Invoice Disputes"),
+    ("service-failures", "Service Failures"),
+    ("automation", "Automation"),
     ("billing", "Billing"),
     ("load-defaults", "Load Defaults"),
     ("documents", "Documents"),
@@ -873,11 +925,11 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
             route: "GET /api/customers/:id",
             route_kind: "api",
             request_fields: "customer id path parameter",
-            response_fields: "customer, contacts, locations, hierarchy, portal_access, load_defaults, billing_rules, document_requirements, service_rules, tender_rules, contracts, activity, task_summary, risk_summary, data_quality_issues",
+            response_fields: "customer, contacts, locations, hierarchy, portal_access, communication_preferences, compliance_records, scorecard, claims, invoice_disputes, service_failures, automation_rules, load_defaults, billing_rules, document_requirements, service_rules, tender_rules, contracts, activity, task_summary, risk_summary, data_quality_issues",
             permissions: "authenticated session, company scope, search.network, field-level billing and credit permissions",
-            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_query_failed",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_query_failed, customer_automation_rules_query_failed",
             audit_requirement: "read-only route; audit not required",
-            dependencies: "customer profile tables and related customer-owned sections",
+            dependencies: "customer profile tables, customer automation rules, and related customer-owned sections",
         },
         CustomerRouteDocumentationEntry {
             route: "POST /api/customers",
@@ -1018,6 +1070,156 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
             stable_errors: "not_found, invalid_customer_portal_user_email, duplicate_customer_portal_user_email, invalid_customer_portal_user_status, customer_permission_denied, customer_portal_access_update_failed, customer_portal_access_audit_failed",
             audit_requirement: "customer_portal_access_update audit with before and after values",
             dependencies: "customer existence check, customer_portal_users table, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/communication-preferences",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "communication preferences with contact, preferred channel, notification rules, quiet hours, escalation path, after-hours behavior, tracking update and task notification flags",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_communication_preferences_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_communication_preferences",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/communication-preferences",
+            route_kind: "api",
+            request_fields: "contact id, contact label, preferred channel, notification rules, quiet hours, timezone, escalation path, after-hours behavior, tracking updates, task notifications, inactive, do-not-contact, notes, idempotency-key",
+            response_fields: "communication preferences",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_communication_contact, duplicate_customer_communication_contact, invalid_customer_communication_channel, invalid_customer_quiet_hours, invalid_customer_communication_rule, customer_permission_denied, customer_communication_preferences_update_failed, customer_communication_preferences_audit_failed",
+            audit_requirement: "customer_communication_preferences_update audit with before and after values",
+            dependencies: "customer existence check, customer_communication_preferences table, customer audit, CSRF, idempotency, Tracking customer updates, Tasks notifications",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/compliance-records",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "compliance records with W-9, customer contract, insurance, tax exemption, data retention, legal hold, document link, expiration, and missing-required state",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_compliance_records_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_compliance_records, Documents links",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/compliance-records",
+            route_kind: "api",
+            request_fields: "document id, record type, status, document name, requirement label, effective date, expiration date, owner, insurance requirement, data retention requirement, legal hold, missing-required, notes, idempotency-key",
+            response_fields: "compliance records",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_compliance_requirement, duplicate_customer_compliance_requirement, invalid_customer_compliance_record_type, invalid_customer_compliance_status, invalid_customer_compliance_date_range, customer_permission_denied, customer_compliance_records_update_failed, customer_compliance_records_audit_failed",
+            audit_requirement: "customer_compliance_records_update audit with before and after values",
+            dependencies: "customer existence check, customer_compliance_records table, Documents links, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/scorecard",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "scorecard with on-time pickup, on-time delivery, tender acceptance, claim rate, billing dispute rate, permission-gated margin, shipment volume, service SLA, period, and financial_restricted state",
+            permissions: "authenticated session, company scope, search.network; margin requires customers.rates.read, customers.admin, or search.admin",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_scorecard_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_scorecards table, customer rate field permission",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/scorecard",
+            route_kind: "api",
+            request_fields: "period dates, pickup counts, delivery counts, tender counts, claim counts, billing dispute counts, margin amount, revenue amount, service SLA counts, shipment volume, notes, idempotency-key",
+            response_fields: "calculated scorecard",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1; margin fields additionally require customers.rates.read, customers.admin, or search.admin",
+            stable_errors: "not_found, invalid_customer_scorecard_period, invalid_customer_scorecard_count, invalid_customer_scorecard_revenue, customer_scorecard_financial_forbidden, customer_permission_denied, customer_scorecard_update_failed, customer_scorecard_audit_failed",
+            audit_requirement: "customer_scorecard_update audit with before and after values",
+            dependencies: "customer existence check, customer_scorecards table, customer rate field permission, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/claims",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "claims linked to customer, load, document, invoice, and task records with status, owner, permission-gated amount, due date, cause, and resolution",
+            permissions: "authenticated session, company scope, search.network; amount requires customer invoice, billing, accounting, admin, or search accounting permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_claims_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_claims table, loads, documents, invoices, tasks, financial field permission",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/claims",
+            route_kind: "api",
+            request_fields: "claim number, status, owner, amount, due date, cause, resolution, notes, linked load id, document id, invoice id, task id, idempotency-key",
+            response_fields: "claims",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1; amount fields additionally require customer invoice, billing, accounting, admin, or search accounting permission",
+            stable_errors: "not_found, missing_customer_claim_number, duplicate_customer_claim_number, invalid_customer_claim_status, invalid_customer_claim_amount, too_many_customer_claims, customer_claim_financial_forbidden, customer_permission_denied, customer_claims_update_failed, customer_claims_audit_failed",
+            audit_requirement: "customer_claims_update audit with before and after values",
+            dependencies: "customer existence check, customer_claims table, loads, documents, invoices, tasks, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/invoice-disputes",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "invoice disputes linked to customer invoice and task records with reason, owner, permission-gated amount, status, due date, required documents, and resolution",
+            permissions: "authenticated session, company scope, search.network; amount requires customer invoice, billing, accounting, admin, or search accounting permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_invoice_disputes_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_invoice_disputes table, invoices, tasks, financial field permission",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/invoice-disputes",
+            route_kind: "api",
+            request_fields: "dispute number, dispute reason, owner, amount, status, due date, required document types, resolution, notes, linked invoice id, linked task id, idempotency-key",
+            response_fields: "invoice disputes",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1; amount fields additionally require customer invoice, billing, accounting, admin, or search accounting permission",
+            stable_errors: "not_found, missing_customer_invoice_dispute_number, duplicate_customer_invoice_dispute_number, missing_customer_invoice_dispute_reason, invalid_customer_invoice_dispute_status, invalid_customer_invoice_dispute_amount, too_many_customer_invoice_disputes, too_many_customer_invoice_dispute_documents, customer_invoice_dispute_financial_forbidden, customer_permission_denied, customer_invoice_disputes_update_failed, customer_invoice_disputes_audit_failed",
+            audit_requirement: "customer_invoice_disputes_update audit with before and after values",
+            dependencies: "customer existence check, customer_invoice_disputes table, invoices, tasks, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/service-failures",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "service failures linked to customer, load, task, and scorecard records with failure type, root cause, owner, resolution, customer-facing note, and internal note state",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_service_failures_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_service_failures table, loads, tasks, customer_scorecards",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/service-failures",
+            route_kind: "api",
+            request_fields: "failure number, failure type, status, root cause, owner, resolution, occurred timestamp, resolved timestamp, customer-facing note, internal note, linked load id, linked task id, linked scorecard id, idempotency-key",
+            response_fields: "service failures",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_service_failure_number, duplicate_customer_service_failure_number, missing_customer_service_failure_type, invalid_customer_service_failure_status, invalid_customer_service_failure_resolution_date, too_many_customer_service_failures, customer_permission_denied, customer_service_failures_update_failed, customer_service_failures_audit_failed",
+            audit_requirement: "customer_service_failures_update audit with before and after values",
+            dependencies: "customer existence check, customer_service_failures table, loads, tasks, customer_scorecards, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/automation-rules",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "automation rules for auto-created tasks, customer updates, load blocking, tender handling, document requirements, and escalation",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_automation_rules_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_automation_rules table",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "POST /api/customers/:id/automation-rules/dry-run",
+            route_kind: "api",
+            request_fields: "automation rules with rule key, type, enabled state, condition, action, priority, escalation, task type, document types, and notification channels",
+            response_fields: "dry-run validation with valid flag, would-enable count, dry-run required count, planned actions, and blockers",
+            permissions: "customers.admin or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_automation_rule_key, duplicate_customer_automation_rule_key, invalid_customer_automation_rule_type, missing_customer_automation_condition, missing_customer_automation_action, invalid_customer_automation_priority, invalid_customer_automation_escalation, too_many_customer_automation_rules, customer_permission_denied",
+            audit_requirement: "read-only validation; no mutation audit required",
+            dependencies: "customer existence check, automation validation, CSRF",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/automation-rules",
+            route_kind: "api",
+            request_fields: "automation rules with rule key, type, enabled state, dry-run evidence, condition, action, priority, escalation, task type, document types, notification channels, notes, idempotency-key",
+            response_fields: "automation rules",
+            permissions: "customers.admin or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_automation_rule_key, duplicate_customer_automation_rule_key, invalid_customer_automation_rule_type, missing_customer_automation_condition, missing_customer_automation_action, invalid_customer_automation_priority, invalid_customer_automation_escalation, customer_automation_dry_run_required, too_many_customer_automation_rules, customer_permission_denied, customer_automation_rules_update_failed, customer_automation_rules_audit_failed",
+            audit_requirement: "customer_automation_rules_update audit with before and after values",
+            dependencies: "customer existence check, customer_automation_rules table, customer audit, CSRF, idempotency",
         },
         CustomerRouteDocumentationEntry {
             route: "GET /api/customers/:id/documents/requirements",
@@ -1621,6 +1823,20 @@ struct CustomerDetailResponse {
     #[serde(default)]
     portal_access: Vec<CustomerPortalUserRecord>,
     #[serde(default)]
+    communication_preferences: Vec<CustomerCommunicationPreferenceRecord>,
+    #[serde(default)]
+    compliance_records: Vec<CustomerComplianceRecord>,
+    #[serde(default)]
+    scorecard: CustomerScorecardRecord,
+    #[serde(default)]
+    claims: Vec<CustomerClaimRecord>,
+    #[serde(default)]
+    invoice_disputes: Vec<CustomerInvoiceDisputeRecord>,
+    #[serde(default)]
+    service_failures: Vec<CustomerServiceFailureRecord>,
+    #[serde(default)]
+    automation_rules: Vec<CustomerAutomationRuleRecord>,
+    #[serde(default)]
     load_defaults: CustomerLoadDefaultsRecord,
     #[serde(default)]
     billing_rules: CustomerBillingRulesRecord,
@@ -1700,6 +1916,227 @@ struct CustomerPortalUserRecord {
     visible_tenders: bool,
     #[serde(default)]
     visible_tracking: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerCommunicationPreferenceRecord {
+    id: String,
+    customer_id: String,
+    #[serde(default)]
+    contact_id: Option<String>,
+    contact_label: String,
+    preferred_channel: String,
+    #[serde(default)]
+    notification_rules: Vec<String>,
+    #[serde(default)]
+    quiet_hours_start: Option<String>,
+    #[serde(default)]
+    quiet_hours_end: Option<String>,
+    #[serde(default)]
+    timezone: Option<String>,
+    #[serde(default)]
+    escalation_path: Option<String>,
+    #[serde(default)]
+    after_hours_behavior: Option<String>,
+    #[serde(default)]
+    tracking_updates_enabled: bool,
+    #[serde(default)]
+    task_notifications_enabled: bool,
+    #[serde(default)]
+    inactive: bool,
+    #[serde(default)]
+    do_not_contact: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerComplianceRecord {
+    id: String,
+    customer_id: String,
+    #[serde(default)]
+    document_id: Option<String>,
+    record_type: String,
+    status: String,
+    #[serde(default)]
+    document_name: Option<String>,
+    requirement_label: String,
+    #[serde(default)]
+    effective_date: Option<String>,
+    #[serde(default)]
+    expiration_date: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    insurance_requirement: Option<String>,
+    #[serde(default)]
+    data_retention_requirement: Option<String>,
+    #[serde(default)]
+    legal_hold: bool,
+    #[serde(default)]
+    missing_required: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerScorecardRecord {
+    id: String,
+    customer_id: String,
+    #[serde(default)]
+    period_start: Option<String>,
+    #[serde(default)]
+    period_end: Option<String>,
+    #[serde(default)]
+    on_time_pickup_pct: Option<String>,
+    #[serde(default)]
+    on_time_delivery_pct: Option<String>,
+    #[serde(default)]
+    tender_acceptance_pct: Option<String>,
+    #[serde(default)]
+    claim_rate_pct: Option<String>,
+    #[serde(default)]
+    billing_dispute_rate_pct: Option<String>,
+    #[serde(default)]
+    margin_pct: Option<String>,
+    #[serde(default)]
+    shipment_volume: i64,
+    #[serde(default)]
+    service_sla_pct: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    financial_restricted: bool,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerClaimRecord {
+    id: String,
+    customer_id: String,
+    #[serde(default)]
+    load_id: Option<String>,
+    #[serde(default)]
+    document_id: Option<String>,
+    #[serde(default)]
+    invoice_id: Option<String>,
+    #[serde(default)]
+    task_id: Option<String>,
+    claim_number: String,
+    status: String,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    amount: Option<String>,
+    #[serde(default)]
+    due_date: Option<String>,
+    #[serde(default)]
+    cause: Option<String>,
+    #[serde(default)]
+    resolution: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    financial_restricted: bool,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerInvoiceDisputeRecord {
+    id: String,
+    customer_id: String,
+    #[serde(default)]
+    invoice_id: Option<String>,
+    #[serde(default)]
+    task_id: Option<String>,
+    dispute_number: String,
+    dispute_reason: String,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    amount: Option<String>,
+    status: String,
+    #[serde(default)]
+    due_date: Option<String>,
+    #[serde(default)]
+    required_document_types: Vec<String>,
+    #[serde(default)]
+    resolution: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    financial_restricted: bool,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerServiceFailureRecord {
+    id: String,
+    customer_id: String,
+    #[serde(default)]
+    load_id: Option<String>,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    scorecard_id: Option<String>,
+    failure_number: String,
+    failure_type: String,
+    status: String,
+    #[serde(default)]
+    root_cause: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    resolution: Option<String>,
+    #[serde(default)]
+    occurred_at: Option<String>,
+    #[serde(default)]
+    resolved_at: Option<String>,
+    #[serde(default)]
+    customer_facing_note: Option<String>,
+    #[serde(default)]
+    internal_note: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerAutomationRuleRecord {
+    id: String,
+    customer_id: String,
+    rule_key: String,
+    rule_type: String,
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    dry_run_required: bool,
+    #[serde(default)]
+    dry_run_passed: bool,
+    condition_summary: String,
+    action_summary: String,
+    #[serde(default)]
+    priority: i32,
+    #[serde(default)]
+    escalation_minutes: Option<i32>,
+    #[serde(default)]
+    task_type: Option<String>,
+    #[serde(default)]
+    document_types: Vec<String>,
+    #[serde(default)]
+    notification_channels: Vec<String>,
+    #[serde(default)]
+    last_dry_run_at: Option<String>,
     #[serde(default)]
     notes: Option<String>,
     created_at: String,
@@ -2833,6 +3270,55 @@ fn customer_validation_error_label(code: &str) -> &'static str {
         "duplicate_customer_portal_user_email" => "Customer portal email is duplicated",
         "invalid_customer_portal_user_status" => "Customer portal status is invalid",
         "too_many_customer_portal_users" => "Too many customer portal users",
+        "missing_customer_communication_contact" => "Communication contact is required",
+        "duplicate_customer_communication_contact" => "Communication contact is duplicated",
+        "invalid_customer_communication_channel" => "Communication channel is invalid",
+        "invalid_customer_quiet_hours" => "Communication quiet hours are invalid",
+        "invalid_customer_communication_rule" => "Communication rule is invalid",
+        "too_many_customer_communication_preferences" => "Too many communication preferences",
+        "missing_customer_compliance_requirement" => "Compliance requirement is required",
+        "duplicate_customer_compliance_requirement" => "Compliance requirement is duplicated",
+        "invalid_customer_compliance_record_type" => "Compliance record type is invalid",
+        "invalid_customer_compliance_status" => "Compliance status is invalid",
+        "invalid_customer_compliance_date_range" => "Compliance date range is invalid",
+        "too_many_customer_compliance_records" => "Too many compliance records",
+        "invalid_customer_scorecard_period" => "Scorecard period is invalid",
+        "invalid_customer_scorecard_count" => "Scorecard counts are invalid",
+        "invalid_customer_scorecard_revenue" => "Scorecard revenue is invalid",
+        "customer_scorecard_financial_forbidden" => "Scorecard financial permission required",
+        "missing_customer_claim_number" => "Claim number is required",
+        "duplicate_customer_claim_number" => "Claim number is duplicated",
+        "invalid_customer_claim_status" => "Claim status is invalid",
+        "invalid_customer_claim_amount" => "Claim amount is invalid",
+        "too_many_customer_claims" => "Too many customer claims",
+        "customer_claim_financial_forbidden" => "Claim financial permission required",
+        "missing_customer_invoice_dispute_number" => "Invoice dispute number is required",
+        "duplicate_customer_invoice_dispute_number" => "Invoice dispute number is duplicated",
+        "missing_customer_invoice_dispute_reason" => "Invoice dispute reason is required",
+        "invalid_customer_invoice_dispute_status" => "Invoice dispute status is invalid",
+        "invalid_customer_invoice_dispute_amount" => "Invoice dispute amount is invalid",
+        "too_many_customer_invoice_disputes" => "Too many invoice disputes",
+        "too_many_customer_invoice_dispute_documents" => "Too many invoice dispute documents",
+        "customer_invoice_dispute_financial_forbidden" => {
+            "Invoice dispute financial permission required"
+        }
+        "missing_customer_service_failure_number" => "Service failure number is required",
+        "duplicate_customer_service_failure_number" => "Service failure number is duplicated",
+        "missing_customer_service_failure_type" => "Service failure type is required",
+        "invalid_customer_service_failure_status" => "Service failure status is invalid",
+        "invalid_customer_service_failure_resolution_date" => {
+            "Service failure resolution date is invalid"
+        }
+        "too_many_customer_service_failures" => "Too many service failures",
+        "missing_customer_automation_rule_key" => "Automation rule key is required",
+        "duplicate_customer_automation_rule_key" => "Automation rule key is duplicated",
+        "invalid_customer_automation_rule_type" => "Automation rule type is invalid",
+        "missing_customer_automation_condition" => "Automation condition is required",
+        "missing_customer_automation_action" => "Automation action is required",
+        "invalid_customer_automation_priority" => "Automation priority is invalid",
+        "invalid_customer_automation_escalation" => "Automation escalation is invalid",
+        "customer_automation_dry_run_required" => "Automation dry run is required",
+        "too_many_customer_automation_rules" => "Too many automation rules",
         "customer_permission_denied" => "Customer permission required",
         "customer_cross_company_forbidden" => "Customer is outside your company",
         _ => "Customer validation failed",
@@ -2852,9 +3338,12 @@ fn customer_validation_error_category(code: &str) -> &str {
         | "forbidden" => "customer_permission_denied",
         code if code.contains("contact") => "invalid_customer_contact",
         code if code.contains("address") || code.contains("location") => "invalid_customer_address",
+        code if code.contains("invoice_dispute") => code,
         code if code.contains("billing") || code.contains("invoice") => {
             "invalid_customer_billing_rule"
         }
+        code if code.contains("service_failure") => code,
+        code if code.contains("automation") => code,
         code if code.contains("service")
             || code.contains("check_call")
             || code.contains("customer_update_sla")
@@ -2866,6 +3355,8 @@ fn customer_validation_error_category(code: &str) -> &str {
             "invalid_customer_service_rule"
         }
         code if code.contains("tender") => "invalid_customer_tender_rule",
+        code if code.contains("scorecard") => code,
+        code if code.contains("claim") => code,
         code if code.contains("contract") || code.contains("rate") => "invalid_customer_contract",
         code => code,
     }
@@ -3081,6 +3572,13 @@ fn customer_detail_sections_view(
     let locations = customer_location_table_rows(&detail.locations);
     let hierarchy = customer_hierarchy_table_rows(&detail.hierarchy);
     let portal_access = customer_portal_access_table_rows(&detail.portal_access);
+    let communication =
+        customer_communication_preferences_table_rows(&detail.communication_preferences);
+    let compliance = customer_compliance_record_table_rows(&detail.compliance_records);
+    let claims = customer_claim_table_rows(&detail.claims);
+    let invoice_disputes = customer_invoice_dispute_table_rows(&detail.invoice_disputes);
+    let service_failures = customer_service_failure_table_rows(&detail.service_failures);
+    let automation = customer_automation_rule_table_rows(&detail.automation_rules);
     let contracts = customer_contract_table_rows(&detail.contracts);
     let tasks = customer_task_table_rows(&detail.tasks);
     let activity = customer_activity_table_rows(&detail.activity);
@@ -3105,6 +3603,12 @@ fn customer_detail_sections_view(
             {customer_detail_records_table("locations", "Locations", &["Facility", "Type", "City", "Status"], locations)}
             {customer_detail_records_table("hierarchy", "Hierarchy", &["Relationship", "Customer", "Label", "Status"], hierarchy)}
             {customer_detail_records_table("portal-access", "Portal Access", &["User", "Status", "Visible Records", "Notes"], portal_access)}
+            {customer_detail_records_table("communication", "Communication", &["Contact", "Channel", "Rules", "Restrictions"], communication)}
+            {customer_detail_records_table("compliance", "Compliance", &["Requirement", "Status", "Document", "Controls"], compliance)}
+            {customer_detail_records_table("claims", "Claims", &["Claim", "Status", "Links", "Financials", "Resolution"], claims)}
+            {customer_detail_records_table("invoice-disputes", "Invoice Disputes", &["Dispute", "Status", "Required Docs", "Financials", "Resolution"], invoice_disputes)}
+            {customer_detail_records_table("service-failures", "Service Failures", &["Failure", "Status", "Links", "Root Cause", "Resolution"], service_failures)}
+            {customer_detail_records_table("automation", "Automation", &["Rule", "Type", "State", "Action", "Evidence"], automation)}
             {customer_detail_records_table("contracts", "Contracts", &["Contract", "Status", "Expiration", "Owner"], contracts)}
             {customer_detail_records_table("activity", "Activity", &["When", "Operation", "Route", "Summary"], activity)}
             {customer_detail_records_table("audit", "Audit", &["When", "Operation", "Route", "Summary"], audit_events)}
@@ -3145,6 +3649,48 @@ fn customer_detail_section_rows(detail: &CustomerDetailResponse) -> Vec<Customer
                 (
                     "Phone".to_string(),
                     optional_value(detail.customer.phone.clone()),
+                ),
+            ],
+        },
+        CustomerDetailSectionRows {
+            id: "scorecard",
+            label: "Scorecard",
+            rows: vec![
+                (
+                    "On-time pickup".to_string(),
+                    scorecard_percentage_value(detail.scorecard.on_time_pickup_pct.clone()),
+                ),
+                (
+                    "On-time delivery".to_string(),
+                    scorecard_percentage_value(detail.scorecard.on_time_delivery_pct.clone()),
+                ),
+                (
+                    "Tender acceptance".to_string(),
+                    scorecard_percentage_value(detail.scorecard.tender_acceptance_pct.clone()),
+                ),
+                (
+                    "Claim rate".to_string(),
+                    scorecard_percentage_value(detail.scorecard.claim_rate_pct.clone()),
+                ),
+                (
+                    "Billing disputes".to_string(),
+                    scorecard_percentage_value(detail.scorecard.billing_dispute_rate_pct.clone()),
+                ),
+                (
+                    "Margin".to_string(),
+                    customer_scorecard_margin_value(&detail.scorecard),
+                ),
+                (
+                    "Shipment volume".to_string(),
+                    detail.scorecard.shipment_volume.to_string(),
+                ),
+                (
+                    "Service SLA".to_string(),
+                    scorecard_percentage_value(detail.scorecard.service_sla_pct.clone()),
+                ),
+                (
+                    "Period".to_string(),
+                    customer_scorecard_period_value(&detail.scorecard),
                 ),
             ],
         },
@@ -3289,6 +3835,31 @@ fn customer_detail_section_rows(detail: &CustomerDetailResponse) -> Vec<Customer
             ],
         },
     ]
+}
+
+fn scorecard_percentage_value(value: Option<String>) -> String {
+    let Some(value) = value.filter(|value| !value.trim().is_empty()) else {
+        return "-".to_string();
+    };
+    format!("{value}%")
+}
+
+fn customer_scorecard_margin_value(scorecard: &CustomerScorecardRecord) -> String {
+    if scorecard.financial_restricted {
+        return "Restricted".to_string();
+    }
+    scorecard_percentage_value(scorecard.margin_pct.clone())
+}
+
+fn customer_scorecard_period_value(scorecard: &CustomerScorecardRecord) -> String {
+    match (&scorecard.period_start, &scorecard.period_end) {
+        (Some(start), Some(end)) if !start.is_empty() && !end.is_empty() => {
+            format!("{start} to {end}")
+        }
+        (Some(start), _) if !start.is_empty() => format!("From {start}"),
+        (_, Some(end)) if !end.is_empty() => format!("Through {end}"),
+        _ => "-".to_string(),
+    }
 }
 
 fn customer_detail_records_table(
@@ -3479,6 +4050,341 @@ fn customer_portal_visible_records(user: &CustomerPortalUserRecord) -> String {
     } else {
         records.join(", ")
     }
+}
+
+fn customer_communication_preferences_table_rows(
+    preferences: &[CustomerCommunicationPreferenceRecord],
+) -> Vec<Vec<String>> {
+    preferences
+        .iter()
+        .map(|preference| {
+            vec![
+                preference.contact_label.clone(),
+                preference.preferred_channel.clone(),
+                list_or_dash(&preference.notification_rules),
+                customer_communication_restrictions(preference),
+            ]
+        })
+        .collect()
+}
+
+fn customer_communication_restrictions(
+    preference: &CustomerCommunicationPreferenceRecord,
+) -> String {
+    let mut restrictions = Vec::new();
+    if let (Some(start), Some(end)) = (
+        preference.quiet_hours_start.as_deref(),
+        preference.quiet_hours_end.as_deref(),
+    ) {
+        restrictions.push(format!("quiet {start}-{end}"));
+    }
+    if preference.inactive {
+        restrictions.push("inactive".to_string());
+    }
+    if preference.do_not_contact {
+        restrictions.push("do not contact".to_string());
+    }
+    if !preference.tracking_updates_enabled {
+        restrictions.push("tracking off".to_string());
+    }
+    if !preference.task_notifications_enabled {
+        restrictions.push("tasks off".to_string());
+    }
+    if restrictions.is_empty() {
+        "-".to_string()
+    } else {
+        restrictions.join(", ")
+    }
+}
+
+fn customer_compliance_record_table_rows(records: &[CustomerComplianceRecord]) -> Vec<Vec<String>> {
+    records
+        .iter()
+        .map(|record| {
+            vec![
+                record.requirement_label.clone(),
+                customer_compliance_status_label(record),
+                optional_value(record.document_name.clone()),
+                customer_compliance_controls(record),
+            ]
+        })
+        .collect()
+}
+
+fn customer_compliance_status_label(record: &CustomerComplianceRecord) -> String {
+    if record.legal_hold {
+        "legal hold".to_string()
+    } else if record.missing_required {
+        "missing".to_string()
+    } else {
+        record.status.clone()
+    }
+}
+
+fn customer_compliance_controls(record: &CustomerComplianceRecord) -> String {
+    let mut controls = Vec::new();
+    if let Some(expiration) = record.expiration_date.as_deref() {
+        controls.push(format!("expires {expiration}"));
+    }
+    if record.legal_hold {
+        controls.push("legal hold".to_string());
+    }
+    if let Some(retention) = record.data_retention_requirement.as_deref() {
+        controls.push(format!("retention {retention}"));
+    }
+    if let Some(insurance) = record.insurance_requirement.as_deref() {
+        controls.push(format!("insurance {insurance}"));
+    }
+    if controls.is_empty() {
+        "-".to_string()
+    } else {
+        controls.join(", ")
+    }
+}
+
+fn customer_claim_table_rows(claims: &[CustomerClaimRecord]) -> Vec<Vec<String>> {
+    claims
+        .iter()
+        .map(|claim| {
+            vec![
+                claim.claim_number.clone(),
+                customer_claim_status_label(claim),
+                customer_claim_links(claim),
+                customer_claim_financials(claim),
+                customer_claim_resolution_summary(claim),
+            ]
+        })
+        .collect()
+}
+
+fn customer_claim_status_label(claim: &CustomerClaimRecord) -> String {
+    let mut parts = vec![claim.status.replace('_', " ")];
+    if let Some(due_date) = claim.due_date.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("due {due_date}"));
+    }
+    if let Some(owner) = claim.owner.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("owner {owner}"));
+    }
+    parts.join(" | ")
+}
+
+fn customer_claim_links(claim: &CustomerClaimRecord) -> String {
+    let mut links = Vec::new();
+    if claim.load_id.is_some() {
+        links.push("Load".to_string());
+    }
+    if claim.document_id.is_some() {
+        links.push("Document".to_string());
+    }
+    if claim.invoice_id.is_some() {
+        links.push("Invoice".to_string());
+    }
+    if claim.task_id.is_some() {
+        links.push("Task".to_string());
+    }
+    list_or_dash(&links)
+}
+
+fn customer_claim_financials(claim: &CustomerClaimRecord) -> String {
+    if claim.financial_restricted {
+        return "Restricted".to_string();
+    }
+    optional_value(claim.amount.clone())
+}
+
+fn customer_claim_resolution_summary(claim: &CustomerClaimRecord) -> String {
+    let mut parts = Vec::new();
+    if let Some(cause) = claim.cause.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("Cause: {cause}"));
+    }
+    if let Some(resolution) = claim.resolution.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("Resolution: {resolution}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_invoice_dispute_table_rows(
+    disputes: &[CustomerInvoiceDisputeRecord],
+) -> Vec<Vec<String>> {
+    disputes
+        .iter()
+        .map(|dispute| {
+            vec![
+                dispute.dispute_number.clone(),
+                customer_invoice_dispute_status_label(dispute),
+                list_or_dash(&dispute.required_document_types),
+                customer_invoice_dispute_financials(dispute),
+                customer_invoice_dispute_resolution_summary(dispute),
+            ]
+        })
+        .collect()
+}
+
+fn customer_invoice_dispute_status_label(dispute: &CustomerInvoiceDisputeRecord) -> String {
+    let mut parts = vec![dispute.status.replace('_', " ")];
+    if let Some(due_date) = dispute.due_date.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("due {due_date}"));
+    }
+    if let Some(owner) = dispute.owner.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("owner {owner}"));
+    }
+    parts.join(" | ")
+}
+
+fn customer_invoice_dispute_financials(dispute: &CustomerInvoiceDisputeRecord) -> String {
+    if dispute.financial_restricted {
+        return "Restricted".to_string();
+    }
+    optional_value(dispute.amount.clone())
+}
+
+fn customer_invoice_dispute_resolution_summary(dispute: &CustomerInvoiceDisputeRecord) -> String {
+    let mut parts = vec![format!("Reason: {}", dispute.dispute_reason)];
+    if dispute.invoice_id.is_some() {
+        parts.push("Invoice linked".to_string());
+    }
+    if dispute.task_id.is_some() {
+        parts.push("Task linked".to_string());
+    }
+    if let Some(resolution) = dispute
+        .resolution
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("Resolution: {resolution}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_service_failure_table_rows(
+    failures: &[CustomerServiceFailureRecord],
+) -> Vec<Vec<String>> {
+    failures
+        .iter()
+        .map(|failure| {
+            vec![
+                failure.failure_number.clone(),
+                customer_service_failure_status_label(failure),
+                customer_service_failure_links(failure),
+                optional_value(failure.root_cause.clone()),
+                customer_service_failure_resolution_summary(failure),
+            ]
+        })
+        .collect()
+}
+
+fn customer_service_failure_status_label(failure: &CustomerServiceFailureRecord) -> String {
+    let mut parts = vec![failure.status.replace('_', " ")];
+    if let Some(occurred_at) = failure
+        .occurred_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("occurred {occurred_at}"));
+    }
+    if let Some(owner) = failure.owner.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("owner {owner}"));
+    }
+    parts.join(" | ")
+}
+
+fn customer_service_failure_links(failure: &CustomerServiceFailureRecord) -> String {
+    let mut links = Vec::new();
+    if failure.load_id.is_some() {
+        links.push("Load".to_string());
+    }
+    if failure.task_id.is_some() {
+        links.push("Task".to_string());
+    }
+    if failure.scorecard_id.is_some() {
+        links.push("Scorecard".to_string());
+    }
+    list_or_dash(&links)
+}
+
+fn customer_service_failure_resolution_summary(failure: &CustomerServiceFailureRecord) -> String {
+    let mut parts = Vec::new();
+    if let Some(resolution) = failure
+        .resolution
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("Resolution: {resolution}"));
+    }
+    if let Some(note) = failure
+        .customer_facing_note
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("Customer: {note}"));
+    }
+    if failure
+        .internal_note
+        .as_ref()
+        .is_some_and(|value| !value.is_empty())
+    {
+        parts.push("Internal note".to_string());
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_automation_rule_table_rows(rules: &[CustomerAutomationRuleRecord]) -> Vec<Vec<String>> {
+    rules
+        .iter()
+        .map(|rule| {
+            vec![
+                rule.rule_key.clone(),
+                rule.rule_type.replace('_', " "),
+                customer_automation_rule_state(rule),
+                customer_automation_rule_action(rule),
+                customer_automation_rule_evidence(rule),
+            ]
+        })
+        .collect()
+}
+
+fn customer_automation_rule_state(rule: &CustomerAutomationRuleRecord) -> String {
+    let mut state = Vec::new();
+    state.push(if rule.enabled { "enabled" } else { "disabled" }.to_string());
+    if rule.dry_run_required && !rule.dry_run_passed {
+        state.push("dry run required".to_string());
+    } else if rule.dry_run_passed {
+        state.push("dry run passed".to_string());
+    }
+    state.push(format!("priority {}", rule.priority));
+    state.join(" | ")
+}
+
+fn customer_automation_rule_action(rule: &CustomerAutomationRuleRecord) -> String {
+    let mut parts = vec![rule.action_summary.clone()];
+    if let Some(task_type) = rule.task_type.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("task {task_type}"));
+    }
+    if let Some(minutes) = rule.escalation_minutes {
+        parts.push(format!("escalate {minutes}m"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_automation_rule_evidence(rule: &CustomerAutomationRuleRecord) -> String {
+    let mut evidence = vec![format!("When {}", rule.condition_summary)];
+    if !rule.document_types.is_empty() {
+        evidence.push(format!("docs {}", list_or_dash(&rule.document_types)));
+    }
+    if !rule.notification_channels.is_empty() {
+        evidence.push(format!(
+            "notify {}",
+            list_or_dash(&rule.notification_channels)
+        ));
+    }
+    if let Some(last_dry_run_at) = rule
+        .last_dry_run_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        evidence.push(format!("dry run {last_dry_run_at}"));
+    }
+    list_or_dash(&evidence)
 }
 
 fn customer_contract_table_rows(contracts: &[CustomerContractRecord]) -> Vec<Vec<String>> {
@@ -4708,6 +5614,13 @@ mod tests {
                 "Locations",
                 "Hierarchy",
                 "Portal Access",
+                "Communication",
+                "Compliance",
+                "Scorecard",
+                "Claims",
+                "Invoice Disputes",
+                "Service Failures",
+                "Automation",
                 "Billing",
                 "Load Defaults",
                 "Documents",
@@ -4757,6 +5670,142 @@ mod tests {
                 created_at: "2026-06-04T01:00:00Z".to_string(),
                 updated_at: "2026-06-04T01:00:00Z".to_string(),
             }],
+            communication_preferences: vec![CustomerCommunicationPreferenceRecord {
+                id: "pref-1".to_string(),
+                customer_id: "customer-1".to_string(),
+                contact_id: Some("contact-1".to_string()),
+                contact_label: "Maria Ops".to_string(),
+                preferred_channel: "email".to_string(),
+                notification_rules: vec![
+                    "tracking_update".to_string(),
+                    "task_notification".to_string(),
+                ],
+                quiet_hours_start: Some("18:00".to_string()),
+                quiet_hours_end: Some("07:00".to_string()),
+                timezone: Some("America/Chicago".to_string()),
+                escalation_path: Some("Escalate to manager".to_string()),
+                after_hours_behavior: Some("Portal only".to_string()),
+                tracking_updates_enabled: true,
+                task_notifications_enabled: true,
+                inactive: false,
+                do_not_contact: false,
+                notes: None,
+                created_at: "2026-06-04T01:00:00Z".to_string(),
+                updated_at: "2026-06-04T01:00:00Z".to_string(),
+            }],
+            compliance_records: vec![CustomerComplianceRecord {
+                id: "compliance-1".to_string(),
+                customer_id: "customer-1".to_string(),
+                document_id: Some("document-1".to_string()),
+                record_type: "insurance".to_string(),
+                status: "expired".to_string(),
+                document_name: Some("insurance.pdf".to_string()),
+                requirement_label: "Cargo insurance".to_string(),
+                effective_date: Some("2026-01-01".to_string()),
+                expiration_date: Some("2026-05-31".to_string()),
+                owner: Some("Compliance".to_string()),
+                insurance_requirement: Some("$250k cargo".to_string()),
+                data_retention_requirement: Some("retain 7 years".to_string()),
+                legal_hold: false,
+                missing_required: false,
+                notes: None,
+                created_at: "2026-06-04T01:00:00Z".to_string(),
+                updated_at: "2026-06-04T01:00:00Z".to_string(),
+            }],
+            scorecard: CustomerScorecardRecord {
+                id: "scorecard-1".to_string(),
+                customer_id: "customer-1".to_string(),
+                period_start: Some("2026-05-01".to_string()),
+                period_end: Some("2026-05-31".to_string()),
+                on_time_pickup_pct: Some("80".to_string()),
+                on_time_delivery_pct: Some("90".to_string()),
+                tender_acceptance_pct: Some("70".to_string()),
+                claim_rate_pct: Some("5".to_string()),
+                billing_dispute_rate_pct: Some("20".to_string()),
+                margin_pct: Some("25".to_string()),
+                shipment_volume: 20,
+                service_sla_pct: Some("90".to_string()),
+                financial_restricted: false,
+                created_at: "2026-06-04T01:00:00Z".to_string(),
+                updated_at: "2026-06-04T01:00:00Z".to_string(),
+                ..CustomerScorecardRecord::default()
+            },
+            claims: vec![CustomerClaimRecord {
+                id: "claim-1".to_string(),
+                customer_id: "customer-1".to_string(),
+                load_id: Some("load-1".to_string()),
+                document_id: Some("document-1".to_string()),
+                invoice_id: Some("invoice-1".to_string()),
+                task_id: Some("task-1".to_string()),
+                claim_number: "CLM-100".to_string(),
+                status: "carrier_review".to_string(),
+                owner: Some("Claims".to_string()),
+                amount: Some("1250.00".to_string()),
+                due_date: Some("2026-06-15".to_string()),
+                cause: Some("Shortage".to_string()),
+                resolution: Some("Pending carrier packet".to_string()),
+                financial_restricted: false,
+                created_at: "2026-06-04T01:00:00Z".to_string(),
+                updated_at: "2026-06-04T01:00:00Z".to_string(),
+                ..CustomerClaimRecord::default()
+            }],
+            invoice_disputes: vec![CustomerInvoiceDisputeRecord {
+                id: "dispute-1".to_string(),
+                customer_id: "customer-1".to_string(),
+                invoice_id: Some("invoice-1".to_string()),
+                task_id: Some("task-2".to_string()),
+                dispute_number: "DSP-100".to_string(),
+                dispute_reason: "Missing POD".to_string(),
+                owner: Some("Billing".to_string()),
+                amount: Some("450.00".to_string()),
+                status: "waiting_documents".to_string(),
+                due_date: Some("2026-06-20".to_string()),
+                required_document_types: vec!["POD".to_string(), "Invoice".to_string()],
+                resolution: Some("Awaiting revised packet".to_string()),
+                financial_restricted: false,
+                created_at: "2026-06-04T01:00:00Z".to_string(),
+                updated_at: "2026-06-04T01:00:00Z".to_string(),
+                ..CustomerInvoiceDisputeRecord::default()
+            }],
+            service_failures: vec![CustomerServiceFailureRecord {
+                id: "failure-1".to_string(),
+                customer_id: "customer-1".to_string(),
+                load_id: Some("load-1".to_string()),
+                task_id: Some("task-3".to_string()),
+                scorecard_id: Some("scorecard-1".to_string()),
+                failure_number: "SF-100".to_string(),
+                failure_type: "Late pickup".to_string(),
+                status: "corrective_action".to_string(),
+                root_cause: Some("Carrier missed appointment".to_string()),
+                owner: Some("Service".to_string()),
+                resolution: Some("Escalated carrier review".to_string()),
+                occurred_at: Some("2026-06-04T10:00:00Z".to_string()),
+                resolved_at: None,
+                customer_facing_note: Some("We are reviewing the delay.".to_string()),
+                internal_note: Some("Do not share carrier coaching notes.".to_string()),
+                created_at: "2026-06-04T01:00:00Z".to_string(),
+                updated_at: "2026-06-04T01:00:00Z".to_string(),
+            }],
+            automation_rules: vec![CustomerAutomationRuleRecord {
+                id: "automation-1".to_string(),
+                customer_id: "customer-1".to_string(),
+                rule_key: "late-pickup-task".to_string(),
+                rule_type: "auto_task".to_string(),
+                enabled: true,
+                dry_run_required: true,
+                dry_run_passed: true,
+                condition_summary: "Late pickup service failure".to_string(),
+                action_summary: "Create service recovery task".to_string(),
+                priority: 25,
+                escalation_minutes: Some(30),
+                task_type: Some("service_recovery".to_string()),
+                document_types: vec!["pod".to_string()],
+                notification_channels: vec!["email".to_string()],
+                last_dry_run_at: Some("2026-06-04T09:00:00Z".to_string()),
+                notes: Some("Customer-specific recovery rule".to_string()),
+                created_at: "2026-06-04T01:00:00Z".to_string(),
+                updated_at: "2026-06-04T01:00:00Z".to_string(),
+            }],
             load_defaults: CustomerLoadDefaultsRecord {
                 default_mode: Some("truckload".to_string()),
                 default_equipment_type: Some("Reefer".to_string()),
@@ -4784,6 +5833,64 @@ mod tests {
         let sections = customer_detail_section_rows(&detail);
         assert!(sections.iter().any(|section| section.id == "profile"));
         assert!(sections.iter().any(|section| section.id == "billing"));
+        let scorecard = sections
+            .iter()
+            .find(|section| section.id == "scorecard")
+            .expect("scorecard section");
+        assert!(scorecard
+            .rows
+            .iter()
+            .any(|(label, value)| label == "On-time pickup" && value == "80%"));
+        assert!(scorecard
+            .rows
+            .iter()
+            .any(|(label, value)| label == "Margin" && value == "25%"));
+        assert!(scorecard
+            .rows
+            .iter()
+            .any(|(label, value)| label == "Shipment volume" && value == "20"));
+        assert_eq!(customer_claim_table_rows(&detail.claims)[0][0], "CLM-100");
+        assert_eq!(
+            customer_claim_table_rows(&detail.claims)[0][2],
+            "Load, Document, Invoice, Task"
+        );
+        assert_eq!(customer_claim_table_rows(&detail.claims)[0][3], "1250.00");
+        assert_eq!(
+            customer_invoice_dispute_table_rows(&detail.invoice_disputes)[0][0],
+            "DSP-100"
+        );
+        assert_eq!(
+            customer_invoice_dispute_table_rows(&detail.invoice_disputes)[0][2],
+            "POD, Invoice"
+        );
+        assert_eq!(
+            customer_invoice_dispute_table_rows(&detail.invoice_disputes)[0][3],
+            "450.00"
+        );
+        assert_eq!(
+            customer_service_failure_table_rows(&detail.service_failures)[0][0],
+            "SF-100"
+        );
+        assert_eq!(
+            customer_service_failure_table_rows(&detail.service_failures)[0][2],
+            "Load, Task, Scorecard"
+        );
+        assert!(
+            customer_service_failure_table_rows(&detail.service_failures)[0][4]
+                .contains("Internal note")
+        );
+        assert_eq!(
+            customer_automation_rule_table_rows(&detail.automation_rules)[0][0],
+            "late-pickup-task"
+        );
+        assert!(
+            customer_automation_rule_table_rows(&detail.automation_rules)[0][2]
+                .contains("dry run passed")
+        );
+        assert!(
+            customer_automation_rule_table_rows(&detail.automation_rules)[0][4]
+                .contains("docs pod")
+        );
         let load_defaults = sections
             .iter()
             .find(|section| section.id == "load-defaults")
@@ -4811,6 +5918,22 @@ mod tests {
         assert_eq!(
             customer_portal_access_table_rows(&detail.portal_access)[0][2],
             "loads, documents, tenders, tracking"
+        );
+        assert_eq!(
+            customer_communication_preferences_table_rows(&detail.communication_preferences)[0][0],
+            "Maria Ops"
+        );
+        assert_eq!(
+            customer_communication_preferences_table_rows(&detail.communication_preferences)[0][2],
+            "tracking_update, task_notification"
+        );
+        assert_eq!(
+            customer_compliance_record_table_rows(&detail.compliance_records)[0][0],
+            "Cargo insurance"
+        );
+        assert!(
+            customer_compliance_record_table_rows(&detail.compliance_records)[0][3]
+                .contains("insurance $250k cargo")
         );
         assert_eq!(
             customer_contract_table_rows(&detail.contracts)[0][0],
@@ -5190,6 +6313,21 @@ mod tests {
             "PUT /api/customers/:id/load-defaults",
             "GET /api/customers/:id/portal-access",
             "PUT /api/customers/:id/portal-access",
+            "GET /api/customers/:id/communication-preferences",
+            "PUT /api/customers/:id/communication-preferences",
+            "GET /api/customers/:id/compliance-records",
+            "PUT /api/customers/:id/compliance-records",
+            "GET /api/customers/:id/scorecard",
+            "PUT /api/customers/:id/scorecard",
+            "GET /api/customers/:id/claims",
+            "PUT /api/customers/:id/claims",
+            "GET /api/customers/:id/invoice-disputes",
+            "PUT /api/customers/:id/invoice-disputes",
+            "GET /api/customers/:id/service-failures",
+            "PUT /api/customers/:id/service-failures",
+            "GET /api/customers/:id/automation-rules",
+            "POST /api/customers/:id/automation-rules/dry-run",
+            "PUT /api/customers/:id/automation-rules",
             "GET /api/customers/:id/documents/requirements",
             "PUT /api/customers/:id/documents/requirements",
             "GET /api/customers/:id/service-rules",
