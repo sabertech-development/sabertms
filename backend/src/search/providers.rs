@@ -120,9 +120,16 @@ pub(crate) struct CustomerMatch {
     pub id: Uuid,
     pub name: String,
     pub status: String,
+    pub legal_name: Option<String>,
+    pub dba_name: Option<String>,
+    pub account_owner: Option<String>,
     pub external_ref: Option<String>,
     pub email: Option<String>,
     pub phone: Option<String>,
+    pub contact_name: Option<String>,
+    pub location_city: Option<String>,
+    pub location_state: Option<String>,
+    pub external_identifier_match: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -135,6 +142,10 @@ pub(crate) struct CarrierMatch {
     pub dot_number: Option<String>,
     pub email: Option<String>,
     pub phone: Option<String>,
+    pub equipment_profile: Vec<String>,
+    pub capacity_label: Option<String>,
+    pub preferred_regions: Option<String>,
+    pub recurring_capacity: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -334,15 +345,108 @@ impl SearchProvider for CustomerSearchProvider {
         boxed_query!(async move {
             sqlx::query_as::<_, CustomerMatch>(
                 r#"
-                select id, name, status, external_ref, email, phone, updated_at
+                select id,
+                       name,
+                       status,
+                       legal_name,
+                       dba_name,
+                       account_owner,
+                       external_ref,
+                       email,
+                       phone,
+                       (
+                           select contact.name
+                           from contacts contact
+                           where contact.company_name = customers.company_name
+                             and contact.entity_type = 'customer'
+                             and contact.entity_id = customers.id
+                             and contact.active
+                           order by contact.updated_at desc, contact.id desc
+                           limit 1
+                       ) as contact_name,
+                       (
+                           select location.city
+                           from locations location
+                           where location.company_name = customers.company_name
+                             and location.entity_type = 'customer'
+                             and location.entity_id = customers.id
+                           order by location.updated_at desc, location.id desc
+                           limit 1
+                       ) as location_city,
+                       (
+                           select location.state
+                           from locations location
+                           where location.company_name = customers.company_name
+                             and location.entity_type = 'customer'
+                             and location.entity_id = customers.id
+                           order by location.updated_at desc, location.id desc
+                           limit 1
+                       ) as location_state,
+                       case
+                           when exists (
+                               select 1
+                               from customer_external_identifiers identifier
+                               where identifier.company_name = customers.company_name
+                                 and identifier.customer_id = customers.id
+                                 and (
+                                     identifier.identifier_value ilike $1 escape '\'
+                                     or identifier.display_label ilike $1 escape '\'
+                                     or identifier.identifier_type ilike $1 escape '\'
+                                 )
+                           ) then 'Matched external identifier'
+                       end as external_identifier_match,
+                       customers.updated_at
                 from customers
                 where (name ilike $1 escape '\'
+                   or legal_name ilike $1 escape '\'
+                   or dba_name ilike $1 escape '\'
+                   or account_owner ilike $1 escape '\'
                    or status ilike $1 escape '\'
                    or external_ref ilike $1 escape '\'
                    or email ilike $1 escape '\'
                    or lower(trim(email)) ilike lower($1) escape '\'
                    or phone ilike $1 escape '\'
-                  or ($6::text is not null and regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') ilike $6 escape '\'))
+                   or ($6::text is not null and regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') ilike $6 escape '\')
+                   or exists (
+                       select 1
+                       from contacts contact
+                       where contact.company_name = customers.company_name
+                         and contact.entity_type = 'customer'
+                         and contact.entity_id = customers.id
+                         and contact.active
+                         and (
+                             contact.name ilike $1 escape '\'
+                             or contact.email ilike $1 escape '\'
+                             or lower(trim(contact.email)) ilike lower($1) escape '\'
+                             or contact.phone ilike $1 escape '\'
+                             or contact.role ilike $1 escape '\'
+                             or ($6::text is not null and regexp_replace(coalesce(contact.phone, ''), '[^0-9]', '', 'g') ilike $6 escape '\')
+                         )
+                   )
+                   or exists (
+                       select 1
+                       from locations location
+                       where location.company_name = customers.company_name
+                         and location.entity_type = 'customer'
+                         and location.entity_id = customers.id
+                         and (
+                             location.name ilike $1 escape '\'
+                             or location.city ilike $1 escape '\'
+                             or location.state ilike $1 escape '\'
+                             or location.postal_code ilike $1 escape '\'
+                         )
+                   )
+                   or exists (
+                       select 1
+                       from customer_external_identifiers identifier
+                       where identifier.company_name = customers.company_name
+                         and identifier.customer_id = customers.id
+                         and (
+                             identifier.identifier_value ilike $1 escape '\'
+                             or identifier.display_label ilike $1 escape '\'
+                             or identifier.identifier_type ilike $1 escape '\'
+                         )
+                   ))
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
@@ -387,7 +491,23 @@ impl SearchProvider for CarrierSearchProvider {
         boxed_query!(async move {
             sqlx::query_as::<_, CarrierMatch>(
                 r#"
-                select id, name, status, mc_number, dot_number, email, phone, updated_at
+                select id,
+                       name,
+                       status,
+                       mc_number,
+                       dot_number,
+                       email,
+                       phone,
+                       coalesce(carrier_equipment_profile, array[]::text[]) as equipment_profile,
+                       case
+                           when equipment_count is not null and available_capacity is not null then equipment_count::text || ' trucks / ' || available_capacity::text || ' available'
+                           when equipment_count is not null then equipment_count::text || ' trucks'
+                           when available_capacity is not null then available_capacity::text || ' available'
+                           else null
+                       end as capacity_label,
+                       preferred_regions,
+                       recurring_capacity,
+                       updated_at
                 from carriers
                 where (name ilike $1 escape '\'
                    or status ilike $1 escape '\'
@@ -398,6 +518,11 @@ impl SearchProvider for CarrierSearchProvider {
                    or email ilike $1 escape '\'
                    or lower(trim(email)) ilike lower($1) escape '\'
                    or phone ilike $1 escape '\'
+                   or array_to_string(carrier_equipment_profile, ' ') ilike $1 escape '\'
+                   or recurring_capacity ilike $1 escape '\'
+                   or seasonal_capacity ilike $1 escape '\'
+                   or preferred_regions ilike $1 escape '\'
+                   or capacity_notes ilike $1 escape '\'
                   or ($6::text is not null and regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') ilike $6 escape '\'))
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
@@ -875,13 +1000,33 @@ pub(crate) fn event_result(event: EventMatch) -> SearchResult {
 }
 
 pub(crate) fn customer_result(customer: CustomerMatch) -> SearchResult {
-    let summary = contact_summary(customer.email.clone(), customer.phone.clone());
+    let location_summary = city_state_summary(
+        customer.location_city.clone(),
+        customer.location_state.clone(),
+    );
+    let summary = customer_search_summary(
+        customer.account_owner.clone(),
+        customer.contact_name.clone(),
+        location_summary.clone(),
+        customer.email.clone(),
+        customer.phone.clone(),
+    );
     let matched_fields = fields([
         ("Customer", Some(customer.name.as_str())),
+        ("Legal Name", customer.legal_name.as_deref()),
+        ("DBA", customer.dba_name.as_deref()),
+        ("Account Owner", customer.account_owner.as_deref()),
         ("Status", Some(customer.status.as_str())),
         ("External Ref", customer.external_ref.as_deref()),
+        ("Primary Contact", customer.contact_name.as_deref()),
+        ("City", customer.location_city.as_deref()),
+        ("State", customer.location_state.as_deref()),
         ("Email", customer.email.as_deref()),
         ("Phone", customer.phone.as_deref()),
+        (
+            "External Identifier",
+            customer.external_identifier_match.as_deref(),
+        ),
         ("Summary", Some(summary.as_str())),
     ]);
     let match_reason = match_reason(&matched_fields, "Customer", &customer.name);
@@ -940,7 +1085,19 @@ pub(crate) fn customer_result(customer: CustomerMatch) -> SearchResult {
 
 pub(crate) fn carrier_result(carrier: CarrierMatch) -> SearchResult {
     let reference = carrier_reference(carrier.mc_number.clone(), carrier.dot_number.clone());
-    let summary = contact_summary(carrier.email.clone(), carrier.phone.clone());
+    let contact = contact_summary(carrier.email.clone(), carrier.phone.clone());
+    let equipment_summary = carrier_equipment_tags(&carrier.equipment_profile).join(", ");
+    let summary = [
+        Some(contact.as_str()),
+        carrier.capacity_label.as_deref(),
+        (!equipment_summary.is_empty()).then_some(equipment_summary.as_str()),
+        carrier.preferred_regions.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| !value.trim().is_empty() && *value != "-")
+    .collect::<Vec<_>>()
+    .join(" | ");
     let matched_fields = fields([
         ("Carrier", Some(carrier.name.as_str())),
         ("Status", Some(carrier.status.as_str())),
@@ -948,6 +1105,13 @@ pub(crate) fn carrier_result(carrier: CarrierMatch) -> SearchResult {
         ("DOT", carrier.dot_number.as_deref()),
         ("Email", carrier.email.as_deref()),
         ("Phone", carrier.phone.as_deref()),
+        (
+            "Equipment",
+            (!equipment_summary.is_empty()).then_some(equipment_summary.as_str()),
+        ),
+        ("Capacity", carrier.capacity_label.as_deref()),
+        ("Preferred Regions", carrier.preferred_regions.as_deref()),
+        ("Recurring Capacity", carrier.recurring_capacity.as_deref()),
         ("Summary", Some(summary.as_str())),
     ]);
     let match_reason = match_reason(&matched_fields, "Carrier", &carrier.name);
@@ -976,6 +1140,12 @@ pub(crate) fn carrier_result(carrier: CarrierMatch) -> SearchResult {
                     "contacts",
                     usize::from(carrier.email.is_some() || carrier.phone.is_some()),
                 ),
+                (
+                    "capacity",
+                    usize::from(carrier.capacity_label.is_some())
+                        + usize::from(carrier.preferred_regions.is_some())
+                        + usize::from(carrier.recurring_capacity.is_some()),
+                ),
             ],
         ),
         score: None,
@@ -988,7 +1158,13 @@ pub(crate) fn carrier_result(carrier: CarrierMatch) -> SearchResult {
                 None,
                 "primary",
             ),
-            action("Assign", "/loads", "GET", Some("search.loads"), "secondary"),
+            action(
+                "Assign",
+                format!("/loads?carrier={}&capacity=available", carrier.id),
+                "GET",
+                Some("search.loads"),
+                "secondary",
+            ),
             action(
                 "Compliance",
                 "/compliance",
@@ -998,6 +1174,29 @@ pub(crate) fn carrier_result(carrier: CarrierMatch) -> SearchResult {
             ),
         ]),
     }
+}
+
+fn carrier_equipment_tags(profile: &[String]) -> Vec<&'static str> {
+    profile
+        .iter()
+        .filter_map(|code| match code.as_str() {
+            "dry_van" => Some("Dry Van"),
+            "reefer" => Some("Reefer"),
+            "flatbed" => Some("Flatbed"),
+            "step_deck" => Some("Step Deck"),
+            "power_only" => Some("Power Only"),
+            "box_truck" => Some("Box Truck"),
+            "sprinter" => Some("Sprinter"),
+            "container_chassis" => Some("Container/Chassis"),
+            "hazmat_capable" => Some("Hazmat"),
+            "team_capable" => Some("Team"),
+            "liftgate" => Some("Liftgate"),
+            "pallet_jack" => Some("Pallet Jack"),
+            "temperature_controlled" => Some("Temp Controlled"),
+            "high_value_capable" => Some("High Value"),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(crate) fn location_result(location: LocationMatch) -> SearchResult {
@@ -1396,6 +1595,48 @@ fn contact_summary(email: Option<String>, phone: Option<String>) -> String {
         .join(" | ")
 }
 
+fn city_state_summary(city: Option<String>, state: Option<String>) -> Option<String> {
+    let city = city
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let state = state
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+
+    match (city, state) {
+        (Some(city), Some(state)) => Some(format!("{city}, {state}")),
+        (Some(city), None) => Some(city),
+        (None, Some(state)) => Some(state),
+        (None, None) => None,
+    }
+}
+
+fn customer_search_summary(
+    account_owner: Option<String>,
+    contact_name: Option<String>,
+    location: Option<String>,
+    email: Option<String>,
+    phone: Option<String>,
+) -> String {
+    let contact = contact_summary(email, phone);
+    [
+        account_owner
+            .map(|value| format!("Owner {value}"))
+            .filter(|value| value.trim() != "Owner"),
+        contact_name
+            .map(|value| format!("Contact {value}"))
+            .filter(|value| value.trim() != "Contact"),
+        location
+            .map(|value| format!("Location {value}"))
+            .filter(|value| value.trim() != "Location"),
+        (!contact.trim().is_empty()).then_some(contact),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" | ")
+}
+
 fn action(
     label: &str,
     href: impl Into<String>,
@@ -1714,6 +1955,46 @@ mod tests {
     }
 
     #[test]
+    fn customer_global_search_provider_covers_profile_contact_location_identifier_and_owner_fields()
+    {
+        let source = include_str!("providers.rs");
+
+        for required in [
+            "SearchScope::Customers",
+            "scope.includes_customers()",
+            "\"search.network\"",
+            "legal_name ilike $1",
+            "dba_name ilike $1",
+            "account_owner ilike $1",
+            "from contacts contact",
+            "contact.entity_type = 'customer'",
+            "contact.name ilike $1",
+            "contact.email ilike $1",
+            "from locations location",
+            "location.entity_type = 'customer'",
+            "location.city ilike $1",
+            "location.state ilike $1",
+            "from customer_external_identifiers identifier",
+            "identifier.identifier_value ilike $1",
+            "'Matched external identifier'",
+            "and ($7::text is null or company_name = $7)",
+            "format!(\"/customers/{}\", customer.id)",
+            "Legal Name",
+            "DBA",
+            "Account Owner",
+            "Primary Contact",
+            "City",
+            "State",
+            "External Identifier",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing customer global search provider contract {required}"
+            );
+        }
+    }
+
+    #[test]
     fn load_provider_maps_result() {
         let result = load_result(LoadMatch {
             id: id(1),
@@ -1769,9 +2050,16 @@ mod tests {
             id: id(3),
             name: "Acme".to_string(),
             status: "active".to_string(),
+            legal_name: Some("Acme Logistics LLC".to_string()),
+            dba_name: Some("Acme Freight".to_string()),
+            account_owner: Some("Dana Owner".to_string()),
             external_ref: Some("ACME".to_string()),
             email: Some("ops@acme.test".to_string()),
             phone: None,
+            contact_name: Some("Jamie Dispatch".to_string()),
+            location_city: Some("Dallas".to_string()),
+            location_state: Some("TX".to_string()),
+            external_identifier_match: Some("Matched external identifier".to_string()),
             updated_at: ts(),
         });
 
@@ -1790,7 +2078,53 @@ mod tests {
             .as_ref()
             .unwrap()
             .iter()
+            .any(|field| field.label == "Legal Name" && field.value == "Acme Logistics LLC"));
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "DBA" && field.value == "Acme Freight"));
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "Account Owner" && field.value == "Dana Owner"));
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "Primary Contact" && field.value == "Jamie Dispatch"));
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "City" && field.value == "Dallas"));
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "State" && field.value == "TX"));
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "External Identifier"
+                && field.value == "Matched external identifier"));
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
             .any(|field| field.label == "Email"));
+        assert!(result.summary.contains("Owner Dana Owner"));
+        assert!(result.summary.contains("Contact Jamie Dispatch"));
+        assert!(result.summary.contains("Location Dallas, TX"));
         assert_eq!(result.actions.as_ref().unwrap()[1].label, "New Load");
     }
 
@@ -1804,6 +2138,10 @@ mod tests {
             dot_number: Some("456".to_string()),
             email: None,
             phone: None,
+            equipment_profile: vec!["dry_van".to_string(), "hazmat_capable".to_string()],
+            capacity_label: Some("12 trucks / 8 available".to_string()),
+            preferred_regions: Some("Southeast".to_string()),
+            recurring_capacity: Some("Weekday Atlanta outbound".to_string()),
             updated_at: ts(),
         });
 
@@ -1817,7 +2155,30 @@ mod tests {
             .unwrap()
             .iter()
             .any(|field| field.label == "MC"));
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "Equipment" && field.value.contains("Hazmat")));
+        assert!(result.summary.contains("12 trucks / 8 available"));
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "Capacity"));
+        assert!(result
+            .matched_fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|field| field.label == "Preferred Regions"));
         assert_eq!(result.actions.as_ref().unwrap()[1].label, "Assign");
+        assert_eq!(
+            result.actions.as_ref().unwrap()[1].href,
+            format!("/loads?carrier={}&capacity=available", id(4))
+        );
     }
 
     #[test]

@@ -175,7 +175,11 @@ fn sanitize_audit_value(value: Value) -> Value {
                 .into_iter()
                 .map(|(key, value)| {
                     if is_sensitive_text(&key) {
-                        (key, Value::String(REDACTED.to_string()))
+                        if is_presence_only_audit_value(&value) {
+                            (key, sanitize_audit_value(value))
+                        } else {
+                            (key, Value::String(REDACTED.to_string()))
+                        }
                     } else {
                         (key, sanitize_audit_value(value))
                     }
@@ -183,6 +187,17 @@ fn sanitize_audit_value(value: Value) -> Value {
                 .collect(),
         ),
         value => value,
+    }
+}
+
+fn is_presence_only_audit_value(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(_) => true,
+        Value::String(value) => value == "present",
+        Value::Object(values) => values.iter().all(|(key, value)| {
+            matches!(key.as_str(), "before" | "after") && is_presence_only_audit_value(value)
+        }),
+        _ => false,
     }
 }
 

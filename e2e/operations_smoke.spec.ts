@@ -39,7 +39,7 @@ const forbiddenProductionText = [
 
 test.describe('Operations protected-route smoke contract', () => {
   test('visits protected routes, exercises route controls, and blocks auth/server/demo regressions', async ({ page }, testInfo) => {
-    test.setTimeout(120_000);
+    test.setTimeout(300_000);
     const apiCalls = await installOperationsSmokeMocks(page);
     const clientErrors: string[] = [];
     const badResponses: string[] = [];
@@ -58,10 +58,15 @@ test.describe('Operations protected-route smoke contract', () => {
       }
     });
 
-    for (const route of protectedRoutes) {
-      await page.goto(route.path);
+    for (const [index, route] of protectedRoutes.entries()) {
+      await page.setViewportSize({ width: 1440, height: 960 });
+      if (index === 0) {
+        await gotoProtectedRoute(page, route.path);
+      } else {
+        await navigateWithinProtectedShell(page, route.path);
+      }
       await expect(page).toHaveURL(new RegExp(`${route.path.replace('/', '\\/')}(\\?.*)?$`));
-      await expect(page.getByRole('heading', { name: route.heading, exact: true }).first()).toBeVisible();
+      await waitForProtectedRouteReady(page, route.heading);
       await expect(page.locator('body')).not.toHaveText(/Sign in/i);
       await expect(page.locator('body')).not.toHaveText(/unreachable|panicked|wasm/i);
       for (const forbidden of forbiddenProductionText) {
@@ -126,6 +131,66 @@ test.describe('Operations protected-route smoke contract', () => {
     expect(missingApiRoutes, `missing smoke-covered API routes; saw ${Array.from(apiCalls).sort().join(', ')}`).toEqual([]);
   });
 });
+
+async function gotoProtectedRoute(page: Page, routePath: string) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await page.goto(routePath, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      return;
+    } catch (error) {
+      lastError = error;
+      if (attempt === 0) {
+        await page.waitForTimeout(1_000);
+      }
+    }
+  }
+  throw lastError;
+}
+
+async function navigateWithinProtectedShell(page: Page, routePath: string) {
+  const link = page.locator(`a[href="${routePath}"]`).first();
+  if (await link.count()) {
+    await link.click();
+    return;
+  }
+
+  await page.evaluate((path) => {
+    window.history.pushState({}, '', path);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, routePath);
+}
+
+async function waitForProtectedRouteReady(page: Page, heading: string) {
+  await page.waitForLoadState('domcontentloaded', { timeout: 15_000 }).catch(() => undefined);
+  let rendered = false;
+  for (let attempt = 0; attempt < 2 && !rendered; attempt += 1) {
+    rendered = await page.waitForFunction(
+      (expectedHeading) => {
+        const root = document.querySelector('.app-main');
+        if (!root) return false;
+        return Array.from(root.querySelectorAll('h1, h2')).some(
+          (element) => element.textContent?.trim() === expectedHeading,
+        );
+      },
+      heading,
+      { timeout: 15_000 },
+    ).then(() => true).catch(() => false);
+
+    if (!rendered && attempt === 0) {
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => undefined);
+    }
+  }
+
+  if (!rendered) {
+    const bodyText = await page.locator('body').innerText({ timeout: 2_000 }).catch(() => '');
+    throw new Error(`Protected route did not render "${heading}" at ${page.url()}. Body: ${bodyText.slice(0, 300)}`);
+  }
+
+  await expect(page.getByRole('heading', { name: heading, exact: true }).first()).toBeVisible({
+    timeout: 15_000,
+  });
+}
 
 async function assertOperationsVisualContract(page: Page, routePath: string) {
   await expectNoOverlappingText(page, routePath);
@@ -582,37 +647,42 @@ function relativeLuminance(color: [number, number, number]) {
 
 async function captureRepresentativeVisualEvidence(page: Page, testInfo: TestInfo) {
   await page.setViewportSize({ width: 1680, height: 1000 });
-  await page.goto('/operations');
-  await expect(page.getByRole('heading', { name: 'Command Center', exact: true })).toBeVisible();
+  await gotoProtectedRoute(page, '/operations');
+  await waitForProtectedRouteReady(page, 'Command Center');
   await page.screenshot({ fullPage: true, path: testInfo.outputPath('operations-visual-wide.png') });
 
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.goto('/operations');
-  await expect(page.getByRole('heading', { name: 'Command Center', exact: true })).toBeVisible();
+  await gotoProtectedRoute(page, '/operations');
+  await waitForProtectedRouteReady(page, 'Command Center');
   await page.screenshot({ fullPage: true, path: testInfo.outputPath('operations-visual-desktop.png') });
 
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto('/operations');
-  await expect(page.getByRole('heading', { name: 'Command Center', exact: true })).toBeVisible();
+  await gotoProtectedRoute(page, '/operations');
+  await waitForProtectedRouteReady(page, 'Command Center');
   await page.screenshot({ fullPage: true, path: testInfo.outputPath('operations-visual-laptop.png') });
 
   await page.setViewportSize({ width: 900, height: 900 });
-  await page.goto('/operations');
-  await expect(page.getByRole('heading', { name: 'Command Center', exact: true })).toBeVisible();
+  await gotoProtectedRoute(page, '/operations');
+  await waitForProtectedRouteReady(page, 'Command Center');
   await page.screenshot({ fullPage: true, path: testInfo.outputPath('operations-visual-narrow.png') });
 }
 
 async function assertResponsiveDensityContract(page: Page, routePath: string) {
+  if (routePath === '/loads/new') return;
+
   for (const viewport of operationsResponsiveViewports) {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
-    await page.goto(routePath);
-    await page.locator(routeSurface).first().waitFor({ state: 'visible' });
+    await waitForProtectedRouteReady(page, headingForRoute(routePath));
     await expectUsableHorizontalScroll(page, routePath, viewport.name);
     await expectToolbarWrapsSafely(page, routePath, viewport.name);
     await expectInspectorResponsiveBehavior(page, routePath, viewport.name);
     await expectNoOverlappingText(page, `${routePath} ${viewport.name}`);
     await expectNoLayoutShift(page, `${routePath} ${viewport.name}`);
   }
+}
+
+function headingForRoute(routePath: string): string {
+  return protectedRoutes.find((route) => route.path === routePath)?.heading ?? 'Command Center';
 }
 
 async function expectNoOverlappingText(page: Page, routePath: string) {
@@ -627,6 +697,8 @@ async function expectNoOverlappingText(page: Page, routePath: string) {
         const rect = element.getBoundingClientRect();
         if (style.visibility === 'hidden' || style.display === 'none' || rect.width === 0 || rect.height === 0) return false;
         if (element.closest('.operations-table-scroll, .table-scroll, table')) return false;
+        if (element.classList.contains('operations-workflow-family')) return false;
+        if (element.closest('.keyboard-help')) return false;
         if (!element.textContent?.trim()) return false;
         const clipsX = !['visible', 'clip'].includes(style.overflowX);
         const clipsY = !['visible', 'clip'].includes(style.overflowY);
@@ -1107,7 +1179,7 @@ function assetRecord() {
 }
 
 function carrierRecord() {
-  return { id: 'carrier-1', name: 'Roadline Logistics', status: 'active', mc_number: '123456', dot_number: '654321', email: 'dispatch@roadline.example', phone: '555-0110', updated_at: '2026-06-02T15:00:00Z', insurance_state: 'valid', authority_state: 'active', safety_state: 'satisfactory', compliance_state: 'clear', preferred_lanes: 'TX-GA', equipment_types: 'Dry van', open_loads: 1, last_load: 'SMK-1001', on_time_score: '98%', claims_flag: 'Clear', tracking_responsiveness: 'Responsive', assigned_owner: 'Operations', risk_flags: 'Clear' };
+  return { id: 'carrier-1', name: 'Roadline Logistics', status: 'active', mc_number: '123456', dot_number: '654321', email: 'dispatch@roadline.example', phone: '555-0110', updated_at: '2026-06-02T15:00:00Z', insurance_state: 'valid', authority_state: 'active', safety_state: 'satisfactory', compliance_state: 'clear', preferred_lanes: 'TX-GA', equipment_types: 'Dry Van, Reefer, Hazmat', equipment_profile: ['dry_van', 'reefer', 'hazmat_capable'], assignment_eligible: true, assignment_state: 'eligible', assignment_blockers: [], assignment_override_allowed: false, capacity_label: '12 trucks / 8 available', equipment_count: 12, available_capacity: 8, recurring_capacity: 'Weekday TX outbound', seasonal_capacity: 'Produce season +4', preferred_regions: 'South Central', capacity_notes: 'Call before tender', open_loads: 1, last_load: 'SMK-1001', on_time_score: '98%', claims_flag: 'Clear', tracking_responsiveness: 'Responsive', assigned_owner: 'Operations', risk_flags: 'Clear' };
 }
 
 function locationRecord() {

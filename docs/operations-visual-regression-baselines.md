@@ -31,10 +31,26 @@ Run the visual regression check:
 npm run test:e2e:visual-regression
 ```
 
+When a local server must not be started, run the same workflow against a deployed Saber TMS URL and explicitly skip Playwright's local web server:
+
+```powershell
+$env:PLAYWRIGHT_BASE_URL='https://sabertms.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud'
+$env:PLAYWRIGHT_SKIP_WEB_SERVER='1'
+npm run test:e2e:visual-regression -- --reporter=line
+```
+
 Update approved baseline screenshots only after a reviewed visual contract change:
 
 ```powershell
 npm run test:e2e:visual-regression:update
+```
+
+For deployed baseline updates without a local server:
+
+```powershell
+$env:PLAYWRIGHT_BASE_URL='https://sabertms.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud'
+$env:PLAYWRIGHT_SKIP_WEB_SERVER='1'
+npm run test:e2e:visual-regression:update -- --reporter=line
 ```
 
 ## Failure Conditions

@@ -315,7 +315,9 @@ fn ShellRoutes() -> impl IntoView {
                                 <Route path="/customers/:customer_id" view=customers::CustomerDetailPage/>
                                 <Route path="/shippers" view=shippers::ShippersPage/>
                                 <Route path="/assets" view=assets::AssetsPage/>
+                                <Route path="/assets/:asset_id/assignments" view=assets::AssetAssignmentsPage/>
                                 <Route path="/carriers" view=carriers::CarriersPage/>
+                                <Route path="/carriers/:carrier_id/performance" view=carriers::CarrierPerformancePage/>
                                 <Route path="/carriers/:carrier_id" view=carriers::CarrierDetailPage/>
                                 <Route path="/locations" view=locations::LocationsPage/>
                                 <Route path="/locations/:location_id" view=locations::LocationDetailPage/>

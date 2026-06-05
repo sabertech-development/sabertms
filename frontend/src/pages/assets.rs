@@ -1,6 +1,6 @@
 use gloo_net::http::Request;
 use leptos::*;
-use leptos_router::{use_navigate, use_query_map};
+use leptos_router::{use_navigate, use_params_map, use_query_map};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen_futures::spawn_local;
 
@@ -14,7 +14,15 @@ const COLUMNS: &[&str] = &[
     "Driver",
     "Carrier",
     "Terminal",
+    "Home base",
+    "Yard",
+    "Region",
+    "Available",
+    "Available after",
     "Load",
+    "Next load",
+    "Holds",
+    "Confidence",
     "Equipment",
     "VIN / Serial",
     "Plate",
@@ -77,6 +85,9 @@ const SORT_OPTIONS: &[(&str, &str)] = &[
     ("updated_desc", "Updated newest"),
 ];
 const PAGE_LIMITS: &[usize] = &[25, 50, 75, 100];
+const ASSIGNMENT_HISTORY_COLUMNS: &[&str] = &[
+    "Type", "Target", "Status", "Start", "End", "Actor", "Reason", "Loads", "Tracking",
+];
 
 #[derive(Clone, Debug, Deserialize)]
 struct AssetListResponse {
@@ -89,15 +100,102 @@ struct AssetCreateResponse {
     asset: AssetRow,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
+struct AssetAssignmentListResponse {
+    #[serde(default)]
+    assignments: Vec<AssetAssignmentRow>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct AssetAssignmentRow {
+    id: String,
+    asset_id: String,
+    assignment_type: String,
+    #[serde(default)]
+    load_id: Option<String>,
+    #[serde(default)]
+    driver: Option<String>,
+    #[serde(default)]
+    carrier: Option<String>,
+    #[serde(default)]
+    terminal: Option<String>,
+    #[serde(default)]
+    yard: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    assigned_at: Option<String>,
+    #[serde(default)]
+    ended_at: Option<String>,
+    #[serde(default)]
+    created_by: Option<String>,
+    #[serde(default)]
+    load_href: Option<String>,
+    #[serde(default)]
+    tracking_href: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 struct AssetCreateDraft {
     unit_number: String,
     asset_type: String,
     status: String,
     ownership_type: String,
+    lessor: String,
+    lease_start: String,
+    lease_end: String,
+    ownership_notes: String,
+    ownership_cost: String,
     equipment_class: String,
     terminal: String,
+    home_base: String,
+    yard: String,
+    operating_region: String,
+    current_load: String,
+    next_planned_load: String,
+    available_now: bool,
+    available_after: String,
+    out_of_service_reason: String,
+    maintenance_hold: bool,
+    compliance_hold: bool,
+    dispatch_hold: bool,
+    location_confidence: String,
+    last_known_location: String,
     owner: String,
+}
+
+impl Default for AssetCreateDraft {
+    fn default() -> Self {
+        Self {
+            unit_number: String::new(),
+            asset_type: String::new(),
+            status: String::new(),
+            ownership_type: String::new(),
+            lessor: String::new(),
+            lease_start: String::new(),
+            lease_end: String::new(),
+            ownership_notes: String::new(),
+            ownership_cost: String::new(),
+            equipment_class: String::new(),
+            terminal: String::new(),
+            home_base: String::new(),
+            yard: String::new(),
+            operating_region: String::new(),
+            current_load: String::new(),
+            next_planned_load: String::new(),
+            available_now: true,
+            available_after: String::new(),
+            out_of_service_reason: String::new(),
+            maintenance_hold: false,
+            compliance_hold: false,
+            dispatch_hold: false,
+            location_confidence: String::new(),
+            last_known_location: String::new(),
+            owner: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -128,7 +226,31 @@ struct AssetRow {
     #[serde(default)]
     terminal: Option<String>,
     #[serde(default)]
+    home_base: Option<String>,
+    #[serde(default)]
+    yard: Option<String>,
+    #[serde(default)]
+    operating_region: Option<String>,
+    #[serde(default)]
     current_load: Option<String>,
+    #[serde(default)]
+    next_planned_load: Option<String>,
+    #[serde(default)]
+    available_now: Option<bool>,
+    #[serde(default)]
+    available_after: Option<String>,
+    #[serde(default)]
+    out_of_service_reason: Option<String>,
+    #[serde(default)]
+    maintenance_hold: Option<bool>,
+    #[serde(default)]
+    compliance_hold: Option<bool>,
+    #[serde(default)]
+    dispatch_hold: Option<bool>,
+    #[serde(default)]
+    location_confidence: Option<String>,
+    #[serde(default)]
+    last_known_location: Option<String>,
     #[serde(default)]
     equipment_type: Option<String>,
     #[serde(default)]
@@ -168,9 +290,13 @@ struct AssetRow {
     #[serde(default)]
     ownership_type: Option<String>,
     #[serde(default)]
+    lease_start: Option<String>,
+    #[serde(default)]
+    lease_end: Option<String>,
+    #[serde(default)]
     lessor: Option<String>,
     #[serde(default)]
-    notes: Option<String>,
+    ownership_notes: Option<String>,
     #[serde(default)]
     ownership_cost: Option<String>,
 }
@@ -190,12 +316,17 @@ struct AssetFilters {
     status: String,
     equipment_type: String,
     terminal: String,
+    operating_region: String,
     assigned_state: String,
     maintenance_due: String,
     expired_compliance: bool,
     reefer_capable: bool,
     hazmat_capable: bool,
     available_now: bool,
+    maintenance_hold: bool,
+    compliance_hold: bool,
+    dispatch_hold: bool,
+    location_confidence: String,
     out_of_service: bool,
     retired: bool,
     selected_id: String,
@@ -375,6 +506,22 @@ pub fn AssetsPage() -> impl IntoView {
                                 />
                             </label>
                             <label>
+                                <span>"Region"</span>
+                                <input
+                                    type="search"
+                                    placeholder="Region"
+                                    prop:value=move || filters.get().operating_region
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        let query = query.clone();
+                                        move |event| {
+                                            let value = event_target_value(&event);
+                                            navigate(&asset_filter_url_with(&query.get_untracked().to_query_string(), "operating_region", &value), Default::default());
+                                        }
+                                    }
+                                />
+                            </label>
+                            <label>
                                 <span>"Assigned"</span>
                                 <select
                                     prop:value=move || filters.get().assigned_state
@@ -411,6 +558,9 @@ pub fn AssetsPage() -> impl IntoView {
                                 ("reefer_capable", "Reefer"),
                                 ("hazmat_capable", "Hazmat"),
                                 ("available_now", "Available now"),
+                                ("maintenance_hold", "Maintenance hold"),
+                                ("compliance_hold", "Compliance hold"),
+                                ("dispatch_hold", "Dispatch hold"),
                                 ("out_of_service", "Out of service"),
                                 ("retired", "Retired"),
                             ].into_iter().map(|(key, label)| {
@@ -432,6 +582,22 @@ pub fn AssetsPage() -> impl IntoView {
                                     </label>
                                 }
                             }).collect_view()}
+                            <label>
+                                <span>"Confidence"</span>
+                                <input
+                                    type="search"
+                                    placeholder="Confidence"
+                                    prop:value=move || filters.get().location_confidence
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        let query = query.clone();
+                                        move |event| {
+                                            let value = event_target_value(&event);
+                                            navigate(&asset_filter_url_with(&query.get_untracked().to_query_string(), "location_confidence", &value), Default::default());
+                                        }
+                                    }
+                                />
+                            </label>
                             <button
                                 type="button"
                                 on:click={
@@ -643,11 +809,60 @@ pub fn AssetsPage() -> impl IntoView {
                                                 }
                                             >
                                                 <option value="">"Select ownership"</option>
-                                                <option value="company_owned">"Company owned"</option>
+                                                <option value="owned">"Owned"</option>
                                                 <option value="leased">"Leased"</option>
-                                                <option value="owner_operator">"Owner operator"</option>
-                                                <option value="third_party">"Third party"</option>
+                                                <option value="carrier_owned">"Carrier owned"</option>
+                                                <option value="customer_owned">"Customer owned"</option>
+                                                <option value="rented">"Rented"</option>
+                                                <option value="unknown">"Unknown"</option>
                                             </select>
+                                        </label>
+                                        <label>
+                                            <span>"Lessor"</span>
+                                            <input
+                                                prop:value=move || create_draft.get().lessor
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.lessor = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Lease start"</span>
+                                            <input
+                                                type="date"
+                                                prop:value=move || create_draft.get().lease_start
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.lease_start = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Lease end"</span>
+                                            <input
+                                                type="date"
+                                                prop:value=move || create_draft.get().lease_end
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.lease_end = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Ownership notes"</span>
+                                            <input
+                                                prop:value=move || create_draft.get().ownership_notes
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.ownership_notes = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Ownership cost"</span>
+                                            <input
+                                                prop:value=move || create_draft.get().ownership_cost
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.ownership_cost = event_target_value(&event));
+                                                }
+                                            />
                                         </label>
                                         <label>
                                             <span>"Class"</span>
@@ -668,6 +883,107 @@ pub fn AssetsPage() -> impl IntoView {
                                                 }
                                             />
                                         </label>
+                                        <label>
+                                            <span>"Home base"</span>
+                                            <input
+                                                prop:value=move || create_draft.get().home_base
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.home_base = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Yard"</span>
+                                            <input
+                                                prop:value=move || create_draft.get().yard
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.yard = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Region"</span>
+                                            <input
+                                                prop:value=move || create_draft.get().operating_region
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.operating_region = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Current load"</span>
+                                            <input
+                                                prop:value=move || create_draft.get().current_load
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.current_load = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Next load"</span>
+                                            <input
+                                                prop:value=move || create_draft.get().next_planned_load
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.next_planned_load = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Available after"</span>
+                                            <input
+                                                type="datetime-local"
+                                                prop:value=move || create_draft.get().available_after
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.available_after = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Last known location"</span>
+                                            <input
+                                                prop:value=move || create_draft.get().last_known_location
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.last_known_location = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"Confidence"</span>
+                                            <input
+                                                prop:value=move || create_draft.get().location_confidence
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.location_confidence = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>"OOS reason"</span>
+                                            <input
+                                                prop:value=move || create_draft.get().out_of_service_reason
+                                                on:input=move |event| {
+                                                    create_draft.update(|draft| draft.out_of_service_reason = event_target_value(&event));
+                                                }
+                                            />
+                                        </label>
+                                        {[
+                                            ("available_now", "Available now"),
+                                            ("maintenance_hold", "Maintenance hold"),
+                                            ("compliance_hold", "Compliance hold"),
+                                            ("dispatch_hold", "Dispatch hold"),
+                                        ].into_iter().map(|(key, label)| {
+                                            view! {
+                                                <label class="checkbox-filter">
+                                                    <input
+                                                        type="checkbox"
+                                                        prop:checked=move || asset_create_flag(&create_draft.get(), key)
+                                                        on:change=move |event| {
+                                                            create_draft.update(|draft| asset_set_create_flag(draft, key, event_target_checked(&event)));
+                                                        }
+                                                    />
+                                                    <span>{label}</span>
+                                                </label>
+                                            }
+                                        }).collect_view()}
                                         <label>
                                             <span>"Owner"</span>
                                             <input
@@ -735,6 +1051,94 @@ pub fn AssetsPage() -> impl IntoView {
     }
 }
 
+#[component]
+pub fn AssetAssignmentsPage() -> impl IntoView {
+    let params = use_params_map();
+    let assignments = create_rw_signal(Vec::<AssetAssignmentRow>::new());
+    let state = create_rw_signal(AssetShellState::Loading);
+    let asset_id = create_memo(move |_| {
+        params.with(|params| params.get("asset_id").cloned().unwrap_or_default())
+    });
+
+    create_effect(move |_| {
+        let asset_id = asset_id.get();
+        if asset_id.trim().is_empty() {
+            state.set(AssetShellState::Error(
+                "Asset assignment history unavailable.".to_string(),
+            ));
+            assignments.set(Vec::new());
+            return;
+        }
+
+        let route = asset_assignments_route(&asset_id);
+        state.set(AssetShellState::Loading);
+        assignments.set(Vec::new());
+
+        spawn_local(async move {
+            match Request::get(&route).send().await {
+                Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    state.try_set(AssetShellState::PermissionDenied);
+                }
+                Ok(response) if response.ok() => {
+                    match response.json::<AssetAssignmentListResponse>().await {
+                        Ok(payload) if payload.assignments.is_empty() => {
+                            assignments.try_set(payload.assignments);
+                            state.try_set(AssetShellState::Empty);
+                        }
+                        Ok(payload) => {
+                            assignments.try_set(payload.assignments);
+                            state.try_set(AssetShellState::Ready);
+                        }
+                        Err(_) => {
+                            state.try_set(AssetShellState::Error(
+                                "Asset assignment history unavailable.".to_string(),
+                            ));
+                        }
+                    }
+                }
+                Ok(_) | Err(_) => {
+                    state.try_set(AssetShellState::Error(
+                        "Asset assignment history unavailable.".to_string(),
+                    ));
+                }
+            }
+        });
+    });
+
+    view! {
+        <section class="feature-page">
+            <div class="feature-heading">
+                <div>
+                    <p class="eyebrow">"Assets"</p>
+                    <h1>"Assignment History"</h1>
+                </div>
+                <div class="header-actions">
+                    <a class="secondary-action" href="/assets">"Assets"</a>
+                </div>
+            </div>
+            <main class="work-area">
+                <div class="data-panel">
+                    <div class="panel-toolbar">
+                        <h2>{move || asset_id.get()}</h2>
+                    </div>
+                    <div class="table-scroll">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    {ASSIGNMENT_HISTORY_COLUMNS.iter().map(|column| view! { <th>{*column}</th> }).collect_view()}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {move || asset_assignment_history_body(state.get(), assignments.get())}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </main>
+        </section>
+    }
+}
+
 fn asset_table_body(
     state: AssetShellState,
     assets: Vec<AssetRow>,
@@ -771,11 +1175,141 @@ fn asset_state_row(message: &str) -> View {
     .into_view()
 }
 
+fn asset_assignment_history_body(
+    state: AssetShellState,
+    assignments: Vec<AssetAssignmentRow>,
+) -> View {
+    if assignments.is_empty() {
+        return view! {
+            <tr>
+                <td colspan=ASSIGNMENT_HISTORY_COLUMNS.len().to_string() class="empty-state">
+                    {asset_shell_state_label(&state)}
+                </td>
+            </tr>
+        }
+        .into_view();
+    }
+
+    assignments
+        .into_iter()
+        .map(|assignment| {
+            let load_href = asset_assignment_load_href(&assignment);
+            let tracking_href = asset_assignment_tracking_href(&assignment);
+            view! {
+                <tr data-assignment-id=assignment.id.clone()>
+                    <td>{asset_cell(Some(assignment.assignment_type.clone()))}</td>
+                    <td>{asset_assignment_target(&assignment)}</td>
+                    <td>{asset_cell(assignment.status.clone())}</td>
+                    <td>{asset_cell(assignment.assigned_at.clone())}</td>
+                    <td>{asset_cell(assignment.ended_at.clone())}</td>
+                    <td>{asset_cell(assignment.created_by.clone())}</td>
+                    <td>{asset_cell(assignment.reason.clone())}</td>
+                    <td>{asset_assignment_link(load_href, "Loads")}</td>
+                    <td>{asset_assignment_link(tracking_href, "Tracking")}</td>
+                </tr>
+            }
+        })
+        .collect_view()
+}
+
+fn asset_assignment_link(href: Option<String>, label: &'static str) -> View {
+    match href {
+        Some(href) => view! { <a href=href>{label}</a> }.into_view(),
+        None => view! { <span>"-"</span> }.into_view(),
+    }
+}
+
+fn asset_assignment_target(assignment: &AssetAssignmentRow) -> String {
+    match assignment.assignment_type.as_str() {
+        "load" => asset_cell(assignment.load_id.clone()),
+        "driver" => asset_cell(assignment.driver.clone()),
+        "carrier" => asset_cell(assignment.carrier.clone()),
+        "terminal" => asset_cell(assignment.terminal.clone()),
+        "yard" => asset_cell(assignment.yard.clone()),
+        _ => "-".to_string(),
+    }
+}
+
+fn asset_assignments_route(asset_id: &str) -> String {
+    format!(
+        "/api/assets/{}/assignments",
+        urlencoding::encode(asset_id.trim())
+    )
+}
+
+fn asset_assignment_load_href(assignment: &AssetAssignmentRow) -> Option<String> {
+    if assignment
+        .load_href
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return assignment.load_href.clone();
+    }
+
+    assignment
+        .load_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|load_id| format!("/loads?selected_id={}", urlencoding::encode(load_id)))
+}
+
+fn asset_assignment_tracking_href(assignment: &AssetAssignmentRow) -> Option<String> {
+    if assignment
+        .tracking_href
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return assignment.tracking_href.clone();
+    }
+
+    assignment
+        .load_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|load_id| format!("/tracking?load={}", urlencoding::encode(load_id)))
+        .or_else(|| {
+            (!assignment.asset_id.trim().is_empty()).then(|| {
+                format!(
+                    "/tracking?asset={}",
+                    urlencoding::encode(assignment.asset_id.trim())
+                )
+            })
+        })
+}
+
 fn asset_cell(value: Option<String>) -> String {
     value
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "-".to_string())
+}
+
+fn asset_bool_cell(value: Option<bool>, yes: &str, no: &str) -> String {
+    match value {
+        Some(true) => yes.to_string(),
+        Some(false) => no.to_string(),
+        None => "-".to_string(),
+    }
+}
+
+fn asset_hold_cell(asset: &AssetRow) -> String {
+    let mut holds = Vec::new();
+    if asset.maintenance_hold.unwrap_or(false) {
+        holds.push("Maintenance");
+    }
+    if asset.compliance_hold.unwrap_or(false) {
+        holds.push("Compliance");
+    }
+    if asset.dispatch_hold.unwrap_or(false) {
+        holds.push("Dispatch");
+    }
+    if holds.is_empty() {
+        "-".to_string()
+    } else {
+        holds.join(", ")
+    }
 }
 
 fn asset_directory_cells(asset: &AssetRow) -> Vec<String> {
@@ -787,7 +1321,15 @@ fn asset_directory_cells(asset: &AssetRow) -> Vec<String> {
         asset_cell(asset.assigned_driver.clone()),
         asset_cell(asset.assigned_carrier.clone()),
         asset_cell(asset.terminal.clone()),
+        asset_cell(asset.home_base.clone()),
+        asset_cell(asset.yard.clone()),
+        asset_cell(asset.operating_region.clone()),
+        asset_bool_cell(asset.available_now, "Now", "No"),
+        asset_cell(asset.available_after.clone()),
         asset_cell(asset.current_load.clone()),
+        asset_cell(asset.next_planned_load.clone()),
+        asset_hold_cell(asset),
+        asset_cell(asset.location_confidence.clone()),
         asset_cell(asset.equipment_type.clone()),
         asset_cell(asset.vin_or_serial.clone()),
         asset_cell(asset.plate.clone()),
@@ -863,17 +1405,56 @@ fn asset_profile_rows(asset: &AssetRow, permissions: &[String]) -> Vec<(String, 
         ),
         ("Owner".to_string(), asset_cell(asset.owner.clone())),
         ("Lessor".to_string(), sensitive(asset.lessor.clone())),
+        (
+            "Lease start".to_string(),
+            asset_cell(asset.lease_start.clone()),
+        ),
+        ("Lease end".to_string(), asset_cell(asset.lease_end.clone())),
         ("Terminal".to_string(), asset_cell(asset.terminal.clone())),
+        ("Home base".to_string(), asset_cell(asset.home_base.clone())),
+        ("Yard".to_string(), asset_cell(asset.yard.clone())),
+        (
+            "Operating region".to_string(),
+            asset_cell(asset.operating_region.clone()),
+        ),
+        (
+            "Available now".to_string(),
+            asset_bool_cell(asset.available_now, "Yes", "No"),
+        ),
+        (
+            "Available after".to_string(),
+            asset_cell(asset.available_after.clone()),
+        ),
         ("Status".to_string(), asset_cell(asset.status.clone())),
         (
             "Current load".to_string(),
             asset_cell(asset.current_load.clone()),
         ),
         (
+            "Next planned load".to_string(),
+            asset_cell(asset.next_planned_load.clone()),
+        ),
+        ("Availability holds".to_string(), asset_hold_cell(asset)),
+        (
+            "Out-of-service reason".to_string(),
+            asset_cell(asset.out_of_service_reason.clone()),
+        ),
+        (
+            "Location confidence".to_string(),
+            asset_cell(asset.location_confidence.clone()),
+        ),
+        (
+            "Last known location".to_string(),
+            asset_cell(asset.last_known_location.clone()),
+        ),
+        (
             "Current location".to_string(),
             asset_cell(asset.current_location.clone()),
         ),
-        ("Notes".to_string(), asset_cell(asset.notes.clone())),
+        (
+            "Ownership notes".to_string(),
+            asset_cell(asset.ownership_notes.clone()),
+        ),
         (
             "Ownership cost".to_string(),
             sensitive(asset.ownership_cost.clone()),
@@ -950,6 +1531,26 @@ fn asset_create_validation_error(draft: &AssetCreateDraft) -> Option<String> {
     None
 }
 
+fn asset_create_flag(draft: &AssetCreateDraft, key: &str) -> bool {
+    match key {
+        "available_now" => draft.available_now,
+        "maintenance_hold" => draft.maintenance_hold,
+        "compliance_hold" => draft.compliance_hold,
+        "dispatch_hold" => draft.dispatch_hold,
+        _ => false,
+    }
+}
+
+fn asset_set_create_flag(draft: &mut AssetCreateDraft, key: &str, value: bool) {
+    match key {
+        "available_now" => draft.available_now = value,
+        "maintenance_hold" => draft.maintenance_hold = value,
+        "compliance_hold" => draft.compliance_hold = value,
+        "dispatch_hold" => draft.dispatch_hold = value,
+        _ => {}
+    }
+}
+
 fn asset_filtered_list_route(filters: &AssetFilters) -> String {
     let mut params = Vec::new();
     asset_push_param(&mut params, "limit", &filters.limit.to_string());
@@ -963,6 +1564,7 @@ fn asset_filtered_list_route(filters: &AssetFilters) -> String {
     asset_push_param(&mut params, "status", &filters.status);
     asset_push_param(&mut params, "equipment_type", &filters.equipment_type);
     asset_push_param(&mut params, "terminal", &filters.terminal);
+    asset_push_param(&mut params, "operating_region", &filters.operating_region);
     asset_push_param(&mut params, "assigned_state", &filters.assigned_state);
     asset_push_param(&mut params, "maintenance_due", &filters.maintenance_due);
     asset_push_bool_param(
@@ -973,6 +1575,14 @@ fn asset_filtered_list_route(filters: &AssetFilters) -> String {
     asset_push_bool_param(&mut params, "reefer_capable", filters.reefer_capable);
     asset_push_bool_param(&mut params, "hazmat_capable", filters.hazmat_capable);
     asset_push_bool_param(&mut params, "available_now", filters.available_now);
+    asset_push_bool_param(&mut params, "maintenance_hold", filters.maintenance_hold);
+    asset_push_bool_param(&mut params, "compliance_hold", filters.compliance_hold);
+    asset_push_bool_param(&mut params, "dispatch_hold", filters.dispatch_hold);
+    asset_push_param(
+        &mut params,
+        "location_confidence",
+        &filters.location_confidence,
+    );
     asset_push_bool_param(&mut params, "out_of_service", filters.out_of_service);
     asset_push_bool_param(&mut params, "retired", filters.retired);
     format!("/api/assets?{}", params.join("&"))
@@ -985,12 +1595,17 @@ fn asset_filters_from_query(query: &str) -> AssetFilters {
         status: value("status"),
         equipment_type: value("equipment_type"),
         terminal: value("terminal"),
+        operating_region: value("operating_region"),
         assigned_state: value("assigned_state"),
         maintenance_due: value("maintenance_due"),
         expired_compliance: asset_query_bool(query, "expired_compliance"),
         reefer_capable: asset_query_bool(query, "reefer_capable"),
         hazmat_capable: asset_query_bool(query, "hazmat_capable"),
         available_now: asset_query_bool(query, "available_now"),
+        maintenance_hold: asset_query_bool(query, "maintenance_hold"),
+        compliance_hold: asset_query_bool(query, "compliance_hold"),
+        dispatch_hold: asset_query_bool(query, "dispatch_hold"),
+        location_confidence: value("location_confidence"),
         out_of_service: asset_query_bool(query, "out_of_service"),
         retired: asset_query_bool(query, "retired"),
         selected_id: value("selected_id"),
@@ -1007,12 +1622,17 @@ fn asset_filter_url_with(query: &str, key: &str, value: &str) -> String {
         "status" => filters.status = value.trim().to_string(),
         "equipment_type" => filters.equipment_type = value.trim().to_string(),
         "terminal" => filters.terminal = value.trim().to_string(),
+        "operating_region" => filters.operating_region = value.trim().to_string(),
         "assigned_state" => filters.assigned_state = value.trim().to_string(),
         "maintenance_due" => filters.maintenance_due = value.trim().to_string(),
         "expired_compliance" => filters.expired_compliance = asset_bool_value(value),
         "reefer_capable" => filters.reefer_capable = asset_bool_value(value),
         "hazmat_capable" => filters.hazmat_capable = asset_bool_value(value),
         "available_now" => filters.available_now = asset_bool_value(value),
+        "maintenance_hold" => filters.maintenance_hold = asset_bool_value(value),
+        "compliance_hold" => filters.compliance_hold = asset_bool_value(value),
+        "dispatch_hold" => filters.dispatch_hold = asset_bool_value(value),
+        "location_confidence" => filters.location_confidence = value.trim().to_string(),
         "out_of_service" => filters.out_of_service = asset_bool_value(value),
         "retired" => filters.retired = asset_bool_value(value),
         "selected_id" => filters.selected_id = value.trim().to_string(),
@@ -1054,6 +1674,7 @@ fn asset_browser_url(filters: &AssetFilters) -> String {
     asset_push_param(&mut params, "status", &filters.status);
     asset_push_param(&mut params, "equipment_type", &filters.equipment_type);
     asset_push_param(&mut params, "terminal", &filters.terminal);
+    asset_push_param(&mut params, "operating_region", &filters.operating_region);
     asset_push_param(&mut params, "assigned_state", &filters.assigned_state);
     asset_push_param(&mut params, "maintenance_due", &filters.maintenance_due);
     asset_push_bool_param(
@@ -1064,6 +1685,14 @@ fn asset_browser_url(filters: &AssetFilters) -> String {
     asset_push_bool_param(&mut params, "reefer_capable", filters.reefer_capable);
     asset_push_bool_param(&mut params, "hazmat_capable", filters.hazmat_capable);
     asset_push_bool_param(&mut params, "available_now", filters.available_now);
+    asset_push_bool_param(&mut params, "maintenance_hold", filters.maintenance_hold);
+    asset_push_bool_param(&mut params, "compliance_hold", filters.compliance_hold);
+    asset_push_bool_param(&mut params, "dispatch_hold", filters.dispatch_hold);
+    asset_push_param(
+        &mut params,
+        "location_confidence",
+        &filters.location_confidence,
+    );
     asset_push_bool_param(&mut params, "out_of_service", filters.out_of_service);
     asset_push_bool_param(&mut params, "retired", filters.retired);
     if !filters.sort.is_empty() && filters.sort != "unit_number_asc" {
@@ -1089,6 +1718,9 @@ fn asset_filter_flag(filters: &AssetFilters, key: &str) -> bool {
         "reefer_capable" => filters.reefer_capable,
         "hazmat_capable" => filters.hazmat_capable,
         "available_now" => filters.available_now,
+        "maintenance_hold" => filters.maintenance_hold,
+        "compliance_hold" => filters.compliance_hold,
+        "dispatch_hold" => filters.dispatch_hold,
         "out_of_service" => filters.out_of_service,
         "retired" => filters.retired,
         _ => false,
@@ -1303,7 +1935,19 @@ mod tests {
             assigned_driver: Some("R. Driver".to_string()),
             assigned_carrier: Some("Blue Line".to_string()),
             terminal: Some("DFW".to_string()),
+            home_base: Some("Dallas North".to_string()),
+            yard: Some("Yard A".to_string()),
+            operating_region: Some("South".to_string()),
             current_load: Some("LD-42".to_string()),
+            next_planned_load: Some("LD-84".to_string()),
+            available_now: Some(false),
+            available_after: Some("2026-06-06T08:00:00Z".to_string()),
+            out_of_service_reason: Some("PM hold".to_string()),
+            maintenance_hold: Some(true),
+            compliance_hold: Some(false),
+            dispatch_hold: Some(true),
+            location_confidence: Some("gps".to_string()),
+            last_known_location: Some("Dallas, TX".to_string()),
             equipment_type: Some("53 dry van".to_string()),
             vin_or_serial: Some("1FUJGLDR1CLBU0001".to_string()),
             plate: Some("TX-12345".to_string()),
@@ -1323,8 +1967,10 @@ mod tests {
             weight_capacity: None,
             capabilities: None,
             ownership_type: None,
+            lease_start: None,
+            lease_end: None,
             lessor: None,
-            notes: None,
+            ownership_notes: None,
             ownership_cost: None,
         };
 
@@ -1338,7 +1984,15 @@ mod tests {
                 "R. Driver",
                 "Blue Line",
                 "DFW",
+                "Dallas North",
+                "Yard A",
+                "South",
+                "No",
+                "2026-06-06T08:00:00Z",
                 "LD-42",
+                "LD-84",
+                "Maintenance, Dispatch",
+                "gps",
                 "53 dry van",
                 "1FUJGLDR1CLBU0001",
                 "TX-12345",
@@ -1355,30 +2009,35 @@ mod tests {
 
     #[test]
     fn asset_filters_persist_in_url_and_clear_individually() {
-        let query = "asset_type=tractor&status=available&equipment_type=53%20dry%20van&terminal=DFW&assigned_state=assigned&maintenance_due=due&expired_compliance=true&reefer_capable=true&hazmat_capable=true&available_now=true&out_of_service=true&retired=true&selected_id=asset-1";
+        let query = "asset_type=tractor&status=available&equipment_type=53%20dry%20van&terminal=DFW&operating_region=South&assigned_state=assigned&maintenance_due=due&expired_compliance=true&reefer_capable=true&hazmat_capable=true&available_now=true&maintenance_hold=true&compliance_hold=true&dispatch_hold=true&location_confidence=gps&out_of_service=true&retired=true&selected_id=asset-1";
         let filters = asset_filters_from_query(query);
 
         assert_eq!(filters.asset_type, "tractor");
         assert_eq!(filters.status, "available");
         assert_eq!(filters.equipment_type, "53 dry van");
         assert_eq!(filters.terminal, "DFW");
+        assert_eq!(filters.operating_region, "South");
         assert_eq!(filters.assigned_state, "assigned");
         assert_eq!(filters.maintenance_due, "due");
         assert!(filters.expired_compliance);
         assert!(filters.reefer_capable);
         assert!(filters.hazmat_capable);
         assert!(filters.available_now);
+        assert!(filters.maintenance_hold);
+        assert!(filters.compliance_hold);
+        assert!(filters.dispatch_hold);
+        assert_eq!(filters.location_confidence, "gps");
         assert!(filters.out_of_service);
         assert!(filters.retired);
         assert_eq!(filters.selected_id, "asset-1");
 
         assert_eq!(
             asset_filter_url_with(query, "status", ""),
-            "/assets?asset_type=tractor&equipment_type=53%20dry%20van&terminal=DFW&assigned_state=assigned&maintenance_due=due&expired_compliance=true&reefer_capable=true&hazmat_capable=true&available_now=true&out_of_service=true&retired=true&selected_id=asset-1"
+            "/assets?asset_type=tractor&equipment_type=53%20dry%20van&terminal=DFW&operating_region=South&assigned_state=assigned&maintenance_due=due&expired_compliance=true&reefer_capable=true&hazmat_capable=true&available_now=true&maintenance_hold=true&compliance_hold=true&dispatch_hold=true&location_confidence=gps&out_of_service=true&retired=true&selected_id=asset-1"
         );
         assert_eq!(
             asset_filter_url_with(query, "reefer_capable", ""),
-            "/assets?asset_type=tractor&status=available&equipment_type=53%20dry%20van&terminal=DFW&assigned_state=assigned&maintenance_due=due&expired_compliance=true&hazmat_capable=true&available_now=true&out_of_service=true&retired=true&selected_id=asset-1"
+            "/assets?asset_type=tractor&status=available&equipment_type=53%20dry%20van&terminal=DFW&operating_region=South&assigned_state=assigned&maintenance_due=due&expired_compliance=true&hazmat_capable=true&available_now=true&maintenance_hold=true&compliance_hold=true&dispatch_hold=true&location_confidence=gps&out_of_service=true&retired=true&selected_id=asset-1"
         );
         assert_eq!(
             asset_filters_clear_url(query),
@@ -1389,12 +2048,12 @@ mod tests {
     #[test]
     fn asset_filtered_list_route_forwards_supported_filters() {
         let filters = asset_filters_from_query(
-            "asset_type=trailer&status=maintenance&equipment_type=reefer&terminal=LAX&assigned_state=unassigned&maintenance_due=overdue&expired_compliance=true&available_now=true",
+            "asset_type=trailer&status=maintenance&equipment_type=reefer&terminal=LAX&operating_region=West&assigned_state=unassigned&maintenance_due=overdue&expired_compliance=true&available_now=true&maintenance_hold=true&location_confidence=manual",
         );
 
         assert_eq!(
             asset_filtered_list_route(&filters),
-            "/api/assets?limit=25&asset_type=trailer&status=maintenance&equipment_type=reefer&terminal=LAX&assigned_state=unassigned&maintenance_due=overdue&expired_compliance=true&available_now=true"
+            "/api/assets?limit=25&asset_type=trailer&status=maintenance&equipment_type=reefer&terminal=LAX&operating_region=West&assigned_state=unassigned&maintenance_due=overdue&expired_compliance=true&available_now=true&maintenance_hold=true&location_confidence=manual"
         );
     }
 
@@ -1437,7 +2096,19 @@ mod tests {
                 assigned_driver: None,
                 assigned_carrier: None,
                 terminal: Some("DFW".to_string()),
+                home_base: None,
+                yard: None,
+                operating_region: None,
                 current_load: None,
+                next_planned_load: None,
+                available_now: Some(true),
+                available_after: None,
+                out_of_service_reason: None,
+                maintenance_hold: Some(false),
+                compliance_hold: Some(false),
+                dispatch_hold: Some(false),
+                location_confidence: None,
+                last_known_location: None,
                 equipment_type: None,
                 vin_or_serial: None,
                 plate: None,
@@ -1457,8 +2128,10 @@ mod tests {
                 weight_capacity: None,
                 capabilities: None,
                 ownership_type: None,
+                lease_start: None,
+                lease_end: None,
                 lessor: None,
-                notes: None,
+                ownership_notes: None,
                 ownership_cost: None,
             },
             AssetRow {
@@ -1470,7 +2143,19 @@ mod tests {
                 assigned_driver: None,
                 assigned_carrier: None,
                 terminal: Some("LAX".to_string()),
+                home_base: None,
+                yard: None,
+                operating_region: None,
                 current_load: None,
+                next_planned_load: None,
+                available_now: Some(false),
+                available_after: Some("2026-06-08T09:00:00Z".to_string()),
+                out_of_service_reason: Some("Inspection".to_string()),
+                maintenance_hold: Some(true),
+                compliance_hold: Some(false),
+                dispatch_hold: Some(false),
+                location_confidence: Some("manual".to_string()),
+                last_known_location: Some("Los Angeles, CA".to_string()),
                 equipment_type: None,
                 vin_or_serial: None,
                 plate: None,
@@ -1490,8 +2175,10 @@ mod tests {
                 weight_capacity: None,
                 capabilities: None,
                 ownership_type: None,
+                lease_start: None,
+                lease_end: None,
                 lessor: None,
-                notes: None,
+                ownership_notes: None,
                 ownership_cost: None,
             },
         ];
@@ -1523,6 +2210,19 @@ mod tests {
         assert!(readonly_rows.contains(&("Weight capacity".to_string(), "45000 lb".to_string())));
         assert!(readonly_rows.contains(&("Ownership cost".to_string(), "Restricted".to_string())));
         assert!(readonly_rows.contains(&("Lessor".to_string(), "Restricted".to_string())));
+        assert!(readonly_rows.contains(&("Home base".to_string(), "Dallas North".to_string())));
+        assert!(readonly_rows.contains(&("Yard".to_string(), "Yard A".to_string())));
+        assert!(readonly_rows.contains(&("Operating region".to_string(), "South".to_string())));
+        assert!(readonly_rows.contains(&("Available now".to_string(), "No".to_string())));
+        assert!(readonly_rows.contains(&("Next planned load".to_string(), "LD-84".to_string())));
+        assert!(readonly_rows.contains(&(
+            "Availability holds".to_string(),
+            "Maintenance, Dispatch".to_string()
+        )));
+        assert!(readonly_rows.contains(&("Location confidence".to_string(), "gps".to_string())));
+        assert!(
+            readonly_rows.contains(&("Last known location".to_string(), "Dallas, TX".to_string()))
+        );
 
         let sensitive_rows = asset_profile_rows(&asset, &sensitive);
         assert!(sensitive_rows.contains(&("Ownership cost".to_string(), "$1,250/mo".to_string())));
@@ -1563,6 +2263,55 @@ mod tests {
     }
 
     #[test]
+    fn asset_assignment_history_routes_targets_and_links_are_stable() {
+        let load_assignment = AssetAssignmentRow {
+            id: "assign-1".to_string(),
+            asset_id: "asset-100".to_string(),
+            assignment_type: "load".to_string(),
+            load_id: Some("LD-77".to_string()),
+            status: Some("ended".to_string()),
+            reason: Some("Delivered".to_string()),
+            assigned_at: Some("2026-06-05T10:00:00Z".to_string()),
+            ended_at: Some("2026-06-06T10:00:00Z".to_string()),
+            created_by: Some("dispatch@saber.test".to_string()),
+            ..Default::default()
+        };
+        let driver_assignment = AssetAssignmentRow {
+            assignment_type: "driver".to_string(),
+            driver: Some("R. Driver".to_string()),
+            ..load_assignment.clone()
+        };
+        let api_link_assignment = AssetAssignmentRow {
+            load_href: Some("/loads?selected_id=LD-API".to_string()),
+            tracking_href: Some("/tracking?load=LD-API".to_string()),
+            ..load_assignment.clone()
+        };
+
+        assert_eq!(
+            asset_assignments_route(" asset 100 "),
+            "/api/assets/asset%20100/assignments"
+        );
+        assert_eq!(asset_assignment_target(&load_assignment), "LD-77");
+        assert_eq!(asset_assignment_target(&driver_assignment), "R. Driver");
+        assert_eq!(
+            asset_assignment_load_href(&load_assignment).as_deref(),
+            Some("/loads?selected_id=LD-77")
+        );
+        assert_eq!(
+            asset_assignment_tracking_href(&load_assignment).as_deref(),
+            Some("/tracking?load=LD-77")
+        );
+        assert_eq!(
+            asset_assignment_load_href(&api_link_assignment).as_deref(),
+            Some("/loads?selected_id=LD-API")
+        );
+        assert_eq!(
+            asset_assignment_tracking_href(&api_link_assignment).as_deref(),
+            Some("/tracking?load=LD-API")
+        );
+    }
+
+    #[test]
     fn asset_create_workflow_uses_post_route_and_required_payload_contract() {
         let mut draft = AssetCreateDraft::default();
 
@@ -1575,7 +2324,7 @@ mod tests {
         draft.unit_number = "TRK-200".to_string();
         draft.asset_type = "tractor".to_string();
         draft.status = "available".to_string();
-        draft.ownership_type = "company_owned".to_string();
+        draft.ownership_type = "owned".to_string();
         draft.equipment_class = "Class 8".to_string();
 
         assert_eq!(
@@ -1585,6 +2334,9 @@ mod tests {
 
         draft.terminal = "DFW".to_string();
         assert_eq!(asset_create_validation_error(&draft), None);
+        assert!(asset_create_flag(&draft, "available_now"));
+        asset_set_create_flag(&mut draft, "maintenance_hold", true);
+        assert!(asset_create_flag(&draft, "maintenance_hold"));
         assert_eq!(asset_create_mode_url(), "/assets?mode=create");
     }
 
@@ -1606,7 +2358,19 @@ mod tests {
             assigned_driver: Some("R. Driver".to_string()),
             assigned_carrier: Some("Blue Line".to_string()),
             terminal: Some("DFW".to_string()),
+            home_base: Some("Dallas North".to_string()),
+            yard: Some("Yard A".to_string()),
+            operating_region: Some("South".to_string()),
             current_load: Some("LD-42".to_string()),
+            next_planned_load: Some("LD-84".to_string()),
+            available_now: Some(false),
+            available_after: Some("2026-06-06T08:00:00Z".to_string()),
+            out_of_service_reason: Some("PM hold".to_string()),
+            maintenance_hold: Some(true),
+            compliance_hold: Some(false),
+            dispatch_hold: Some(true),
+            location_confidence: Some("gps".to_string()),
+            last_known_location: Some("Dallas, TX".to_string()),
             equipment_type: Some("53 dry van".to_string()),
             vin_or_serial: Some("1FUJGLDR1CLBU0001".to_string()),
             plate: Some("TX-12345".to_string()),
@@ -1626,8 +2390,10 @@ mod tests {
             weight_capacity: Some("45000 lb".to_string()),
             capabilities: Some("reefer hazmat".to_string()),
             ownership_type: Some("leased".to_string()),
+            lease_start: Some("2026-01-01".to_string()),
+            lease_end: Some("2026-12-31".to_string()),
             lessor: Some("LeaseCo".to_string()),
-            notes: Some("Ready for dispatch".to_string()),
+            ownership_notes: Some("Ready for dispatch".to_string()),
             ownership_cost: Some("$1,250/mo".to_string()),
         }
     }

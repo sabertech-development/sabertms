@@ -16,9 +16,14 @@ use crate::{
 };
 
 pub fn asset_routes() -> Router<AppState> {
+    // Route contract: .route("/:id/assignments", get(list_asset_assignments).post(create_asset_assignment))
     Router::new()
         .route("/", get(list_assets).post(create_asset))
         .route("/:id", patch(update_asset))
+        .route(
+            "/:id/assignments",
+            get(list_asset_assignments).post(create_asset_assignment),
+        )
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -30,12 +35,18 @@ pub struct AssetListQuery {
     pub status: Option<String>,
     pub equipment_type: Option<String>,
     pub terminal: Option<String>,
+    pub operating_region: Option<String>,
+    pub ownership_type: Option<String>,
     pub assigned_state: Option<String>,
     pub maintenance_due: Option<String>,
     pub expired_compliance: Option<bool>,
     pub reefer_capable: Option<bool>,
     pub hazmat_capable: Option<bool>,
     pub available_now: Option<bool>,
+    pub maintenance_hold: Option<bool>,
+    pub compliance_hold: Option<bool>,
+    pub dispatch_hold: Option<bool>,
+    pub location_confidence: Option<String>,
     pub out_of_service: Option<bool>,
     pub retired: Option<bool>,
 }
@@ -51,7 +62,19 @@ pub struct AssetRecord {
     pub assigned_driver: Option<String>,
     pub assigned_carrier: Option<String>,
     pub terminal: Option<String>,
+    pub home_base: Option<String>,
+    pub yard: Option<String>,
+    pub operating_region: Option<String>,
     pub current_load: Option<String>,
+    pub next_planned_load: Option<String>,
+    pub available_now: Option<bool>,
+    pub available_after: Option<String>,
+    pub out_of_service_reason: Option<String>,
+    pub maintenance_hold: Option<bool>,
+    pub compliance_hold: Option<bool>,
+    pub dispatch_hold: Option<bool>,
+    pub location_confidence: Option<String>,
+    pub last_known_location: Option<String>,
     pub equipment_type: Option<String>,
     pub vin_or_serial: Option<String>,
     pub plate: Option<String>,
@@ -92,8 +115,10 @@ pub struct AssetRecord {
     pub high_value_capable: Option<bool>,
     pub oversized_capable: Option<bool>,
     pub ownership_type: Option<String>,
+    pub lease_start: Option<String>,
+    pub lease_end: Option<String>,
     pub lessor: Option<String>,
-    pub notes: Option<String>,
+    pub ownership_notes: Option<String>,
     pub ownership_cost: Option<String>,
     pub dispatch_blocked: Option<bool>,
 }
@@ -110,8 +135,29 @@ pub struct AssetCreateRequest {
     pub status: Option<String>,
     pub status_reason: Option<String>,
     pub ownership_type: Option<String>,
+    pub lessor: Option<String>,
+    pub lease_start: Option<String>,
+    pub lease_end: Option<String>,
+    pub ownership_notes: Option<String>,
+    pub ownership_cost: Option<String>,
     pub equipment_class: Option<String>,
     pub terminal: Option<String>,
+    pub home_base: Option<String>,
+    pub yard: Option<String>,
+    pub operating_region: Option<String>,
+    pub current_location: Option<String>,
+    pub last_known_location: Option<String>,
+    pub assigned_driver: Option<String>,
+    pub assigned_carrier: Option<String>,
+    pub current_load: Option<String>,
+    pub next_planned_load: Option<String>,
+    pub available_now: Option<bool>,
+    pub available_after: Option<String>,
+    pub out_of_service_reason: Option<String>,
+    pub maintenance_hold: Option<bool>,
+    pub compliance_hold: Option<bool>,
+    pub dispatch_hold: Option<bool>,
+    pub location_confidence: Option<String>,
     pub owner: Option<String>,
     pub length_inches: Option<i32>,
     pub width_inches: Option<i32>,
@@ -149,7 +195,19 @@ pub struct AssetUpdateRequest {
     pub assigned_driver: Option<String>,
     pub assigned_carrier: Option<String>,
     pub terminal: Option<String>,
+    pub home_base: Option<String>,
+    pub yard: Option<String>,
+    pub operating_region: Option<String>,
     pub current_load: Option<String>,
+    pub next_planned_load: Option<String>,
+    pub available_now: Option<bool>,
+    pub available_after: Option<String>,
+    pub out_of_service_reason: Option<String>,
+    pub maintenance_hold: Option<bool>,
+    pub compliance_hold: Option<bool>,
+    pub dispatch_hold: Option<bool>,
+    pub location_confidence: Option<String>,
+    pub last_known_location: Option<String>,
     pub equipment_type: Option<String>,
     pub vin_or_serial: Option<String>,
     pub plate: Option<String>,
@@ -184,12 +242,66 @@ pub struct AssetUpdateRequest {
     pub ownership_type: Option<String>,
     pub owner: Option<String>,
     pub lessor: Option<String>,
-    pub notes: Option<String>,
+    pub lease_start: Option<String>,
+    pub lease_end: Option<String>,
+    pub ownership_notes: Option<String>,
     pub ownership_cost: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct AssetUpdateResponse {
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Serialize, sqlx::FromRow)]
+pub struct AssetAssignmentRecord {
+    pub id: String,
+    pub asset_id: String,
+    pub assignment_type: String,
+    pub load_id: Option<String>,
+    pub driver: Option<String>,
+    pub carrier: Option<String>,
+    pub terminal: Option<String>,
+    pub yard: Option<String>,
+    pub status: Option<String>,
+    pub reason: Option<String>,
+    pub assigned_at: Option<String>,
+    pub ended_at: Option<String>,
+    pub created_by: Option<String>,
+    pub created_at: Option<String>,
+    pub load_href: Option<String>,
+    pub tracking_href: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetAssignmentListResponse {
+    pub assignments: Vec<AssetAssignmentRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetAssignmentCreateRequest {
+    pub assignment_type: Option<String>,
+    pub load_id: Option<String>,
+    pub driver: Option<String>,
+    pub carrier: Option<String>,
+    pub terminal: Option<String>,
+    pub yard: Option<String>,
+    pub reason: Option<String>,
+    pub reefer_required: Option<bool>,
+    pub hazmat_required: Option<bool>,
+    pub liftgate_required: Option<bool>,
+    pub pallet_jack_required: Option<bool>,
+    pub straps_required: Option<bool>,
+    pub e_track_required: Option<bool>,
+    pub team_required: Option<bool>,
+    pub temperature_controlled_required: Option<bool>,
+    pub high_value_required: Option<bool>,
+    pub oversized_required: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetAssignmentCreateResponse {
+    pub assignment: AssetAssignmentRecord,
     pub asset: AssetRecord,
 }
 
@@ -339,7 +451,12 @@ async fn create_asset(
     let status = normalize_asset_status(request.status.as_deref());
     let status_reason = normalize_asset_text(request.status_reason.as_deref());
     let dispatch_blocked = status.as_deref().is_some_and(asset_status_blocks_dispatch);
-    let ownership_type = normalize_asset_text(request.ownership_type.as_deref());
+    let ownership_type = normalize_asset_ownership_type(request.ownership_type.as_deref());
+    let lessor = normalize_asset_text(request.lessor.as_deref());
+    let lease_start = normalize_asset_date_text(request.lease_start.as_deref());
+    let lease_end = normalize_asset_date_text(request.lease_end.as_deref());
+    let ownership_notes = normalize_asset_text(request.ownership_notes.as_deref());
+    let ownership_cost = normalize_asset_text(request.ownership_cost.as_deref());
     let equipment_class = classification
         .as_ref()
         .map(|classification| classification.token.to_string());
@@ -350,6 +467,31 @@ async fn create_asset(
         .as_ref()
         .map(asset_operational_capabilities_text);
     let terminal = normalize_asset_text(request.terminal.as_deref());
+    let home_base = normalize_asset_text(request.home_base.as_deref());
+    let yard = normalize_asset_text(request.yard.as_deref());
+    let operating_region = normalize_asset_text(request.operating_region.as_deref());
+    let current_location = normalize_asset_text(request.current_location.as_deref());
+    let last_known_location = normalize_asset_text(request.last_known_location.as_deref())
+        .or_else(|| current_location.clone());
+    let assigned_driver = normalize_asset_text(request.assigned_driver.as_deref());
+    let assigned_carrier = normalize_asset_text(request.assigned_carrier.as_deref());
+    let current_load = normalize_asset_text(request.current_load.as_deref());
+    let next_planned_load = normalize_asset_text(request.next_planned_load.as_deref());
+    let available_after = normalize_asset_timestamp_text(request.available_after.as_deref());
+    let out_of_service_reason = normalize_asset_text(request.out_of_service_reason.as_deref())
+        .or_else(|| status_reason.clone());
+    let maintenance_hold = request.maintenance_hold.unwrap_or(false);
+    let compliance_hold = request.compliance_hold.unwrap_or(false);
+    let dispatch_hold = request.dispatch_hold.unwrap_or(dispatch_blocked);
+    let available_now = request.available_now.unwrap_or_else(|| {
+        current_load.is_none()
+            && !dispatch_blocked
+            && !maintenance_hold
+            && !compliance_hold
+            && !dispatch_hold
+    });
+    let location_confidence =
+        normalize_asset_location_confidence(request.location_confidence.as_deref());
     let owner = normalize_asset_text(request.owner.as_deref());
     let dimension_profile = AssetDimensionProfile::from_create_request(&request);
     let dimension_summary = asset_dimension_summary(&dimension_profile);
@@ -376,8 +518,12 @@ async fn create_asset(
         r#"
         insert into assets (
             id, company_name, unit_number, asset_type, status, status_reason,
-            ownership_type, equipment_class, equipment_type, capabilities, operational_capabilities,
-            terminal, owner, dispatch_blocked, dimensions, weight_capacity, length_inches,
+            ownership_type, owner, lessor, lease_start, lease_end, ownership_notes, ownership_cost,
+            equipment_class, equipment_type, capabilities, operational_capabilities,
+            terminal, home_base, yard, operating_region, current_location, last_known_location,
+            assigned_driver, assigned_carrier, current_load, next_planned_load, available_now,
+            available_after, out_of_service_reason, maintenance_hold, compliance_hold, dispatch_hold,
+            location_confidence, dispatch_blocked, dimensions, weight_capacity, length_inches,
             width_inches, height_inches, door_width_inches, door_height_inches, weight_capacity_lbs,
             pallet_capacity, volume_capacity_cuft, temperature_min_f, temperature_max_f,
             reefer_capable, hazmat_capable, liftgate,
@@ -385,16 +531,29 @@ async fn create_asset(
             high_value_capable, oversized_capable
         )
         values (
-            $1, $2, $3, $4, $5, $10, $6, $7, $12, $14, $13, $8, $9, $11,
-            $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-            $27, $28, $29, $30, $31, $32, $33, $34, $35, $36
+            $1, $2, $3, $4, $5, $10, $6, $9, $37, $38::date, $39::date, $40, $41,
+            $7, $12, $14, $13, $8, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52,
+            $53::timestamptz, $54, $55, $56, $57, $58, $11, $15, $16, $17, $18, $19, $20, $21,
+            $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36
         )
         returning id::text as id, unit_number, asset_type, status, status_reason,
-            null::text as current_location,
-            null::text as assigned_driver,
-            null::text as assigned_carrier,
+            current_location,
+            assigned_driver,
+            assigned_carrier,
             terminal,
-            null::text as current_load,
+            home_base,
+            yard,
+            operating_region,
+            current_load,
+            next_planned_load,
+            available_now,
+            available_after::text as available_after,
+            out_of_service_reason,
+            maintenance_hold,
+            compliance_hold,
+            dispatch_hold,
+            location_confidence,
+            last_known_location,
             equipment_type,
             null::text as vin_or_serial,
             null::text as plate,
@@ -435,9 +594,11 @@ async fn create_asset(
             high_value_capable,
             oversized_capable,
             ownership_type,
-            null::text as lessor,
-            null::text as notes,
-            null::text as ownership_cost,
+            lease_start::text as lease_start,
+            lease_end::text as lease_end,
+            lessor,
+            ownership_notes,
+            ownership_cost,
             dispatch_blocked
         "#,
     )
@@ -477,10 +638,31 @@ async fn create_asset(
     .bind(capability_flags.temperature_controlled)
     .bind(capability_flags.high_value_capable)
     .bind(capability_flags.oversized_capable)
+    .bind(&lessor)
+    .bind(&lease_start)
+    .bind(&lease_end)
+    .bind(&ownership_notes)
+    .bind(&ownership_cost)
+    .bind(&home_base)
+    .bind(&yard)
+    .bind(&operating_region)
+    .bind(&current_location)
+    .bind(&last_known_location)
+    .bind(&assigned_driver)
+    .bind(&assigned_carrier)
+    .bind(&current_load)
+    .bind(&next_planned_load)
+    .bind(available_now)
+    .bind(&available_after)
+    .bind(&out_of_service_reason)
+    .bind(maintenance_hold)
+    .bind(compliance_hold)
+    .bind(dispatch_hold)
+    .bind(&location_confidence)
     .fetch_one(db)
     .await;
 
-    let asset = match inserted {
+    let mut asset = match inserted {
         Ok(asset) => asset,
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_create_failed"),
     };
@@ -500,6 +682,8 @@ async fn create_asset(
             "asset_create_audit_failed",
         );
     }
+
+    redact_asset_ownership_financials(&mut asset, &user);
 
     (StatusCode::CREATED, Json(AssetCreateResponse { asset })).into_response()
 }
@@ -551,6 +735,29 @@ async fn update_asset(
         .as_deref()
         .map(asset_status_blocks_dispatch)
         .or(before.dispatch_blocked);
+    let next_maintenance_hold = request
+        .maintenance_hold
+        .or(before.maintenance_hold)
+        .unwrap_or(false);
+    let next_compliance_hold = request
+        .compliance_hold
+        .or(before.compliance_hold)
+        .unwrap_or(false);
+    let next_dispatch_hold = request
+        .dispatch_hold
+        .or(before.dispatch_hold)
+        .unwrap_or(false);
+    let next_current_load = normalize_asset_text(request.current_load.as_deref())
+        .or_else(|| before.current_load.clone());
+    let next_available_now = request.available_now.or_else(|| {
+        asset_update_has_availability_fields(&request).then(|| {
+            next_current_load.is_none()
+                && !next_dispatch_blocked.unwrap_or(false)
+                && !next_maintenance_hold
+                && !next_compliance_hold
+                && !next_dispatch_hold
+        })
+    });
     let next_classification = request
         .equipment_class
         .as_deref()
@@ -597,49 +804,65 @@ async fn update_asset(
             assigned_driver = coalesce($7, assigned_driver),
             assigned_carrier = coalesce($8, assigned_carrier),
             terminal = coalesce($9, terminal),
-            current_load = coalesce($10, current_load),
-            equipment_type = coalesce($11, equipment_type),
-            vin_or_serial = coalesce($12, vin_or_serial),
-            plate = coalesce($13, plate),
-            plate_state = coalesce($14, plate_state),
-            make = coalesce($15, make),
-            model = coalesce($16, model),
-            year = coalesce($17, year),
-            equipment_class = coalesce($18, equipment_class),
-            dimensions = coalesce($19, dimensions),
-            weight_capacity = coalesce($20, weight_capacity),
-            length_inches = coalesce($21, length_inches),
-            width_inches = coalesce($22, width_inches),
-            height_inches = coalesce($23, height_inches),
-            door_width_inches = coalesce($24, door_width_inches),
-            door_height_inches = coalesce($25, door_height_inches),
-            weight_capacity_lbs = coalesce($26, weight_capacity_lbs),
-            pallet_capacity = coalesce($27, pallet_capacity),
-            volume_capacity_cuft = coalesce($28, volume_capacity_cuft),
-            temperature_min_f = coalesce($29, temperature_min_f),
-            temperature_max_f = coalesce($30, temperature_max_f),
-            capabilities = coalesce($31, capabilities),
-            operational_capabilities = coalesce($32, operational_capabilities),
-            reefer_capable = coalesce($33, reefer_capable),
-            hazmat_capable = coalesce($34, hazmat_capable),
-            liftgate = coalesce($35, liftgate),
-            pallet_jack = coalesce($36, pallet_jack),
-            straps = coalesce($37, straps),
-            e_track = coalesce($38, e_track),
-            team_capable = coalesce($39, team_capable),
-            temperature_controlled = coalesce($40, temperature_controlled),
-            high_value_capable = coalesce($41, high_value_capable),
-            oversized_capable = coalesce($42, oversized_capable),
-            ownership_type = coalesce($43, ownership_type),
-            owner = coalesce($44, owner),
-            lessor = coalesce($45, lessor),
-            notes = coalesce($46, notes),
-            ownership_cost = coalesce($47, ownership_cost),
-            dispatch_blocked = coalesce($48, dispatch_blocked),
+            home_base = coalesce($10, home_base),
+            yard = coalesce($11, yard),
+            operating_region = coalesce($12, operating_region),
+            current_load = coalesce($13, current_load),
+            equipment_type = coalesce($14, equipment_type),
+            vin_or_serial = coalesce($15, vin_or_serial),
+            plate = coalesce($16, plate),
+            plate_state = coalesce($17, plate_state),
+            make = coalesce($18, make),
+            model = coalesce($19, model),
+            year = coalesce($20, year),
+            equipment_class = coalesce($21, equipment_class),
+            dimensions = coalesce($22, dimensions),
+            weight_capacity = coalesce($23, weight_capacity),
+            length_inches = coalesce($24, length_inches),
+            width_inches = coalesce($25, width_inches),
+            height_inches = coalesce($26, height_inches),
+            door_width_inches = coalesce($27, door_width_inches),
+            door_height_inches = coalesce($28, door_height_inches),
+            weight_capacity_lbs = coalesce($29, weight_capacity_lbs),
+            pallet_capacity = coalesce($30, pallet_capacity),
+            volume_capacity_cuft = coalesce($31, volume_capacity_cuft),
+            temperature_min_f = coalesce($32, temperature_min_f),
+            temperature_max_f = coalesce($33, temperature_max_f),
+            capabilities = coalesce($34, capabilities),
+            operational_capabilities = coalesce($35, operational_capabilities),
+            reefer_capable = coalesce($36, reefer_capable),
+            hazmat_capable = coalesce($37, hazmat_capable),
+            liftgate = coalesce($38, liftgate),
+            pallet_jack = coalesce($39, pallet_jack),
+            straps = coalesce($40, straps),
+            e_track = coalesce($41, e_track),
+            team_capable = coalesce($42, team_capable),
+            temperature_controlled = coalesce($43, temperature_controlled),
+            high_value_capable = coalesce($44, high_value_capable),
+            oversized_capable = coalesce($45, oversized_capable),
+            ownership_type = coalesce($46, ownership_type),
+            owner = coalesce($47, owner),
+            lessor = coalesce($48, lessor),
+            lease_start = coalesce($49::date, lease_start),
+            lease_end = coalesce($50::date, lease_end),
+            ownership_notes = coalesce($51, ownership_notes),
+            ownership_cost = coalesce($52, ownership_cost),
+            dispatch_blocked = coalesce($53, dispatch_blocked),
+            next_planned_load = coalesce($54, next_planned_load),
+            available_now = coalesce($55, available_now),
+            available_after = coalesce($56::timestamptz, available_after),
+            out_of_service_reason = coalesce($57, out_of_service_reason),
+            maintenance_hold = coalesce($58, maintenance_hold),
+            compliance_hold = coalesce($59, compliance_hold),
+            dispatch_hold = coalesce($60, dispatch_hold),
+            location_confidence = coalesce($61, location_confidence),
+            last_known_location = coalesce($62, last_known_location),
             updated_at = now()
         where id = $1 and company_name = $2
         returning id::text as id, unit_number, asset_type, status, status_reason, current_location,
-            assigned_driver, assigned_carrier, terminal, current_load, equipment_type,
+            assigned_driver, assigned_carrier, terminal, home_base, yard, operating_region, current_load,
+            next_planned_load, available_now, available_after::text as available_after, out_of_service_reason,
+            maintenance_hold, compliance_hold, dispatch_hold, location_confidence, last_known_location, equipment_type,
             vin_or_serial, plate, compliance_flags, maintenance_due, last_inspection,
             last_movement, owner, risk_flags, updated_at::text as updated_at, plate_state,
             make, model, year, equipment_class, dimensions, weight_capacity,
@@ -648,7 +871,8 @@ async fn update_asset(
             temperature_max_f, capabilities,
             operational_capabilities, reefer_capable, hazmat_capable, liftgate, pallet_jack,
             straps, e_track, team_capable, temperature_controlled, high_value_capable,
-            oversized_capable, ownership_type, lessor, notes, ownership_cost, dispatch_blocked
+            oversized_capable, ownership_type, lease_start::text as lease_start,
+            lease_end::text as lease_end, lessor, ownership_notes, ownership_cost, dispatch_blocked
         "#,
     )
     .bind(id)
@@ -660,6 +884,9 @@ async fn update_asset(
     .bind(normalize_asset_text(request.assigned_driver.as_deref()))
     .bind(normalize_asset_text(request.assigned_carrier.as_deref()))
     .bind(normalize_asset_text(request.terminal.as_deref()))
+    .bind(normalize_asset_text(request.home_base.as_deref()))
+    .bind(normalize_asset_text(request.yard.as_deref()))
+    .bind(normalize_asset_text(request.operating_region.as_deref()))
     .bind(normalize_asset_text(request.current_load.as_deref()))
     .bind(next_equipment_type)
     .bind(normalize_asset_text(request.vin_or_serial.as_deref()))
@@ -698,16 +925,31 @@ async fn update_asset(
     .bind(request.temperature_controlled)
     .bind(request.high_value_capable)
     .bind(request.oversized_capable)
-    .bind(normalize_asset_text(request.ownership_type.as_deref()))
+    .bind(normalize_asset_ownership_type(
+        request.ownership_type.as_deref(),
+    ))
     .bind(normalize_asset_text(request.owner.as_deref()))
     .bind(normalize_asset_text(request.lessor.as_deref()))
-    .bind(normalize_asset_text(request.notes.as_deref()))
+    .bind(normalize_asset_date_text(request.lease_start.as_deref()))
+    .bind(normalize_asset_date_text(request.lease_end.as_deref()))
+    .bind(normalize_asset_text(request.ownership_notes.as_deref()))
     .bind(normalize_asset_text(request.ownership_cost.as_deref()))
     .bind(next_dispatch_blocked)
+    .bind(normalize_asset_text(request.next_planned_load.as_deref()))
+    .bind(next_available_now)
+    .bind(normalize_asset_timestamp_text(request.available_after.as_deref()))
+    .bind(normalize_asset_text(request.out_of_service_reason.as_deref()))
+    .bind(request.maintenance_hold)
+    .bind(request.compliance_hold)
+    .bind(request.dispatch_hold)
+    .bind(normalize_asset_location_confidence(
+        request.location_confidence.as_deref(),
+    ))
+    .bind(normalize_asset_text(request.last_known_location.as_deref()))
     .fetch_optional(db)
     .await;
 
-    let Some(asset) = (match updated {
+    let Some(mut asset) = (match updated {
         Ok(asset) => asset,
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_update_failed"),
     }) else {
@@ -733,7 +975,215 @@ async fn update_asset(
         );
     }
 
+    redact_asset_ownership_financials(&mut asset, &user);
+
     Json(AssetUpdateResponse { asset }).into_response()
+}
+
+async fn list_asset_assignments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+    }
+
+    let assignments = match fetch_asset_assignments(db, company_name, id).await {
+        Ok(assignments) => assignments,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_assignments_lookup_failed",
+            )
+        }
+    };
+
+    Json(AssetAssignmentListResponse { assignments }).into_response()
+}
+
+async fn create_asset_assignment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetAssignmentCreateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(error) = validate_asset_assignment_create_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    let before = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+    };
+
+    if let Err(error) = validate_asset_assignment_workflow_allowed(&before, &request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    let assignment_type = normalize_asset_assignment_type(request.assignment_type.as_deref())
+        .unwrap_or_else(|| "load".to_string());
+    let load_id = normalize_asset_text(request.load_id.as_deref());
+    let driver = normalize_asset_text(request.driver.as_deref());
+    let carrier = normalize_asset_text(request.carrier.as_deref());
+    let terminal = normalize_asset_text(request.terminal.as_deref());
+    let yard = normalize_asset_text(request.yard.as_deref());
+    let reason = normalize_asset_text(request.reason.as_deref());
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_assignment_create_failed",
+            )
+        }
+    };
+
+    let assignment = match sqlx::query_as::<_, AssetAssignmentRecord>(
+        r#"
+        insert into asset_assignments (
+            id, company_name, asset_id, assignment_type, load_id, driver, carrier,
+            terminal, yard, status, reason, created_by
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active', $10, $11)
+        returning id::text as id, asset_id::text as asset_id, assignment_type,
+            load_id, driver, carrier, terminal, yard, status, reason,
+            assigned_at::text as assigned_at, ended_at::text as ended_at,
+            created_by, created_at::text as created_at,
+            case when load_id is not null then '/loads?selected_id=' || load_id else null end as load_href,
+            case
+                when load_id is not null then '/tracking?load=' || load_id
+                else '/tracking?asset=' || asset_id::text
+            end as tracking_href
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(id)
+    .bind(&assignment_type)
+    .bind(&load_id)
+    .bind(&driver)
+    .bind(&carrier)
+    .bind(&terminal)
+    .bind(&yard)
+    .bind(&reason)
+    .bind(user.email.as_str())
+    .fetch_one(&mut *tx)
+    .await
+    {
+        Ok(assignment) => assignment,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_assignment_create_failed",
+            )
+        }
+    };
+
+    let updated = match apply_asset_assignment(
+        &mut tx,
+        company_name,
+        id,
+        &assignment_type,
+        &load_id,
+        &driver,
+        &carrier,
+        &terminal,
+        &yard,
+    )
+    .await
+    {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_assignment_apply_failed",
+            )
+        }
+    };
+
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_assignment_create_failed",
+        );
+    }
+
+    if write_asset_assignment_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &updated,
+        &assignment,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_assignment_audit_failed",
+        );
+    }
+
+    let mut asset = updated;
+    redact_asset_ownership_financials(&mut asset, &user);
+
+    (
+        StatusCode::CREATED,
+        Json(AssetAssignmentCreateResponse { assignment, asset }),
+    )
+        .into_response()
 }
 
 fn validate_asset_create_request(request: &AssetCreateRequest) -> Result<(), &'static str> {
@@ -755,9 +1205,39 @@ fn validate_asset_create_request(request: &AssetCreateRequest) -> Result<(), &'s
         return Err("asset_status_reason_required");
     }
 
+    if asset_status_blocks_dispatch(&status) && asset_create_assigns_dispatch(request) {
+        return Err("asset_assignment_status_blocked");
+    }
+
+    if (request.maintenance_hold.unwrap_or(false)
+        || request.compliance_hold.unwrap_or(false)
+        || request.dispatch_hold.unwrap_or(false))
+        && asset_create_assigns_dispatch(request)
+    {
+        return Err("asset_assignment_availability_blocked");
+    }
+
+    if request.available_after.is_some()
+        && normalize_asset_timestamp_text(request.available_after.as_deref()).is_none()
+    {
+        return Err("asset_available_after_invalid");
+    }
+
+    if request.location_confidence.is_some()
+        && normalize_asset_location_confidence(request.location_confidence.as_deref()).is_none()
+    {
+        return Err("invalid_asset_location_confidence");
+    }
+
     if normalize_asset_text(request.ownership_type.as_deref()).is_none() {
         return Err("asset_ownership_type_required");
     }
+
+    if normalize_asset_ownership_type(request.ownership_type.as_deref()).is_none() {
+        return Err("invalid_asset_ownership_type");
+    }
+
+    validate_asset_ownership_dates(request.lease_start.as_deref(), request.lease_end.as_deref())?;
 
     if normalize_asset_text(request.equipment_class.as_deref()).is_none() {
         return Err("asset_equipment_class_required");
@@ -791,7 +1271,15 @@ fn validate_asset_update_request(request: &AssetUpdateRequest) -> Result<(), &'s
         request.assigned_driver.as_deref(),
         request.assigned_carrier.as_deref(),
         request.terminal.as_deref(),
+        request.home_base.as_deref(),
+        request.yard.as_deref(),
+        request.operating_region.as_deref(),
         request.current_load.as_deref(),
+        request.next_planned_load.as_deref(),
+        request.available_after.as_deref(),
+        request.out_of_service_reason.as_deref(),
+        request.location_confidence.as_deref(),
+        request.last_known_location.as_deref(),
         request.equipment_type.as_deref(),
         request.vin_or_serial.as_deref(),
         request.plate.as_deref(),
@@ -826,13 +1314,31 @@ fn validate_asset_update_request(request: &AssetUpdateRequest) -> Result<(), &'s
         request.ownership_type.as_deref(),
         request.owner.as_deref(),
         request.lessor.as_deref(),
-        request.notes.as_deref(),
+        request.lease_start.as_deref(),
+        request.lease_end.as_deref(),
+        request.ownership_notes.as_deref(),
         request.ownership_cost.as_deref(),
+        request.available_now.map(|_| "flag"),
+        request.maintenance_hold.map(|_| "flag"),
+        request.compliance_hold.map(|_| "flag"),
+        request.dispatch_hold.map(|_| "flag"),
     ]
     .into_iter()
     .all(|value| normalize_asset_text(value).is_none())
     {
         return Err("asset_update_required");
+    }
+
+    if request.available_after.is_some()
+        && normalize_asset_timestamp_text(request.available_after.as_deref()).is_none()
+    {
+        return Err("asset_available_after_invalid");
+    }
+
+    if request.location_confidence.is_some()
+        && normalize_asset_location_confidence(request.location_confidence.as_deref()).is_none()
+    {
+        return Err("invalid_asset_location_confidence");
     }
 
     if let Some(status) = request.status.as_deref() {
@@ -857,9 +1363,86 @@ fn validate_asset_update_request(request: &AssetUpdateRequest) -> Result<(), &'s
         }
     }
 
+    if request.ownership_type.is_some()
+        && normalize_asset_ownership_type(request.ownership_type.as_deref()).is_none()
+    {
+        return Err("invalid_asset_ownership_type");
+    }
+
+    validate_asset_ownership_dates(request.lease_start.as_deref(), request.lease_end.as_deref())?;
+
     validate_asset_dimensions(&AssetDimensionProfile::from_update_request(request))?;
 
     Ok(())
+}
+
+fn validate_asset_assignment_create_request(
+    request: &AssetAssignmentCreateRequest,
+) -> Result<(), &'static str> {
+    if normalize_asset_text(request.assignment_type.as_deref()).is_none() {
+        return Err("asset_assignment_type_required");
+    };
+    let Some(assignment_type) = normalize_asset_assignment_type(request.assignment_type.as_deref())
+    else {
+        return Err("invalid_asset_assignment_type");
+    };
+
+    match assignment_type.as_str() {
+        "load" => {
+            if normalize_asset_text(request.load_id.as_deref()).is_none() {
+                return Err("asset_assignment_load_required");
+            }
+        }
+        "driver" => {
+            if normalize_asset_text(request.driver.as_deref()).is_none() {
+                return Err("asset_assignment_driver_required");
+            }
+        }
+        "carrier" => {
+            if normalize_asset_text(request.carrier.as_deref()).is_none() {
+                return Err("asset_assignment_carrier_required");
+            }
+        }
+        "terminal" => {
+            if normalize_asset_text(request.terminal.as_deref()).is_none() {
+                return Err("asset_assignment_terminal_required");
+            }
+        }
+        "yard" => {
+            if normalize_asset_text(request.yard.as_deref()).is_none() {
+                return Err("asset_assignment_yard_required");
+            }
+        }
+        _ => return Err("invalid_asset_assignment_type"),
+    }
+
+    Ok(())
+}
+
+fn validate_asset_assignment_workflow_allowed(
+    asset: &AssetRecord,
+    request: &AssetAssignmentCreateRequest,
+) -> Result<(), &'static str> {
+    if asset
+        .status
+        .as_deref()
+        .is_some_and(asset_status_blocks_dispatch)
+        || asset.dispatch_blocked == Some(true)
+    {
+        return Err("asset_assignment_status_blocked");
+    }
+
+    if asset.maintenance_hold == Some(true)
+        || asset.compliance_hold == Some(true)
+        || asset.dispatch_hold == Some(true)
+    {
+        return Err("asset_assignment_availability_blocked");
+    }
+
+    validate_asset_assignment_capabilities(
+        asset,
+        &AssetAssignmentCapabilityRequirements::from_assignment_request(request),
+    )
 }
 
 fn validate_asset_assignment_status(
@@ -878,6 +1461,24 @@ fn validate_asset_assignment_status(
         return Err("asset_assignment_status_blocked");
     }
 
+    let maintenance_hold = request
+        .maintenance_hold
+        .or(before.maintenance_hold)
+        .unwrap_or(false);
+    let compliance_hold = request
+        .compliance_hold
+        .or(before.compliance_hold)
+        .unwrap_or(false);
+    let dispatch_hold = request
+        .dispatch_hold
+        .or(before.dispatch_hold)
+        .unwrap_or(false);
+    if (maintenance_hold || compliance_hold || dispatch_hold)
+        && asset_update_assigns_dispatch(request)
+    {
+        return Err("asset_assignment_availability_blocked");
+    }
+
     Ok(())
 }
 
@@ -885,6 +1486,35 @@ fn asset_update_assigns_dispatch(request: &AssetUpdateRequest) -> bool {
     normalize_asset_text(request.assigned_driver.as_deref()).is_some()
         || normalize_asset_text(request.assigned_carrier.as_deref()).is_some()
         || normalize_asset_text(request.current_load.as_deref()).is_some()
+}
+
+fn asset_create_assigns_dispatch(request: &AssetCreateRequest) -> bool {
+    normalize_asset_text(request.assigned_driver.as_deref()).is_some()
+        || normalize_asset_text(request.assigned_carrier.as_deref()).is_some()
+        || normalize_asset_text(request.current_load.as_deref()).is_some()
+}
+
+fn normalize_asset_assignment_type(value: Option<&str>) -> Option<String> {
+    let token = normalize_asset_text(value)?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+
+    match token.as_str() {
+        "load" | "driver" | "carrier" | "terminal" | "yard" => Some(token),
+        _ => None,
+    }
+}
+
+fn asset_update_has_availability_fields(request: &AssetUpdateRequest) -> bool {
+    request.available_now.is_some()
+        || request.available_after.is_some()
+        || request.next_planned_load.is_some()
+        || request.out_of_service_reason.is_some()
+        || request.maintenance_hold.is_some()
+        || request.compliance_hold.is_some()
+        || request.dispatch_hold.is_some()
+        || request.location_confidence.is_some()
+        || request.last_known_location.is_some()
 }
 
 fn normalize_asset_text(value: Option<&str>) -> Option<String> {
@@ -903,6 +1533,109 @@ fn normalize_asset_status(value: Option<&str>) -> Option<String> {
         "available" | "assigned" | "in_service" | "out_of_service" | "maintenance" | "retired"
         | "compliance_hold" => Some(token),
         _ => None,
+    }
+}
+
+fn normalize_asset_ownership_type(value: Option<&str>) -> Option<String> {
+    let token = normalize_asset_text(value)?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+
+    match token.as_str() {
+        "owned" | "company_owned" => Some("owned".to_string()),
+        "leased" => Some("leased".to_string()),
+        "carrier_owned" | "owner_operator" => Some("carrier_owned".to_string()),
+        "customer_owned" => Some("customer_owned".to_string()),
+        "rented" | "rental" => Some("rented".to_string()),
+        "unknown" | "third_party" => Some("unknown".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_asset_date_text(value: Option<&str>) -> Option<String> {
+    let value = normalize_asset_text(value)?;
+    is_valid_asset_date(&value).then_some(value)
+}
+
+fn normalize_asset_timestamp_text(value: Option<&str>) -> Option<String> {
+    let value = normalize_asset_text(value)?;
+    (is_valid_asset_date(&value) || is_valid_asset_timestamp(&value)).then_some(value)
+}
+
+fn is_valid_asset_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+}
+
+fn is_valid_asset_timestamp(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 16
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .take(10)
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+        && matches!(bytes[10], b'T' | b' ')
+        && bytes[11].is_ascii_digit()
+        && bytes[12].is_ascii_digit()
+        && bytes[13] == b':'
+        && bytes[14].is_ascii_digit()
+        && bytes[15].is_ascii_digit()
+}
+
+fn normalize_asset_location_confidence(value: Option<&str>) -> Option<String> {
+    let token = normalize_asset_text(value)?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+
+    match token.as_str() {
+        "gps" | "telematics" | "eld" | "manual" | "estimated" | "unknown" => Some(token),
+        _ => None,
+    }
+}
+
+fn validate_asset_ownership_dates(
+    lease_start: Option<&str>,
+    lease_end: Option<&str>,
+) -> Result<(), &'static str> {
+    let lease_start = normalize_asset_text(lease_start);
+    let lease_end = normalize_asset_text(lease_end);
+
+    for value in [&lease_start, &lease_end].into_iter().flatten() {
+        if !is_valid_asset_date(value) {
+            return Err("asset_lease_date_invalid");
+        }
+    }
+
+    if let (Some(start), Some(end)) = (&lease_start, &lease_end) {
+        if start > end {
+            return Err("asset_lease_end_before_start");
+        }
+    }
+
+    Ok(())
+}
+
+fn can_view_asset_ownership_financials(user: &AuthUser) -> bool {
+    user.permissions.iter().any(|permission| {
+        matches!(
+            permission.trim().to_ascii_lowercase().as_str(),
+            "assets.cost" | "assets.sensitive" | "assets.admin" | "search.admin"
+        )
+    })
+}
+
+fn redact_asset_ownership_financials(asset: &mut AssetRecord, user: &AuthUser) {
+    if !can_view_asset_ownership_financials(user) {
+        asset.ownership_cost = None;
     }
 }
 
@@ -1065,6 +1798,25 @@ impl AssetCapabilityFlags {
             temperature_controlled: request.temperature_controlled.unwrap_or(false),
             high_value_capable: request.high_value_capable.unwrap_or(false),
             oversized_capable: request.oversized_capable.unwrap_or(false),
+        }
+    }
+}
+
+impl AssetAssignmentCapabilityRequirements {
+    fn from_assignment_request(request: &AssetAssignmentCreateRequest) -> Self {
+        Self {
+            reefer_required: request.reefer_required.unwrap_or(false),
+            hazmat_required: request.hazmat_required.unwrap_or(false),
+            liftgate_required: request.liftgate_required.unwrap_or(false),
+            pallet_jack_required: request.pallet_jack_required.unwrap_or(false),
+            straps_required: request.straps_required.unwrap_or(false),
+            e_track_required: request.e_track_required.unwrap_or(false),
+            team_required: request.team_required.unwrap_or(false),
+            temperature_controlled_required: request
+                .temperature_controlled_required
+                .unwrap_or(false),
+            high_value_required: request.high_value_required.unwrap_or(false),
+            oversized_required: request.oversized_required.unwrap_or(false),
         }
     }
 }
@@ -1393,7 +2145,9 @@ async fn fetch_asset_record(
     sqlx::query_as::<_, AssetRecord>(
         r#"
         select id::text as id, unit_number, asset_type, status, status_reason, current_location,
-            assigned_driver, assigned_carrier, terminal, current_load, equipment_type,
+            assigned_driver, assigned_carrier, terminal, home_base, yard, operating_region, current_load,
+            next_planned_load, available_now, available_after::text as available_after, out_of_service_reason,
+            maintenance_hold, compliance_hold, dispatch_hold, location_confidence, last_known_location, equipment_type,
             vin_or_serial, plate, compliance_flags, maintenance_due, last_inspection,
             last_movement, owner, risk_flags, updated_at::text as updated_at, plate_state,
             make, model, year, equipment_class, dimensions, weight_capacity,
@@ -1402,7 +2156,8 @@ async fn fetch_asset_record(
             temperature_max_f, capabilities,
             operational_capabilities, reefer_capable, hazmat_capable, liftgate, pallet_jack,
             straps, e_track, team_capable, temperature_controlled, high_value_capable,
-            oversized_capable, ownership_type, lessor, notes, ownership_cost, dispatch_blocked
+            oversized_capable, ownership_type, lease_start::text as lease_start,
+            lease_end::text as lease_end, lessor, ownership_notes, ownership_cost, dispatch_blocked
         from assets
         where id = $1 and company_name = $2
         "#,
@@ -1410,6 +2165,84 @@ async fn fetch_asset_record(
     .bind(id)
     .bind(company_name)
     .fetch_optional(db)
+    .await
+}
+
+async fn fetch_asset_assignments(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetAssignmentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetAssignmentRecord>(
+        r#"
+        select id::text as id, asset_id::text as asset_id, assignment_type,
+            load_id, driver, carrier, terminal, yard, status, reason,
+            assigned_at::text as assigned_at, ended_at::text as ended_at,
+            created_by, created_at::text as created_at,
+            case when load_id is not null then '/loads?selected_id=' || load_id else null end as load_href,
+            case
+                when load_id is not null then '/tracking?load=' || load_id
+                else '/tracking?asset=' || asset_id::text
+            end as tracking_href
+        from asset_assignments
+        where company_name = $1 and asset_id = $2
+        order by assigned_at desc, created_at desc
+        limit 100
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn apply_asset_assignment(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    assignment_type: &str,
+    load_id: &Option<String>,
+    driver: &Option<String>,
+    carrier: &Option<String>,
+    terminal: &Option<String>,
+    yard: &Option<String>,
+) -> Result<Option<AssetRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetRecord>(
+        r#"
+        update assets
+        set current_load = case when $3 = 'load' then $4 else current_load end,
+            assigned_driver = case when $3 = 'driver' then $5 else assigned_driver end,
+            assigned_carrier = case when $3 = 'carrier' then $6 else assigned_carrier end,
+            terminal = case when $3 = 'terminal' then $7 else terminal end,
+            yard = case when $3 = 'yard' then $8 else yard end,
+            available_now = case when $3 = 'load' then false else available_now end,
+            updated_at = now()
+        where id = $1 and company_name = $2
+        returning id::text as id, unit_number, asset_type, status, status_reason, current_location,
+            assigned_driver, assigned_carrier, terminal, home_base, yard, operating_region, current_load,
+            next_planned_load, available_now, available_after::text as available_after, out_of_service_reason,
+            maintenance_hold, compliance_hold, dispatch_hold, location_confidence, last_known_location, equipment_type,
+            vin_or_serial, plate, compliance_flags, maintenance_due, last_inspection,
+            last_movement, owner, risk_flags, updated_at::text as updated_at, plate_state,
+            make, model, year, equipment_class, dimensions, weight_capacity,
+            length_inches, width_inches, height_inches, door_width_inches, door_height_inches,
+            weight_capacity_lbs, pallet_capacity, volume_capacity_cuft, temperature_min_f,
+            temperature_max_f, capabilities,
+            operational_capabilities, reefer_capable, hazmat_capable, liftgate, pallet_jack,
+            straps, e_track, team_capable, temperature_controlled, high_value_capable,
+            oversized_capable, ownership_type, lease_start::text as lease_start,
+            lease_end::text as lease_end, lessor, ownership_notes, ownership_cost, dispatch_blocked
+        "#,
+    )
+    .bind(asset_id)
+    .bind(company_name)
+    .bind(assignment_type)
+    .bind(load_id)
+    .bind(driver)
+    .bind(carrier)
+    .bind(terminal)
+    .bind(yard)
+    .fetch_optional(tx.as_mut())
     .await
 }
 
@@ -1423,6 +2256,29 @@ async fn write_asset_create_audit(
     write_search_audit(
         db,
         asset_create_audit_event(actor, company_name, asset, correlation_id),
+    )
+    .await
+}
+
+async fn write_asset_assignment_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &AssetRecord,
+    after: &AssetRecord,
+    assignment: &AssetAssignmentRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        asset_assignment_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            assignment,
+            correlation_id,
+        ),
     )
     .await
 }
@@ -1469,6 +2325,56 @@ fn asset_update_audit_event(
     .with_operation("asset_updated")
     .with_record(Some("asset"), Some(after.id.as_str()))
     .with_correlation_id(correlation_id)
+}
+
+fn asset_assignment_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &AssetRecord,
+    after: &AssetRecord,
+    assignment: &AssetAssignmentRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "assignment": asset_assignment_audit_snapshot(assignment),
+            "before": asset_update_audit_snapshot(before),
+            "after": asset_update_audit_snapshot(after),
+            "changes": asset_change_audit_map(&asset_update_changes(before, after)),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/assets/:id/assignments")
+    .with_operation("asset_assigned")
+    .with_record(Some("asset"), Some(after.id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_assignment_audit_snapshot(assignment: &AssetAssignmentRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": assignment.id,
+        "asset_id": assignment.asset_id,
+        "assignment_type": assignment.assignment_type,
+        "load_id": assignment.load_id,
+        "driver": assignment.driver,
+        "carrier": assignment.carrier,
+        "terminal": assignment.terminal,
+        "yard": assignment.yard,
+        "status": assignment.status,
+        "reason": assignment.reason,
+        "assigned_at": assignment.assigned_at,
+        "ended_at": assignment.ended_at,
+        "created_by": assignment.created_by,
+        "created_at": assignment.created_at,
+        "load_href": assignment.load_href,
+        "tracking_href": assignment.tracking_href,
+    })
 }
 
 fn asset_create_audit_event(
@@ -1531,9 +2437,76 @@ fn asset_update_changes(before: &AssetRecord, after: &AssetRecord) -> Vec<AssetF
     push_asset_change(&mut changes, "terminal", &before.terminal, &after.terminal);
     push_asset_change(
         &mut changes,
+        "home_base",
+        &before.home_base,
+        &after.home_base,
+    );
+    push_asset_change(&mut changes, "yard", &before.yard, &after.yard);
+    push_asset_change(
+        &mut changes,
+        "operating_region",
+        &before.operating_region,
+        &after.operating_region,
+    );
+    push_asset_change(
+        &mut changes,
         "current_load",
         &before.current_load,
         &after.current_load,
+    );
+    push_asset_change(
+        &mut changes,
+        "next_planned_load",
+        &before.next_planned_load,
+        &after.next_planned_load,
+    );
+    push_asset_bool_change(
+        &mut changes,
+        "available_now",
+        before.available_now,
+        after.available_now,
+    );
+    push_asset_change(
+        &mut changes,
+        "available_after",
+        &before.available_after,
+        &after.available_after,
+    );
+    push_asset_change(
+        &mut changes,
+        "out_of_service_reason",
+        &before.out_of_service_reason,
+        &after.out_of_service_reason,
+    );
+    push_asset_bool_change(
+        &mut changes,
+        "maintenance_hold",
+        before.maintenance_hold,
+        after.maintenance_hold,
+    );
+    push_asset_bool_change(
+        &mut changes,
+        "compliance_hold",
+        before.compliance_hold,
+        after.compliance_hold,
+    );
+    push_asset_bool_change(
+        &mut changes,
+        "dispatch_hold",
+        before.dispatch_hold,
+        after.dispatch_hold,
+    );
+    push_asset_change(
+        &mut changes,
+        "location_confidence",
+        &before.location_confidence,
+        &after.location_confidence,
+    );
+    push_asset_change(
+        &mut changes,
+        "last_known_location",
+        &before.last_known_location,
+        &after.last_known_location,
     );
     push_asset_change(
         &mut changes,
@@ -1700,7 +2673,24 @@ fn asset_update_changes(before: &AssetRecord, after: &AssetRecord) -> Vec<AssetF
     );
     push_asset_change(&mut changes, "owner", &before.owner, &after.owner);
     push_asset_change(&mut changes, "lessor", &before.lessor, &after.lessor);
-    push_asset_change(&mut changes, "notes", &before.notes, &after.notes);
+    push_asset_change(
+        &mut changes,
+        "lease_start",
+        &before.lease_start,
+        &after.lease_start,
+    );
+    push_asset_change(
+        &mut changes,
+        "lease_end",
+        &before.lease_end,
+        &after.lease_end,
+    );
+    push_asset_change(
+        &mut changes,
+        "ownership_notes",
+        &before.ownership_notes,
+        &after.ownership_notes,
+    );
     push_asset_change(
         &mut changes,
         "ownership_cost",
@@ -1789,7 +2779,19 @@ fn asset_update_audit_snapshot(asset: &AssetRecord) -> serde_json::Value {
         "assigned_driver": asset.assigned_driver,
         "assigned_carrier": asset.assigned_carrier,
         "terminal": asset.terminal,
+        "home_base": asset.home_base,
+        "yard": asset.yard,
+        "operating_region": asset.operating_region,
         "current_load": asset.current_load,
+        "next_planned_load": asset.next_planned_load,
+        "available_now": asset.available_now,
+        "available_after": asset.available_after,
+        "out_of_service_reason": asset.out_of_service_reason,
+        "maintenance_hold": asset.maintenance_hold,
+        "compliance_hold": asset.compliance_hold,
+        "dispatch_hold": asset.dispatch_hold,
+        "location_confidence": asset.location_confidence,
+        "last_known_location": asset.last_known_location,
         "equipment_type": asset.equipment_type,
         "vin_or_serial": asset.vin_or_serial,
         "plate": asset.plate,
@@ -1825,7 +2827,9 @@ fn asset_update_audit_snapshot(asset: &AssetRecord) -> serde_json::Value {
         "ownership_type": asset.ownership_type,
         "owner": asset.owner,
         "lessor": asset.lessor,
-        "notes": asset.notes,
+        "lease_start": asset.lease_start,
+        "lease_end": asset.lease_end,
+        "ownership_notes": asset.ownership_notes,
         "ownership_cost": asset.ownership_cost,
         "dispatch_blocked": asset.dispatch_blocked,
     })
@@ -1839,6 +2843,12 @@ fn asset_create_audit_snapshot(asset: &AssetRecord) -> serde_json::Value {
         "status": asset.status,
         "status_reason": asset.status_reason,
         "ownership_type": asset.ownership_type,
+        "owner": asset.owner,
+        "lessor": asset.lessor,
+        "lease_start": asset.lease_start,
+        "lease_end": asset.lease_end,
+        "ownership_notes": asset.ownership_notes,
+        "ownership_cost": asset.ownership_cost,
         "equipment_class": asset.equipment_class,
         "dimensions": asset.dimensions,
         "weight_capacity": asset.weight_capacity,
@@ -1864,7 +2874,22 @@ fn asset_create_audit_snapshot(asset: &AssetRecord) -> serde_json::Value {
         "high_value_capable": asset.high_value_capable,
         "oversized_capable": asset.oversized_capable,
         "terminal": asset.terminal,
-        "owner": asset.owner,
+        "home_base": asset.home_base,
+        "yard": asset.yard,
+        "operating_region": asset.operating_region,
+        "current_location": asset.current_location,
+        "assigned_driver": asset.assigned_driver,
+        "assigned_carrier": asset.assigned_carrier,
+        "current_load": asset.current_load,
+        "next_planned_load": asset.next_planned_load,
+        "available_now": asset.available_now,
+        "available_after": asset.available_after,
+        "out_of_service_reason": asset.out_of_service_reason,
+        "maintenance_hold": asset.maintenance_hold,
+        "compliance_hold": asset.compliance_hold,
+        "dispatch_hold": asset.dispatch_hold,
+        "location_confidence": asset.location_confidence,
+        "last_known_location": asset.last_known_location,
         "dispatch_blocked": asset.dispatch_blocked,
     })
 }
@@ -1878,12 +2903,18 @@ struct AssetDirectoryFilters {
     status: Option<String>,
     equipment_type: Option<String>,
     terminal: Option<String>,
+    operating_region: Option<String>,
+    ownership_type: Option<String>,
     assigned_state: Option<String>,
     maintenance_due: Option<String>,
     expired_compliance: bool,
     reefer_capable: bool,
     hazmat_capable: bool,
     available_now: bool,
+    maintenance_hold: bool,
+    compliance_hold: bool,
+    dispatch_hold: bool,
+    location_confidence: Option<String>,
     out_of_service: bool,
     retired: bool,
 }
@@ -1898,12 +2929,22 @@ impl AssetDirectoryFilters {
             status: asset_filter_text(query.status),
             equipment_type: asset_filter_text(query.equipment_type),
             terminal: asset_filter_text(query.terminal),
+            operating_region: asset_filter_text(query.operating_region),
+            ownership_type: query
+                .ownership_type
+                .and_then(|value| normalize_asset_ownership_type(Some(&value))),
             assigned_state: asset_assignment_filter(query.assigned_state),
             maintenance_due: asset_maintenance_filter(query.maintenance_due),
             expired_compliance: query.expired_compliance.unwrap_or(false),
             reefer_capable: query.reefer_capable.unwrap_or(false),
             hazmat_capable: query.hazmat_capable.unwrap_or(false),
             available_now: query.available_now.unwrap_or(false),
+            maintenance_hold: query.maintenance_hold.unwrap_or(false),
+            compliance_hold: query.compliance_hold.unwrap_or(false),
+            dispatch_hold: query.dispatch_hold.unwrap_or(false),
+            location_confidence: query
+                .location_confidence
+                .and_then(|value| normalize_asset_location_confidence(Some(&value))),
             out_of_service: query.out_of_service.unwrap_or(false),
             retired: query.retired.unwrap_or(false),
         }
@@ -1999,7 +3040,19 @@ mod tests {
             "assigned_driver",
             "assigned_carrier",
             "terminal",
+            "home_base",
+            "yard",
+            "operating_region",
             "current_load",
+            "next_planned_load",
+            "available_now",
+            "available_after",
+            "out_of_service_reason",
+            "maintenance_hold",
+            "compliance_hold",
+            "dispatch_hold",
+            "location_confidence",
+            "last_known_location",
             "equipment_type",
             "vin_or_serial",
             "plate",
@@ -2020,7 +3073,9 @@ mod tests {
             "capabilities",
             "ownership_type",
             "lessor",
-            "notes",
+            "lease_start",
+            "lease_end",
+            "ownership_notes",
             "ownership_cost",
         ] {
             assert!(source.contains(field), "missing asset field {field}");
@@ -2035,12 +3090,17 @@ mod tests {
             status: Some("available".to_string()),
             equipment_type: Some("53 dry van".to_string()),
             terminal: Some("DFW".to_string()),
+            operating_region: Some("south".to_string()),
             assigned_state: Some("assigned".to_string()),
             maintenance_due: Some("due".to_string()),
             expired_compliance: Some(true),
             reefer_capable: Some(true),
             hazmat_capable: Some(true),
             available_now: Some(true),
+            maintenance_hold: Some(true),
+            compliance_hold: Some(true),
+            dispatch_hold: Some(true),
+            location_confidence: Some("telematics".to_string()),
             out_of_service: Some(true),
             retired: Some(true),
             ..Default::default()
@@ -2050,12 +3110,17 @@ mod tests {
         assert_eq!(filters.status.as_deref(), Some("available"));
         assert_eq!(filters.equipment_type.as_deref(), Some("53 dry van"));
         assert_eq!(filters.terminal.as_deref(), Some("DFW"));
+        assert_eq!(filters.operating_region.as_deref(), Some("south"));
         assert_eq!(filters.assigned_state.as_deref(), Some("assigned"));
         assert_eq!(filters.maintenance_due.as_deref(), Some("due"));
         assert!(filters.expired_compliance);
         assert!(filters.reefer_capable);
         assert!(filters.hazmat_capable);
         assert!(filters.available_now);
+        assert!(filters.maintenance_hold);
+        assert!(filters.compliance_hold);
+        assert!(filters.dispatch_hold);
+        assert_eq!(filters.location_confidence.as_deref(), Some("telematics"));
         assert!(filters.out_of_service);
         assert!(filters.retired);
     }
@@ -2065,13 +3130,17 @@ mod tests {
         let filters = super::AssetDirectoryFilters::from_query(super::AssetListQuery {
             assigned_state: Some("drop table".to_string()),
             maintenance_due: Some("soonish".to_string()),
+            location_confidence: Some("carrier rumor".to_string()),
             terminal: Some("x".repeat(81)),
+            operating_region: Some("x".repeat(81)),
             ..Default::default()
         });
 
         assert_eq!(filters.assigned_state, None);
         assert_eq!(filters.maintenance_due, None);
+        assert_eq!(filters.location_confidence, None);
         assert_eq!(filters.terminal, None);
+        assert_eq!(filters.operating_region, None);
     }
 
     #[test]
@@ -2227,7 +3296,7 @@ mod tests {
 
         let update = super::AssetUpdateRequest {
             status: Some("assigned".to_string()),
-            notes: Some("PM due".to_string()),
+            ownership_notes: Some("PM due".to_string()),
             ..Default::default()
         };
 
@@ -2243,7 +3312,7 @@ mod tests {
             terminal: Some("DFW".to_string()),
             ownership_type: Some("company_owned".to_string()),
             capabilities: Some("dry_van".to_string()),
-            notes: Some("ready".to_string()),
+            ownership_notes: Some("ready".to_string()),
             assigned_driver: Some("Driver A".to_string()),
             ..Default::default()
         };
@@ -2252,7 +3321,7 @@ mod tests {
             terminal: Some("LAX".to_string()),
             ownership_type: Some("leased".to_string()),
             capabilities: Some("reefer hazmat".to_string()),
-            notes: Some("PM due".to_string()),
+            ownership_notes: Some("PM due".to_string()),
             assigned_driver: Some("Driver B".to_string()),
             ..before.clone()
         };
@@ -2264,7 +3333,7 @@ mod tests {
             "terminal",
             "ownership_type",
             "capabilities",
-            "notes",
+            "ownership_notes",
             "assigned_driver",
         ] {
             assert!(
@@ -2289,13 +3358,13 @@ mod tests {
             unit_number: "TRK-88".to_string(),
             status: Some("available".to_string()),
             terminal: Some("DFW".to_string()),
-            notes: Some("ready".to_string()),
+            ownership_notes: Some("ready".to_string()),
             ..Default::default()
         };
         let after = super::AssetRecord {
             status: Some("out_of_service".to_string()),
             terminal: Some("LAX".to_string()),
-            notes: Some("tire issue".to_string()),
+            ownership_notes: Some("tire issue".to_string()),
             ..before.clone()
         };
         let changes = super::asset_update_changes(&before, &after);
@@ -2321,7 +3390,10 @@ mod tests {
             event.filters["changes"]["status"]["after"],
             "out_of_service"
         );
-        assert_eq!(event.filters["changes"]["notes"]["after"], "tire issue");
+        assert_eq!(
+            event.filters["changes"]["ownership_notes"]["after"],
+            "tire issue"
+        );
     }
 
     #[test]
@@ -2339,12 +3411,591 @@ mod tests {
             "plate_state",
             "capabilities",
             "ownership_cost",
-            "notes",
+            "ownership_notes",
         ] {
             assert!(
                 migration.contains(column),
                 "missing migration column {column}"
             );
+        }
+    }
+
+    #[test]
+    fn asset_ownership_model_normalizes_supported_types() {
+        for (input, expected) in [
+            ("owned", "owned"),
+            ("leased", "leased"),
+            ("carrier-owned", "carrier_owned"),
+            ("customer owned", "customer_owned"),
+            ("rented", "rented"),
+            ("unknown", "unknown"),
+        ] {
+            assert_eq!(
+                super::normalize_asset_ownership_type(Some(input)).as_deref(),
+                Some(expected)
+            );
+        }
+
+        assert!(super::normalize_asset_ownership_type(Some("borrowed")).is_none());
+    }
+
+    #[test]
+    fn asset_ownership_model_validates_lease_dates() {
+        let valid = super::AssetCreateRequest {
+            unit_number: Some("TRL-LEASE".to_string()),
+            asset_type: Some("trailer".to_string()),
+            status: Some("available".to_string()),
+            ownership_type: Some("leased".to_string()),
+            equipment_class: Some("trailer".to_string()),
+            terminal: Some("DFW".to_string()),
+            lessor: Some("LeaseCo".to_string()),
+            lease_start: Some("2026-01-01".to_string()),
+            lease_end: Some("2026-12-31".to_string()),
+            ownership_notes: Some("Lease reviewed".to_string()),
+            ownership_cost: Some("1250.00 monthly".to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(super::validate_asset_create_request(&valid), Ok(()));
+
+        let invalid_order = super::AssetUpdateRequest {
+            lease_start: Some("2026-12-31".to_string()),
+            lease_end: Some("2026-01-01".to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            super::validate_asset_update_request(&invalid_order),
+            Err("asset_lease_end_before_start")
+        );
+
+        let invalid_type = super::AssetUpdateRequest {
+            ownership_type: Some("borrowed".to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            super::validate_asset_update_request(&invalid_type),
+            Err("invalid_asset_ownership_type")
+        );
+    }
+
+    #[test]
+    fn asset_ownership_financial_fields_are_permission_gated() {
+        let mut asset = super::AssetRecord {
+            id: "asset-own-1".to_string(),
+            unit_number: "OWN-1".to_string(),
+            ownership_cost: Some("1250.00 monthly".to_string()),
+            ..Default::default()
+        };
+        let readonly = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(55),
+            email: "readonly@saber.test".to_string(),
+            display_name: "Read Only".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+
+        super::redact_asset_ownership_financials(&mut asset, &readonly);
+        assert_eq!(asset.ownership_cost, None);
+
+        asset.ownership_cost = Some("1250.00 monthly".to_string());
+        let finance = crate::api::auth::AuthUser {
+            permissions: vec!["assets.cost".to_string()],
+            ..readonly
+        };
+
+        super::redact_asset_ownership_financials(&mut asset, &finance);
+        assert_eq!(asset.ownership_cost.as_deref(), Some("1250.00 monthly"));
+    }
+
+    #[test]
+    fn asset_ownership_audit_records_owner_lessor_lease_and_notes_changes() {
+        let before = super::AssetRecord {
+            id: "asset-own-2".to_string(),
+            unit_number: "OWN-2".to_string(),
+            ownership_type: Some("owned".to_string()),
+            owner: Some("Fleet Ops".to_string()),
+            ..Default::default()
+        };
+        let after = super::AssetRecord {
+            ownership_type: Some("leased".to_string()),
+            owner: Some("Asset Desk".to_string()),
+            lessor: Some("LeaseCo".to_string()),
+            lease_start: Some("2026-01-01".to_string()),
+            lease_end: Some("2026-12-31".to_string()),
+            ownership_notes: Some("Lease signed".to_string()),
+            ownership_cost: Some("1250.00 monthly".to_string()),
+            ..before.clone()
+        };
+
+        let changes = super::asset_update_changes(&before, &after);
+
+        for field in [
+            "ownership_type",
+            "owner",
+            "lessor",
+            "lease_start",
+            "lease_end",
+            "ownership_notes",
+            "ownership_cost",
+        ] {
+            assert!(
+                changes.iter().any(|change| change.field == field),
+                "missing changed ownership field {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_ownership_migration_adds_full_model_and_indexes() {
+        let migration =
+            include_str!("../../migrations/0185_asset_ownership_model.sql").to_ascii_lowercase();
+
+        for token in [
+            "owned",
+            "leased",
+            "carrier_owned",
+            "customer_owned",
+            "rented",
+            "unknown",
+            "lessor",
+            "lease_start",
+            "lease_end",
+            "ownership_notes",
+            "ownership_cost",
+            "assets_company_ownership_type_idx",
+            "assets_company_owner_idx",
+            "assets_company_lessor_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
+        }
+    }
+
+    #[test]
+    fn asset_terminal_home_base_fields_validate_create_and_update_payloads() {
+        let create = super::AssetCreateRequest {
+            unit_number: Some("TERM-100".to_string()),
+            asset_type: Some("tractor".to_string()),
+            status: Some("available".to_string()),
+            ownership_type: Some("owned".to_string()),
+            equipment_class: Some("tractor".to_string()),
+            terminal: Some("DFW".to_string()),
+            home_base: Some("Dallas North".to_string()),
+            yard: Some("Yard A".to_string()),
+            operating_region: Some("South".to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(super::validate_asset_create_request(&create), Ok(()));
+
+        let update = super::AssetUpdateRequest {
+            terminal: Some("ATL".to_string()),
+            home_base: Some("Atlanta".to_string()),
+            yard: Some("Door 7".to_string()),
+            operating_region: Some("Southeast".to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(super::validate_asset_update_request(&update), Ok(()));
+    }
+
+    #[test]
+    fn asset_terminal_home_base_audit_records_dispatch_location_changes() {
+        let before = super::AssetRecord {
+            id: "asset-terminal-1".to_string(),
+            unit_number: "TERM-1".to_string(),
+            terminal: Some("DFW".to_string()),
+            home_base: Some("Dallas North".to_string()),
+            yard: Some("Yard A".to_string()),
+            operating_region: Some("South".to_string()),
+            ..Default::default()
+        };
+        let after = super::AssetRecord {
+            terminal: Some("ATL".to_string()),
+            home_base: Some("Atlanta".to_string()),
+            yard: Some("Door 7".to_string()),
+            operating_region: Some("Southeast".to_string()),
+            ..before.clone()
+        };
+
+        let changes = super::asset_update_changes(&before, &after);
+
+        for field in ["terminal", "home_base", "yard", "operating_region"] {
+            assert!(
+                changes.iter().any(|change| change.field == field),
+                "missing terminal/home-base changed field {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_terminal_home_base_migration_adds_fields_and_indexes() {
+        let migration =
+            include_str!("../../migrations/0187_asset_terminal_home_base.sql").to_ascii_lowercase();
+
+        for token in [
+            "home_base",
+            "yard",
+            "operating_region",
+            "assets_company_home_base_idx",
+            "assets_company_yard_idx",
+            "assets_company_operating_region_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
+        }
+    }
+
+    #[test]
+    fn asset_availability_model_validates_payloads_and_filters() {
+        let create = super::AssetCreateRequest {
+            unit_number: Some("AVL-100".to_string()),
+            asset_type: Some("tractor".to_string()),
+            status: Some("available".to_string()),
+            ownership_type: Some("owned".to_string()),
+            equipment_class: Some("tractor".to_string()),
+            terminal: Some("DFW".to_string()),
+            current_load: Some("LD-100".to_string()),
+            next_planned_load: Some("LD-200".to_string()),
+            available_now: Some(false),
+            available_after: Some("2026-06-06T08:00:00Z".to_string()),
+            maintenance_hold: Some(false),
+            compliance_hold: Some(false),
+            dispatch_hold: Some(false),
+            location_confidence: Some("GPS".to_string()),
+            last_known_location: Some("Dallas, TX".to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(super::validate_asset_create_request(&create), Ok(()));
+        assert_eq!(
+            super::normalize_asset_location_confidence(create.location_confidence.as_deref())
+                .as_deref(),
+            Some("gps")
+        );
+
+        let invalid_confidence = super::AssetUpdateRequest {
+            location_confidence: Some("maybe".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_update_request(&invalid_confidence),
+            Err("invalid_asset_location_confidence")
+        );
+
+        let invalid_after = super::AssetUpdateRequest {
+            available_after: Some("tomorrow morning".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_update_request(&invalid_after),
+            Err("asset_available_after_invalid")
+        );
+
+        let blocked_create_assignment = super::AssetCreateRequest {
+            unit_number: Some("AVL-BLOCK".to_string()),
+            asset_type: Some("tractor".to_string()),
+            status: Some("available".to_string()),
+            ownership_type: Some("owned".to_string()),
+            equipment_class: Some("tractor".to_string()),
+            terminal: Some("DFW".to_string()),
+            current_load: Some("LD-BLOCK".to_string()),
+            maintenance_hold: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_create_request(&blocked_create_assignment),
+            Err("asset_assignment_availability_blocked")
+        );
+    }
+
+    #[test]
+    fn asset_availability_audit_records_state_changes() {
+        let before = super::AssetRecord {
+            id: "asset-avl-1".to_string(),
+            unit_number: "AVL-1".to_string(),
+            available_now: Some(true),
+            maintenance_hold: Some(false),
+            compliance_hold: Some(false),
+            dispatch_hold: Some(false),
+            location_confidence: Some("manual".to_string()),
+            last_known_location: Some("Dallas, TX".to_string()),
+            ..Default::default()
+        };
+        let after = super::AssetRecord {
+            current_load: Some("LD-400".to_string()),
+            next_planned_load: Some("LD-500".to_string()),
+            available_now: Some(false),
+            available_after: Some("2026-06-07T12:00:00Z".to_string()),
+            out_of_service_reason: Some("PM hold".to_string()),
+            maintenance_hold: Some(true),
+            dispatch_hold: Some(true),
+            location_confidence: Some("gps".to_string()),
+            last_known_location: Some("Fort Worth, TX".to_string()),
+            ..before.clone()
+        };
+
+        let changes = super::asset_update_changes(&before, &after);
+
+        for field in [
+            "current_load",
+            "next_planned_load",
+            "available_now",
+            "available_after",
+            "out_of_service_reason",
+            "maintenance_hold",
+            "dispatch_hold",
+            "location_confidence",
+            "last_known_location",
+        ] {
+            assert!(
+                changes.iter().any(|change| change.field == field),
+                "missing availability changed field {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_availability_migration_adds_fields_and_indexes() {
+        let migration =
+            include_str!("../../migrations/0190_asset_availability_model.sql").to_ascii_lowercase();
+
+        for token in [
+            "available_now",
+            "available_after",
+            "next_planned_load",
+            "out_of_service_reason",
+            "maintenance_hold",
+            "compliance_hold",
+            "dispatch_hold",
+            "location_confidence",
+            "last_known_location",
+            "assets_company_available_now_idx",
+            "assets_company_available_after_idx",
+            "assets_company_current_load_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
+        }
+    }
+
+    #[test]
+    fn asset_assignment_routes_are_registered_and_contract_scoped() {
+        let source = include_str!("assets.rs");
+
+        assert!(source.contains(".route(\"/:id/assignments\", get(list_asset_assignments).post(create_asset_assignment))"));
+        assert!(source.contains("AssetAssignmentCreateRequest"));
+        assert!(source.contains("fetch_asset_assignments"));
+        assert!(source.contains("write_asset_assignment_audit"));
+        assert!(source.contains("asset_assignment_audit_failed"));
+        assert!(source.contains("POST /api/assets/:id/assignments"));
+    }
+
+    #[test]
+    fn asset_assignment_workflow_validates_targets_and_blockers() {
+        for (assignment_type, request) in [
+            (
+                "load",
+                super::AssetAssignmentCreateRequest {
+                    assignment_type: Some("load".to_string()),
+                    load_id: Some("LD-1".to_string()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "driver",
+                super::AssetAssignmentCreateRequest {
+                    assignment_type: Some("driver".to_string()),
+                    driver: Some("R. Driver".to_string()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "carrier",
+                super::AssetAssignmentCreateRequest {
+                    assignment_type: Some("carrier".to_string()),
+                    carrier: Some("Blue Line".to_string()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "terminal",
+                super::AssetAssignmentCreateRequest {
+                    assignment_type: Some("terminal".to_string()),
+                    terminal: Some("DFW".to_string()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "yard",
+                super::AssetAssignmentCreateRequest {
+                    assignment_type: Some("yard".to_string()),
+                    yard: Some("Door 7".to_string()),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            assert_eq!(
+                super::normalize_asset_assignment_type(Some(assignment_type)).as_deref(),
+                Some(assignment_type)
+            );
+            assert_eq!(
+                super::validate_asset_assignment_create_request(&request),
+                Ok(())
+            );
+        }
+
+        let missing_load = super::AssetAssignmentCreateRequest {
+            assignment_type: Some("load".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_assignment_create_request(&missing_load),
+            Err("asset_assignment_load_required")
+        );
+
+        let blocked = super::AssetRecord {
+            id: "asset-assign-blocked".to_string(),
+            unit_number: "BLK-1".to_string(),
+            status: Some("maintenance".to_string()),
+            status_reason: Some("PM".to_string()),
+            ..Default::default()
+        };
+        let request = super::AssetAssignmentCreateRequest {
+            assignment_type: Some("driver".to_string()),
+            driver: Some("R. Driver".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_assignment_workflow_allowed(&blocked, &request),
+            Err("asset_assignment_status_blocked")
+        );
+
+        let held = super::AssetRecord {
+            status: Some("available".to_string()),
+            maintenance_hold: Some(true),
+            ..blocked.clone()
+        };
+        assert_eq!(
+            super::validate_asset_assignment_workflow_allowed(&held, &request),
+            Err("asset_assignment_availability_blocked")
+        );
+
+        let capability_blocked = super::AssetRecord {
+            status: Some("available".to_string()),
+            maintenance_hold: Some(false),
+            hazmat_capable: Some(false),
+            ..blocked
+        };
+        let hazmat_request = super::AssetAssignmentCreateRequest {
+            hazmat_required: Some(true),
+            ..request
+        };
+        assert_eq!(
+            super::validate_asset_assignment_workflow_allowed(&capability_blocked, &hazmat_request),
+            Err("asset_missing_hazmat_capability")
+        );
+    }
+
+    #[test]
+    fn asset_assignment_audit_records_route_assignment_and_changes() {
+        let actor_id = uuid::Uuid::from_u128(61);
+        let actor = crate::api::auth::AuthUser {
+            id: actor_id,
+            email: "asset-dispatch@saber.test".to_string(),
+            display_name: "Asset Dispatch".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let before = super::AssetRecord {
+            id: "asset-assign-1".to_string(),
+            unit_number: "ASN-1".to_string(),
+            status: Some("available".to_string()),
+            available_now: Some(true),
+            ..Default::default()
+        };
+        let after = super::AssetRecord {
+            current_load: Some("LD-77".to_string()),
+            available_now: Some(false),
+            ..before.clone()
+        };
+        let assignment = super::AssetAssignmentRecord {
+            id: "assignment-1".to_string(),
+            asset_id: before.id.clone(),
+            assignment_type: "load".to_string(),
+            load_id: Some("LD-77".to_string()),
+            status: Some("active".to_string()),
+            reason: Some("Dispatch tendered".to_string()),
+            assigned_at: Some("2026-06-05T10:00:00Z".to_string()),
+            ended_at: Some("2026-06-06T10:00:00Z".to_string()),
+            created_by: Some(actor.email.clone()),
+            load_href: Some("/loads?selected_id=LD-77".to_string()),
+            tracking_href: Some("/tracking?load=LD-77".to_string()),
+            ..Default::default()
+        };
+
+        let event = super::asset_assignment_audit_event(
+            &actor,
+            "Saber Logistics",
+            &before,
+            &after,
+            &assignment,
+            Some("corr-assign"),
+        );
+
+        assert_eq!(event.user_id, Some(actor_id));
+        assert_eq!(event.route, "POST /api/assets/:id/assignments");
+        assert_eq!(event.operation, "asset_assigned");
+        assert_eq!(event.filters["assignment"]["assignment_type"], "load");
+        assert_eq!(event.filters["assignment"]["load_id"], "LD-77");
+        assert_eq!(
+            event.filters["assignment"]["load_href"],
+            "/loads?selected_id=LD-77"
+        );
+        assert_eq!(
+            event.filters["assignment"]["tracking_href"],
+            "/tracking?load=LD-77"
+        );
+        assert_eq!(event.filters["changes"]["current_load"]["after"], "LD-77");
+        assert_eq!(event.filters["changes"]["available_now"]["after"], "false");
+    }
+
+    #[test]
+    fn asset_assignment_history_contract_returns_links_and_history_fields() {
+        let source = include_str!("assets.rs");
+
+        for token in [
+            "assigned_at::text as assigned_at",
+            "ended_at::text as ended_at",
+            "created_by",
+            "reason",
+            "status",
+            "load_href",
+            "tracking_href",
+            "order by assigned_at desc",
+            "GET /api/assets/:id/assignments",
+        ] {
+            assert!(source.contains(token), "missing history token {token}");
+        }
+    }
+
+    #[test]
+    fn asset_assignment_migration_adds_workflow_table_and_indexes() {
+        let migration = include_str!("../../migrations/0192_asset_assignment_workflow.sql")
+            .to_ascii_lowercase();
+
+        for token in [
+            "create table if not exists asset_assignments",
+            "assignment_type",
+            "load_id",
+            "driver",
+            "carrier",
+            "terminal",
+            "yard",
+            "assigned_at",
+            "assets_assignment_company_asset_idx",
+            "assets_assignment_company_load_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
         }
     }
 

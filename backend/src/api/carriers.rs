@@ -34,6 +34,7 @@ pub fn carrier_routes() -> Router<AppState> {
             "/:id/authority",
             get(get_carrier_authority).put(verify_carrier_authority),
         )
+        .route("/:id/performance", get(get_carrier_performance))
         .route(
             "/:id/packet",
             get(get_carrier_packet).put(update_carrier_packet),
@@ -52,6 +53,10 @@ pub fn carrier_routes() -> Router<AppState> {
             get(list_carrier_contacts).post(create_carrier_contact),
         )
         .route("/:id/contacts/:contact_id", patch(update_carrier_contact))
+        .route(
+            "/:id/claims-incidents",
+            get(get_carrier_claims_incidents).put(put_carrier_claims_incidents),
+        )
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -72,6 +77,19 @@ pub struct CarrierRecord {
     pub compliance_state: Option<String>,
     pub preferred_lanes: Option<String>,
     pub equipment_types: Option<String>,
+    #[serde(default)]
+    pub equipment_profile: Vec<String>,
+    pub assignment_eligible: bool,
+    pub assignment_state: Option<String>,
+    pub assignment_blockers: Vec<String>,
+    pub assignment_override_allowed: bool,
+    pub capacity_label: Option<String>,
+    pub equipment_count: Option<i64>,
+    pub available_capacity: Option<i64>,
+    pub recurring_capacity: Option<String>,
+    pub seasonal_capacity: Option<String>,
+    pub preferred_regions: Option<String>,
+    pub capacity_notes: Option<String>,
     pub open_loads: Option<i64>,
     pub last_load: Option<String>,
     pub on_time_score: Option<String>,
@@ -119,6 +137,139 @@ pub struct CarrierListResponse {
     pub carriers: Vec<CarrierRecord>,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CarrierLanePerformanceSummary {
+    pub lane: String,
+    pub loads_completed: i64,
+    pub on_time_delivery_rate: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CarrierPerformanceInputs {
+    loads_completed: i64,
+    on_time_pickups: i64,
+    pickup_appointments: i64,
+    on_time_deliveries: i64,
+    delivery_appointments: i64,
+    tenders_accepted: i64,
+    tenders_offered: i64,
+    fall_offs: i64,
+    tracking_updates_due: i64,
+    tracking_updates_on_time: i64,
+    check_calls_due: i64,
+    check_calls_on_time: i64,
+    gps_updates_due: i64,
+    gps_updates_on_time: i64,
+    eta_updates_due: i64,
+    eta_updates_on_time: i64,
+    customer_updates_due: i64,
+    customer_updates_ready: i64,
+    late_responses: i64,
+    failed_contact_attempts: i64,
+    claims_count: i64,
+    damage_count: i64,
+    late_paperwork_count: i64,
+    billing_disputes_count: i64,
+    customer_complaints_count: i64,
+    revenue_cents: Option<i64>,
+    cost_cents: Option<i64>,
+    last_used_date: Option<String>,
+    lane_performance: Vec<CarrierLanePerformanceSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CarrierPerformanceSummary {
+    pub carrier_id: Uuid,
+    pub carrier_name: String,
+    pub loads_completed: i64,
+    pub on_time_pickup_rate: Option<f64>,
+    pub on_time_delivery_rate: Option<f64>,
+    pub tender_acceptance_rate: Option<f64>,
+    pub fall_off_rate: Option<f64>,
+    pub tracking_responsiveness_rate: Option<f64>,
+    pub tracking_responsiveness_score: Option<i32>,
+    pub tracking_responsiveness_state: String,
+    pub tracking_responsiveness_tasks_route: Option<String>,
+    pub tracking_responsiveness_inputs: CarrierTrackingResponsivenessInputs,
+    pub claims_count: i64,
+    pub damage_count: i64,
+    pub late_paperwork_count: i64,
+    pub billing_disputes_count: i64,
+    pub customer_complaints_count: i64,
+    pub lane_performance: Vec<CarrierLanePerformanceSummary>,
+    pub last_used_date: Option<String>,
+    pub financial_restricted: bool,
+    pub revenue_cents: Option<i64>,
+    pub cost_cents: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierPerformanceResponse {
+    pub performance: CarrierPerformanceSummary,
+}
+
+#[derive(Debug, FromRow)]
+struct CarrierPerformanceSourceRow {
+    carrier_name: String,
+    loads_completed: i64,
+    on_time_pickups: i64,
+    pickup_appointments: i64,
+    on_time_deliveries: i64,
+    delivery_appointments: i64,
+    tenders_accepted: i64,
+    tenders_offered: i64,
+    fall_offs: i64,
+    tracking_updates_due: i64,
+    tracking_updates_on_time: i64,
+    check_calls_due: i64,
+    check_calls_on_time: i64,
+    gps_updates_due: i64,
+    gps_updates_on_time: i64,
+    eta_updates_due: i64,
+    eta_updates_on_time: i64,
+    customer_updates_due: i64,
+    customer_updates_ready: i64,
+    late_responses: i64,
+    failed_contact_attempts: i64,
+    claims_count: i64,
+    damage_count: i64,
+    late_paperwork_count: i64,
+    billing_disputes_count: i64,
+    customer_complaints_count: i64,
+    revenue_cents: Option<i64>,
+    cost_cents: Option<i64>,
+    last_used_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct CarrierTrackingResponsivenessInputs {
+    pub check_calls_due: i64,
+    pub check_calls_on_time: i64,
+    pub gps_updates_due: i64,
+    pub gps_updates_on_time: i64,
+    pub eta_updates_due: i64,
+    pub eta_updates_on_time: i64,
+    pub customer_updates_due: i64,
+    pub customer_updates_ready: i64,
+    pub late_responses: i64,
+    pub failed_contact_attempts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CarrierTrackingResponsivenessScore {
+    pub score: Option<i32>,
+    pub state: String,
+    pub tasks_route: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct CarrierLanePerformanceRow {
+    lane: String,
+    loads_completed: i64,
+    on_time_deliveries: i64,
+    delivery_appointments: i64,
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct CarrierCreateRequest {
     pub legal_name: Option<String>,
@@ -138,6 +289,14 @@ pub struct CarrierCreateRequest {
     pub remittance_address: Option<String>,
     pub operating_regions: Option<String>,
     pub equipment_offered: Option<String>,
+    #[serde(default)]
+    pub equipment_profile: Vec<String>,
+    pub equipment_count: Option<i64>,
+    pub available_capacity: Option<i64>,
+    pub recurring_capacity: Option<String>,
+    pub seasonal_capacity: Option<String>,
+    pub preferred_regions: Option<String>,
+    pub capacity_notes: Option<String>,
     pub notes: Option<String>,
 }
 
@@ -162,6 +321,13 @@ pub struct CarrierUpdateRequest {
     pub banking_profile: Option<String>,
     pub operating_regions: Option<String>,
     pub equipment_offered: Option<String>,
+    pub equipment_profile: Option<Vec<String>>,
+    pub equipment_count: Option<i64>,
+    pub available_capacity: Option<i64>,
+    pub recurring_capacity: Option<String>,
+    pub seasonal_capacity: Option<String>,
+    pub preferred_regions: Option<String>,
+    pub capacity_notes: Option<String>,
     pub notes: Option<String>,
     pub mc_number: Option<String>,
     pub dot_number: Option<String>,
@@ -227,6 +393,84 @@ pub struct CarrierContactUpdateRequest {
 pub struct CarrierContactUpdateResponse {
     pub contact: CarrierContactRecord,
     pub changed_fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq, Eq)]
+pub struct CarrierClaimIncidentRecord {
+    pub id: Uuid,
+    pub carrier_id: Uuid,
+    pub record_type: String,
+    pub claim_number: Option<String>,
+    pub title: String,
+    pub severity: String,
+    pub status: String,
+    pub owner: Option<String>,
+    pub load_id: Option<Uuid>,
+    pub document_id: Option<Uuid>,
+    pub task_id: Option<Uuid>,
+    pub amount_cents: Option<i64>,
+    pub description: Option<String>,
+    pub resolution: Option<String>,
+    pub occurred_on: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub load_route: Option<String>,
+    pub document_route: Option<String>,
+    pub task_route: Option<String>,
+    pub sensitive_restricted: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierClaimIncidentRequest {
+    pub id: Option<Uuid>,
+    pub record_type: Option<String>,
+    pub claim_number: Option<String>,
+    pub title: Option<String>,
+    pub severity: Option<String>,
+    pub status: Option<String>,
+    pub owner: Option<String>,
+    pub load_id: Option<Uuid>,
+    pub document_id: Option<Uuid>,
+    pub task_id: Option<Uuid>,
+    pub amount_cents: Option<i64>,
+    pub description: Option<String>,
+    pub resolution: Option<String>,
+    pub occurred_on: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierClaimsIncidentsRequest {
+    #[serde(default)]
+    pub records: Vec<CarrierClaimIncidentRequest>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierClaimsIncidentsResponse {
+    pub carrier_id: Uuid,
+    pub records: Vec<CarrierClaimIncidentRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CarrierClaimIncidentValues {
+    records: Vec<CarrierClaimIncidentValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CarrierClaimIncidentValue {
+    id: Uuid,
+    record_type: String,
+    claim_number: Option<String>,
+    title: String,
+    severity: String,
+    status: String,
+    owner: Option<String>,
+    load_id: Option<Uuid>,
+    document_id: Option<Uuid>,
+    task_id: Option<Uuid>,
+    amount_cents: Option<i64>,
+    description: Option<String>,
+    resolution: Option<String>,
+    occurred_on: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -907,7 +1151,24 @@ async fn list_carriers(
                case when lower(status) = 'active' then 'satisfactory' else 'review' end as safety_state,
                case when lower(status) = 'active' then 'eligible' else 'failed' end as compliance_state,
                null::text as preferred_lanes,
-               null::text as equipment_types,
+               coalesce(nullif(array_to_string(carrier_equipment_profile, ', '), ''), equipment_offered) as equipment_types,
+               coalesce(carrier_equipment_profile, array[]::text[]) as equipment_profile,
+               (lower(status) = 'active') as assignment_eligible,
+               case when lower(status) = 'active' then 'eligible' else 'blocked' end as assignment_state,
+               case when lower(status) = 'active' then array[]::text[] else array['carrier_status_blocked']::text[] end as assignment_blockers,
+               (lower(status) in ('blocked', 'compliance_hold', 'insurance_hold', 'do_not_use')) as assignment_override_allowed,
+               case
+                   when equipment_count is not null and available_capacity is not null then equipment_count::text || ' trucks / ' || available_capacity::text || ' available'
+                   when equipment_count is not null then equipment_count::text || ' trucks'
+                   when available_capacity is not null then available_capacity::text || ' available'
+                   else null
+               end as capacity_label,
+               equipment_count,
+               available_capacity,
+               recurring_capacity,
+               seasonal_capacity,
+               preferred_regions,
+               capacity_notes,
                null::bigint as open_loads,
                null::text as last_load,
                null::text as on_time_score,
@@ -962,7 +1223,7 @@ async fn list_carriers(
             from carrier_packets
             where company_name = $1
         ) cp on cp.carrier_id = c.id
-        where company_name = $1
+        where c.company_name = $1
           and (
               $2 = '%%'
               or
@@ -970,19 +1231,28 @@ async fn list_carriers(
               or coalesce(mc_number, '') ilike $2 escape '\'
               or coalesce(dot_number, '') ilike $2 escape '\'
               or coalesce(email, '') ilike $2 escape '\'
+              or coalesce(recurring_capacity, '') ilike $2 escape '\'
+              or coalesce(seasonal_capacity, '') ilike $2 escape '\'
+              or coalesce(preferred_regions, '') ilike $2 escape '\'
+              or coalesce(capacity_notes, '') ilike $2 escape '\'
           )
-          and ($3 = '' or lower(status) = $3)
-          and ($4 = '' or case when lower(status) = 'active' then 'satisfactory' else 'review' end = $4)
-          and ($5 = '')
-          and ($6 = '')
-          and ($7 = '')
-          and ($8 = '')
+          and ($3 = '' or lower(c.status) = $3)
+          and ($4 = '' or case when lower(c.status) = 'active' then 'satisfactory' else 'review' end = $4)
+          and (
+              $5 = ''
+              or coalesce(equipment_offered, '') ilike '%' || $5 || '%' escape '\'
+              or coalesce(array_to_string(carrier_equipment_profile, ' '), '') ilike '%' || $5 || '%' escape '\'
+              or coalesce(capacity_notes, '') ilike '%' || $5 || '%' escape '\'
+          )
+          and ($6 = '' or coalesce(recurring_capacity, '') ilike '%' || $6 || '%' escape '\' or coalesce(seasonal_capacity, '') ilike '%' || $6 || '%' escape '\')
+          and ($7 = '' or coalesce(operating_regions, '') ilike '%' || $7 || '%' escape '\' or coalesce(preferred_regions, '') ilike '%' || $7 || '%' escape '\')
+          and ($8 = '' or coalesce(owner, '') ilike '%' || $8 || '%' escape '\')
           and (
               $9 = ''
-              or ($9 = 'do_not_use' and lower(status) in ('do_not_use', 'blocked'))
-              or ($9 = 'missing_documents' and lower(status) in ('compliance_hold', 'blocked'))
-              or ($9 = 'poor_tracking' and lower(status) in ('blocked', 'review'))
-              or ($9 = 'preferred' and lower(status) = 'active')
+              or ($9 = 'do_not_use' and lower(c.status) in ('do_not_use', 'blocked'))
+              or ($9 = 'missing_documents' and lower(c.status) in ('compliance_hold', 'blocked'))
+              or ($9 = 'poor_tracking' and lower(c.status) in ('blocked', 'review'))
+              or ($9 = 'preferred' and lower(c.status) = 'active')
           )
         order by {sort_clause}, id asc
         limit $10
@@ -1087,16 +1357,35 @@ async fn create_carrier(
             id, company_name, name, status, status_reason, mc_number, dot_number, email, phone,
             dba_name, scac, carrier_type, owner, dispatch_contact,
             after_hours_contact, billing_contact, remittance_address,
-            operating_regions, equipment_offered, notes, approved_exemption
+            operating_regions, equipment_offered, carrier_equipment_profile, equipment_count, available_capacity,
+            recurring_capacity, seasonal_capacity, preferred_regions, capacity_notes,
+            notes, approved_exemption
         )
-        values ($1, $2, $3, $4, $21, $5, $6, $7, $8, $9, upper($10), $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+        values ($1, $2, $3, $4, $28, $5, $6, $7, $8, $9, upper($10), $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
         returning id, name, status, status_reason, mc_number, dot_number, email, phone, created_at, updated_at,
                case when lower(status) = 'active' then 'clear' else 'review' end as insurance_state,
                case when lower(status) = 'active' then 'active' else 'inactive' end as authority_state,
                case when lower(status) = 'active' then 'satisfactory' else 'review' end as safety_state,
                case when lower(status) = 'active' then 'eligible' else 'failed' end as compliance_state,
                null::text as preferred_lanes,
-               null::text as equipment_types,
+               coalesce(nullif(array_to_string(carrier_equipment_profile, ', '), ''), equipment_offered) as equipment_types,
+               coalesce(carrier_equipment_profile, array[]::text[]) as equipment_profile,
+               (lower(status) = 'active') as assignment_eligible,
+               case when lower(status) = 'active' then 'eligible' else 'blocked' end as assignment_state,
+               case when lower(status) = 'active' then array[]::text[] else array['carrier_status_blocked']::text[] end as assignment_blockers,
+               (lower(status) in ('blocked', 'compliance_hold', 'insurance_hold', 'do_not_use')) as assignment_override_allowed,
+               case
+                   when equipment_count is not null and available_capacity is not null then equipment_count::text || ' trucks / ' || available_capacity::text || ' available'
+                   when equipment_count is not null then equipment_count::text || ' trucks'
+                   when available_capacity is not null then available_capacity::text || ' available'
+                   else null
+               end as capacity_label,
+               equipment_count,
+               available_capacity,
+               recurring_capacity,
+               seasonal_capacity,
+               preferred_regions,
+               capacity_notes,
                null::bigint as open_loads,
                null::text as last_load,
                null::text as on_time_score,
@@ -1142,6 +1431,13 @@ async fn create_carrier(
     .bind(normalize_carrier_text(request.remittance_address.as_deref()))
     .bind(normalize_carrier_text(request.operating_regions.as_deref()))
     .bind(normalize_carrier_text(request.equipment_offered.as_deref()))
+    .bind(normalize_carrier_equipment_profile(&request.equipment_profile).unwrap_or_default())
+    .bind(request.equipment_count)
+    .bind(request.available_capacity)
+    .bind(normalize_carrier_text(request.recurring_capacity.as_deref()))
+    .bind(normalize_carrier_text(request.seasonal_capacity.as_deref()))
+    .bind(normalize_carrier_text(request.preferred_regions.as_deref()))
+    .bind(normalize_carrier_text(request.capacity_notes.as_deref()))
     .bind(normalize_carrier_text(request.notes.as_deref()))
     .bind(request.approved_exemption)
     .bind(&status_reason)
@@ -1207,7 +1503,24 @@ async fn get_carrier(
                case when lower(status) = 'active' then 'satisfactory' else 'review' end as safety_state,
                case when lower(status) = 'active' then 'eligible' else 'failed' end as compliance_state,
                null::text as preferred_lanes,
-               null::text as equipment_types,
+               coalesce(nullif(array_to_string(carrier_equipment_profile, ', '), ''), equipment_offered) as equipment_types,
+               coalesce(carrier_equipment_profile, array[]::text[]) as equipment_profile,
+               (lower(status) = 'active') as assignment_eligible,
+               case when lower(status) = 'active' then 'eligible' else 'blocked' end as assignment_state,
+               case when lower(status) = 'active' then array[]::text[] else array['carrier_status_blocked']::text[] end as assignment_blockers,
+               (lower(status) in ('blocked', 'compliance_hold', 'insurance_hold', 'do_not_use')) as assignment_override_allowed,
+               case
+                   when equipment_count is not null and available_capacity is not null then equipment_count::text || ' trucks / ' || available_capacity::text || ' available'
+                   when equipment_count is not null then equipment_count::text || ' trucks'
+                   when available_capacity is not null then available_capacity::text || ' available'
+                   else null
+               end as capacity_label,
+               equipment_count,
+               available_capacity,
+               recurring_capacity,
+               seasonal_capacity,
+               preferred_regions,
+               capacity_notes,
                null::bigint as open_loads,
                null::text as last_load,
                null::text as on_time_score,
@@ -1246,6 +1559,46 @@ async fn get_carrier(
         Ok(Some(record)) => Json(record).into_response(),
         Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
+    }
+}
+
+async fn get_carrier_performance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_carrier_performance_inputs(db, company_name, id).await {
+        Ok(Some((carrier_name, inputs))) => Json(CarrierPerformanceResponse {
+            performance: carrier_performance_summary(id, &carrier_name, inputs, &user),
+        })
+        .into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_performance_query_failed",
+        ),
     }
 }
 
@@ -2283,6 +2636,13 @@ async fn update_carrier(
     let banking_profile_changed = request.banking_profile.is_some();
     let operating_regions_changed = request.operating_regions.is_some();
     let equipment_offered_changed = request.equipment_offered.is_some();
+    let equipment_profile_changed = request.equipment_profile.is_some();
+    let equipment_count_changed = request.equipment_count.is_some();
+    let available_capacity_changed = request.available_capacity.is_some();
+    let recurring_capacity_changed = request.recurring_capacity.is_some();
+    let seasonal_capacity_changed = request.seasonal_capacity.is_some();
+    let preferred_regions_changed = request.preferred_regions.is_some();
+    let capacity_notes_changed = request.capacity_notes.is_some();
     let notes_changed = request.notes.is_some();
     let mc_number_changed = request.mc_number.is_some();
     let dot_number_changed = request.dot_number.is_some();
@@ -2317,10 +2677,17 @@ async fn update_carrier(
             banking_profile = case when $27 then $28 else banking_profile end,
             operating_regions = case when $29 then $30 else operating_regions end,
             equipment_offered = case when $31 then $32 else equipment_offered end,
-            notes = case when $33 then $34 else notes end,
-            mc_number = case when $35 then $36 else mc_number end,
-            dot_number = case when $37 then $38 else dot_number end,
-            scac = case when $39 then upper($40) else scac end,
+            carrier_equipment_profile = case when $33 then $34 else carrier_equipment_profile end,
+            equipment_count = case when $35 then $36 else equipment_count end,
+            available_capacity = case when $37 then $38 else available_capacity end,
+            recurring_capacity = case when $39 then $40 else recurring_capacity end,
+            seasonal_capacity = case when $41 then $42 else seasonal_capacity end,
+            preferred_regions = case when $43 then $44 else preferred_regions end,
+            capacity_notes = case when $45 then $46 else capacity_notes end,
+            notes = case when $47 then $48 else notes end,
+            mc_number = case when $49 then $50 else mc_number end,
+            dot_number = case when $51 then $52 else dot_number end,
+            scac = case when $53 then upper($54) else scac end,
             updated_at = now()
         where company_name = $1
           and id = $2
@@ -2330,7 +2697,24 @@ async fn update_carrier(
                case when lower(status) = 'active' then 'satisfactory' else 'review' end as safety_state,
                case when lower(status) = 'active' then 'eligible' else 'failed' end as compliance_state,
                null::text as preferred_lanes,
-               null::text as equipment_types,
+               coalesce(nullif(array_to_string(carrier_equipment_profile, ', '), ''), equipment_offered) as equipment_types,
+               coalesce(carrier_equipment_profile, array[]::text[]) as equipment_profile,
+               (lower(status) = 'active') as assignment_eligible,
+               case when lower(status) = 'active' then 'eligible' else 'blocked' end as assignment_state,
+               case when lower(status) = 'active' then array[]::text[] else array['carrier_status_blocked']::text[] end as assignment_blockers,
+               (lower(status) in ('blocked', 'compliance_hold', 'insurance_hold', 'do_not_use')) as assignment_override_allowed,
+               case
+                   when equipment_count is not null and available_capacity is not null then equipment_count::text || ' trucks / ' || available_capacity::text || ' available'
+                   when equipment_count is not null then equipment_count::text || ' trucks'
+                   when available_capacity is not null then available_capacity::text || ' available'
+                   else null
+               end as capacity_label,
+               equipment_count,
+               available_capacity,
+               recurring_capacity,
+               seasonal_capacity,
+               preferred_regions,
+               capacity_notes,
                null::bigint as open_loads,
                null::text as last_load,
                null::text as on_time_score,
@@ -2390,6 +2774,26 @@ async fn update_carrier(
     .bind(normalize_carrier_text(request.operating_regions.as_deref()))
     .bind(equipment_offered_changed)
     .bind(normalize_carrier_text(request.equipment_offered.as_deref()))
+    .bind(equipment_profile_changed)
+    .bind(
+        request
+            .equipment_profile
+            .as_ref()
+            .and_then(|profile| normalize_carrier_equipment_profile(profile).ok())
+            .unwrap_or_default(),
+    )
+    .bind(equipment_count_changed)
+    .bind(request.equipment_count)
+    .bind(available_capacity_changed)
+    .bind(request.available_capacity)
+    .bind(recurring_capacity_changed)
+    .bind(normalize_carrier_text(request.recurring_capacity.as_deref()))
+    .bind(seasonal_capacity_changed)
+    .bind(normalize_carrier_text(request.seasonal_capacity.as_deref()))
+    .bind(preferred_regions_changed)
+    .bind(normalize_carrier_text(request.preferred_regions.as_deref()))
+    .bind(capacity_notes_changed)
+    .bind(normalize_carrier_text(request.capacity_notes.as_deref()))
     .bind(notes_changed)
     .bind(normalize_carrier_text(request.notes.as_deref()))
     .bind(mc_number_changed)
@@ -2769,6 +3173,421 @@ async fn update_carrier_contact(
     .into_response()
 }
 
+async fn get_carrier_claims_incidents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match carrier_exists_for_company(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
+    }
+    match fetch_carrier_claims_incidents(db, company_name, id).await {
+        Ok(records) => Json(CarrierClaimsIncidentsResponse {
+            carrier_id: id,
+            records: redact_carrier_claim_incident_sensitive_fields(records, &user),
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_claims_incidents_query_failed",
+        ),
+    }
+}
+
+async fn put_carrier_claims_incidents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<CarrierClaimsIncidentsRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if request
+        .records
+        .iter()
+        .any(|record| record.amount_cents.is_some())
+        && !carrier_can_view_claim_sensitive_fields(&user)
+    {
+        return api_error(StatusCode::FORBIDDEN, "carrier_claim_sensitive_forbidden");
+    }
+    let values = match validate_carrier_claims_incidents_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    match carrier_exists_for_company(db, company_name, id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
+    }
+    let before = match fetch_carrier_claims_incidents(db, company_name, id).await {
+        Ok(records) => records,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_claims_incidents_query_failed",
+            )
+        }
+    };
+    let after = match replace_carrier_claims_incidents(db, company_name, id, &values).await {
+        Ok(records) => records,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_claims_incidents_update_failed",
+            )
+        }
+    };
+    if write_carrier_claims_incidents_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        &before,
+        &after,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_claims_incidents_audit_failed",
+        );
+    }
+    Json(CarrierClaimsIncidentsResponse {
+        carrier_id: id,
+        records: redact_carrier_claim_incident_sensitive_fields(after, &user),
+    })
+    .into_response()
+}
+
+fn validate_carrier_claims_incidents_request(
+    request: &CarrierClaimsIncidentsRequest,
+) -> Result<CarrierClaimIncidentValues, &'static str> {
+    if request.records.len() > 200 {
+        return Err("too_many_carrier_claims_incidents");
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut records = Vec::with_capacity(request.records.len());
+    for record in &request.records {
+        let record_type = normalize_carrier_claim_incident_type(record.record_type.as_deref())
+            .ok_or("invalid_carrier_claim_incident_type")?;
+        let title = normalize_carrier_text(record.title.as_deref())
+            .ok_or("carrier_claim_incident_title_required")?;
+        let severity = normalize_carrier_claim_incident_severity(record.severity.as_deref())
+            .ok_or("invalid_carrier_claim_incident_severity")?;
+        let status = normalize_carrier_claim_incident_status(record.status.as_deref())
+            .ok_or("invalid_carrier_claim_incident_status")?;
+        if record.amount_cents.is_some_and(|amount| amount < 0) {
+            return Err("invalid_carrier_claim_incident_amount");
+        }
+        for linked_id in [record.load_id, record.document_id, record.task_id]
+            .into_iter()
+            .flatten()
+        {
+            if linked_id.is_nil() {
+                return Err("invalid_carrier_claim_incident_link");
+            }
+        }
+        let claim_number = normalize_carrier_text(record.claim_number.as_deref());
+        let duplicate_key = (
+            record_type.clone(),
+            claim_number
+                .clone()
+                .unwrap_or_else(|| title.to_ascii_lowercase()),
+        );
+        if !seen.insert(duplicate_key) {
+            return Err("duplicate_carrier_claim_incident");
+        }
+        records.push(CarrierClaimIncidentValue {
+            id: record.id.unwrap_or_else(Uuid::new_v4),
+            record_type,
+            claim_number,
+            title,
+            severity,
+            status,
+            owner: normalize_carrier_text(record.owner.as_deref()),
+            load_id: record.load_id,
+            document_id: record.document_id,
+            task_id: record.task_id,
+            amount_cents: record.amount_cents,
+            description: normalize_carrier_text(record.description.as_deref()),
+            resolution: normalize_carrier_text(record.resolution.as_deref()),
+            occurred_on: normalize_carrier_text(record.occurred_on.as_deref()),
+        });
+    }
+    Ok(CarrierClaimIncidentValues { records })
+}
+
+fn normalize_carrier_claim_incident_type(value: Option<&str>) -> Option<String> {
+    let value = normalize_carrier_token(value)?;
+    match value.as_str() {
+        "claim" | "claims" => Some("claim".to_string()),
+        "incident" | "incidents" => Some("incident".to_string()),
+        "damage" | "damage_report" | "damagereport" => Some("damage_report".to_string()),
+        "accident" | "accidents" => Some("accident".to_string()),
+        "service_failure" | "servicefailure" | "failure" => Some("service_failure".to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_carrier_claim_incident_severity(value: Option<&str>) -> Option<String> {
+    let value = normalize_carrier_token(value)?;
+    match value.as_str() {
+        "low" | "medium" | "high" | "critical" => Some(value),
+        _ => None,
+    }
+}
+
+fn normalize_carrier_claim_incident_status(value: Option<&str>) -> Option<String> {
+    let value = normalize_carrier_token(value)?;
+    match value.as_str() {
+        "open" | "investigating" | "carrier_review" | "customer_review" | "resolved" | "closed"
+        | "denied" => Some(value),
+        _ => None,
+    }
+}
+
+fn carrier_can_view_claim_sensitive_fields(user: &AuthUser) -> bool {
+    [
+        "carriers.claims.sensitive",
+        "carriers.claims",
+        "carriers.sensitive",
+        "carriers.admin",
+        "search.accounting",
+        "search.admin",
+    ]
+    .iter()
+    .any(|permission| has_permission(user, permission))
+}
+
+fn redact_carrier_claim_incident_sensitive_fields(
+    mut records: Vec<CarrierClaimIncidentRecord>,
+    user: &AuthUser,
+) -> Vec<CarrierClaimIncidentRecord> {
+    if carrier_can_view_claim_sensitive_fields(user) {
+        return records;
+    }
+    for record in &mut records {
+        record.amount_cents = None;
+        record.description = record
+            .description
+            .as_ref()
+            .map(|_| "Restricted".to_string());
+        record.sensitive_restricted = true;
+    }
+    records
+}
+
+async fn fetch_carrier_claims_incidents(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+) -> Result<Vec<CarrierClaimIncidentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, CarrierClaimIncidentRecord>(
+        r#"
+        select id,
+               carrier_id,
+               record_type,
+               claim_number,
+               title,
+               severity,
+               status,
+               owner,
+               load_id,
+               document_id,
+               task_id,
+               amount_cents,
+               description,
+               resolution,
+               occurred_on,
+               created_at,
+               updated_at,
+               case when load_id is not null then '/loads/' || load_id::text else null end as load_route,
+               case when document_id is not null then '/documents/' || document_id::text else null end as document_route,
+               case when task_id is not null then '/tasks/' || task_id::text else null end as task_route,
+               false as sensitive_restricted
+        from carrier_claims_incidents
+        where company_name = $1
+          and carrier_id = $2
+        order by updated_at desc, id desc
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn replace_carrier_claims_incidents(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    values: &CarrierClaimIncidentValues,
+) -> Result<Vec<CarrierClaimIncidentRecord>, sqlx::Error> {
+    sqlx::query(
+        r#"
+        delete from carrier_claims_incidents
+        where company_name = $1
+          and carrier_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .execute(db)
+    .await?;
+    for record in &values.records {
+        sqlx::query(
+            r#"
+            insert into carrier_claims_incidents (
+                id, company_name, carrier_id, record_type, claim_number, title, severity,
+                status, owner, load_id, document_id, task_id, amount_cents, description,
+                resolution, occurred_on
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+            "#,
+        )
+        .bind(record.id)
+        .bind(company_name)
+        .bind(carrier_id)
+        .bind(&record.record_type)
+        .bind(&record.claim_number)
+        .bind(&record.title)
+        .bind(&record.severity)
+        .bind(&record.status)
+        .bind(&record.owner)
+        .bind(record.load_id)
+        .bind(record.document_id)
+        .bind(record.task_id)
+        .bind(record.amount_cents)
+        .bind(&record.description)
+        .bind(&record.resolution)
+        .bind(&record.occurred_on)
+        .execute(db)
+        .await?;
+    }
+    fetch_carrier_claims_incidents(db, company_name, carrier_id).await
+}
+
+async fn write_carrier_claims_incidents_audit(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    before: &[CarrierClaimIncidentRecord],
+    after: &[CarrierClaimIncidentRecord],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        carrier_claims_incidents_audit_event(
+            user,
+            company_name,
+            carrier_id,
+            before,
+            after,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+fn carrier_claims_incidents_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    before: &[CarrierClaimIncidentRecord],
+    after: &[CarrierClaimIncidentRecord],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        None,
+        "carriers",
+        json!({
+            "actor_email": user.email,
+            "company": company_name,
+            "carrier_id": carrier_id,
+            "before": carrier_claims_incidents_audit_snapshot(before),
+            "after": carrier_claims_incidents_audit_snapshot(after),
+            "changed_fields": [
+                "record_type", "claim_number", "title", "severity", "status", "owner",
+                "load_id", "document_id", "task_id", "amount_cents", "description",
+                "resolution", "occurred_on"
+            ]
+        }),
+        after.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/carriers/:id/claims-incidents")
+    .with_operation("carrier_claims_incidents_update")
+    .with_record(Some("carrier"), Some(&carrier_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn carrier_claims_incidents_audit_snapshot(
+    records: &[CarrierClaimIncidentRecord],
+) -> serde_json::Value {
+    json!(records
+        .iter()
+        .map(|record| {
+            json!({
+                "id": record.id,
+                "record_type": record.record_type,
+                "claim_number": record.claim_number,
+                "title": record.title,
+                "severity": record.severity,
+                "status": record.status,
+                "owner": record.owner,
+                "load_id": record.load_id,
+                "document_id": record.document_id,
+                "task_id": record.task_id,
+                "amount_present": record.amount_cents.is_some(),
+                "description_present": record.description.is_some(),
+                "resolution_present": record.resolution.is_some(),
+                "occurred_on": record.occurred_on,
+            })
+        })
+        .collect::<Vec<_>>())
+}
+
 fn carrier_query_token(value: Option<String>) -> String {
     value
         .unwrap_or_default()
@@ -2812,8 +3631,8 @@ fn carrier_sort_clause(value: Option<String>) -> &'static str {
         "on_time_desc" => "'' desc",
         "tracking_asc" => "'' asc",
         "tracking_desc" => "'' desc",
-        "owner_asc" => "'' asc",
-        "owner_desc" => "'' desc",
+        "owner_asc" => "lower(owner) asc nulls last",
+        "owner_desc" => "lower(owner) desc nulls last",
         "updated_asc" => "updated_at asc",
         "updated_desc" => "updated_at desc",
         _ => "lower(name) asc",
@@ -2853,6 +3672,8 @@ fn validate_carrier_create_request(request: &CarrierCreateRequest) -> Result<(),
     {
         return Err("missing_carrier_identifier_or_exemption");
     }
+    validate_carrier_capacity_counts(request.equipment_count, request.available_capacity)?;
+    normalize_carrier_equipment_profile(&request.equipment_profile)?;
     Ok(())
 }
 
@@ -2872,7 +3693,268 @@ fn validate_carrier_update_request(request: &CarrierUpdateRequest) -> Result<(),
             return Err("invalid_carrier_type");
         }
     }
+    validate_carrier_capacity_counts(request.equipment_count, request.available_capacity)?;
+    if let Some(profile) = request.equipment_profile.as_ref() {
+        normalize_carrier_equipment_profile(profile)?;
+    }
 
+    Ok(())
+}
+
+fn normalize_carrier_equipment_profile(values: &[String]) -> Result<Vec<String>, &'static str> {
+    let mut normalized = Vec::new();
+    for value in values {
+        let Some(code) = normalize_carrier_equipment_code(value) else {
+            return Err("invalid_carrier_equipment_profile");
+        };
+        if !normalized.iter().any(|existing| existing == code) {
+            normalized.push(code.to_string());
+        }
+    }
+    Ok(normalized)
+}
+
+fn normalize_carrier_equipment_code(value: &str) -> Option<&'static str> {
+    match normalized_carrier_equipment_token(value).as_str() {
+        "dry_van" | "van" | "dryvan" => Some("dry_van"),
+        "reefer" | "refrigerated" => Some("reefer"),
+        "flatbed" | "flat_bed" => Some("flatbed"),
+        "step_deck" | "stepdeck" => Some("step_deck"),
+        "power_only" | "poweronly" => Some("power_only"),
+        "box_truck" | "boxtruck" => Some("box_truck"),
+        "sprinter" | "sprinter_van" => Some("sprinter"),
+        "container_chassis" | "container" | "chassis" | "container_chassis_capable" => {
+            Some("container_chassis")
+        }
+        "hazmat" | "hazmat_capable" => Some("hazmat_capable"),
+        "team" | "team_capable" => Some("team_capable"),
+        "liftgate" | "lift_gate" => Some("liftgate"),
+        "pallet_jack" | "palletjack" => Some("pallet_jack"),
+        "temperature_controlled" | "temperature_control" | "temp_controlled" => {
+            Some("temperature_controlled")
+        }
+        "high_value" | "high_value_capable" => Some("high_value_capable"),
+        _ => None,
+    }
+}
+
+fn normalized_carrier_equipment_token(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['/', '-'], "_")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+pub(crate) fn carrier_equipment_tags(profile: &[String]) -> Vec<&'static str> {
+    profile
+        .iter()
+        .filter_map(|code| carrier_equipment_label(code))
+        .collect()
+}
+
+fn carrier_equipment_label(code: &str) -> Option<&'static str> {
+    match code {
+        "dry_van" => Some("Dry Van"),
+        "reefer" => Some("Reefer"),
+        "flatbed" => Some("Flatbed"),
+        "step_deck" => Some("Step Deck"),
+        "power_only" => Some("Power Only"),
+        "box_truck" => Some("Box Truck"),
+        "sprinter" => Some("Sprinter"),
+        "container_chassis" => Some("Container/Chassis"),
+        "hazmat_capable" => Some("Hazmat"),
+        "team_capable" => Some("Team"),
+        "liftgate" => Some("Liftgate"),
+        "pallet_jack" => Some("Pallet Jack"),
+        "temperature_controlled" => Some("Temp Controlled"),
+        "high_value_capable" => Some("High Value"),
+        _ => None,
+    }
+}
+
+fn carrier_equipment_profile_matches_requirement(profile: &[String], requirement: &str) -> bool {
+    normalize_carrier_equipment_code(requirement)
+        .map(|required| profile.iter().any(|code| code == required))
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct CarrierAssignmentEligibilityRequest {
+    required_equipment: Option<String>,
+    lane: Option<String>,
+    customer_rule_state: Option<String>,
+    customer_do_not_use: bool,
+    carrier_do_not_use: bool,
+    allow_policy_override: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CarrierAssignmentEligibilityDecision {
+    assignment_eligible: bool,
+    assignment_state: String,
+    blockers: Vec<String>,
+    warnings: Vec<String>,
+    override_allowed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CarrierAssignmentOverrideDecision {
+    override_state: String,
+    reason: String,
+}
+
+fn carrier_assignment_eligibility_decision(
+    carrier: &CarrierRecord,
+    request: &CarrierAssignmentEligibilityRequest,
+) -> CarrierAssignmentEligibilityDecision {
+    let mut blockers = Vec::new();
+    let mut warnings = Vec::new();
+
+    if carrier_status_blocks_dispatch(&carrier.status) {
+        blockers.push("carrier_status_blocked".to_string());
+    }
+    if request.carrier_do_not_use || normalized_carrier_value(&carrier.status) == "do_not_use" {
+        blockers.push("carrier_do_not_use".to_string());
+    }
+    if !carrier_state_is_assignment_clear(carrier.insurance_state.as_deref(), &["clear", "valid"]) {
+        blockers.push("insurance_not_eligible".to_string());
+    }
+    if !carrier_state_is_assignment_clear(
+        carrier.authority_state.as_deref(),
+        &["active", "override"],
+    ) {
+        blockers.push("authority_not_eligible".to_string());
+    }
+    if !carrier_state_is_assignment_clear(
+        carrier.compliance_state.as_deref(),
+        &["eligible", "clear"],
+    ) {
+        blockers.push("compliance_not_eligible".to_string());
+    }
+    if let Some(required_equipment) = request.required_equipment.as_deref() {
+        if !carrier_equipment_profile_matches_requirement(
+            &carrier.equipment_profile,
+            required_equipment,
+        ) {
+            blockers.push("equipment_mismatch".to_string());
+        }
+    }
+    if let Some(lane) = request
+        .lane
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if !carrier_contains(carrier.preferred_lanes.as_deref(), lane) {
+            blockers.push("lane_not_preferred".to_string());
+        }
+    }
+    match request
+        .customer_rule_state
+        .as_deref()
+        .and_then(normalize_carrier_customer_requirement_state)
+        .as_deref()
+    {
+        Some("blocked" | "failed") => blockers.push("customer_rule_blocked".to_string()),
+        Some("missing") => warnings.push("customer_rule_missing".to_string()),
+        _ => {}
+    }
+    if request.customer_do_not_use {
+        blockers.push("customer_do_not_use".to_string());
+    }
+
+    dedupe_strings(&mut blockers);
+    dedupe_strings(&mut warnings);
+    let override_allowed = request.allow_policy_override && !blockers.is_empty();
+    let assignment_eligible = blockers.is_empty();
+    CarrierAssignmentEligibilityDecision {
+        assignment_eligible,
+        assignment_state: if assignment_eligible {
+            "eligible".to_string()
+        } else {
+            "blocked".to_string()
+        },
+        blockers,
+        warnings,
+        override_allowed,
+    }
+}
+
+fn carrier_state_is_assignment_clear(value: Option<&str>, allowed: &[&str]) -> bool {
+    value
+        .map(normalized_carrier_value)
+        .map(|value| allowed.iter().any(|allowed| *allowed == value))
+        .unwrap_or(false)
+}
+
+fn carrier_contains(value: Option<&str>, needle: &str) -> bool {
+    let needle = normalized_carrier_value(needle);
+    needle.is_empty()
+        || value
+            .map(|value| normalized_carrier_value(value).contains(&needle))
+            .unwrap_or(false)
+}
+
+fn normalized_carrier_value(value: &str) -> String {
+    value.trim().to_ascii_lowercase().replace([' ', '-'], "_")
+}
+
+fn carrier_assignment_override_decision(
+    decision: &CarrierAssignmentEligibilityDecision,
+    permissions: &[String],
+    reason: Option<&str>,
+) -> Result<CarrierAssignmentOverrideDecision, &'static str> {
+    if decision.assignment_eligible {
+        return Err("carrier_assignment_override_not_needed");
+    }
+    if !decision.override_allowed {
+        return Err("carrier_assignment_override_not_allowed");
+    }
+    if !permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "carriers.assignment.override"
+                | "loads.assignment.override"
+                | "carriers.admin"
+                | "search.admin"
+        )
+    }) {
+        return Err("carrier_assignment_override_forbidden");
+    }
+    let Some(reason) = reason.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Err("carrier_assignment_override_reason_required");
+    };
+    Ok(CarrierAssignmentOverrideDecision {
+        override_state: "approved".to_string(),
+        reason: reason.to_string(),
+    })
+}
+
+fn dedupe_strings(values: &mut Vec<String>) {
+    let mut seen = Vec::new();
+    values.retain(|value| {
+        if seen.contains(value) {
+            false
+        } else {
+            seen.push(value.clone());
+            true
+        }
+    });
+}
+
+fn validate_carrier_capacity_counts(
+    equipment_count: Option<i64>,
+    available_capacity: Option<i64>,
+) -> Result<(), &'static str> {
+    if equipment_count.is_some_and(|value| !(0..=10_000).contains(&value)) {
+        return Err("invalid_carrier_equipment_count");
+    }
+    if available_capacity.is_some_and(|value| !(0..=10_000).contains(&value)) {
+        return Err("invalid_carrier_available_capacity");
+    }
     Ok(())
 }
 
@@ -3291,7 +4373,24 @@ async fn fetch_carrier_record(
                case when lower(status) = 'active' then 'satisfactory' else 'review' end as safety_state,
                case when lower(status) = 'active' then 'eligible' else 'failed' end as compliance_state,
                null::text as preferred_lanes,
-               null::text as equipment_types,
+               coalesce(nullif(array_to_string(carrier_equipment_profile, ', '), ''), equipment_offered) as equipment_types,
+               coalesce(carrier_equipment_profile, array[]::text[]) as equipment_profile,
+               (lower(status) = 'active') as assignment_eligible,
+               case when lower(status) = 'active' then 'eligible' else 'blocked' end as assignment_state,
+               case when lower(status) = 'active' then array[]::text[] else array['carrier_status_blocked']::text[] end as assignment_blockers,
+               (lower(status) in ('blocked', 'compliance_hold', 'insurance_hold', 'do_not_use')) as assignment_override_allowed,
+               case
+                   when equipment_count is not null and available_capacity is not null then equipment_count::text || ' trucks / ' || available_capacity::text || ' available'
+                   when equipment_count is not null then equipment_count::text || ' trucks'
+                   when available_capacity is not null then available_capacity::text || ' available'
+                   else null
+               end as capacity_label,
+               equipment_count,
+               available_capacity,
+               recurring_capacity,
+               seasonal_capacity,
+               preferred_regions,
+               capacity_notes,
                null::bigint as open_loads,
                null::text as last_load,
                null::text as on_time_score,
@@ -3437,6 +4536,352 @@ async fn carrier_update_duplicate_exists(
         .bind(normalize_carrier_identifier(Some(value)).unwrap_or_default())
         .fetch_one(db)
         .await
+}
+
+async fn fetch_carrier_performance_inputs(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    id: Uuid,
+) -> Result<Option<(String, CarrierPerformanceInputs)>, sqlx::Error> {
+    let row = sqlx::query_as::<_, CarrierPerformanceSourceRow>(
+        r#"
+        with selected_carrier as (
+            select id, name
+            from carriers
+            where company_name = $1
+              and id = $2
+        ),
+        carrier_load_events as (
+            select l.id as load_id,
+                   le.created_at,
+                   lower(coalesce(le.event_type, '')) as event_type,
+                   le.event_data
+            from selected_carrier c
+            left join loads l on l.company_name = $1
+            left join load_events le
+              on le.load_id = l.id
+             and (
+                 lower(coalesce(le.event_data->>'carrier_id', '')) = lower($2::text)
+                 or lower(coalesce(le.event_data->>'carrier', '')) = lower(c.name)
+             )
+            where le.id is not null
+        ),
+        carrier_loads as (
+            select load_id,
+                   max(created_at) as last_event_at,
+                   bool_or(event_type in ('load_completed', 'load_closed', 'load_delivered')
+                       or lower(coalesce(event_data->>'status', '')) in ('completed', 'complete', 'closed', 'delivered')) as completed,
+                   bool_or(event_type in ('pickup_completed', 'pickup_on_time', 'on_time_pickup')
+                       or lower(coalesce(event_data->>'pickup_state', event_data->>'pickup_status', '')) in ('on_time', 'completed_on_time')) as on_time_pickup,
+                   bool_or(event_type like '%pickup%' or event_data ? 'pickup_state' or event_data ? 'pickup_status' or event_data ? 'pickup_at') as pickup_tracked,
+                   bool_or(event_type in ('delivery_completed', 'delivery_on_time', 'on_time_delivery')
+                       or lower(coalesce(event_data->>'delivery_state', event_data->>'delivery_status', '')) in ('on_time', 'completed_on_time')) as on_time_delivery,
+                   bool_or(event_type like '%delivery%' or event_data ? 'delivery_state' or event_data ? 'delivery_status' or event_data ? 'delivery_at') as delivery_tracked,
+                   bool_or(event_type in ('tender_accepted', 'carrier_tender_accepted')
+                       or lower(coalesce(event_data->>'tender_state', event_data->>'carrier_response', '')) in ('accepted', 'accept')) as tender_accepted,
+                   bool_or(event_type like '%tender%' or event_data ? 'tender_state' or event_data ? 'carrier_response') as tender_offered,
+                   bool_or(event_type in ('carrier_fall_off', 'fall_off')
+                       or lower(coalesce(event_data->>'carrier_assignment_state', event_data->>'status', '')) in ('fall_off', 'fell_off')) as fall_off,
+                   bool_or(event_type in ('tracking_update_due', 'check_call_due') or event_data ? 'tracking_due' or event_data ? 'check_call_due') as tracking_due,
+                   bool_or(event_type in ('tracking_update_received', 'check_call_completed', 'gps_update_received')
+                       or lower(coalesce(event_data->>'tracking_state', event_data->>'check_call_state', '')) in ('on_time', 'received', 'complete')) as tracking_on_time,
+                   bool_or(event_type in ('check_call_due') or event_data ? 'check_call_due') as check_call_due,
+                   bool_or(event_type in ('check_call_completed', 'check_call_on_time')
+                       or lower(coalesce(event_data->>'check_call_state', '')) in ('on_time', 'received', 'complete')) as check_call_on_time,
+                   bool_or(event_type in ('gps_update_due') or event_data ? 'gps_due') as gps_due,
+                   bool_or(event_type in ('gps_update_received', 'gps_update_on_time')
+                       or lower(coalesce(event_data->>'gps_state', event_data->>'gps_status', '')) in ('on_time', 'received', 'fresh')) as gps_on_time,
+                   bool_or(event_type in ('eta_update_due') or event_data ? 'eta_due') as eta_due,
+                   bool_or(event_type in ('eta_update_received', 'eta_update_on_time')
+                       or lower(coalesce(event_data->>'eta_state', '')) in ('on_time', 'received', 'fresh')) as eta_on_time,
+                   bool_or(event_type in ('customer_update_due') or event_data ? 'customer_update_due') as customer_update_due,
+                   bool_or(event_type in ('customer_update_ready', 'customer_update_sent')
+                       or lower(coalesce(event_data->>'customer_update_state', '')) in ('ready', 'sent', 'on_time')) as customer_update_ready,
+                   bool_or(event_type in ('tracking_response_late', 'carrier_response_late')
+                       or lower(coalesce(event_data->>'response_state', '')) in ('late', 'overdue')) as late_response,
+                   bool_or(event_type in ('carrier_contact_failed', 'failed_contact_attempt')
+                       or lower(coalesce(event_data->>'contact_state', '')) in ('failed', 'no_answer', 'no_response', 'voicemail')) as failed_contact_attempt,
+                   bool_or(event_type like '%claim%' or event_data ? 'claim_id') as claim_flag,
+                   bool_or(event_type like '%damage%' or lower(coalesce(event_data->>'incident_type', '')) = 'damage') as damage_flag,
+                   bool_or(event_type like '%paperwork%' and event_type like '%late%') as late_paperwork_flag,
+                   bool_or(event_type like '%billing%' and event_type like '%dispute%') as billing_dispute_flag,
+                   bool_or(event_type like '%complaint%' or event_data ? 'customer_complaint') as customer_complaint_flag,
+                   max(case
+                       when coalesce(event_data->>'revenue_cents', event_data->>'customer_rate_cents', '') ~ '^-?[0-9]+$'
+                       then coalesce(event_data->>'revenue_cents', event_data->>'customer_rate_cents')::bigint
+                       else null
+                   end) as revenue_cents,
+                   max(case
+                       when coalesce(event_data->>'cost_cents', event_data->>'carrier_cost_cents', '') ~ '^-?[0-9]+$'
+                       then coalesce(event_data->>'cost_cents', event_data->>'carrier_cost_cents')::bigint
+                       else null
+                   end) as cost_cents
+            from carrier_load_events
+            group by load_id
+        )
+        select c.name as carrier_name,
+               coalesce(count(*) filter (where cl.completed), 0)::bigint as loads_completed,
+               coalesce(count(*) filter (where cl.on_time_pickup), 0)::bigint as on_time_pickups,
+               coalesce(count(*) filter (where cl.pickup_tracked), 0)::bigint as pickup_appointments,
+               coalesce(count(*) filter (where cl.on_time_delivery), 0)::bigint as on_time_deliveries,
+               coalesce(count(*) filter (where cl.delivery_tracked), 0)::bigint as delivery_appointments,
+               coalesce(count(*) filter (where cl.tender_accepted), 0)::bigint as tenders_accepted,
+               coalesce(count(*) filter (where cl.tender_offered), 0)::bigint as tenders_offered,
+               coalesce(count(*) filter (where cl.fall_off), 0)::bigint as fall_offs,
+               coalesce(count(*) filter (where cl.tracking_due), 0)::bigint as tracking_updates_due,
+               coalesce(count(*) filter (where cl.tracking_on_time), 0)::bigint as tracking_updates_on_time,
+               coalesce(count(*) filter (where cl.check_call_due), 0)::bigint as check_calls_due,
+               coalesce(count(*) filter (where cl.check_call_on_time), 0)::bigint as check_calls_on_time,
+               coalesce(count(*) filter (where cl.gps_due), 0)::bigint as gps_updates_due,
+               coalesce(count(*) filter (where cl.gps_on_time), 0)::bigint as gps_updates_on_time,
+               coalesce(count(*) filter (where cl.eta_due), 0)::bigint as eta_updates_due,
+               coalesce(count(*) filter (where cl.eta_on_time), 0)::bigint as eta_updates_on_time,
+               coalesce(count(*) filter (where cl.customer_update_due), 0)::bigint as customer_updates_due,
+               coalesce(count(*) filter (where cl.customer_update_ready), 0)::bigint as customer_updates_ready,
+               coalesce(count(*) filter (where cl.late_response), 0)::bigint as late_responses,
+               coalesce(count(*) filter (where cl.failed_contact_attempt), 0)::bigint as failed_contact_attempts,
+               coalesce(count(*) filter (where cl.claim_flag), 0)::bigint as claims_count,
+               coalesce(count(*) filter (where cl.damage_flag), 0)::bigint as damage_count,
+               coalesce(count(*) filter (where cl.late_paperwork_flag), 0)::bigint as late_paperwork_count,
+               coalesce(count(*) filter (where cl.billing_dispute_flag), 0)::bigint as billing_disputes_count,
+               coalesce(count(*) filter (where cl.customer_complaint_flag), 0)::bigint as customer_complaints_count,
+               sum(cl.revenue_cents) as revenue_cents,
+               sum(cl.cost_cents) as cost_cents,
+               to_char(max(cl.last_event_at), 'YYYY-MM-DD') as last_used_date
+        from selected_carrier c
+        left join carrier_loads cl on true
+        group by c.id, c.name
+        "#,
+    )
+    .bind(company_name)
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let lanes = fetch_carrier_lane_performance(db, company_name, id, &row.carrier_name).await?;
+    let inputs = CarrierPerformanceInputs {
+        loads_completed: row.loads_completed,
+        on_time_pickups: row.on_time_pickups,
+        pickup_appointments: row.pickup_appointments,
+        on_time_deliveries: row.on_time_deliveries,
+        delivery_appointments: row.delivery_appointments,
+        tenders_accepted: row.tenders_accepted,
+        tenders_offered: row.tenders_offered,
+        fall_offs: row.fall_offs,
+        tracking_updates_due: row.tracking_updates_due,
+        tracking_updates_on_time: row.tracking_updates_on_time,
+        check_calls_due: row.check_calls_due,
+        check_calls_on_time: row.check_calls_on_time,
+        gps_updates_due: row.gps_updates_due,
+        gps_updates_on_time: row.gps_updates_on_time,
+        eta_updates_due: row.eta_updates_due,
+        eta_updates_on_time: row.eta_updates_on_time,
+        customer_updates_due: row.customer_updates_due,
+        customer_updates_ready: row.customer_updates_ready,
+        late_responses: row.late_responses,
+        failed_contact_attempts: row.failed_contact_attempts,
+        claims_count: row.claims_count,
+        damage_count: row.damage_count,
+        late_paperwork_count: row.late_paperwork_count,
+        billing_disputes_count: row.billing_disputes_count,
+        customer_complaints_count: row.customer_complaints_count,
+        revenue_cents: row.revenue_cents,
+        cost_cents: row.cost_cents,
+        last_used_date: row.last_used_date,
+        lane_performance: lanes
+            .into_iter()
+            .map(|lane| CarrierLanePerformanceSummary {
+                lane: lane.lane,
+                loads_completed: lane.loads_completed,
+                on_time_delivery_rate: carrier_rate(
+                    lane.on_time_deliveries,
+                    lane.delivery_appointments,
+                )
+                .unwrap_or(0.0),
+            })
+            .collect(),
+    };
+
+    Ok(Some((row.carrier_name, inputs)))
+}
+
+async fn fetch_carrier_lane_performance(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    id: Uuid,
+    carrier_name: &str,
+) -> Result<Vec<CarrierLanePerformanceRow>, sqlx::Error> {
+    sqlx::query_as::<_, CarrierLanePerformanceRow>(
+        r#"
+        with carrier_load_events as (
+            select l.id as load_id,
+                   lower(coalesce(le.event_type, '')) as event_type,
+                   le.event_data,
+                   nullif(trim(concat_ws(' - ', le.event_data->>'origin', le.event_data->>'destination')), '') as lane
+            from loads l
+            join load_events le on le.load_id = l.id
+            where l.company_name = $1
+              and (
+                  lower(coalesce(le.event_data->>'carrier_id', '')) = lower($2::text)
+                  or lower(coalesce(le.event_data->>'carrier', '')) = lower($3)
+              )
+        ),
+        carrier_loads as (
+            select load_id,
+                   coalesce(max(lane), 'Unspecified') as lane,
+                   bool_or(event_type in ('load_completed', 'load_closed', 'load_delivered')
+                       or lower(coalesce(event_data->>'status', '')) in ('completed', 'complete', 'closed', 'delivered')) as completed,
+                   bool_or(event_type in ('delivery_completed', 'delivery_on_time', 'on_time_delivery')
+                       or lower(coalesce(event_data->>'delivery_state', event_data->>'delivery_status', '')) in ('on_time', 'completed_on_time')) as on_time_delivery,
+                   bool_or(event_type like '%delivery%' or event_data ? 'delivery_state' or event_data ? 'delivery_status' or event_data ? 'delivery_at') as delivery_tracked
+            from carrier_load_events
+            group by load_id
+        )
+        select lane,
+               count(*) filter (where completed)::bigint as loads_completed,
+               count(*) filter (where on_time_delivery)::bigint as on_time_deliveries,
+               count(*) filter (where delivery_tracked)::bigint as delivery_appointments
+        from carrier_loads
+        group by lane
+        order by loads_completed desc, lane asc
+        limit 10
+        "#,
+    )
+    .bind(company_name)
+    .bind(id)
+    .bind(carrier_name)
+    .fetch_all(db)
+    .await
+}
+
+fn carrier_performance_summary(
+    carrier_id: Uuid,
+    carrier_name: &str,
+    inputs: CarrierPerformanceInputs,
+    user: &AuthUser,
+) -> CarrierPerformanceSummary {
+    let can_view_financial = carrier_can_view_performance_financial(user);
+    let tracking_inputs = CarrierTrackingResponsivenessInputs {
+        check_calls_due: inputs.check_calls_due,
+        check_calls_on_time: inputs.check_calls_on_time,
+        gps_updates_due: inputs.gps_updates_due,
+        gps_updates_on_time: inputs.gps_updates_on_time,
+        eta_updates_due: inputs.eta_updates_due,
+        eta_updates_on_time: inputs.eta_updates_on_time,
+        customer_updates_due: inputs.customer_updates_due,
+        customer_updates_ready: inputs.customer_updates_ready,
+        late_responses: inputs.late_responses,
+        failed_contact_attempts: inputs.failed_contact_attempts,
+    };
+    let tracking_score = carrier_tracking_responsiveness_score(carrier_id, &tracking_inputs);
+
+    CarrierPerformanceSummary {
+        carrier_id,
+        carrier_name: carrier_name.to_string(),
+        loads_completed: inputs.loads_completed,
+        on_time_pickup_rate: carrier_rate(inputs.on_time_pickups, inputs.pickup_appointments),
+        on_time_delivery_rate: carrier_rate(
+            inputs.on_time_deliveries,
+            inputs.delivery_appointments,
+        ),
+        tender_acceptance_rate: carrier_rate(inputs.tenders_accepted, inputs.tenders_offered),
+        fall_off_rate: carrier_rate(inputs.fall_offs, inputs.loads_completed),
+        tracking_responsiveness_rate: carrier_rate(
+            inputs.tracking_updates_on_time,
+            inputs.tracking_updates_due,
+        ),
+        tracking_responsiveness_score: tracking_score.score,
+        tracking_responsiveness_state: tracking_score.state,
+        tracking_responsiveness_tasks_route: tracking_score.tasks_route,
+        tracking_responsiveness_inputs: tracking_inputs,
+        claims_count: inputs.claims_count,
+        damage_count: inputs.damage_count,
+        late_paperwork_count: inputs.late_paperwork_count,
+        billing_disputes_count: inputs.billing_disputes_count,
+        customer_complaints_count: inputs.customer_complaints_count,
+        lane_performance: inputs.lane_performance,
+        last_used_date: inputs.last_used_date,
+        financial_restricted: !can_view_financial,
+        revenue_cents: can_view_financial.then_some(inputs.revenue_cents).flatten(),
+        cost_cents: can_view_financial.then_some(inputs.cost_cents).flatten(),
+    }
+}
+
+fn carrier_rate(numerator: i64, denominator: i64) -> Option<f64> {
+    if denominator <= 0 {
+        return None;
+    }
+    Some(((numerator as f64 / denominator as f64) * 10_000.0).round() / 100.0)
+}
+
+fn carrier_tracking_responsiveness_score(
+    carrier_id: Uuid,
+    inputs: &CarrierTrackingResponsivenessInputs,
+) -> CarrierTrackingResponsivenessScore {
+    let due_total = inputs.check_calls_due
+        + inputs.gps_updates_due
+        + inputs.eta_updates_due
+        + inputs.customer_updates_due;
+    if due_total <= 0 {
+        return CarrierTrackingResponsivenessScore {
+            score: None,
+            state: "insufficient_data".to_string(),
+            tasks_route: None,
+        };
+    }
+
+    let weighted_score =
+        weighted_signal_score(inputs.check_calls_on_time, inputs.check_calls_due, 30.0)
+            + weighted_signal_score(inputs.gps_updates_on_time, inputs.gps_updates_due, 25.0)
+            + weighted_signal_score(inputs.eta_updates_on_time, inputs.eta_updates_due, 20.0)
+            + weighted_signal_score(
+                inputs.customer_updates_ready,
+                inputs.customer_updates_due,
+                25.0,
+            );
+    let penalty = (inputs.late_responses + inputs.failed_contact_attempts * 3).min(40) as f64;
+    let score = (weighted_score - penalty).round().clamp(0.0, 100.0) as i32;
+    let state = if score >= 85 {
+        "responsive"
+    } else if score >= 70 {
+        "watch"
+    } else if score >= 50 {
+        "at_risk"
+    } else {
+        "poor_tracking"
+    };
+
+    CarrierTrackingResponsivenessScore {
+        score: Some(score),
+        state: state.to_string(),
+        tasks_route: (state == "poor_tracking").then(|| {
+            format!("/tasks?related_type=carrier&related={carrier_id}&condition=poor_tracking")
+        }),
+    }
+}
+
+fn weighted_signal_score(on_time: i64, due: i64, weight: f64) -> f64 {
+    if due <= 0 {
+        return weight;
+    }
+    ((on_time.max(0) as f64 / due as f64).clamp(0.0, 1.0)) * weight
+}
+
+fn carrier_can_view_performance_financial(user: &AuthUser) -> bool {
+    [
+        "carriers.performance.financial",
+        "carriers.performance",
+        "carriers.rates",
+        "carriers.admin",
+        "search.accounting",
+        "search.admin",
+    ]
+    .iter()
+    .any(|permission| has_permission(user, permission))
 }
 
 async fn carrier_duplicate_exists(
@@ -4308,7 +5753,42 @@ fn carrier_create_audit_snapshot(carrier: &CarrierRecord) -> serde_json::Value {
         "mc_number": carrier.mc_number,
         "dot_number": carrier.dot_number,
         "scac": carrier.scac,
+        "equipment_profile": carrier.equipment_profile,
+        "equipment_tags": carrier_equipment_tags(&carrier.equipment_profile),
+        "capacity_label": carrier_capacity_label(carrier),
+        "equipment_count": carrier.equipment_count,
+        "available_capacity": carrier.available_capacity,
+        "recurring_capacity": carrier.recurring_capacity,
+        "seasonal_capacity": carrier.seasonal_capacity,
+        "preferred_regions": carrier.preferred_regions,
+        "capacity_notes": carrier.capacity_notes,
     })
+}
+
+fn carrier_capacity_label(carrier: &CarrierRecord) -> Option<String> {
+    match (carrier.equipment_count, carrier.available_capacity) {
+        (Some(equipment), Some(available)) => {
+            Some(format!("{equipment} trucks / {available} available"))
+        }
+        (Some(equipment), None) => Some(format!("{equipment} trucks")),
+        (None, Some(available)) => Some(format!("{available} available")),
+        (None, None) => None,
+    }
+}
+
+fn carrier_capacity_search_text(carrier: &CarrierRecord) -> String {
+    [
+        carrier_capacity_label(carrier),
+        carrier.recurring_capacity.clone(),
+        carrier.seasonal_capacity.clone(),
+        carrier.preferred_regions.clone(),
+        carrier.capacity_notes.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| !value.trim().is_empty())
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 fn carrier_insurance_policies_from_request(
@@ -6222,6 +7702,7 @@ fn carrier_update_audit_event(
             "before": carrier_create_audit_snapshot(before),
             "after": carrier_create_audit_snapshot(after),
             "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+            "operation_subtypes": carrier_update_operation_subtypes(changes),
             "changes": carrier_change_audit_map(changes),
         }),
         1,
@@ -6232,6 +7713,30 @@ fn carrier_update_audit_event(
     .with_operation("carrier_update")
     .with_record(Some("carrier"), Some(&after.id.to_string()))
     .with_correlation_id(correlation_id)
+}
+
+fn carrier_update_operation_subtypes(changes: &[CarrierFieldChange]) -> Vec<&'static str> {
+    let mut subtypes = Vec::new();
+    if changes
+        .iter()
+        .any(|change| change.field == "equipment_profile")
+    {
+        subtypes.push("carrier_equipment_update");
+    }
+    if changes.iter().any(|change| {
+        matches!(
+            change.field,
+            "equipment_count"
+                | "available_capacity"
+                | "recurring_capacity"
+                | "seasonal_capacity"
+                | "preferred_regions"
+                | "capacity_notes"
+        )
+    }) {
+        subtypes.push("carrier_capacity_update");
+    }
+    subtypes
 }
 
 fn carrier_change_audit_map(changes: &[CarrierFieldChange]) -> serde_json::Value {
@@ -6323,6 +7828,45 @@ fn carrier_update_changes(
         &mut after,
         "equipment_offered",
         normalize_carrier_text(request.equipment_offered.as_deref()),
+    );
+    replace_if_some(
+        &mut after,
+        "equipment_profile",
+        request
+            .equipment_profile
+            .as_ref()
+            .and_then(|profile| normalize_carrier_equipment_profile(profile).ok())
+            .map(|profile| profile.join(",")),
+    );
+    replace_if_some(
+        &mut after,
+        "equipment_count",
+        request.equipment_count.map(|value| value.to_string()),
+    );
+    replace_if_some(
+        &mut after,
+        "available_capacity",
+        request.available_capacity.map(|value| value.to_string()),
+    );
+    replace_if_some(
+        &mut after,
+        "recurring_capacity",
+        normalize_carrier_text(request.recurring_capacity.as_deref()),
+    );
+    replace_if_some(
+        &mut after,
+        "seasonal_capacity",
+        normalize_carrier_text(request.seasonal_capacity.as_deref()),
+    );
+    replace_if_some(
+        &mut after,
+        "preferred_regions",
+        normalize_carrier_text(request.preferred_regions.as_deref()),
+    );
+    replace_if_some(
+        &mut after,
+        "capacity_notes",
+        normalize_carrier_text(request.capacity_notes.as_deref()),
     );
     replace_if_some(
         &mut after,
@@ -6648,6 +8192,22 @@ fn carrier_snapshot_values(carrier: &CarrierRecord) -> Vec<(&'static str, Option
         ("banking_profile", carrier.banking_profile.clone()),
         ("operating_regions", carrier.operating_regions.clone()),
         ("equipment_offered", carrier.equipment_offered.clone()),
+        (
+            "equipment_profile",
+            Some(carrier.equipment_profile.join(",")),
+        ),
+        (
+            "equipment_count",
+            carrier.equipment_count.map(|value| value.to_string()),
+        ),
+        (
+            "available_capacity",
+            carrier.available_capacity.map(|value| value.to_string()),
+        ),
+        ("recurring_capacity", carrier.recurring_capacity.clone()),
+        ("seasonal_capacity", carrier.seasonal_capacity.clone()),
+        ("preferred_regions", carrier.preferred_regions.clone()),
+        ("capacity_notes", carrier.capacity_notes.clone()),
         ("notes", carrier.notes.clone()),
         ("mc_number", carrier.mc_number.clone()),
         ("dot_number", carrier.dot_number.clone()),
@@ -7299,6 +8859,18 @@ mod tests {
             compliance_state: Some("eligible".to_string()),
             preferred_lanes: None,
             equipment_types: None,
+            equipment_profile: Vec::new(),
+            assignment_eligible: true,
+            assignment_state: Some("eligible".to_string()),
+            assignment_blockers: Vec::new(),
+            assignment_override_allowed: false,
+            capacity_label: None,
+            equipment_count: None,
+            available_capacity: None,
+            recurring_capacity: None,
+            seasonal_capacity: None,
+            preferred_regions: None,
+            capacity_notes: None,
             open_loads: None,
             last_load: None,
             on_time_score: None,
@@ -7333,6 +8905,247 @@ mod tests {
     #[test]
     fn carrier_routes_mount_detail_endpoint() {
         let _routes = carrier_routes();
+    }
+
+    #[test]
+    fn carrier_performance_scorecard_calculates_rates_and_gates_restricted_metrics() {
+        let source = include_str!("carriers.rs");
+
+        assert!(source.contains(".route(\"/:id/performance\", get(get_carrier_performance))"));
+
+        let inputs = CarrierPerformanceInputs {
+            loads_completed: 40,
+            on_time_pickups: 36,
+            pickup_appointments: 40,
+            on_time_deliveries: 34,
+            delivery_appointments: 40,
+            tenders_accepted: 18,
+            tenders_offered: 24,
+            fall_offs: 2,
+            tracking_updates_due: 60,
+            tracking_updates_on_time: 54,
+            check_calls_due: 20,
+            check_calls_on_time: 18,
+            gps_updates_due: 20,
+            gps_updates_on_time: 18,
+            eta_updates_due: 10,
+            eta_updates_on_time: 9,
+            customer_updates_due: 10,
+            customer_updates_ready: 9,
+            late_responses: 2,
+            failed_contact_attempts: 1,
+            claims_count: 3,
+            damage_count: 1,
+            late_paperwork_count: 5,
+            billing_disputes_count: 4,
+            customer_complaints_count: 2,
+            revenue_cents: Some(250_000),
+            cost_cents: Some(190_000),
+            last_used_date: Some("2026-06-01".to_string()),
+            lane_performance: vec![CarrierLanePerformanceSummary {
+                lane: "TX-GA".to_string(),
+                loads_completed: 12,
+                on_time_delivery_rate: 83.33,
+            }],
+        };
+
+        let restricted_user = AuthUser {
+            id: Uuid::from_u128(501),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let permitted_user = AuthUser {
+            permissions: vec![
+                SEARCH_NETWORK.to_string(),
+                "carriers.performance.financial".to_string(),
+            ],
+            ..restricted_user.clone()
+        };
+
+        let restricted = carrier_performance_summary(
+            Uuid::from_u128(42),
+            "Roadline Logistics",
+            inputs.clone(),
+            &restricted_user,
+        );
+        assert_eq!(restricted.loads_completed, 40);
+        assert_eq!(restricted.on_time_pickup_rate, Some(90.0));
+        assert_eq!(restricted.on_time_delivery_rate, Some(85.0));
+        assert_eq!(restricted.tender_acceptance_rate, Some(75.0));
+        assert_eq!(restricted.fall_off_rate, Some(5.0));
+        assert_eq!(restricted.tracking_responsiveness_rate, Some(90.0));
+        assert_eq!(restricted.tracking_responsiveness_score, Some(85));
+        assert_eq!(restricted.tracking_responsiveness_state, "responsive");
+        assert_eq!(restricted.tracking_responsiveness_tasks_route, None);
+        assert_eq!(restricted.claims_count, 3);
+        assert_eq!(restricted.damage_count, 1);
+        assert_eq!(restricted.late_paperwork_count, 5);
+        assert_eq!(restricted.billing_disputes_count, 4);
+        assert_eq!(restricted.customer_complaints_count, 2);
+        assert_eq!(restricted.last_used_date.as_deref(), Some("2026-06-01"));
+        assert!(restricted.financial_restricted);
+        assert_eq!(restricted.revenue_cents, None);
+        assert_eq!(restricted.cost_cents, None);
+        assert_eq!(restricted.lane_performance[0].lane, "TX-GA");
+
+        let permitted = carrier_performance_summary(
+            Uuid::from_u128(42),
+            "Roadline Logistics",
+            inputs,
+            &permitted_user,
+        );
+        assert!(!permitted.financial_restricted);
+        assert_eq!(permitted.revenue_cents, Some(250_000));
+        assert_eq!(permitted.cost_cents, Some(190_000));
+    }
+
+    #[test]
+    fn carrier_tracking_responsiveness_scores_signals_and_links_poor_tasks() {
+        let strong = carrier_tracking_responsiveness_score(
+            Uuid::from_u128(42),
+            &CarrierTrackingResponsivenessInputs {
+                check_calls_due: 12,
+                check_calls_on_time: 11,
+                gps_updates_due: 20,
+                gps_updates_on_time: 19,
+                eta_updates_due: 8,
+                eta_updates_on_time: 7,
+                customer_updates_due: 10,
+                customer_updates_ready: 9,
+                late_responses: 1,
+                failed_contact_attempts: 0,
+            },
+        );
+        assert_eq!(strong.score, Some(90));
+        assert_eq!(strong.state, "responsive");
+        assert_eq!(strong.tasks_route, None);
+
+        let poor = carrier_tracking_responsiveness_score(
+            Uuid::from_u128(42),
+            &CarrierTrackingResponsivenessInputs {
+                check_calls_due: 12,
+                check_calls_on_time: 5,
+                gps_updates_due: 12,
+                gps_updates_on_time: 4,
+                eta_updates_due: 8,
+                eta_updates_on_time: 2,
+                customer_updates_due: 10,
+                customer_updates_ready: 3,
+                late_responses: 6,
+                failed_contact_attempts: 5,
+            },
+        );
+        assert_eq!(poor.score, Some(12));
+        assert_eq!(poor.state, "poor_tracking");
+        assert_eq!(
+            poor.tasks_route.as_deref(),
+            Some("/tasks?related_type=carrier&related=00000000-0000-0000-0000-00000000002a&condition=poor_tracking")
+        );
+
+        let unknown = carrier_tracking_responsiveness_score(
+            Uuid::from_u128(42),
+            &CarrierTrackingResponsivenessInputs::default(),
+        );
+        assert_eq!(unknown.score, None);
+        assert_eq!(unknown.state, "insufficient_data");
+    }
+
+    #[test]
+    fn carrier_claims_incidents_route_contract_validates_redacts_links_and_audits() {
+        let source = include_str!("carriers.rs");
+        let migration = include_str!("../../migrations/0197_carrier_claims_incidents.sql");
+
+        for required in [
+            "\"/:id/claims-incidents\"",
+            "get(get_carrier_claims_incidents).put(put_carrier_claims_incidents)",
+            "CarrierClaimIncidentRecord",
+            "CarrierClaimsIncidentsRequest",
+            "validate_carrier_claims_incidents_request",
+            "redact_carrier_claim_incident_sensitive_fields",
+            "write_carrier_claims_incidents_audit",
+            "carrier_claims_incidents_update",
+            "carrier_claims_incidents_query_failed",
+            "carrier_claims_incidents_update_failed",
+            "carrier_claims_incidents_audit_failed",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier claims/incidents contract {required}"
+            );
+        }
+        for required in [
+            "create table if not exists carrier_claims_incidents",
+            "record_type in ('claim', 'incident', 'damage_report', 'accident', 'service_failure')",
+            "severity in ('low', 'medium', 'high', 'critical')",
+            "status in ('open', 'investigating', 'carrier_review', 'customer_review', 'resolved', 'closed', 'denied')",
+            "carrier_claims_incidents_company_carrier_idx",
+        ] {
+            assert!(migration.contains(required), "missing carrier claims/incidents migration {required}");
+        }
+    }
+
+    #[test]
+    fn carrier_claims_incidents_validation_normalizes_and_rejects_sensitive_shapes() {
+        let request = CarrierClaimsIncidentsRequest {
+            records: vec![CarrierClaimIncidentRequest {
+                record_type: Some(" Damage ".to_string()),
+                claim_number: Some(" CLM-1 ".to_string()),
+                title: Some(" Reefer damage ".to_string()),
+                severity: Some("High".to_string()),
+                status: Some("Carrier Review".to_string()),
+                owner: Some(" Claims ".to_string()),
+                amount_cents: Some(25_000),
+                ..Default::default()
+            }],
+        };
+        let values = validate_carrier_claims_incidents_request(&request).unwrap();
+        assert_eq!(values.records[0].record_type, "damage_report");
+        assert_eq!(values.records[0].claim_number.as_deref(), Some("CLM-1"));
+        assert_eq!(values.records[0].severity, "high");
+        assert_eq!(values.records[0].status, "carrier_review");
+        assert_eq!(values.records[0].owner.as_deref(), Some("Claims"));
+
+        let duplicate = CarrierClaimsIncidentsRequest {
+            records: vec![
+                CarrierClaimIncidentRequest {
+                    record_type: Some("claim".to_string()),
+                    claim_number: Some("CLM-1".to_string()),
+                    title: Some("One".to_string()),
+                    severity: Some("low".to_string()),
+                    status: Some("open".to_string()),
+                    ..Default::default()
+                },
+                CarrierClaimIncidentRequest {
+                    record_type: Some("claim".to_string()),
+                    claim_number: Some("CLM-1".to_string()),
+                    title: Some("Two".to_string()),
+                    severity: Some("low".to_string()),
+                    status: Some("open".to_string()),
+                    ..Default::default()
+                },
+            ],
+        };
+        assert_eq!(
+            validate_carrier_claims_incidents_request(&duplicate).unwrap_err(),
+            "duplicate_carrier_claim_incident"
+        );
+
+        let invalid_amount = CarrierClaimsIncidentsRequest {
+            records: vec![CarrierClaimIncidentRequest {
+                record_type: Some("incident".to_string()),
+                title: Some("Accident".to_string()),
+                severity: Some("critical".to_string()),
+                status: Some("open".to_string()),
+                amount_cents: Some(-1),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            validate_carrier_claims_incidents_request(&invalid_amount).unwrap_err(),
+            "invalid_carrier_claim_incident_amount"
+        );
     }
 
     #[test]
@@ -7456,6 +9269,18 @@ mod tests {
             compliance_state: None,
             preferred_lanes: None,
             equipment_types: None,
+            equipment_profile: Vec::new(),
+            assignment_eligible: false,
+            assignment_state: Some("blocked".to_string()),
+            assignment_blockers: vec!["carrier_status_blocked".to_string()],
+            assignment_override_allowed: true,
+            capacity_label: None,
+            equipment_count: None,
+            available_capacity: None,
+            recurring_capacity: None,
+            seasonal_capacity: None,
+            preferred_regions: None,
+            capacity_notes: None,
             open_loads: None,
             last_load: None,
             on_time_score: None,
@@ -8908,6 +10733,226 @@ mod tests {
     }
 
     #[test]
+    fn carrier_capacity_profile_contract_is_exposed_for_list_detail_and_updates() {
+        let source = include_str!("carriers.rs");
+
+        for required in [
+            "equipment_count",
+            "available_capacity",
+            "recurring_capacity",
+            "seasonal_capacity",
+            "preferred_regions",
+            "capacity_notes",
+            "capacity_label",
+            "carrier_capacity_label",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "carrier_capacity_update",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier capacity contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_equipment_profile_normalizes_tags_and_checks_assignment_compatibility() {
+        let request = CarrierCreateRequest {
+            equipment_profile: vec![
+                "dry van".to_string(),
+                "reefer".to_string(),
+                "step deck".to_string(),
+                "power only".to_string(),
+                "box truck".to_string(),
+                "sprinter".to_string(),
+                "container/chassis".to_string(),
+                "hazmat capable".to_string(),
+                "team capable".to_string(),
+                "liftgate".to_string(),
+                "pallet jack".to_string(),
+                "temperature-controlled".to_string(),
+                "high-value capable".to_string(),
+            ],
+            ..Default::default()
+        };
+
+        let profile = normalize_carrier_equipment_profile(&request.equipment_profile).unwrap();
+
+        assert_eq!(profile[0], "dry_van");
+        assert!(profile.contains(&"reefer".to_string()));
+        assert!(profile.contains(&"container_chassis".to_string()));
+        assert!(profile.contains(&"temperature_controlled".to_string()));
+        assert_eq!(
+            carrier_equipment_tags(&profile),
+            vec![
+                "Dry Van",
+                "Reefer",
+                "Step Deck",
+                "Power Only",
+                "Box Truck",
+                "Sprinter",
+                "Container/Chassis",
+                "Hazmat",
+                "Team",
+                "Liftgate",
+                "Pallet Jack",
+                "Temp Controlled",
+                "High Value",
+            ]
+        );
+        assert!(carrier_equipment_profile_matches_requirement(
+            &profile,
+            "temperature-controlled"
+        ));
+        assert!(carrier_equipment_profile_matches_requirement(
+            &profile, "hazmat"
+        ));
+        assert!(!carrier_equipment_profile_matches_requirement(
+            &profile, "flatbed"
+        ));
+    }
+
+    #[test]
+    fn carrier_equipment_profile_contract_is_routed_documented_and_audited() {
+        let source = include_str!("carriers.rs");
+
+        for required in [
+            "equipment_profile",
+            "normalize_carrier_equipment_profile",
+            "carrier_equipment_profile_matches_requirement",
+            "carrier_equipment_update",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "POST /api/carriers",
+            "PATCH /api/carriers/:id",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier equipment profile contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_assignment_eligibility_blocks_status_compliance_insurance_lane_equipment_and_customer_rules(
+    ) {
+        let record = CarrierRecord {
+            status: "blocked".to_string(),
+            status_reason: Some("Do not use per compliance".to_string()),
+            insurance_state: Some("expired".to_string()),
+            authority_state: Some("inactive".to_string()),
+            compliance_state: Some("blocked".to_string()),
+            equipment_profile: vec!["dry_van".to_string()],
+            preferred_lanes: Some("TX-GA".to_string()),
+            ..carrier_test_record()
+        };
+        let request = CarrierAssignmentEligibilityRequest {
+            required_equipment: Some("reefer".to_string()),
+            lane: Some("CA-NV".to_string()),
+            customer_rule_state: Some("blocked".to_string()),
+            customer_do_not_use: true,
+            carrier_do_not_use: true,
+            allow_policy_override: true,
+        };
+
+        let decision = carrier_assignment_eligibility_decision(&record, &request);
+
+        assert!(!decision.assignment_eligible);
+        assert_eq!(decision.assignment_state, "blocked");
+        assert!(decision
+            .blockers
+            .contains(&"carrier_status_blocked".to_string()));
+        assert!(decision
+            .blockers
+            .contains(&"insurance_not_eligible".to_string()));
+        assert!(decision
+            .blockers
+            .contains(&"authority_not_eligible".to_string()));
+        assert!(decision
+            .blockers
+            .contains(&"compliance_not_eligible".to_string()));
+        assert!(decision
+            .blockers
+            .contains(&"lane_not_preferred".to_string()));
+        assert!(decision
+            .blockers
+            .contains(&"equipment_mismatch".to_string()));
+        assert!(decision
+            .blockers
+            .contains(&"customer_rule_blocked".to_string()));
+        assert!(decision
+            .blockers
+            .contains(&"customer_do_not_use".to_string()));
+        assert!(decision
+            .blockers
+            .contains(&"carrier_do_not_use".to_string()));
+        assert!(decision.override_allowed);
+        assert_eq!(
+            carrier_assignment_override_decision(
+                &decision,
+                &["carriers.assignment.override".to_string()],
+                Some("Manager approved one-time exception")
+            )
+            .unwrap()
+            .override_state,
+            "approved"
+        );
+    }
+
+    #[test]
+    fn carrier_assignment_eligibility_allows_clean_matching_carrier_without_override() {
+        let record = CarrierRecord {
+            status: "active".to_string(),
+            insurance_state: Some("clear".to_string()),
+            authority_state: Some("active".to_string()),
+            compliance_state: Some("eligible".to_string()),
+            equipment_profile: vec!["reefer".to_string(), "hazmat_capable".to_string()],
+            preferred_lanes: Some("TX-GA".to_string()),
+            ..carrier_test_record()
+        };
+        let request = CarrierAssignmentEligibilityRequest {
+            required_equipment: Some("hazmat".to_string()),
+            lane: Some("TX-GA".to_string()),
+            customer_rule_state: Some("clear".to_string()),
+            ..Default::default()
+        };
+
+        let decision = carrier_assignment_eligibility_decision(&record, &request);
+
+        assert!(decision.assignment_eligible);
+        assert_eq!(decision.assignment_state, "eligible");
+        assert!(decision.blockers.is_empty());
+        assert!(!decision.override_allowed);
+    }
+
+    #[test]
+    fn carrier_capacity_label_handles_counts_and_notes_without_demo_text() {
+        let record = CarrierRecord {
+            equipment_count: Some(12),
+            available_capacity: Some(8),
+            recurring_capacity: Some("Weekday Atlanta outbound".to_string()),
+            seasonal_capacity: Some("Produce season +4 reefers".to_string()),
+            preferred_regions: Some("Southeast".to_string()),
+            capacity_notes: Some("Call before tender".to_string()),
+            ..carrier_test_record()
+        };
+
+        assert_eq!(
+            carrier_capacity_label(&record),
+            Some("12 trucks / 8 available".to_string())
+        );
+        assert_eq!(
+            carrier_capacity_search_text(&record),
+            "12 trucks / 8 available Weekday Atlanta outbound Produce season +4 reefers Southeast Call before tender"
+        );
+        assert!(!carrier_capacity_search_text(&record)
+            .to_ascii_lowercase()
+            .contains("demo"));
+    }
+
+    #[test]
     fn carrier_lane_update_validation_tracks_changes_and_scope() {
         let before = carrier_test_lane_record("preferred");
         let request = CarrierLaneUpdateRequest {
@@ -9101,6 +11146,18 @@ mod tests {
             compliance_state: Some("eligible".to_string()),
             preferred_lanes: None,
             equipment_types: None,
+            equipment_profile: vec!["dry_van".to_string(), "reefer".to_string()],
+            assignment_eligible: true,
+            assignment_state: Some("eligible".to_string()),
+            assignment_blockers: Vec::new(),
+            assignment_override_allowed: false,
+            capacity_label: Some("12 trucks / 8 available".to_string()),
+            equipment_count: Some(12),
+            available_capacity: Some(8),
+            recurring_capacity: Some("Weekday Atlanta outbound".to_string()),
+            seasonal_capacity: Some("Produce season +4 reefers".to_string()),
+            preferred_regions: Some("Southeast".to_string()),
+            capacity_notes: Some("Call before tender".to_string()),
             open_loads: None,
             last_load: None,
             on_time_score: None,

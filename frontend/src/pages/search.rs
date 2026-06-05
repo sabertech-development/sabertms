@@ -4489,6 +4489,18 @@ mod tests {
     }
 
     #[test]
+    fn customer_search_results_open_customer_detail_route() {
+        let mut customer = search_result(SearchResultType::Customer, None);
+        customer.href = "/customers/result-1".to_string();
+
+        let permissions = vec!["search.read".to_string(), "search.network".to_string()];
+        let actions = selected_result_actions(&customer, "/api/search/export?q=Acme", &permissions);
+
+        assert_eq!(actions[0].label, "Open");
+        assert_eq!(actions[0].href.as_deref(), Some("/customers/result-1"));
+    }
+
+    #[test]
     fn search_error_message_names_rate_limiting() {
         assert_eq!(
             search_error_message(429, Some(&OperationalError::new("rate_limited", None))),

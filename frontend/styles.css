@@ -5816,7 +5816,10 @@ tr:focus-visible td {
 }
 
 .operations-workflow-family {
+  overflow: visible;
+  overflow-wrap: anywhere;
   text-align: right;
+  white-space: normal;
 }
 
 .operations-workflow-status {
@@ -9449,12 +9452,12 @@ tr.active-row td {
 
 .keyboard-help span {
   min-width: 0;
-  overflow: hidden;
+  overflow: visible;
+  overflow-wrap: anywhere;
   color: #9fb2bf;
   font-size: 0.72rem;
   font-weight: 720;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 @keyframes search-progress {

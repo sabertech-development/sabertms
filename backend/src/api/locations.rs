@@ -5,7 +5,7 @@ use axum::{
     routing::{get, patch, post},
     Json, Router,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::FromRow;
@@ -37,6 +37,31 @@ pub fn location_routes() -> Router<AppState> {
         .route(
             "/:id/contacts",
             get(list_location_contacts).post(create_location_contact),
+        )
+        .route("/:id/contacts/:contact_id", patch(update_location_contact))
+        .route(
+            "/:id/hours",
+            get(get_location_hours).put(update_location_hours),
+        )
+        .route(
+            "/:id/calendar",
+            get(get_location_calendar).put(update_location_calendar),
+        )
+        .route(
+            "/:id/appointment-rules",
+            get(get_location_appointment_rules).put(update_location_appointment_rules),
+        )
+        .route(
+            "/:id/access-rules",
+            get(get_location_access_rules).put(update_location_access_rules),
+        )
+        .route(
+            "/:id/geofence",
+            get(get_location_geofence).put(update_location_geofence),
+        )
+        .route(
+            "/:id/restricted-instructions",
+            get(get_location_restricted_instructions).put(update_location_restricted_instructions),
         )
 }
 
@@ -100,6 +125,7 @@ pub struct LocationUpdateRequest {
     pub after_hours_contact: Option<String>,
     pub dispatch_instructions: Option<String>,
     pub restricted_instructions: Option<String>,
+    pub restricted_instructions_reason: Option<String>,
     pub owner: Option<String>,
     pub linked_customer_ids: Option<Vec<Uuid>>,
     pub linked_carrier_ids: Option<Vec<Uuid>>,
@@ -149,6 +175,49 @@ pub struct LocationGeocodeUpdateResponse {
     pub geocode: serde_json::Value,
 }
 
+#[derive(Clone, Debug, Serialize, FromRow)]
+pub struct LocationGeofenceRecord {
+    pub location_id: Uuid,
+    pub center_latitude: Option<f64>,
+    pub center_longitude: Option<f64>,
+    pub radius_meters: Option<i32>,
+    pub confidence: Option<f64>,
+    pub enabled: bool,
+    pub source: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationGeofenceResponse {
+    pub geofence: LocationGeofenceRecord,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationGeofenceUpdateRequest {
+    pub center_latitude: Option<f64>,
+    pub center_longitude: Option<f64>,
+    pub radius_meters: Option<i32>,
+    pub confidence: Option<f64>,
+    pub enabled: Option<bool>,
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationGeofenceUpdateResponse {
+    pub geofence: LocationGeofenceRecord,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct NormalizedLocationGeofenceUpdate {
+    center_latitude: Option<f64>,
+    center_longitude: Option<f64>,
+    radius_meters: Option<i32>,
+    confidence: Option<f64>,
+    enabled: Option<bool>,
+    source: Option<String>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct LocationTimezoneUpdateRequest {
     pub timezone: Option<String>,
@@ -162,6 +231,401 @@ pub struct LocationTimezoneUpdateResponse {
     pub timezone_source: String,
     pub timezone_state: String,
     pub timezone_required: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LocationHoursRecord {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub timezone: Option<String>,
+    pub standard_business_hours: serde_json::Value,
+    pub shipping_hours: serde_json::Value,
+    pub receiving_hours: serde_json::Value,
+    pub appointment_hours: serde_json::Value,
+    pub guard_shack_hours: serde_json::Value,
+    pub lunch_windows: serde_json::Value,
+    pub weekends: serde_json::Value,
+    pub holidays: serde_json::Value,
+    pub blackout_dates: serde_json::Value,
+    pub temporary_closures: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, FromRow)]
+struct LocationHoursRow {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub timezone: Option<String>,
+    pub standard_business_hours: String,
+    pub shipping_hours: String,
+    pub receiving_hours: String,
+    pub appointment_hours: String,
+    pub guard_shack_hours: String,
+    pub lunch_windows: String,
+    pub weekends: String,
+    pub holidays: String,
+    pub blackout_dates: String,
+    pub temporary_closures: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationHoursResponse {
+    pub hours: Option<LocationHoursRecord>,
+    pub setup_blockers: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationHoursUpdateRequest {
+    pub timezone: Option<String>,
+    pub standard_business_hours: Option<serde_json::Value>,
+    pub shipping_hours: Option<serde_json::Value>,
+    pub receiving_hours: Option<serde_json::Value>,
+    pub appointment_hours: Option<serde_json::Value>,
+    pub guard_shack_hours: Option<serde_json::Value>,
+    pub lunch_windows: Option<serde_json::Value>,
+    pub weekends: Option<serde_json::Value>,
+    pub holidays: Option<serde_json::Value>,
+    pub blackout_dates: Option<serde_json::Value>,
+    pub temporary_closures: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationHoursUpdateResponse {
+    pub hours: LocationHoursRecord,
+    pub setup_blockers: Vec<&'static str>,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct NormalizedLocationHoursUpdate {
+    timezone: Option<String>,
+    standard_business_hours: Option<String>,
+    shipping_hours: Option<String>,
+    receiving_hours: Option<String>,
+    appointment_hours: Option<String>,
+    guard_shack_hours: Option<String>,
+    lunch_windows: Option<String>,
+    weekends: Option<String>,
+    holidays: Option<String>,
+    blackout_dates: Option<String>,
+    temporary_closures: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LocationCalendarRecord {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub timezone: Option<String>,
+    pub holidays: serde_json::Value,
+    pub temporary_closures: serde_json::Value,
+    pub blackout_dates: serde_json::Value,
+    pub special_operating_windows: serde_json::Value,
+    pub linked_workflows: Vec<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, FromRow)]
+struct LocationCalendarRow {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub timezone: Option<String>,
+    pub holidays: String,
+    pub temporary_closures: String,
+    pub blackout_dates: String,
+    pub special_operating_windows: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationCalendarResponse {
+    pub calendar: Option<LocationCalendarRecord>,
+    pub setup_blockers: Vec<&'static str>,
+    pub linked_workflows: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationCalendarUpdateRequest {
+    pub timezone: Option<String>,
+    pub holidays: Option<serde_json::Value>,
+    pub temporary_closures: Option<serde_json::Value>,
+    pub blackout_dates: Option<serde_json::Value>,
+    pub special_operating_windows: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationCalendarUpdateResponse {
+    pub calendar: LocationCalendarRecord,
+    pub setup_blockers: Vec<&'static str>,
+    pub linked_workflows: Vec<&'static str>,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct NormalizedLocationCalendarUpdate {
+    timezone: Option<String>,
+    holidays: Option<String>,
+    temporary_closures: Option<String>,
+    blackout_dates: Option<String>,
+    special_operating_windows: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationCalendarRange {
+    start: NaiveDate,
+    end: NaiveDate,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LocationAppointmentRulesRecord {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub appointment_required: bool,
+    pub fcfs_allowed: bool,
+    pub appointment_method: Option<String>,
+    pub scheduling_lead_time_hours: Option<i32>,
+    pub reschedule_rules: serde_json::Value,
+    pub late_arrival_rules: serde_json::Value,
+    pub cutoff_times: serde_json::Value,
+    pub check_in_requirements: serde_json::Value,
+    pub confirmation_number_required: bool,
+    pub appointment_contact_id: Option<Uuid>,
+    pub appointment_contact: Option<String>,
+    pub scheduling_portal_url: Option<String>,
+    pub credentials_reference: Option<String>,
+    pub credentials_reference_present: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, FromRow)]
+struct LocationAppointmentRulesRow {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub appointment_required: bool,
+    pub fcfs_allowed: bool,
+    pub appointment_method: Option<String>,
+    pub scheduling_lead_time_hours: Option<i32>,
+    pub reschedule_rules: String,
+    pub late_arrival_rules: String,
+    pub cutoff_times: String,
+    pub check_in_requirements: String,
+    pub confirmation_number_required: bool,
+    pub appointment_contact_id: Option<Uuid>,
+    pub appointment_contact: Option<String>,
+    pub scheduling_portal_url: Option<String>,
+    pub credentials_reference: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationAppointmentRulesResponse {
+    pub appointment_rules: Option<LocationAppointmentRulesRecord>,
+    pub setup_blockers: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationAppointmentRulesUpdateRequest {
+    pub appointment_required: Option<bool>,
+    pub fcfs_allowed: Option<bool>,
+    pub appointment_method: Option<String>,
+    pub scheduling_lead_time_hours: Option<i32>,
+    pub reschedule_rules: Option<serde_json::Value>,
+    pub late_arrival_rules: Option<serde_json::Value>,
+    pub cutoff_times: Option<serde_json::Value>,
+    pub check_in_requirements: Option<serde_json::Value>,
+    pub confirmation_number_required: Option<bool>,
+    pub appointment_contact_id: Option<Uuid>,
+    pub appointment_contact: Option<String>,
+    pub scheduling_portal_url: Option<String>,
+    pub credentials_reference: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationAppointmentRulesUpdateResponse {
+    pub appointment_rules: LocationAppointmentRulesRecord,
+    pub setup_blockers: Vec<&'static str>,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct NormalizedLocationAppointmentRulesUpdate {
+    appointment_required: Option<bool>,
+    fcfs_allowed: Option<bool>,
+    appointment_method: Option<String>,
+    scheduling_lead_time_hours: Option<i32>,
+    reschedule_rules: Option<String>,
+    late_arrival_rules: Option<String>,
+    cutoff_times: Option<String>,
+    check_in_requirements: Option<String>,
+    confirmation_number_required: Option<bool>,
+    appointment_contact_id: Option<Uuid>,
+    appointment_contact: Option<String>,
+    scheduling_portal_url: Option<String>,
+    credentials_reference: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LocationAccessRulesRecord {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub dock_count: Option<i32>,
+    pub dock_hours: serde_json::Value,
+    pub trailer_drop_allowed: bool,
+    pub overnight_parking_allowed: bool,
+    pub driver_restroom_available: bool,
+    pub lumper_required: bool,
+    pub scale_on_site: bool,
+    pub pallet_exchange_required: bool,
+    pub load_locks_required: bool,
+    pub straps_required: bool,
+    pub ppe_required: bool,
+    pub ppe_requirements: Option<String>,
+    pub truck_route_notes: Option<String>,
+    pub hazmat_restrictions: Option<String>,
+    pub reefer_plugin_available: bool,
+    pub reefer_plugin_instructions: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, FromRow)]
+struct LocationAccessRulesRow {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub dock_count: Option<i32>,
+    pub dock_hours: String,
+    pub trailer_drop_allowed: bool,
+    pub overnight_parking_allowed: bool,
+    pub driver_restroom_available: bool,
+    pub lumper_required: bool,
+    pub scale_on_site: bool,
+    pub pallet_exchange_required: bool,
+    pub load_locks_required: bool,
+    pub straps_required: bool,
+    pub ppe_required: bool,
+    pub ppe_requirements: Option<String>,
+    pub truck_route_notes: Option<String>,
+    pub hazmat_restrictions: Option<String>,
+    pub reefer_plugin_available: bool,
+    pub reefer_plugin_instructions: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationAccessRulesResponse {
+    pub access_rules: Option<LocationAccessRulesRecord>,
+    pub setup_blockers: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationAccessRulesUpdateRequest {
+    pub dock_count: Option<i32>,
+    pub dock_hours: Option<serde_json::Value>,
+    pub trailer_drop_allowed: Option<bool>,
+    pub overnight_parking_allowed: Option<bool>,
+    pub driver_restroom_available: Option<bool>,
+    pub lumper_required: Option<bool>,
+    pub scale_on_site: Option<bool>,
+    pub pallet_exchange_required: Option<bool>,
+    pub load_locks_required: Option<bool>,
+    pub straps_required: Option<bool>,
+    pub ppe_required: Option<bool>,
+    pub ppe_requirements: Option<String>,
+    pub truck_route_notes: Option<String>,
+    pub hazmat_restrictions: Option<String>,
+    pub reefer_plugin_available: Option<bool>,
+    pub reefer_plugin_instructions: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationAccessRulesUpdateResponse {
+    pub access_rules: LocationAccessRulesRecord,
+    pub setup_blockers: Vec<&'static str>,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct NormalizedLocationAccessRulesUpdate {
+    dock_count: Option<i32>,
+    dock_hours: Option<String>,
+    trailer_drop_allowed: Option<bool>,
+    overnight_parking_allowed: Option<bool>,
+    driver_restroom_available: Option<bool>,
+    lumper_required: Option<bool>,
+    scale_on_site: Option<bool>,
+    pallet_exchange_required: Option<bool>,
+    load_locks_required: Option<bool>,
+    straps_required: Option<bool>,
+    ppe_required: Option<bool>,
+    ppe_requirements: Option<String>,
+    truck_route_notes: Option<String>,
+    hazmat_restrictions: Option<String>,
+    reefer_plugin_available: Option<bool>,
+    reefer_plugin_instructions: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LocationRestrictedInstructionsRecord {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub gate_code: Option<String>,
+    pub security_instructions: Option<String>,
+    pub restricted_routing_notes: Option<String>,
+    pub sensitive_facility_instructions: Option<String>,
+    pub restricted_fields_redacted: bool,
+    pub redaction_reason: Option<&'static str>,
+    pub last_update_reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, FromRow)]
+struct LocationRestrictedInstructionsRow {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub gate_code: Option<String>,
+    pub security_instructions: Option<String>,
+    pub restricted_routing_notes: Option<String>,
+    pub sensitive_facility_instructions: Option<String>,
+    pub last_update_reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationRestrictedInstructionsResponse {
+    pub restricted_instructions: Option<LocationRestrictedInstructionsRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationRestrictedInstructionsUpdateRequest {
+    pub gate_code: Option<String>,
+    pub security_instructions: Option<String>,
+    pub restricted_routing_notes: Option<String>,
+    pub sensitive_facility_instructions: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationRestrictedInstructionsUpdateResponse {
+    pub restricted_instructions: LocationRestrictedInstructionsRecord,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct NormalizedLocationRestrictedInstructionsUpdate {
+    gate_code: Option<String>,
+    security_instructions: Option<String>,
+    restricted_routing_notes: Option<String>,
+    sensitive_facility_instructions: Option<String>,
+    reason: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -262,6 +726,23 @@ pub struct LocationContactCreateRequest {
 #[derive(Debug, Serialize)]
 pub struct LocationContactCreateResponse {
     pub contact: LocationContactRecord,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationContactUpdateRequest {
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub role: Option<String>,
+    pub preferred_communication_method: Option<String>,
+    pub active: Option<bool>,
+    pub do_not_contact: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationContactUpdateResponse {
+    pub contact: LocationContactRecord,
+    pub changed_fields: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, FromRow)]
@@ -514,6 +995,13 @@ async fn update_location(
     if let Err(error) = validate_location_update_request(&request) {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
+    if request.restricted_instructions.is_some() && !location_restricted_instructions_allowed(&user)
+    {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "location_restricted_instructions_forbidden",
+        );
+    }
     let address_validation = if location_update_has_address_changes(&request) {
         match validate_location_address(
             request.address.as_deref(),
@@ -665,6 +1153,8 @@ async fn update_location(
         return api_error(StatusCode::NOT_FOUND, "not_found");
     };
 
+    let restricted_instructions_reason =
+        normalize_location_text(request.restricted_instructions_reason.as_deref());
     if write_location_update_audit(
         db,
         &user,
@@ -672,6 +1162,7 @@ async fn update_location(
         &before,
         &after,
         &changes,
+        restricted_instructions_reason.as_deref(),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -1600,6 +2091,1562 @@ async fn create_location_contact(
         .into_response()
 }
 
+async fn update_location_contact(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, contact_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<LocationContactUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(error) = validate_location_contact_update_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    if let Err(error) = validate_location_contact_update_permission(&user, &request) {
+        return api_error(StatusCode::FORBIDDEN, error);
+    }
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    let before = match fetch_location_contact_for_company(db, company_name, id, contact_id).await {
+        Ok(Some(contact)) => contact,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_contact_query_failed",
+            )
+        }
+    };
+
+    let name_changed = request.name.is_some();
+    let email_changed = request.email.is_some();
+    let phone_changed = request.phone.is_some();
+    let role_changed = request.role.is_some();
+    let preferred_method_changed = request.preferred_communication_method.is_some();
+    let active_changed = request.active.is_some();
+    let do_not_contact_changed = request.do_not_contact.is_some();
+
+    let updated = sqlx::query_as::<_, LocationContactRecord>(
+        r#"
+        update contacts
+        set name = case when $4 then $5 else name end,
+            email = case when $6 then $7 else email end,
+            phone = case when $8 then $9 else phone end,
+            role = case when $10 then $11 else role end,
+            preferred_communication_method = case when $12 then $13 else preferred_communication_method end,
+            active = case when $14 then $15 else active end,
+            do_not_contact = case when $16 then $17 else do_not_contact end,
+            updated_at = now()
+        where company_name = $1
+          and entity_type = 'location'
+          and entity_id = $2
+          and id = $3
+        returning id,
+                  entity_id,
+                  name,
+                  email,
+                  phone,
+                  role,
+                  preferred_communication_method,
+                  active,
+                  do_not_contact,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(id)
+    .bind(contact_id)
+    .bind(name_changed)
+    .bind(normalize_location_text(request.name.as_deref()))
+    .bind(email_changed)
+    .bind(normalize_location_contact_email(request.email.as_deref()))
+    .bind(phone_changed)
+    .bind(normalize_location_contact_phone(request.phone.as_deref()))
+    .bind(role_changed)
+    .bind(normalize_location_contact_role(request.role.as_deref()))
+    .bind(preferred_method_changed)
+    .bind(normalize_location_contact_method(
+        request.preferred_communication_method.as_deref(),
+    ))
+    .bind(active_changed)
+    .bind(request.active)
+    .bind(do_not_contact_changed)
+    .bind(request.do_not_contact)
+    .fetch_optional(db)
+    .await;
+
+    let Some(after) = (match updated {
+        Ok(contact) => contact,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_contact_update_failed",
+            )
+        }
+    }) else {
+        return api_error(StatusCode::NOT_FOUND, "not_found");
+    };
+
+    let changes = location_contact_record_changes(&before, &after);
+    if changes.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "location_contact_update_no_changes",
+        );
+    }
+
+    if write_location_contact_update_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        &before,
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_contact_update_audit_failed",
+        );
+    }
+
+    let changed_fields = changes
+        .into_iter()
+        .map(|change| change.field.to_string())
+        .collect::<Vec<_>>();
+
+    Json(LocationContactUpdateResponse {
+        contact: after,
+        changed_fields,
+    })
+    .into_response()
+}
+
+async fn get_location_hours(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    match fetch_location_hours_for_company(db, company_name, id).await {
+        Ok(Some(row)) => Json(LocationHoursResponse {
+            hours: Some(location_hours_record_from_row(row)),
+            setup_blockers: Vec::new(),
+        })
+        .into_response(),
+        Ok(None) => Json(LocationHoursResponse {
+            hours: None,
+            setup_blockers: vec!["missing_location_hours"],
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_hours_query_failed",
+        ),
+    }
+}
+
+async fn update_location_hours(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationHoursUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let normalized = match validate_location_hours_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    let before = match fetch_location_hours_for_company(db, company_name, id).await {
+        Ok(row) => row.map(location_hours_record_from_row),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_hours_query_failed",
+            )
+        }
+    };
+
+    if let Some(existing) = &before {
+        let projected = location_hours_project_update(existing, &normalized);
+        if location_hours_record_changes(Some(existing), &projected).is_empty() {
+            return api_error(StatusCode::BAD_REQUEST, "location_hours_update_no_changes");
+        }
+    }
+
+    let hours_id = before
+        .as_ref()
+        .map(|hours| hours.id)
+        .unwrap_or_else(Uuid::new_v4);
+    let updated = sqlx::query_as::<_, LocationHoursRow>(
+        r#"
+        insert into location_hours (
+            id,
+            company_name,
+            location_id,
+            timezone,
+            standard_business_hours,
+            shipping_hours,
+            receiving_hours,
+            appointment_hours,
+            guard_shack_hours,
+            lunch_windows,
+            weekends,
+            holidays,
+            blackout_dates,
+            temporary_closures
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        on conflict (company_name, location_id) do update
+        set timezone = coalesce(excluded.timezone, location_hours.timezone),
+            standard_business_hours = case when $15 then excluded.standard_business_hours else location_hours.standard_business_hours end,
+            shipping_hours = case when $16 then excluded.shipping_hours else location_hours.shipping_hours end,
+            receiving_hours = case when $17 then excluded.receiving_hours else location_hours.receiving_hours end,
+            appointment_hours = case when $18 then excluded.appointment_hours else location_hours.appointment_hours end,
+            guard_shack_hours = case when $19 then excluded.guard_shack_hours else location_hours.guard_shack_hours end,
+            lunch_windows = case when $20 then excluded.lunch_windows else location_hours.lunch_windows end,
+            weekends = case when $21 then excluded.weekends else location_hours.weekends end,
+            holidays = case when $22 then excluded.holidays else location_hours.holidays end,
+            blackout_dates = case when $23 then excluded.blackout_dates else location_hours.blackout_dates end,
+            temporary_closures = case when $24 then excluded.temporary_closures else location_hours.temporary_closures end,
+            updated_at = now()
+        returning id,
+                  location_id,
+                  timezone,
+                  standard_business_hours,
+                  shipping_hours,
+                  receiving_hours,
+                  appointment_hours,
+                  guard_shack_hours,
+                  lunch_windows,
+                  weekends,
+                  holidays,
+                  blackout_dates,
+                  temporary_closures,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(hours_id)
+    .bind(company_name)
+    .bind(id)
+    .bind(&normalized.timezone)
+    .bind(
+        normalized
+            .standard_business_hours
+            .as_deref()
+            .unwrap_or("{}"),
+    )
+    .bind(normalized.shipping_hours.as_deref().unwrap_or("{}"))
+    .bind(normalized.receiving_hours.as_deref().unwrap_or("{}"))
+    .bind(normalized.appointment_hours.as_deref().unwrap_or("{}"))
+    .bind(normalized.guard_shack_hours.as_deref().unwrap_or("{}"))
+    .bind(normalized.lunch_windows.as_deref().unwrap_or("[]"))
+    .bind(normalized.weekends.as_deref().unwrap_or("{}"))
+    .bind(normalized.holidays.as_deref().unwrap_or("[]"))
+    .bind(normalized.blackout_dates.as_deref().unwrap_or("[]"))
+    .bind(normalized.temporary_closures.as_deref().unwrap_or("[]"))
+    .bind(normalized.standard_business_hours.is_some())
+    .bind(normalized.shipping_hours.is_some())
+    .bind(normalized.receiving_hours.is_some())
+    .bind(normalized.appointment_hours.is_some())
+    .bind(normalized.guard_shack_hours.is_some())
+    .bind(normalized.lunch_windows.is_some())
+    .bind(normalized.weekends.is_some())
+    .bind(normalized.holidays.is_some())
+    .bind(normalized.blackout_dates.is_some())
+    .bind(normalized.temporary_closures.is_some())
+    .fetch_one(db)
+    .await;
+
+    let after = match updated {
+        Ok(row) => location_hours_record_from_row(row),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_hours_update_failed",
+            )
+        }
+    };
+
+    let changes = location_hours_record_changes(before.as_ref(), &after);
+    if changes.is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "location_hours_update_no_changes");
+    }
+
+    if write_location_hours_update_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        before.as_ref(),
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_hours_update_audit_failed",
+        );
+    }
+
+    Json(LocationHoursUpdateResponse {
+        hours: after,
+        setup_blockers: Vec::new(),
+        changed_fields: changes
+            .into_iter()
+            .map(|change| change.field.to_string())
+            .collect(),
+    })
+    .into_response()
+}
+
+async fn get_location_calendar(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    match fetch_location_calendar_for_company(db, company_name, id).await {
+        Ok(Some(row)) => Json(LocationCalendarResponse {
+            calendar: Some(location_calendar_record_from_row(row)),
+            setup_blockers: Vec::new(),
+            linked_workflows: location_calendar_linked_workflows(),
+        })
+        .into_response(),
+        Ok(None) => Json(LocationCalendarResponse {
+            calendar: None,
+            setup_blockers: vec!["missing_location_calendar"],
+            linked_workflows: location_calendar_linked_workflows(),
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_calendar_query_failed",
+        ),
+    }
+}
+
+async fn update_location_calendar(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationCalendarUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let normalized = match validate_location_calendar_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    let before = match fetch_location_calendar_for_company(db, company_name, id).await {
+        Ok(row) => row.map(location_calendar_record_from_row),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_calendar_query_failed",
+            )
+        }
+    };
+
+    if let Some(existing) = &before {
+        let projected = location_calendar_project_update(existing, &normalized);
+        if location_calendar_record_changes(Some(existing), &projected).is_empty() {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "location_calendar_update_no_changes",
+            );
+        }
+    }
+
+    let calendar_id = before
+        .as_ref()
+        .map(|calendar| calendar.id)
+        .unwrap_or_else(Uuid::new_v4);
+    let updated = sqlx::query_as::<_, LocationCalendarRow>(
+        r#"
+        insert into location_calendars (
+            id,
+            company_name,
+            location_id,
+            timezone,
+            holidays,
+            temporary_closures,
+            blackout_dates,
+            special_operating_windows
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8)
+        on conflict (company_name, location_id) do update
+        set timezone = coalesce(excluded.timezone, location_calendars.timezone),
+            holidays = case when $9 then excluded.holidays else location_calendars.holidays end,
+            temporary_closures = case when $10 then excluded.temporary_closures else location_calendars.temporary_closures end,
+            blackout_dates = case when $11 then excluded.blackout_dates else location_calendars.blackout_dates end,
+            special_operating_windows = case when $12 then excluded.special_operating_windows else location_calendars.special_operating_windows end,
+            updated_at = now()
+        returning id,
+                  location_id,
+                  timezone,
+                  holidays,
+                  temporary_closures,
+                  blackout_dates,
+                  special_operating_windows,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(calendar_id)
+    .bind(company_name)
+    .bind(id)
+    .bind(&normalized.timezone)
+    .bind(normalized.holidays.as_deref().unwrap_or("[]"))
+    .bind(normalized.temporary_closures.as_deref().unwrap_or("[]"))
+    .bind(normalized.blackout_dates.as_deref().unwrap_or("[]"))
+    .bind(
+        normalized
+            .special_operating_windows
+            .as_deref()
+            .unwrap_or("[]"),
+    )
+    .bind(normalized.holidays.is_some())
+    .bind(normalized.temporary_closures.is_some())
+    .bind(normalized.blackout_dates.is_some())
+    .bind(normalized.special_operating_windows.is_some())
+    .fetch_one(db)
+    .await;
+
+    let after = match updated {
+        Ok(row) => location_calendar_record_from_row(row),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_calendar_update_failed",
+            )
+        }
+    };
+
+    let changes = location_calendar_record_changes(before.as_ref(), &after);
+    if changes.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "location_calendar_update_no_changes",
+        );
+    }
+
+    if write_location_calendar_update_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        before.as_ref(),
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_calendar_update_audit_failed",
+        );
+    }
+
+    Json(LocationCalendarUpdateResponse {
+        calendar: after,
+        setup_blockers: Vec::new(),
+        linked_workflows: location_calendar_linked_workflows(),
+        changed_fields: changes
+            .into_iter()
+            .map(|change| change.field.to_string())
+            .collect(),
+    })
+    .into_response()
+}
+
+async fn get_location_appointment_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    match fetch_location_appointment_rules_for_company(db, company_name, id).await {
+        Ok(Some(row)) => {
+            let rules = location_appointment_rules_record_from_row(row);
+            Json(LocationAppointmentRulesResponse {
+                setup_blockers: location_appointment_rule_setup_blockers(Some(&rules)),
+                appointment_rules: Some(location_appointment_rules_response_record(&rules, &user)),
+            })
+            .into_response()
+        }
+        Ok(None) => Json(LocationAppointmentRulesResponse {
+            appointment_rules: None,
+            setup_blockers: vec!["missing_location_appointment_rules"],
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_appointment_rules_query_failed",
+        ),
+    }
+}
+
+async fn update_location_appointment_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationAppointmentRulesUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let normalized = match validate_location_appointment_rules_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    if normalized.credentials_reference.is_some()
+        && !location_appointment_credentials_allowed(&user)
+    {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "location_appointment_credentials_forbidden",
+        );
+    }
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    if let Some(contact_id) = normalized.appointment_contact_id {
+        match fetch_location_contact_for_company(db, company_name, id, contact_id).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "linked_appointment_contact_not_found",
+                )
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "linked_appointment_contact_lookup_failed",
+                )
+            }
+        }
+    }
+
+    let before = match fetch_location_appointment_rules_for_company(db, company_name, id).await {
+        Ok(row) => row.map(location_appointment_rules_record_from_row),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_appointment_rules_query_failed",
+            )
+        }
+    };
+
+    if let Some(existing) = &before {
+        let projected = location_appointment_rules_project_update(existing, &normalized);
+        if location_appointment_rules_record_changes(Some(existing), &projected).is_empty() {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "location_appointment_rules_update_no_changes",
+            );
+        }
+    }
+
+    let rule_id = before
+        .as_ref()
+        .map(|rules| rules.id)
+        .unwrap_or_else(Uuid::new_v4);
+    let updated = sqlx::query_as::<_, LocationAppointmentRulesRow>(
+        r#"
+        insert into location_appointment_rules (
+            id,
+            company_name,
+            location_id,
+            appointment_required,
+            fcfs_allowed,
+            appointment_method,
+            scheduling_lead_time_hours,
+            reschedule_rules,
+            late_arrival_rules,
+            cutoff_times,
+            check_in_requirements,
+            confirmation_number_required,
+            appointment_contact_id,
+            appointment_contact,
+            scheduling_portal_url,
+            credentials_reference
+        )
+        values ($1, $2, $3, coalesce($4, false), coalesce($5, false), $6, $7, $8, $9, $10, $11, coalesce($12, false), $13, $14, $15, $16)
+        on conflict (company_name, location_id) do update
+        set appointment_required = case when $17 then excluded.appointment_required else location_appointment_rules.appointment_required end,
+            fcfs_allowed = case when $18 then excluded.fcfs_allowed else location_appointment_rules.fcfs_allowed end,
+            appointment_method = case when $19 then excluded.appointment_method else location_appointment_rules.appointment_method end,
+            scheduling_lead_time_hours = case when $20 then excluded.scheduling_lead_time_hours else location_appointment_rules.scheduling_lead_time_hours end,
+            reschedule_rules = case when $21 then excluded.reschedule_rules else location_appointment_rules.reschedule_rules end,
+            late_arrival_rules = case when $22 then excluded.late_arrival_rules else location_appointment_rules.late_arrival_rules end,
+            cutoff_times = case when $23 then excluded.cutoff_times else location_appointment_rules.cutoff_times end,
+            check_in_requirements = case when $24 then excluded.check_in_requirements else location_appointment_rules.check_in_requirements end,
+            confirmation_number_required = case when $25 then excluded.confirmation_number_required else location_appointment_rules.confirmation_number_required end,
+            appointment_contact_id = case when $26 then excluded.appointment_contact_id else location_appointment_rules.appointment_contact_id end,
+            appointment_contact = case when $27 then excluded.appointment_contact else location_appointment_rules.appointment_contact end,
+            scheduling_portal_url = case when $28 then excluded.scheduling_portal_url else location_appointment_rules.scheduling_portal_url end,
+            credentials_reference = case when $29 then excluded.credentials_reference else location_appointment_rules.credentials_reference end,
+            updated_at = now()
+        returning id,
+                  location_id,
+                  appointment_required,
+                  fcfs_allowed,
+                  appointment_method,
+                  scheduling_lead_time_hours,
+                  reschedule_rules,
+                  late_arrival_rules,
+                  cutoff_times,
+                  check_in_requirements,
+                  confirmation_number_required,
+                  appointment_contact_id,
+                  appointment_contact,
+                  scheduling_portal_url,
+                  credentials_reference,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(rule_id)
+    .bind(company_name)
+    .bind(id)
+    .bind(normalized.appointment_required)
+    .bind(normalized.fcfs_allowed)
+    .bind(&normalized.appointment_method)
+    .bind(normalized.scheduling_lead_time_hours)
+    .bind(normalized.reschedule_rules.as_deref().unwrap_or("{}"))
+    .bind(normalized.late_arrival_rules.as_deref().unwrap_or("{}"))
+    .bind(normalized.cutoff_times.as_deref().unwrap_or("{}"))
+    .bind(normalized.check_in_requirements.as_deref().unwrap_or("{}"))
+    .bind(normalized.confirmation_number_required)
+    .bind(normalized.appointment_contact_id)
+    .bind(&normalized.appointment_contact)
+    .bind(&normalized.scheduling_portal_url)
+    .bind(&normalized.credentials_reference)
+    .bind(normalized.appointment_required.is_some())
+    .bind(normalized.fcfs_allowed.is_some())
+    .bind(normalized.appointment_method.is_some())
+    .bind(normalized.scheduling_lead_time_hours.is_some())
+    .bind(normalized.reschedule_rules.is_some())
+    .bind(normalized.late_arrival_rules.is_some())
+    .bind(normalized.cutoff_times.is_some())
+    .bind(normalized.check_in_requirements.is_some())
+    .bind(normalized.confirmation_number_required.is_some())
+    .bind(normalized.appointment_contact_id.is_some())
+    .bind(normalized.appointment_contact.is_some())
+    .bind(normalized.scheduling_portal_url.is_some())
+    .bind(normalized.credentials_reference.is_some())
+    .fetch_one(db)
+    .await;
+
+    let after = match updated {
+        Ok(row) => location_appointment_rules_record_from_row(row),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_appointment_rules_update_failed",
+            )
+        }
+    };
+
+    let changes = location_appointment_rules_record_changes(before.as_ref(), &after);
+    if changes.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "location_appointment_rules_update_no_changes",
+        );
+    }
+
+    if write_location_appointment_rules_update_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        before.as_ref(),
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_appointment_rules_update_audit_failed",
+        );
+    }
+
+    Json(LocationAppointmentRulesUpdateResponse {
+        setup_blockers: location_appointment_rule_setup_blockers(Some(&after)),
+        appointment_rules: location_appointment_rules_response_record(&after, &user),
+        changed_fields: changes
+            .into_iter()
+            .map(|change| change.field.to_string())
+            .collect(),
+    })
+    .into_response()
+}
+
+async fn get_location_access_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    match fetch_location_access_rules_for_company(db, company_name, id).await {
+        Ok(Some(row)) => {
+            let rules = location_access_rules_record_from_row(row);
+            Json(LocationAccessRulesResponse {
+                setup_blockers: location_access_rule_setup_blockers(Some(&rules)),
+                access_rules: Some(rules),
+            })
+            .into_response()
+        }
+        Ok(None) => Json(LocationAccessRulesResponse {
+            access_rules: None,
+            setup_blockers: vec!["missing_location_access_rules"],
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_access_rules_query_failed",
+        ),
+    }
+}
+
+async fn update_location_access_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationAccessRulesUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let normalized = match validate_location_access_rules_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    let before = match fetch_location_access_rules_for_company(db, company_name, id).await {
+        Ok(row) => row.map(location_access_rules_record_from_row),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_access_rules_query_failed",
+            )
+        }
+    };
+
+    if let Some(existing) = &before {
+        let projected = location_access_rules_project_update(existing, &normalized);
+        if location_access_rules_record_changes(Some(existing), &projected).is_empty() {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "location_access_rules_update_no_changes",
+            );
+        }
+    }
+
+    let rule_id = before
+        .as_ref()
+        .map(|rules| rules.id)
+        .unwrap_or_else(Uuid::new_v4);
+    let updated = sqlx::query_as::<_, LocationAccessRulesRow>(
+        r#"
+        insert into location_access_rules (
+            id,
+            company_name,
+            location_id,
+            dock_count,
+            dock_hours,
+            trailer_drop_allowed,
+            overnight_parking_allowed,
+            driver_restroom_available,
+            lumper_required,
+            scale_on_site,
+            pallet_exchange_required,
+            load_locks_required,
+            straps_required,
+            ppe_required,
+            ppe_requirements,
+            truck_route_notes,
+            hazmat_restrictions,
+            reefer_plugin_available,
+            reefer_plugin_instructions
+        )
+        values ($1, $2, $3, $4, coalesce($5, '{}'), coalesce($6, false), coalesce($7, false), coalesce($8, false), coalesce($9, false), coalesce($10, false), coalesce($11, false), coalesce($12, false), coalesce($13, false), coalesce($14, false), $15, $16, $17, coalesce($18, false), $19)
+        on conflict (company_name, location_id) do update
+        set dock_count = case when $20 then excluded.dock_count else location_access_rules.dock_count end,
+            dock_hours = case when $21 then excluded.dock_hours else location_access_rules.dock_hours end,
+            trailer_drop_allowed = case when $22 then excluded.trailer_drop_allowed else location_access_rules.trailer_drop_allowed end,
+            overnight_parking_allowed = case when $23 then excluded.overnight_parking_allowed else location_access_rules.overnight_parking_allowed end,
+            driver_restroom_available = case when $24 then excluded.driver_restroom_available else location_access_rules.driver_restroom_available end,
+            lumper_required = case when $25 then excluded.lumper_required else location_access_rules.lumper_required end,
+            scale_on_site = case when $26 then excluded.scale_on_site else location_access_rules.scale_on_site end,
+            pallet_exchange_required = case when $27 then excluded.pallet_exchange_required else location_access_rules.pallet_exchange_required end,
+            load_locks_required = case when $28 then excluded.load_locks_required else location_access_rules.load_locks_required end,
+            straps_required = case when $29 then excluded.straps_required else location_access_rules.straps_required end,
+            ppe_required = case when $30 then excluded.ppe_required else location_access_rules.ppe_required end,
+            ppe_requirements = case when $31 then excluded.ppe_requirements else location_access_rules.ppe_requirements end,
+            truck_route_notes = case when $32 then excluded.truck_route_notes else location_access_rules.truck_route_notes end,
+            hazmat_restrictions = case when $33 then excluded.hazmat_restrictions else location_access_rules.hazmat_restrictions end,
+            reefer_plugin_available = case when $34 then excluded.reefer_plugin_available else location_access_rules.reefer_plugin_available end,
+            reefer_plugin_instructions = case when $35 then excluded.reefer_plugin_instructions else location_access_rules.reefer_plugin_instructions end,
+            updated_at = now()
+        returning id,
+                  location_id,
+                  dock_count,
+                  dock_hours,
+                  trailer_drop_allowed,
+                  overnight_parking_allowed,
+                  driver_restroom_available,
+                  lumper_required,
+                  scale_on_site,
+                  pallet_exchange_required,
+                  load_locks_required,
+                  straps_required,
+                  ppe_required,
+                  ppe_requirements,
+                  truck_route_notes,
+                  hazmat_restrictions,
+                  reefer_plugin_available,
+                  reefer_plugin_instructions,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(rule_id)
+    .bind(company_name)
+    .bind(id)
+    .bind(normalized.dock_count)
+    .bind(normalized.dock_hours.as_deref().unwrap_or("{}"))
+    .bind(normalized.trailer_drop_allowed)
+    .bind(normalized.overnight_parking_allowed)
+    .bind(normalized.driver_restroom_available)
+    .bind(normalized.lumper_required)
+    .bind(normalized.scale_on_site)
+    .bind(normalized.pallet_exchange_required)
+    .bind(normalized.load_locks_required)
+    .bind(normalized.straps_required)
+    .bind(normalized.ppe_required)
+    .bind(&normalized.ppe_requirements)
+    .bind(&normalized.truck_route_notes)
+    .bind(&normalized.hazmat_restrictions)
+    .bind(normalized.reefer_plugin_available)
+    .bind(&normalized.reefer_plugin_instructions)
+    .bind(normalized.dock_count.is_some())
+    .bind(normalized.dock_hours.is_some())
+    .bind(normalized.trailer_drop_allowed.is_some())
+    .bind(normalized.overnight_parking_allowed.is_some())
+    .bind(normalized.driver_restroom_available.is_some())
+    .bind(normalized.lumper_required.is_some())
+    .bind(normalized.scale_on_site.is_some())
+    .bind(normalized.pallet_exchange_required.is_some())
+    .bind(normalized.load_locks_required.is_some())
+    .bind(normalized.straps_required.is_some())
+    .bind(normalized.ppe_required.is_some())
+    .bind(normalized.ppe_requirements.is_some())
+    .bind(normalized.truck_route_notes.is_some())
+    .bind(normalized.hazmat_restrictions.is_some())
+    .bind(normalized.reefer_plugin_available.is_some())
+    .bind(normalized.reefer_plugin_instructions.is_some())
+    .fetch_one(db)
+    .await;
+
+    let after = match updated {
+        Ok(row) => location_access_rules_record_from_row(row),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_access_rules_update_failed",
+            )
+        }
+    };
+
+    let changes = location_access_rules_record_changes(before.as_ref(), &after);
+    if changes.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "location_access_rules_update_no_changes",
+        );
+    }
+
+    if write_location_access_rules_update_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        before.as_ref(),
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_access_rules_update_audit_failed",
+        );
+    }
+
+    Json(LocationAccessRulesUpdateResponse {
+        setup_blockers: location_access_rule_setup_blockers(Some(&after)),
+        access_rules: after,
+        changed_fields: changes
+            .into_iter()
+            .map(|change| change.field.to_string())
+            .collect(),
+    })
+    .into_response()
+}
+
+async fn get_location_geofence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_geofence_for_company(db, company_name, id).await {
+        Ok(Some(geofence)) => Json(LocationGeofenceResponse { geofence }).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_geofence_query_failed",
+        ),
+    }
+}
+
+async fn update_location_geofence(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationGeofenceUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let normalized = match validate_location_geofence_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_location_geofence_for_company(db, company_name, id).await {
+        Ok(Some(geofence)) => geofence,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_geofence_query_failed",
+            )
+        }
+    };
+
+    let projected = location_geofence_project_update(&before, &normalized);
+    if let Err(error) = validate_projected_location_geofence(&projected) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    if location_geofence_record_changes(&before, &projected).is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "location_geofence_update_no_changes",
+        );
+    }
+
+    let updated = sqlx::query_as::<_, LocationGeofenceRecord>(
+        r#"
+        update locations
+        set latitude = case when $3 then $4 else latitude end,
+            longitude = case when $5 then $6 else longitude end,
+            geofence_radius_meters = case when $7 then $8 else geofence_radius_meters end,
+            geofence_confidence = case when $9 then $10 else geofence_confidence end,
+            geofence_enabled = case when $11 then $12 else geofence_enabled end,
+            geofence_source = case when $13 then $14 else geofence_source end,
+            updated_at = now()
+        where id = $1 and company_name = $2
+        returning id as location_id,
+                  latitude as center_latitude,
+                  longitude as center_longitude,
+                  geofence_radius_meters as radius_meters,
+                  geofence_confidence as confidence,
+                  coalesce(geofence_enabled, false) as enabled,
+                  geofence_source as source,
+                  updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(company_name)
+    .bind(normalized.center_latitude.is_some())
+    .bind(normalized.center_latitude)
+    .bind(normalized.center_longitude.is_some())
+    .bind(normalized.center_longitude)
+    .bind(normalized.radius_meters.is_some())
+    .bind(normalized.radius_meters)
+    .bind(normalized.confidence.is_some())
+    .bind(normalized.confidence)
+    .bind(normalized.enabled.is_some())
+    .bind(normalized.enabled)
+    .bind(normalized.source.is_some())
+    .bind(&normalized.source)
+    .fetch_optional(db)
+    .await;
+
+    let Some(after) = (match updated {
+        Ok(geofence) => geofence,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_geofence_update_failed",
+            )
+        }
+    }) else {
+        return api_error(StatusCode::NOT_FOUND, "not_found");
+    };
+
+    let changes = location_geofence_record_changes(&before, &after);
+    if changes.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "location_geofence_update_no_changes",
+        );
+    }
+
+    if write_location_geofence_update_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        &before,
+        &after,
+        &changes,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_geofence_update_audit_failed",
+        );
+    }
+
+    Json(LocationGeofenceUpdateResponse {
+        geofence: after,
+        changed_fields: changes
+            .into_iter()
+            .map(|change| change.field.to_string())
+            .collect(),
+    })
+    .into_response()
+}
+
+async fn get_location_restricted_instructions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    match fetch_location_restricted_instructions_for_company(db, company_name, id).await {
+        Ok(Some(row)) => {
+            let record = location_restricted_instructions_record_from_row(row);
+            Json(LocationRestrictedInstructionsResponse {
+                restricted_instructions: Some(location_restricted_instructions_response_record(
+                    &record, &user,
+                )),
+            })
+            .into_response()
+        }
+        Ok(None) => Json(LocationRestrictedInstructionsResponse {
+            restricted_instructions: None,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_restricted_instructions_query_failed",
+        ),
+    }
+}
+
+async fn update_location_restricted_instructions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationRestrictedInstructionsUpdateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !location_restricted_instructions_allowed(&user) {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "location_restricted_instructions_forbidden",
+        );
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let normalized = match validate_location_restricted_instructions_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    match fetch_location_for_company(db, id, company_name).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    let before =
+        match fetch_location_restricted_instructions_for_company(db, company_name, id).await {
+            Ok(row) => row.map(location_restricted_instructions_record_from_row),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_restricted_instructions_query_failed",
+                )
+            }
+        };
+
+    if let Some(existing) = &before {
+        let projected = location_restricted_instructions_project_update(existing, &normalized);
+        if location_restricted_instructions_record_changes(Some(existing), &projected).is_empty() {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "location_restricted_instructions_update_no_changes",
+            );
+        }
+    }
+
+    let rule_id = before
+        .as_ref()
+        .map(|record| record.id)
+        .unwrap_or_else(Uuid::new_v4);
+    let updated = sqlx::query_as::<_, LocationRestrictedInstructionsRow>(
+        r#"
+        insert into location_restricted_instructions (
+            id,
+            company_name,
+            location_id,
+            gate_code,
+            security_instructions,
+            restricted_routing_notes,
+            sensitive_facility_instructions,
+            last_update_reason
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8)
+        on conflict (company_name, location_id) do update
+        set gate_code = case when $9 then excluded.gate_code else location_restricted_instructions.gate_code end,
+            security_instructions = case when $10 then excluded.security_instructions else location_restricted_instructions.security_instructions end,
+            restricted_routing_notes = case when $11 then excluded.restricted_routing_notes else location_restricted_instructions.restricted_routing_notes end,
+            sensitive_facility_instructions = case when $12 then excluded.sensitive_facility_instructions else location_restricted_instructions.sensitive_facility_instructions end,
+            last_update_reason = excluded.last_update_reason,
+            updated_at = now()
+        returning id,
+                  location_id,
+                  gate_code,
+                  security_instructions,
+                  restricted_routing_notes,
+                  sensitive_facility_instructions,
+                  last_update_reason,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(rule_id)
+    .bind(company_name)
+    .bind(id)
+    .bind(&normalized.gate_code)
+    .bind(&normalized.security_instructions)
+    .bind(&normalized.restricted_routing_notes)
+    .bind(&normalized.sensitive_facility_instructions)
+    .bind(&normalized.reason)
+    .bind(normalized.gate_code.is_some())
+    .bind(normalized.security_instructions.is_some())
+    .bind(normalized.restricted_routing_notes.is_some())
+    .bind(normalized.sensitive_facility_instructions.is_some())
+    .fetch_one(db)
+    .await;
+
+    let after = match updated {
+        Ok(row) => location_restricted_instructions_record_from_row(row),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_restricted_instructions_update_failed",
+            )
+        }
+    };
+
+    let changes = location_restricted_instructions_record_changes(before.as_ref(), &after);
+    if changes.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "location_restricted_instructions_update_no_changes",
+        );
+    }
+
+    if write_location_restricted_instructions_update_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        before.as_ref(),
+        &after,
+        &changes,
+        &normalized.reason,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_restricted_instructions_update_audit_failed",
+        );
+    }
+
+    Json(LocationRestrictedInstructionsUpdateResponse {
+        restricted_instructions: location_restricted_instructions_response_record(&after, &user),
+        changed_fields: changes
+            .into_iter()
+            .map(|change| change.field.to_string())
+            .collect(),
+    })
+    .into_response()
+}
+
 async fn list_locations(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1742,6 +3789,641 @@ async fn fetch_location_for_company(
     .bind(company_name)
     .fetch_optional(db)
     .await
+}
+
+async fn fetch_location_contact_for_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    contact_id: Uuid,
+) -> Result<Option<LocationContactRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationContactRecord>(
+        r#"
+        select id,
+               entity_id,
+               name,
+               email,
+               phone,
+               role,
+               preferred_communication_method,
+               active,
+               do_not_contact,
+               created_at,
+               updated_at
+        from contacts
+        where company_name = $1
+          and entity_type = 'location'
+          and entity_id = $2
+          and id = $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(contact_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn fetch_location_hours_for_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Option<LocationHoursRow>, sqlx::Error> {
+    sqlx::query_as::<_, LocationHoursRow>(
+        r#"
+        select id,
+               location_id,
+               timezone,
+               standard_business_hours,
+               shipping_hours,
+               receiving_hours,
+               appointment_hours,
+               guard_shack_hours,
+               lunch_windows,
+               weekends,
+               holidays,
+               blackout_dates,
+               temporary_closures,
+               created_at,
+               updated_at
+        from location_hours
+        where company_name = $1 and location_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_optional(db)
+    .await
+}
+
+fn location_hours_record_from_row(row: LocationHoursRow) -> LocationHoursRecord {
+    LocationHoursRecord {
+        id: row.id,
+        location_id: row.location_id,
+        timezone: row.timezone,
+        standard_business_hours: location_hours_json(&row.standard_business_hours, "{}"),
+        shipping_hours: location_hours_json(&row.shipping_hours, "{}"),
+        receiving_hours: location_hours_json(&row.receiving_hours, "{}"),
+        appointment_hours: location_hours_json(&row.appointment_hours, "{}"),
+        guard_shack_hours: location_hours_json(&row.guard_shack_hours, "{}"),
+        lunch_windows: location_hours_json(&row.lunch_windows, "[]"),
+        weekends: location_hours_json(&row.weekends, "{}"),
+        holidays: location_hours_json(&row.holidays, "[]"),
+        blackout_dates: location_hours_json(&row.blackout_dates, "[]"),
+        temporary_closures: location_hours_json(&row.temporary_closures, "[]"),
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }
+}
+
+fn location_hours_project_update(
+    before: &LocationHoursRecord,
+    update: &NormalizedLocationHoursUpdate,
+) -> LocationHoursRecord {
+    let mut projected = before.clone();
+    if update.timezone.is_some() {
+        projected.timezone = update.timezone.clone();
+    }
+    if let Some(value) = update.standard_business_hours.as_deref() {
+        projected.standard_business_hours = location_hours_json(value, "{}");
+    }
+    if let Some(value) = update.shipping_hours.as_deref() {
+        projected.shipping_hours = location_hours_json(value, "{}");
+    }
+    if let Some(value) = update.receiving_hours.as_deref() {
+        projected.receiving_hours = location_hours_json(value, "{}");
+    }
+    if let Some(value) = update.appointment_hours.as_deref() {
+        projected.appointment_hours = location_hours_json(value, "{}");
+    }
+    if let Some(value) = update.guard_shack_hours.as_deref() {
+        projected.guard_shack_hours = location_hours_json(value, "{}");
+    }
+    if let Some(value) = update.lunch_windows.as_deref() {
+        projected.lunch_windows = location_hours_json(value, "[]");
+    }
+    if let Some(value) = update.weekends.as_deref() {
+        projected.weekends = location_hours_json(value, "{}");
+    }
+    if let Some(value) = update.holidays.as_deref() {
+        projected.holidays = location_hours_json(value, "[]");
+    }
+    if let Some(value) = update.blackout_dates.as_deref() {
+        projected.blackout_dates = location_hours_json(value, "[]");
+    }
+    if let Some(value) = update.temporary_closures.as_deref() {
+        projected.temporary_closures = location_hours_json(value, "[]");
+    }
+    projected
+}
+
+fn location_hours_json(value: &str, default_value: &str) -> serde_json::Value {
+    serde_json::from_str(value)
+        .or_else(|_| serde_json::from_str(default_value))
+        .unwrap_or(serde_json::Value::Null)
+}
+
+async fn fetch_location_calendar_for_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Option<LocationCalendarRow>, sqlx::Error> {
+    sqlx::query_as::<_, LocationCalendarRow>(
+        r#"
+        select id,
+               location_id,
+               timezone,
+               holidays,
+               temporary_closures,
+               blackout_dates,
+               special_operating_windows,
+               created_at,
+               updated_at
+        from location_calendars
+        where company_name = $1 and location_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_optional(db)
+    .await
+}
+
+fn location_calendar_record_from_row(row: LocationCalendarRow) -> LocationCalendarRecord {
+    LocationCalendarRecord {
+        id: row.id,
+        location_id: row.location_id,
+        timezone: row.timezone,
+        holidays: location_hours_json(&row.holidays, "[]"),
+        temporary_closures: location_hours_json(&row.temporary_closures, "[]"),
+        blackout_dates: location_hours_json(&row.blackout_dates, "[]"),
+        special_operating_windows: location_hours_json(&row.special_operating_windows, "[]"),
+        linked_workflows: location_calendar_linked_workflows()
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }
+}
+
+fn location_calendar_project_update(
+    before: &LocationCalendarRecord,
+    update: &NormalizedLocationCalendarUpdate,
+) -> LocationCalendarRecord {
+    let mut projected = before.clone();
+    if update.timezone.is_some() {
+        projected.timezone = update.timezone.clone();
+    }
+    if let Some(value) = update.holidays.as_deref() {
+        projected.holidays = location_hours_json(value, "[]");
+    }
+    if let Some(value) = update.temporary_closures.as_deref() {
+        projected.temporary_closures = location_hours_json(value, "[]");
+    }
+    if let Some(value) = update.blackout_dates.as_deref() {
+        projected.blackout_dates = location_hours_json(value, "[]");
+    }
+    if let Some(value) = update.special_operating_windows.as_deref() {
+        projected.special_operating_windows = location_hours_json(value, "[]");
+    }
+    projected
+}
+
+fn location_calendar_linked_workflows() -> Vec<&'static str> {
+    vec!["appointments", "detention", "tracking", "tasks"]
+}
+
+async fn fetch_location_appointment_rules_for_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Option<LocationAppointmentRulesRow>, sqlx::Error> {
+    sqlx::query_as::<_, LocationAppointmentRulesRow>(
+        r#"
+        select id,
+               location_id,
+               appointment_required,
+               fcfs_allowed,
+               appointment_method,
+               scheduling_lead_time_hours,
+               reschedule_rules,
+               late_arrival_rules,
+               cutoff_times,
+               check_in_requirements,
+               confirmation_number_required,
+               appointment_contact_id,
+               appointment_contact,
+               scheduling_portal_url,
+               credentials_reference,
+               created_at,
+               updated_at
+        from location_appointment_rules
+        where company_name = $1 and location_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_optional(db)
+    .await
+}
+
+fn location_appointment_rules_record_from_row(
+    row: LocationAppointmentRulesRow,
+) -> LocationAppointmentRulesRecord {
+    LocationAppointmentRulesRecord {
+        id: row.id,
+        location_id: row.location_id,
+        appointment_required: row.appointment_required,
+        fcfs_allowed: row.fcfs_allowed,
+        appointment_method: row.appointment_method,
+        scheduling_lead_time_hours: row.scheduling_lead_time_hours,
+        reschedule_rules: location_hours_json(&row.reschedule_rules, "{}"),
+        late_arrival_rules: location_hours_json(&row.late_arrival_rules, "{}"),
+        cutoff_times: location_hours_json(&row.cutoff_times, "{}"),
+        check_in_requirements: location_hours_json(&row.check_in_requirements, "{}"),
+        confirmation_number_required: row.confirmation_number_required,
+        appointment_contact_id: row.appointment_contact_id,
+        appointment_contact: row.appointment_contact,
+        scheduling_portal_url: row.scheduling_portal_url,
+        credentials_reference_present: row.credentials_reference.is_some(),
+        credentials_reference: row.credentials_reference,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }
+}
+
+fn location_appointment_rules_project_update(
+    before: &LocationAppointmentRulesRecord,
+    update: &NormalizedLocationAppointmentRulesUpdate,
+) -> LocationAppointmentRulesRecord {
+    let mut projected = before.clone();
+    if let Some(value) = update.appointment_required {
+        projected.appointment_required = value;
+    }
+    if let Some(value) = update.fcfs_allowed {
+        projected.fcfs_allowed = value;
+    }
+    if update.appointment_method.is_some() {
+        projected.appointment_method = update.appointment_method.clone();
+    }
+    if let Some(value) = update.scheduling_lead_time_hours {
+        projected.scheduling_lead_time_hours = Some(value);
+    }
+    if let Some(value) = update.reschedule_rules.as_deref() {
+        projected.reschedule_rules = location_hours_json(value, "{}");
+    }
+    if let Some(value) = update.late_arrival_rules.as_deref() {
+        projected.late_arrival_rules = location_hours_json(value, "{}");
+    }
+    if let Some(value) = update.cutoff_times.as_deref() {
+        projected.cutoff_times = location_hours_json(value, "{}");
+    }
+    if let Some(value) = update.check_in_requirements.as_deref() {
+        projected.check_in_requirements = location_hours_json(value, "{}");
+    }
+    if let Some(value) = update.confirmation_number_required {
+        projected.confirmation_number_required = value;
+    }
+    if update.appointment_contact_id.is_some() {
+        projected.appointment_contact_id = update.appointment_contact_id;
+    }
+    if update.appointment_contact.is_some() {
+        projected.appointment_contact = update.appointment_contact.clone();
+    }
+    if update.scheduling_portal_url.is_some() {
+        projected.scheduling_portal_url = update.scheduling_portal_url.clone();
+    }
+    if update.credentials_reference.is_some() {
+        projected.credentials_reference = update.credentials_reference.clone();
+        projected.credentials_reference_present = projected.credentials_reference.is_some();
+    }
+    projected
+}
+
+fn location_appointment_rules_response_record(
+    rules: &LocationAppointmentRulesRecord,
+    user: &AuthUser,
+) -> LocationAppointmentRulesRecord {
+    let mut response = rules.clone();
+    response.credentials_reference_present = response.credentials_reference.is_some();
+    if !location_appointment_credentials_allowed(user) {
+        response.credentials_reference = None;
+    }
+    response
+}
+
+fn location_appointment_rule_setup_blockers(
+    rules: Option<&LocationAppointmentRulesRecord>,
+) -> Vec<&'static str> {
+    let Some(rules) = rules else {
+        return vec!["missing_location_appointment_rules"];
+    };
+    if !rules.appointment_required {
+        return Vec::new();
+    }
+    let mut blockers = Vec::new();
+    if rules.appointment_method.is_none() {
+        blockers.push("missing_location_appointment_method");
+    }
+    if rules.scheduling_lead_time_hours.is_none() {
+        blockers.push("missing_location_appointment_lead_time");
+    }
+    if rules.appointment_contact_id.is_none() && rules.appointment_contact.is_none() {
+        blockers.push("missing_location_appointment_contact");
+    }
+    if rules.appointment_method.as_deref() == Some("portal")
+        && rules.scheduling_portal_url.is_none()
+    {
+        blockers.push("missing_location_scheduling_portal_url");
+    }
+    if rules.appointment_method.as_deref() == Some("portal")
+        && rules.credentials_reference.is_none()
+    {
+        blockers.push("missing_location_credentials_reference");
+    }
+    blockers
+}
+
+async fn fetch_location_access_rules_for_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Option<LocationAccessRulesRow>, sqlx::Error> {
+    sqlx::query_as::<_, LocationAccessRulesRow>(
+        r#"
+        select id,
+               location_id,
+               dock_count,
+               dock_hours,
+               trailer_drop_allowed,
+               overnight_parking_allowed,
+               driver_restroom_available,
+               lumper_required,
+               scale_on_site,
+               pallet_exchange_required,
+               load_locks_required,
+               straps_required,
+               ppe_required,
+               ppe_requirements,
+               truck_route_notes,
+               hazmat_restrictions,
+               reefer_plugin_available,
+               reefer_plugin_instructions,
+               created_at,
+               updated_at
+        from location_access_rules
+        where company_name = $1 and location_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_optional(db)
+    .await
+}
+
+fn location_access_rules_record_from_row(row: LocationAccessRulesRow) -> LocationAccessRulesRecord {
+    LocationAccessRulesRecord {
+        id: row.id,
+        location_id: row.location_id,
+        dock_count: row.dock_count,
+        dock_hours: location_hours_json(&row.dock_hours, "{}"),
+        trailer_drop_allowed: row.trailer_drop_allowed,
+        overnight_parking_allowed: row.overnight_parking_allowed,
+        driver_restroom_available: row.driver_restroom_available,
+        lumper_required: row.lumper_required,
+        scale_on_site: row.scale_on_site,
+        pallet_exchange_required: row.pallet_exchange_required,
+        load_locks_required: row.load_locks_required,
+        straps_required: row.straps_required,
+        ppe_required: row.ppe_required,
+        ppe_requirements: row.ppe_requirements,
+        truck_route_notes: row.truck_route_notes,
+        hazmat_restrictions: row.hazmat_restrictions,
+        reefer_plugin_available: row.reefer_plugin_available,
+        reefer_plugin_instructions: row.reefer_plugin_instructions,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }
+}
+
+fn location_access_rules_project_update(
+    before: &LocationAccessRulesRecord,
+    update: &NormalizedLocationAccessRulesUpdate,
+) -> LocationAccessRulesRecord {
+    let mut projected = before.clone();
+    if let Some(value) = update.dock_count {
+        projected.dock_count = Some(value);
+    }
+    if let Some(value) = update.dock_hours.as_deref() {
+        projected.dock_hours = location_hours_json(value, "{}");
+    }
+    if let Some(value) = update.trailer_drop_allowed {
+        projected.trailer_drop_allowed = value;
+    }
+    if let Some(value) = update.overnight_parking_allowed {
+        projected.overnight_parking_allowed = value;
+    }
+    if let Some(value) = update.driver_restroom_available {
+        projected.driver_restroom_available = value;
+    }
+    if let Some(value) = update.lumper_required {
+        projected.lumper_required = value;
+    }
+    if let Some(value) = update.scale_on_site {
+        projected.scale_on_site = value;
+    }
+    if let Some(value) = update.pallet_exchange_required {
+        projected.pallet_exchange_required = value;
+    }
+    if let Some(value) = update.load_locks_required {
+        projected.load_locks_required = value;
+    }
+    if let Some(value) = update.straps_required {
+        projected.straps_required = value;
+    }
+    if let Some(value) = update.ppe_required {
+        projected.ppe_required = value;
+    }
+    if update.ppe_requirements.is_some() {
+        projected.ppe_requirements = update.ppe_requirements.clone();
+    }
+    if update.truck_route_notes.is_some() {
+        projected.truck_route_notes = update.truck_route_notes.clone();
+    }
+    if update.hazmat_restrictions.is_some() {
+        projected.hazmat_restrictions = update.hazmat_restrictions.clone();
+    }
+    if let Some(value) = update.reefer_plugin_available {
+        projected.reefer_plugin_available = value;
+    }
+    if update.reefer_plugin_instructions.is_some() {
+        projected.reefer_plugin_instructions = update.reefer_plugin_instructions.clone();
+    }
+    projected
+}
+
+fn location_access_rule_setup_blockers(
+    rules: Option<&LocationAccessRulesRecord>,
+) -> Vec<&'static str> {
+    let Some(rules) = rules else {
+        return vec!["missing_location_access_rules"];
+    };
+    let mut blockers = Vec::new();
+    if rules.dock_count.is_none() {
+        blockers.push("missing_location_dock_count");
+    }
+    if rules.ppe_required && rules.ppe_requirements.is_none() {
+        blockers.push("missing_location_ppe_requirements");
+    }
+    if rules.reefer_plugin_available && rules.reefer_plugin_instructions.is_none() {
+        blockers.push("missing_location_reefer_plugin_instructions");
+    }
+    blockers
+}
+
+async fn fetch_location_restricted_instructions_for_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Option<LocationRestrictedInstructionsRow>, sqlx::Error> {
+    sqlx::query_as::<_, LocationRestrictedInstructionsRow>(
+        r#"
+        select id,
+               location_id,
+               gate_code,
+               security_instructions,
+               restricted_routing_notes,
+               sensitive_facility_instructions,
+               last_update_reason,
+               created_at,
+               updated_at
+        from location_restricted_instructions
+        where company_name = $1 and location_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_optional(db)
+    .await
+}
+
+fn location_restricted_instructions_record_from_row(
+    row: LocationRestrictedInstructionsRow,
+) -> LocationRestrictedInstructionsRecord {
+    LocationRestrictedInstructionsRecord {
+        id: row.id,
+        location_id: row.location_id,
+        gate_code: row.gate_code,
+        security_instructions: row.security_instructions,
+        restricted_routing_notes: row.restricted_routing_notes,
+        sensitive_facility_instructions: row.sensitive_facility_instructions,
+        restricted_fields_redacted: false,
+        redaction_reason: None,
+        last_update_reason: row.last_update_reason,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }
+}
+
+fn location_restricted_instructions_response_record(
+    record: &LocationRestrictedInstructionsRecord,
+    user: &AuthUser,
+) -> LocationRestrictedInstructionsRecord {
+    let mut response = record.clone();
+    if !location_restricted_instructions_allowed(user) {
+        response.gate_code = record
+            .gate_code
+            .as_ref()
+            .map(|_| "[restricted]".to_string());
+        response.security_instructions = record
+            .security_instructions
+            .as_ref()
+            .map(|_| "[restricted]".to_string());
+        response.restricted_routing_notes = record
+            .restricted_routing_notes
+            .as_ref()
+            .map(|_| "[restricted]".to_string());
+        response.sensitive_facility_instructions = record
+            .sensitive_facility_instructions
+            .as_ref()
+            .map(|_| "[restricted]".to_string());
+        response.restricted_fields_redacted = true;
+        response.redaction_reason = Some("location_restricted_instructions_permission_required");
+    }
+    response
+}
+
+fn location_restricted_instructions_project_update(
+    before: &LocationRestrictedInstructionsRecord,
+    update: &NormalizedLocationRestrictedInstructionsUpdate,
+) -> LocationRestrictedInstructionsRecord {
+    let mut projected = before.clone();
+    if update.gate_code.is_some() {
+        projected.gate_code = update.gate_code.clone();
+    }
+    if update.security_instructions.is_some() {
+        projected.security_instructions = update.security_instructions.clone();
+    }
+    if update.restricted_routing_notes.is_some() {
+        projected.restricted_routing_notes = update.restricted_routing_notes.clone();
+    }
+    if update.sensitive_facility_instructions.is_some() {
+        projected.sensitive_facility_instructions = update.sensitive_facility_instructions.clone();
+    }
+    projected.last_update_reason = Some(update.reason.clone());
+    projected
+}
+
+async fn fetch_location_geofence_for_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Option<LocationGeofenceRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationGeofenceRecord>(
+        r#"
+        select id as location_id,
+               latitude as center_latitude,
+               longitude as center_longitude,
+               geofence_radius_meters as radius_meters,
+               geofence_confidence as confidence,
+               coalesce(geofence_enabled, false) as enabled,
+               geofence_source as source,
+               updated_at
+        from locations
+        where company_name = $1 and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_optional(db)
+    .await
+}
+
+fn location_geofence_project_update(
+    before: &LocationGeofenceRecord,
+    update: &NormalizedLocationGeofenceUpdate,
+) -> LocationGeofenceRecord {
+    let mut projected = before.clone();
+    if update.center_latitude.is_some() {
+        projected.center_latitude = update.center_latitude;
+    }
+    if update.center_longitude.is_some() {
+        projected.center_longitude = update.center_longitude;
+    }
+    if update.radius_meters.is_some() {
+        projected.radius_meters = update.radius_meters;
+    }
+    if update.confidence.is_some() {
+        projected.confidence = update.confidence;
+    }
+    if let Some(enabled) = update.enabled {
+        projected.enabled = enabled;
+    }
+    if update.source.is_some() {
+        projected.source = update.source.clone();
+    }
+    projected
 }
 
 async fn fetch_location_geocode_for_company(
@@ -1955,6 +4637,11 @@ fn validate_location_update_request(request: &LocationUpdateRequest) -> Result<(
         {
             return Err("location_status_reason_required");
         }
+    }
+    if request.restricted_instructions.is_some()
+        && normalize_location_text(request.restricted_instructions_reason.as_deref()).is_none()
+    {
+        return Err("location_restricted_instructions_reason_required");
     }
     if request
         .location_type
@@ -2181,6 +4868,73 @@ fn location_update_has_address_changes(request: &LocationUpdateRequest) -> bool 
         || request.country.is_some()
 }
 
+fn validate_location_geofence_update_request(
+    request: &LocationGeofenceUpdateRequest,
+) -> Result<NormalizedLocationGeofenceUpdate, &'static str> {
+    if request.center_latitude.is_none()
+        && request.center_longitude.is_none()
+        && request.radius_meters.is_none()
+        && request.confidence.is_none()
+        && request.enabled.is_none()
+        && request.source.is_none()
+    {
+        return Err("missing_location_geofence_update_fields");
+    }
+
+    let mut normalized = NormalizedLocationGeofenceUpdate::default();
+    if let Some(latitude) = request.center_latitude {
+        if !(-90.0..=90.0).contains(&latitude) {
+            return Err("invalid_location_geofence_latitude");
+        }
+        normalized.center_latitude = Some(latitude);
+    }
+    if let Some(longitude) = request.center_longitude {
+        if !(-180.0..=180.0).contains(&longitude) {
+            return Err("invalid_location_geofence_longitude");
+        }
+        normalized.center_longitude = Some(longitude);
+    }
+    if let Some(radius) = request.radius_meters {
+        if !(50..=10000).contains(&radius) {
+            return Err("invalid_location_geofence_radius");
+        }
+        normalized.radius_meters = Some(radius);
+    }
+    if let Some(confidence) = request.confidence {
+        if !(0.0..=1.0).contains(&confidence) {
+            return Err("invalid_location_geofence_confidence");
+        }
+        normalized.confidence = Some(confidence);
+    }
+    if let Some(source) = normalize_location_text(request.source.as_deref()) {
+        normalized.source = Some(source);
+    } else if request.source.is_some() {
+        return Err("missing_location_geofence_source");
+    }
+    normalized.enabled = request.enabled;
+
+    Ok(normalized)
+}
+
+fn validate_projected_location_geofence(
+    geofence: &LocationGeofenceRecord,
+) -> Result<(), &'static str> {
+    if !geofence.enabled {
+        return Ok(());
+    }
+    if geofence.center_latitude.is_none() || geofence.center_longitude.is_none() {
+        return Err("location_geofence_coordinates_required");
+    }
+    if geofence.radius_meters.is_none() {
+        return Err("location_geofence_radius_required");
+    }
+    if geofence.source.is_none() {
+        return Err("location_geofence_source_required");
+    }
+
+    Ok(())
+}
+
 fn validate_location_geocode(
     latitude: Option<f64>,
     longitude: Option<f64>,
@@ -2375,6 +5129,669 @@ fn location_timezone_is_supported(timezone: &str) -> bool {
     )
 }
 
+fn validate_location_hours_update_request(
+    request: &LocationHoursUpdateRequest,
+) -> Result<NormalizedLocationHoursUpdate, &'static str> {
+    let mut normalized = NormalizedLocationHoursUpdate::default();
+    if let Some(timezone) = normalize_location_text(request.timezone.as_deref()) {
+        if !location_timezone_is_supported(&timezone) {
+            return Err("invalid_location_hours_timezone");
+        }
+        normalized.timezone = Some(timezone);
+    } else if request.timezone.is_some() {
+        return Err("invalid_location_hours_timezone");
+    }
+
+    normalized.standard_business_hours = normalize_location_hours_value(
+        "standard_business_hours",
+        request.standard_business_hours.as_ref(),
+    )?;
+    normalized.shipping_hours =
+        normalize_location_hours_value("shipping_hours", request.shipping_hours.as_ref())?;
+    normalized.receiving_hours =
+        normalize_location_hours_value("receiving_hours", request.receiving_hours.as_ref())?;
+    normalized.appointment_hours =
+        normalize_location_hours_value("appointment_hours", request.appointment_hours.as_ref())?;
+    normalized.guard_shack_hours =
+        normalize_location_hours_value("guard_shack_hours", request.guard_shack_hours.as_ref())?;
+    normalized.lunch_windows =
+        normalize_location_hours_value("lunch_windows", request.lunch_windows.as_ref())?;
+    normalized.weekends = normalize_location_hours_value("weekends", request.weekends.as_ref())?;
+    normalized.holidays = normalize_location_hours_value("holidays", request.holidays.as_ref())?;
+    normalized.blackout_dates =
+        normalize_location_hours_value("blackout_dates", request.blackout_dates.as_ref())?;
+    normalized.temporary_closures =
+        normalize_location_hours_value("temporary_closures", request.temporary_closures.as_ref())?;
+
+    let has_update = normalized.timezone.is_some()
+        || normalized.standard_business_hours.is_some()
+        || normalized.shipping_hours.is_some()
+        || normalized.receiving_hours.is_some()
+        || normalized.appointment_hours.is_some()
+        || normalized.guard_shack_hours.is_some()
+        || normalized.lunch_windows.is_some()
+        || normalized.weekends.is_some()
+        || normalized.holidays.is_some()
+        || normalized.blackout_dates.is_some()
+        || normalized.temporary_closures.is_some();
+    if !has_update {
+        return Err("missing_location_hours_update_fields");
+    }
+
+    Ok(normalized)
+}
+
+fn validate_location_calendar_update_request(
+    request: &LocationCalendarUpdateRequest,
+) -> Result<NormalizedLocationCalendarUpdate, &'static str> {
+    let mut normalized = NormalizedLocationCalendarUpdate::default();
+    if let Some(timezone) = normalize_location_text(request.timezone.as_deref()) {
+        if !location_timezone_is_supported(&timezone) {
+            return Err("invalid_location_calendar_timezone");
+        }
+        normalized.timezone = Some(timezone);
+    } else if request.timezone.is_some() {
+        return Err("invalid_location_calendar_timezone");
+    }
+
+    normalized.holidays = normalize_location_calendar_value("holidays", request.holidays.as_ref())?;
+    normalized.temporary_closures = normalize_location_calendar_value(
+        "temporary_closures",
+        request.temporary_closures.as_ref(),
+    )?;
+    normalized.blackout_dates =
+        normalize_location_calendar_value("blackout_dates", request.blackout_dates.as_ref())?;
+    normalized.special_operating_windows = normalize_location_calendar_value(
+        "special_operating_windows",
+        request.special_operating_windows.as_ref(),
+    )?;
+
+    let has_update = normalized.timezone.is_some()
+        || normalized.holidays.is_some()
+        || normalized.temporary_closures.is_some()
+        || normalized.blackout_dates.is_some()
+        || normalized.special_operating_windows.is_some();
+    if !has_update {
+        return Err("missing_location_calendar_update_fields");
+    }
+
+    let mut ranges = Vec::new();
+    collect_location_calendar_ranges("holidays", request.holidays.as_ref(), &mut ranges)?;
+    collect_location_calendar_ranges(
+        "temporary_closures",
+        request.temporary_closures.as_ref(),
+        &mut ranges,
+    )?;
+    collect_location_calendar_ranges(
+        "blackout_dates",
+        request.blackout_dates.as_ref(),
+        &mut ranges,
+    )?;
+    collect_location_calendar_ranges(
+        "special_operating_windows",
+        request.special_operating_windows.as_ref(),
+        &mut ranges,
+    )?;
+    validate_location_calendar_no_overlaps(&ranges)?;
+
+    Ok(normalized)
+}
+
+fn validate_location_appointment_rules_update_request(
+    request: &LocationAppointmentRulesUpdateRequest,
+) -> Result<NormalizedLocationAppointmentRulesUpdate, &'static str> {
+    let appointment_method =
+        normalize_location_appointment_method(request.appointment_method.as_deref())?;
+    let scheduling_portal_url =
+        normalize_location_scheduling_portal_url(request.scheduling_portal_url.as_deref())?;
+    let credentials_reference =
+        normalize_location_credentials_reference(request.credentials_reference.as_deref())?;
+    let appointment_contact =
+        normalize_location_appointment_contact(request.appointment_contact.as_deref())?;
+    let reschedule_rules = normalize_location_appointment_rules_value(
+        "reschedule_rules",
+        request.reschedule_rules.as_ref(),
+    )?;
+    let late_arrival_rules = normalize_location_appointment_rules_value(
+        "late_arrival_rules",
+        request.late_arrival_rules.as_ref(),
+    )?;
+    let cutoff_times =
+        normalize_location_appointment_rules_value("cutoff_times", request.cutoff_times.as_ref())?;
+    let check_in_requirements = normalize_location_appointment_rules_value(
+        "check_in_requirements",
+        request.check_in_requirements.as_ref(),
+    )?;
+
+    if let Some(lead_time) = request.scheduling_lead_time_hours {
+        if !(0..=720).contains(&lead_time) {
+            return Err("invalid_location_appointment_lead_time");
+        }
+    }
+
+    let normalized = NormalizedLocationAppointmentRulesUpdate {
+        appointment_required: request.appointment_required,
+        fcfs_allowed: request.fcfs_allowed,
+        appointment_method,
+        scheduling_lead_time_hours: request.scheduling_lead_time_hours,
+        reschedule_rules,
+        late_arrival_rules,
+        cutoff_times,
+        check_in_requirements,
+        confirmation_number_required: request.confirmation_number_required,
+        appointment_contact_id: request.appointment_contact_id,
+        appointment_contact,
+        scheduling_portal_url,
+        credentials_reference,
+    };
+
+    let has_update = normalized.appointment_required.is_some()
+        || normalized.fcfs_allowed.is_some()
+        || normalized.appointment_method.is_some()
+        || normalized.scheduling_lead_time_hours.is_some()
+        || normalized.reschedule_rules.is_some()
+        || normalized.late_arrival_rules.is_some()
+        || normalized.cutoff_times.is_some()
+        || normalized.check_in_requirements.is_some()
+        || normalized.confirmation_number_required.is_some()
+        || normalized.appointment_contact_id.is_some()
+        || normalized.appointment_contact.is_some()
+        || normalized.scheduling_portal_url.is_some()
+        || normalized.credentials_reference.is_some();
+    if !has_update {
+        return Err("missing_location_appointment_rules_update_fields");
+    }
+
+    Ok(normalized)
+}
+
+fn validate_location_access_rules_update_request(
+    request: &LocationAccessRulesUpdateRequest,
+) -> Result<NormalizedLocationAccessRulesUpdate, &'static str> {
+    if let Some(dock_count) = request.dock_count {
+        if !(0..=999).contains(&dock_count) {
+            return Err("invalid_location_access_dock_count");
+        }
+    }
+
+    let dock_hours =
+        normalize_location_access_rules_value("dock_hours", request.dock_hours.as_ref())?;
+    let ppe_requirements = normalize_location_text(request.ppe_requirements.as_deref());
+    let truck_route_notes = normalize_location_text(request.truck_route_notes.as_deref());
+    let hazmat_restrictions = normalize_location_text(request.hazmat_restrictions.as_deref());
+    let reefer_plugin_instructions =
+        normalize_location_text(request.reefer_plugin_instructions.as_deref());
+
+    let normalized = NormalizedLocationAccessRulesUpdate {
+        dock_count: request.dock_count,
+        dock_hours,
+        trailer_drop_allowed: request.trailer_drop_allowed,
+        overnight_parking_allowed: request.overnight_parking_allowed,
+        driver_restroom_available: request.driver_restroom_available,
+        lumper_required: request.lumper_required,
+        scale_on_site: request.scale_on_site,
+        pallet_exchange_required: request.pallet_exchange_required,
+        load_locks_required: request.load_locks_required,
+        straps_required: request.straps_required,
+        ppe_required: request.ppe_required,
+        ppe_requirements,
+        truck_route_notes,
+        hazmat_restrictions,
+        reefer_plugin_available: request.reefer_plugin_available,
+        reefer_plugin_instructions,
+    };
+
+    let has_update = normalized.dock_count.is_some()
+        || normalized.dock_hours.is_some()
+        || normalized.trailer_drop_allowed.is_some()
+        || normalized.overnight_parking_allowed.is_some()
+        || normalized.driver_restroom_available.is_some()
+        || normalized.lumper_required.is_some()
+        || normalized.scale_on_site.is_some()
+        || normalized.pallet_exchange_required.is_some()
+        || normalized.load_locks_required.is_some()
+        || normalized.straps_required.is_some()
+        || normalized.ppe_required.is_some()
+        || normalized.ppe_requirements.is_some()
+        || normalized.truck_route_notes.is_some()
+        || normalized.hazmat_restrictions.is_some()
+        || normalized.reefer_plugin_available.is_some()
+        || normalized.reefer_plugin_instructions.is_some();
+    if !has_update {
+        return Err("missing_location_access_rules_update_fields");
+    }
+
+    Ok(normalized)
+}
+
+fn validate_location_restricted_instructions_update_request(
+    request: &LocationRestrictedInstructionsUpdateRequest,
+) -> Result<NormalizedLocationRestrictedInstructionsUpdate, &'static str> {
+    let gate_code = normalize_location_text(request.gate_code.as_deref());
+    let security_instructions = normalize_location_text(request.security_instructions.as_deref());
+    let restricted_routing_notes =
+        normalize_location_text(request.restricted_routing_notes.as_deref());
+    let sensitive_facility_instructions =
+        normalize_location_text(request.sensitive_facility_instructions.as_deref());
+    let Some(reason) = normalize_location_text(request.reason.as_deref()) else {
+        return Err("location_restricted_instructions_reason_required");
+    };
+
+    let normalized = NormalizedLocationRestrictedInstructionsUpdate {
+        gate_code,
+        security_instructions,
+        restricted_routing_notes,
+        sensitive_facility_instructions,
+        reason,
+    };
+
+    for (supplied, normalized_value, error) in [
+        (
+            request.gate_code.is_some(),
+            normalized.gate_code.as_deref(),
+            "missing_location_gate_code",
+        ),
+        (
+            request.security_instructions.is_some(),
+            normalized.security_instructions.as_deref(),
+            "missing_location_security_instructions",
+        ),
+        (
+            request.restricted_routing_notes.is_some(),
+            normalized.restricted_routing_notes.as_deref(),
+            "missing_location_restricted_routing_notes",
+        ),
+        (
+            request.sensitive_facility_instructions.is_some(),
+            normalized.sensitive_facility_instructions.as_deref(),
+            "missing_location_sensitive_facility_instructions",
+        ),
+    ] {
+        if supplied && normalized_value.is_none() {
+            return Err(error);
+        }
+    }
+
+    let has_update = normalized.gate_code.is_some()
+        || normalized.security_instructions.is_some()
+        || normalized.restricted_routing_notes.is_some()
+        || normalized.sensitive_facility_instructions.is_some();
+    if !has_update {
+        return Err("missing_location_restricted_instructions_update_fields");
+    }
+
+    Ok(normalized)
+}
+
+fn normalize_location_access_rules_value(
+    field: &'static str,
+    value: Option<&serde_json::Value>,
+) -> Result<Option<String>, &'static str> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if !value.is_object() && !value.is_array() {
+        return Err("invalid_location_access_rules_payload");
+    }
+    validate_location_hours_value(field, value)?;
+    Ok(Some(value.to_string()))
+}
+
+fn normalize_location_appointment_method(
+    value: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    match normalize_location_token(Some(raw)).as_deref() {
+        Some(
+            "phone" | "email" | "portal" | "edi" | "customer_managed" | "facility_managed"
+            | "not_required" | "fcfs",
+        ) => Ok(normalize_location_token(Some(raw))),
+        _ => Err("invalid_location_appointment_method"),
+    }
+}
+
+fn normalize_location_scheduling_portal_url(
+    value: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let Some(url) = normalize_location_text(Some(raw)) else {
+        return Err("invalid_location_scheduling_portal_url");
+    };
+    if url.starts_with("https://") || url.starts_with("http://") {
+        Ok(Some(url))
+    } else {
+        Err("invalid_location_scheduling_portal_url")
+    }
+}
+
+fn normalize_location_credentials_reference(
+    value: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let Some(reference) = normalize_location_text(Some(raw)) else {
+        return Err("invalid_location_credentials_reference");
+    };
+    let lower = reference.to_ascii_lowercase();
+    let blocked = [
+        "password=",
+        "passwd=",
+        "token=",
+        "api_key=",
+        "apikey=",
+        "client_secret=",
+        "username:",
+        "login:",
+    ];
+    if blocked.iter().any(|needle| lower.contains(needle))
+        || reference.chars().any(char::is_whitespace)
+    {
+        return Err("invalid_location_credentials_reference");
+    }
+    Ok(Some(reference))
+}
+
+fn normalize_location_appointment_contact(
+    value: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    normalize_location_text(Some(raw))
+        .map(Some)
+        .ok_or("missing_location_appointment_contact")
+}
+
+fn normalize_location_appointment_rules_value(
+    field: &'static str,
+    value: Option<&serde_json::Value>,
+) -> Result<Option<String>, &'static str> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if !value.is_object() && !value.is_array() {
+        return Err("invalid_location_appointment_rule_payload");
+    }
+    validate_location_hours_value(field, value)?;
+    Ok(Some(value.to_string()))
+}
+
+fn normalize_location_calendar_value(
+    field: &'static str,
+    value: Option<&serde_json::Value>,
+) -> Result<Option<String>, &'static str> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if !value.is_array() {
+        return Err("invalid_location_calendar_payload");
+    }
+    validate_location_calendar_value(field, value)?;
+    Ok(Some(value.to_string()))
+}
+
+fn validate_location_calendar_value(
+    field: &'static str,
+    value: &serde_json::Value,
+) -> Result<(), &'static str> {
+    let Some(items) = value.as_array() else {
+        return Err("invalid_location_calendar_payload");
+    };
+    for item in items {
+        let Some(map) = item.as_object() else {
+            return Err("invalid_location_calendar_payload");
+        };
+        match field {
+            "holidays" => {
+                location_calendar_date_from_value(map.get("date"))?;
+            }
+            "temporary_closures" | "blackout_dates" => {
+                location_calendar_entry_range(map)?;
+            }
+            "special_operating_windows" => {
+                location_calendar_entry_range(map)?;
+                validate_location_calendar_special_window_times(map)?;
+            }
+            _ => return Err("invalid_location_calendar_payload"),
+        }
+    }
+    Ok(())
+}
+
+fn validate_location_calendar_special_window_times(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), &'static str> {
+    let pairs = [
+        (map.get("start_time"), map.get("end_time")),
+        (map.get("open_time"), map.get("close_time")),
+        (map.get("start"), map.get("end")),
+        (map.get("open"), map.get("close")),
+    ];
+    let mut has_pair = false;
+    for (start, end) in pairs {
+        if start.is_some() || end.is_some() {
+            has_pair = true;
+        }
+        validate_location_hours_time_pair(start, end)?;
+    }
+    if has_pair {
+        Ok(())
+    } else {
+        Err("invalid_location_calendar_operating_window")
+    }
+}
+
+fn collect_location_calendar_ranges(
+    source: &'static str,
+    value: Option<&serde_json::Value>,
+    ranges: &mut Vec<LocationCalendarRange>,
+) -> Result<(), &'static str> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let Some(items) = value.as_array() else {
+        return Err("invalid_location_calendar_payload");
+    };
+    for item in items {
+        let Some(map) = item.as_object() else {
+            return Err("invalid_location_calendar_payload");
+        };
+        let (start, end) = if source == "holidays" {
+            let date = location_calendar_date_from_value(map.get("date"))?;
+            (date, date)
+        } else {
+            location_calendar_entry_range(map)?
+        };
+        ranges.push(LocationCalendarRange { start, end });
+    }
+    Ok(())
+}
+
+fn validate_location_calendar_no_overlaps(
+    ranges: &[LocationCalendarRange],
+) -> Result<(), &'static str> {
+    for (index, current) in ranges.iter().enumerate() {
+        for candidate in ranges.iter().skip(index + 1) {
+            if current.start <= candidate.end && candidate.start <= current.end {
+                return Err("location_calendar_entries_overlap");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn location_calendar_entry_range(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(NaiveDate, NaiveDate), &'static str> {
+    let start = map
+        .get("start_date")
+        .or_else(|| map.get("date"))
+        .ok_or("invalid_location_calendar_date")?;
+    let start = location_calendar_date_from_value(Some(start))?;
+    let end = match map.get("end_date") {
+        Some(value) => location_calendar_date_from_value(Some(value))?,
+        None => start,
+    };
+    if start > end {
+        return Err("invalid_location_calendar_date_range");
+    }
+    Ok((start, end))
+}
+
+fn location_calendar_date_from_value(
+    value: Option<&serde_json::Value>,
+) -> Result<NaiveDate, &'static str> {
+    let Some(value) = value else {
+        return Err("invalid_location_calendar_date");
+    };
+    let Some(date) = value.as_str() else {
+        return Err("invalid_location_calendar_date");
+    };
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| "invalid_location_calendar_date")
+}
+
+fn normalize_location_hours_value(
+    field: &'static str,
+    value: Option<&serde_json::Value>,
+) -> Result<Option<String>, &'static str> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if !value.is_object() && !value.is_array() {
+        return Err("invalid_location_hours_payload");
+    }
+    validate_location_hours_value(field, value)?;
+    Ok(Some(value.to_string()))
+}
+
+fn validate_location_hours_value(
+    _field: &'static str,
+    value: &serde_json::Value,
+) -> Result<(), &'static str> {
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                validate_location_hours_value(_field, item)?;
+            }
+        }
+        serde_json::Value::Object(map) => {
+            validate_location_hours_day(map.get("day").or_else(|| map.get("day_of_week")))?;
+            validate_location_hours_date_pair(map.get("start_date"), map.get("end_date"))?;
+            validate_location_hours_time_pair(map.get("start_time"), map.get("end_time"))?;
+            validate_location_hours_time_pair(map.get("open_time"), map.get("close_time"))?;
+            validate_location_hours_time_pair(map.get("start"), map.get("end"))?;
+            validate_location_hours_time_pair(map.get("open"), map.get("close"))?;
+            for nested in map.values() {
+                if nested.is_object() || nested.is_array() {
+                    validate_location_hours_value(_field, nested)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_location_hours_day(value: Option<&serde_json::Value>) -> Result<(), &'static str> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let Some(day) = value.as_str() else {
+        return Err("invalid_location_hours_day");
+    };
+    match normalize_location_token(Some(day)).as_deref() {
+        Some(
+            "monday" | "mon" | "tuesday" | "tue" | "wednesday" | "wed" | "thursday" | "thu"
+            | "friday" | "fri" | "saturday" | "sat" | "sunday" | "sun",
+        ) => Ok(()),
+        _ => Err("invalid_location_hours_day"),
+    }
+}
+
+fn validate_location_hours_date_pair(
+    start: Option<&serde_json::Value>,
+    end: Option<&serde_json::Value>,
+) -> Result<(), &'static str> {
+    let start = location_hours_date_string(start)?;
+    let end = location_hours_date_string(end)?;
+    if let (Some(start), Some(end)) = (start, end) {
+        if start > end {
+            return Err("invalid_location_hours_date_range");
+        }
+    }
+    Ok(())
+}
+
+fn location_hours_date_string(
+    value: Option<&serde_json::Value>,
+) -> Result<Option<&str>, &'static str> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Some(date) = value.as_str() else {
+        return Err("invalid_location_hours_date");
+    };
+    let bytes = date.as_bytes();
+    let valid = bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit());
+    if valid {
+        Ok(Some(date))
+    } else {
+        Err("invalid_location_hours_date")
+    }
+}
+
+fn validate_location_hours_time_pair(
+    start: Option<&serde_json::Value>,
+    end: Option<&serde_json::Value>,
+) -> Result<(), &'static str> {
+    let start = location_hours_time_minutes(start)?;
+    let end = location_hours_time_minutes(end)?;
+    if let (Some(start), Some(end)) = (start, end) {
+        if start >= end {
+            return Err("invalid_location_hours_window");
+        }
+    }
+    Ok(())
+}
+
+fn location_hours_time_minutes(
+    value: Option<&serde_json::Value>,
+) -> Result<Option<u16>, &'static str> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Some(time) = value.as_str() else {
+        return Err("invalid_location_hours_time");
+    };
+    let Some((hour, minute)) = time.split_once(':') else {
+        return Err("invalid_location_hours_time");
+    };
+    if hour.len() != 2 || minute.len() != 2 {
+        return Err("invalid_location_hours_time");
+    }
+    let Ok(hour) = hour.parse::<u16>() else {
+        return Err("invalid_location_hours_time");
+    };
+    let Ok(minute) = minute.parse::<u16>() else {
+        return Err("invalid_location_hours_time");
+    };
+    if hour > 23 || minute > 59 {
+        return Err("invalid_location_hours_time");
+    }
+    Ok(Some(hour * 60 + minute))
+}
+
 fn location_duplicate_candidate_match(
     profile: &LocationDuplicateProfile,
     candidate: &LocationDuplicateProfile,
@@ -2522,6 +5939,96 @@ fn validate_location_contact_create_request(
     }
 
     Ok(())
+}
+
+fn validate_location_contact_update_request(
+    request: &LocationContactUpdateRequest,
+) -> Result<(), &'static str> {
+    let has_changes = request.name.is_some()
+        || request.email.is_some()
+        || request.phone.is_some()
+        || request.role.is_some()
+        || request.preferred_communication_method.is_some()
+        || request.active.is_some()
+        || request.do_not_contact.is_some();
+    if !has_changes {
+        return Err("location_contact_update_no_changes");
+    }
+    if request
+        .name
+        .as_deref()
+        .is_some_and(|value| normalize_location_text(Some(value)).is_none())
+    {
+        return Err("location_contact_name_required");
+    }
+    if request
+        .role
+        .as_deref()
+        .is_some_and(|value| normalize_location_contact_role(Some(value)).is_none())
+    {
+        return Err("invalid_location_contact_role");
+    }
+    if request
+        .preferred_communication_method
+        .as_deref()
+        .is_some_and(|value| normalize_location_contact_method(Some(value)).is_none())
+    {
+        return Err("invalid_location_contact_method");
+    }
+    if request.email.as_deref().is_some_and(|value| {
+        normalize_location_text(Some(value)).is_some()
+            && normalize_location_contact_email(Some(value)).is_none()
+    }) {
+        return Err("invalid_location_contact_email");
+    }
+    if request.phone.as_deref().is_some_and(|value| {
+        normalize_location_text(Some(value)).is_some()
+            && normalize_location_contact_phone(Some(value)).is_none()
+    }) {
+        return Err("invalid_location_contact_phone");
+    }
+    if request.email.is_some()
+        && request.phone.is_some()
+        && normalize_location_contact_email(request.email.as_deref()).is_none()
+        && normalize_location_contact_phone(request.phone.as_deref()).is_none()
+        && !request.do_not_contact.unwrap_or(false)
+    {
+        return Err("location_contact_channel_required");
+    }
+
+    Ok(())
+}
+
+fn validate_location_contact_update_permission(
+    user: &AuthUser,
+    request: &LocationContactUpdateRequest,
+) -> Result<(), &'static str> {
+    if (request.email.is_some() || request.phone.is_some())
+        && !location_contact_sensitive_allowed(user)
+    {
+        return Err("location_contact_sensitive_forbidden");
+    }
+
+    Ok(())
+}
+
+fn location_contact_sensitive_allowed(user: &AuthUser) -> bool {
+    has_permission(user, "locations.contacts.sensitive")
+        || has_permission(user, "locations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn location_appointment_credentials_allowed(user: &AuthUser) -> bool {
+    has_permission(user, "locations.appointment.credentials")
+        || has_permission(user, "locations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn location_restricted_instructions_allowed(user: &AuthUser) -> bool {
+    has_permission(user, "locations.instructions")
+        || has_permission(user, "locations.restricted_instructions")
+        || has_permission(user, "locations.admin")
+        || has_permission(user, "search.admin")
 }
 
 fn normalize_location_contact_role(value: Option<&str>) -> Option<String> {
@@ -2832,11 +6339,20 @@ async fn write_location_update_audit(
     before: &LocationRecord,
     after: &LocationRecord,
     changes: &[LocationFieldChange],
+    restricted_instructions_reason: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        location_update_audit_event(actor, company_name, before, after, changes, correlation_id),
+        location_update_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            changes,
+            restricted_instructions_reason,
+            correlation_id,
+        ),
     )
     .await
 }
@@ -2987,6 +6503,183 @@ async fn write_location_contact_create_audit(
     .await
 }
 
+async fn write_location_contact_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: &LocationContactRecord,
+    after: &LocationContactRecord,
+    changes: &[LocationFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_contact_update_audit_event(
+            actor,
+            company_name,
+            location_id,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_location_hours_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: Option<&LocationHoursRecord>,
+    after: &LocationHoursRecord,
+    changes: &[LocationFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_hours_update_audit_event(
+            actor,
+            company_name,
+            location_id,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_location_calendar_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: Option<&LocationCalendarRecord>,
+    after: &LocationCalendarRecord,
+    changes: &[LocationFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_calendar_update_audit_event(
+            actor,
+            company_name,
+            location_id,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_location_appointment_rules_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: Option<&LocationAppointmentRulesRecord>,
+    after: &LocationAppointmentRulesRecord,
+    changes: &[LocationFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_appointment_rules_update_audit_event(
+            actor,
+            company_name,
+            location_id,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_location_access_rules_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: Option<&LocationAccessRulesRecord>,
+    after: &LocationAccessRulesRecord,
+    changes: &[LocationFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_access_rules_update_audit_event(
+            actor,
+            company_name,
+            location_id,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_location_restricted_instructions_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: Option<&LocationRestrictedInstructionsRecord>,
+    after: &LocationRestrictedInstructionsRecord,
+    changes: &[LocationFieldChange],
+    reason: &str,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_restricted_instructions_update_audit_event(
+            actor,
+            company_name,
+            location_id,
+            before,
+            after,
+            changes,
+            reason,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_location_geofence_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: &LocationGeofenceRecord,
+    after: &LocationGeofenceRecord,
+    changes: &[LocationFieldChange],
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_geofence_update_audit_event(
+            actor,
+            company_name,
+            location_id,
+            before,
+            after,
+            changes,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
 fn location_create_audit_event(
     actor: &AuthUser,
     company_name: &str,
@@ -3087,6 +6780,7 @@ fn location_update_audit_event(
     before: &LocationRecord,
     after: &LocationRecord,
     changes: &[LocationFieldChange],
+    restricted_instructions_reason: Option<&str>,
     correlation_id: Option<&str>,
 ) -> SearchAuditEvent {
     SearchAuditEvent::new(
@@ -3102,6 +6796,7 @@ fn location_update_audit_event(
             "after": location_record_audit_snapshot(after),
             "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
             "changes": location_change_audit_map(changes),
+            "restricted_instructions_reason": restricted_instructions_reason,
         }),
         1,
         0,
@@ -3333,6 +7028,285 @@ fn location_contact_create_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+fn location_contact_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: &LocationContactRecord,
+    after: &LocationContactRecord,
+    changes: &[LocationFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "PATCH /api/locations/:id/contacts/:contact_id",
+            "operation": "location_contact_update",
+            "location_id": location_id,
+            "contact_id": after.id,
+            "before": location_contact_audit_snapshot(before),
+            "after": location_contact_audit_snapshot(after),
+            "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+            "changes": location_contact_change_audit_map(changes),
+        }),
+        1,
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PATCH /api/locations/:id/contacts/:contact_id")
+    .with_operation("location_contact_update")
+    .with_record(Some("location_contact"), Some(&after.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_hours_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: Option<&LocationHoursRecord>,
+    after: &LocationHoursRecord,
+    changes: &[LocationFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "PUT /api/locations/:id/hours",
+            "operation": "location_hours_update",
+            "location_id": location_id,
+            "hours_id": after.id,
+            "before": before.map(location_hours_audit_snapshot),
+            "after": location_hours_audit_snapshot(after),
+            "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+            "changes": location_change_audit_map(changes),
+        }),
+        1,
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/locations/:id/hours")
+    .with_operation("location_hours_update")
+    .with_record(Some("location_hours"), Some(&after.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_calendar_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: Option<&LocationCalendarRecord>,
+    after: &LocationCalendarRecord,
+    changes: &[LocationFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "PUT /api/locations/:id/calendar",
+            "operation": "location_calendar_update",
+            "location_id": location_id,
+            "calendar_id": after.id,
+            "linked_workflows": location_calendar_linked_workflows(),
+            "before": before.map(location_calendar_audit_snapshot),
+            "after": location_calendar_audit_snapshot(after),
+            "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+            "changes": location_change_audit_map(changes),
+        }),
+        1,
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/locations/:id/calendar")
+    .with_operation("location_calendar_update")
+    .with_record(Some("location_calendar"), Some(&after.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_appointment_rules_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: Option<&LocationAppointmentRulesRecord>,
+    after: &LocationAppointmentRulesRecord,
+    changes: &[LocationFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let mut change_map = location_change_audit_map(changes);
+    if let serde_json::Value::Object(values) = &mut change_map {
+        if let Some(credentials_change) = values.get_mut("credentials_reference") {
+            *credentials_change = json!({
+                "before": before
+                    .and_then(|rules| rules.credentials_reference.as_ref())
+                    .map(|_| "present"),
+                "after": after.credentials_reference.as_ref().map(|_| "present"),
+            });
+        }
+        let before_credentials_present = before
+            .and_then(|rules| rules.credentials_reference.as_ref())
+            .is_some();
+        let after_credentials_present = after.credentials_reference.is_some();
+        if before_credentials_present != after_credentials_present {
+            values.insert(
+                "credentials_reference_presence".to_string(),
+                json!({
+                    "before": before_credentials_present.then_some("present"),
+                    "after": after_credentials_present.then_some("present"),
+                }),
+            );
+        }
+    }
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "PUT /api/locations/:id/appointment-rules",
+            "operation": "location_appointment_rules_update",
+            "location_id": location_id,
+            "appointment_rules_id": after.id,
+            "setup_blockers": location_appointment_rule_setup_blockers(Some(after)),
+            "before": before.map(location_appointment_rules_audit_snapshot),
+            "after": location_appointment_rules_audit_snapshot(after),
+            "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+            "changes": change_map,
+        }),
+        1,
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/locations/:id/appointment-rules")
+    .with_operation("location_appointment_rules_update")
+    .with_record(
+        Some("location_appointment_rules"),
+        Some(&after.id.to_string()),
+    )
+    .with_correlation_id(correlation_id)
+}
+
+fn location_access_rules_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: Option<&LocationAccessRulesRecord>,
+    after: &LocationAccessRulesRecord,
+    changes: &[LocationFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "PUT /api/locations/:id/access-rules",
+            "operation": "location_access_rules_update",
+            "location_id": location_id,
+            "access_rules_id": after.id,
+            "setup_blockers": location_access_rule_setup_blockers(Some(after)),
+            "before": before.map(location_access_rules_audit_snapshot),
+            "after": location_access_rules_audit_snapshot(after),
+            "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+            "changes": location_change_audit_map(changes),
+        }),
+        1,
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/locations/:id/access-rules")
+    .with_operation("location_access_rules_update")
+    .with_record(Some("location_access_rules"), Some(&after.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_geofence_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: &LocationGeofenceRecord,
+    after: &LocationGeofenceRecord,
+    changes: &[LocationFieldChange],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "PUT /api/locations/:id/geofence",
+            "operation": "location_geofence_update",
+            "location_id": location_id,
+            "before": location_geofence_audit_snapshot(before),
+            "after": location_geofence_audit_snapshot(after),
+            "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+            "changes": location_change_audit_map(changes),
+        }),
+        1,
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/locations/:id/geofence")
+    .with_operation("location_geofence_update")
+    .with_record(Some("location_geofence"), Some(&location_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_restricted_instructions_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    before: Option<&LocationRestrictedInstructionsRecord>,
+    after: &LocationRestrictedInstructionsRecord,
+    changes: &[LocationFieldChange],
+    reason: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "PUT /api/locations/:id/restricted-instructions",
+            "operation": "location_restricted_instructions_update",
+            "location_id": location_id,
+            "restricted_instructions_id": after.id,
+            "reason": reason,
+            "before": before.map(location_restricted_instructions_audit_snapshot),
+            "after": location_restricted_instructions_audit_snapshot(after),
+            "changed_fields": changes.iter().map(|change| change.field).collect::<Vec<_>>(),
+            "changes": location_restricted_instructions_change_audit_map(changes),
+        }),
+        1,
+        changes.len() as u128,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/locations/:id/restricted-instructions")
+    .with_operation("location_restricted_instructions_update")
+    .with_record(
+        Some("location_restricted_instructions"),
+        Some(&after.id.to_string()),
+    )
+    .with_correlation_id(correlation_id)
+}
+
 fn location_contact_audit_snapshot(contact: &LocationContactRecord) -> serde_json::Value {
     json!({
         "id": contact.id,
@@ -3345,6 +7319,139 @@ fn location_contact_audit_snapshot(contact: &LocationContactRecord) -> serde_jso
         "active": contact.active,
         "do_not_contact": contact.do_not_contact,
     })
+}
+
+fn location_contact_change_audit_map(changes: &[LocationFieldChange]) -> serde_json::Value {
+    let mut values = serde_json::Map::new();
+    for change in changes {
+        let redacted = matches!(change.field, "email" | "phone");
+        values.insert(
+            change.field.to_string(),
+            json!({
+                "before": if redacted { Some("[redacted]".to_string()) } else { change.before.clone() },
+                "after": if redacted { Some("[redacted]".to_string()) } else { change.after.clone() },
+            }),
+        );
+    }
+    serde_json::Value::Object(values)
+}
+
+fn location_hours_audit_snapshot(hours: &LocationHoursRecord) -> serde_json::Value {
+    json!({
+        "id": hours.id,
+        "location_id": hours.location_id,
+        "timezone": hours.timezone,
+        "standard_business_hours": hours.standard_business_hours,
+        "shipping_hours": hours.shipping_hours,
+        "receiving_hours": hours.receiving_hours,
+        "appointment_hours": hours.appointment_hours,
+        "guard_shack_hours": hours.guard_shack_hours,
+        "lunch_windows": hours.lunch_windows,
+        "weekends": hours.weekends,
+        "holidays": hours.holidays,
+        "blackout_dates": hours.blackout_dates,
+        "temporary_closures": hours.temporary_closures,
+    })
+}
+
+fn location_calendar_audit_snapshot(calendar: &LocationCalendarRecord) -> serde_json::Value {
+    json!({
+        "id": calendar.id,
+        "location_id": calendar.location_id,
+        "timezone": calendar.timezone,
+        "holidays": calendar.holidays,
+        "temporary_closures": calendar.temporary_closures,
+        "blackout_dates": calendar.blackout_dates,
+        "special_operating_windows": calendar.special_operating_windows,
+        "linked_workflows": calendar.linked_workflows,
+    })
+}
+
+fn location_appointment_rules_audit_snapshot(
+    rules: &LocationAppointmentRulesRecord,
+) -> serde_json::Value {
+    json!({
+        "id": rules.id,
+        "location_id": rules.location_id,
+        "appointment_required": rules.appointment_required,
+        "fcfs_allowed": rules.fcfs_allowed,
+        "appointment_method": rules.appointment_method,
+        "scheduling_lead_time_hours": rules.scheduling_lead_time_hours,
+        "reschedule_rules": rules.reschedule_rules,
+        "late_arrival_rules": rules.late_arrival_rules,
+        "cutoff_times": rules.cutoff_times,
+        "check_in_requirements": rules.check_in_requirements,
+        "confirmation_number_required": rules.confirmation_number_required,
+        "appointment_contact_id": rules.appointment_contact_id,
+        "appointment_contact": rules.appointment_contact,
+        "scheduling_portal_url": rules.scheduling_portal_url,
+        "credentials_reference_present": rules.credentials_reference.is_some(),
+    })
+}
+
+fn location_access_rules_audit_snapshot(rules: &LocationAccessRulesRecord) -> serde_json::Value {
+    json!({
+        "id": rules.id,
+        "location_id": rules.location_id,
+        "dock_count": rules.dock_count,
+        "dock_hours": rules.dock_hours,
+        "trailer_drop_allowed": rules.trailer_drop_allowed,
+        "overnight_parking_allowed": rules.overnight_parking_allowed,
+        "driver_restroom_available": rules.driver_restroom_available,
+        "lumper_required": rules.lumper_required,
+        "scale_on_site": rules.scale_on_site,
+        "pallet_exchange_required": rules.pallet_exchange_required,
+        "load_locks_required": rules.load_locks_required,
+        "straps_required": rules.straps_required,
+        "ppe_required": rules.ppe_required,
+        "ppe_requirements_present": rules.ppe_requirements.is_some(),
+        "truck_route_notes_present": rules.truck_route_notes.is_some(),
+        "hazmat_restrictions_present": rules.hazmat_restrictions.is_some(),
+        "reefer_plugin_available": rules.reefer_plugin_available,
+        "reefer_plugin_instructions_present": rules.reefer_plugin_instructions.is_some(),
+    })
+}
+
+fn location_geofence_audit_snapshot(geofence: &LocationGeofenceRecord) -> serde_json::Value {
+    json!({
+        "location_id": geofence.location_id,
+        "center_latitude": geofence.center_latitude,
+        "center_longitude": geofence.center_longitude,
+        "radius_meters": geofence.radius_meters,
+        "confidence": geofence.confidence,
+        "enabled": geofence.enabled,
+        "source": geofence.source,
+    })
+}
+
+fn location_restricted_instructions_audit_snapshot(
+    record: &LocationRestrictedInstructionsRecord,
+) -> serde_json::Value {
+    json!({
+        "id": record.id,
+        "location_id": record.location_id,
+        "gate_code_present": record.gate_code.is_some(),
+        "security_instructions_present": record.security_instructions.is_some(),
+        "restricted_routing_notes_present": record.restricted_routing_notes.is_some(),
+        "sensitive_facility_instructions_present": record.sensitive_facility_instructions.is_some(),
+        "last_update_reason": record.last_update_reason,
+    })
+}
+
+fn location_restricted_instructions_change_audit_map(
+    changes: &[LocationFieldChange],
+) -> serde_json::Value {
+    let mut values = serde_json::Map::new();
+    for change in changes {
+        values.insert(
+            change.field.to_string(),
+            json!({
+                "before": change.before.as_ref().map(|_| "[redacted]"),
+                "after": change.after.as_ref().map(|_| "[redacted]"),
+            }),
+        );
+    }
+    serde_json::Value::Object(values)
 }
 
 fn location_record_audit_snapshot(location: &LocationRecord) -> serde_json::Value {
@@ -3361,15 +7468,498 @@ fn location_record_audit_snapshot(location: &LocationRecord) -> serde_json::Valu
 fn location_change_audit_map(changes: &[LocationFieldChange]) -> serde_json::Value {
     let mut values = serde_json::Map::new();
     for change in changes {
+        let restricted = change.field == "restricted_instructions";
+        let before = if restricted && change.before.is_some() {
+            Some("[redacted]".to_string())
+        } else {
+            change.before.clone()
+        };
+        let after = if restricted && change.after.is_some() {
+            Some("[redacted]".to_string())
+        } else {
+            change.after.clone()
+        };
         values.insert(
             change.field.to_string(),
             json!({
-                "before": change.before,
-                "after": change.after,
+                "before": before,
+                "after": after,
             }),
         );
     }
     serde_json::Value::Object(values)
+}
+
+fn location_hours_record_changes(
+    before: Option<&LocationHoursRecord>,
+    after: &LocationHoursRecord,
+) -> Vec<LocationFieldChange> {
+    let mut changes = Vec::new();
+    push_location_record_change(
+        &mut changes,
+        "timezone",
+        before.and_then(|hours| hours.timezone.clone()),
+        after.timezone.clone(),
+    );
+    push_location_json_change(
+        &mut changes,
+        "standard_business_hours",
+        before.map(|hours| &hours.standard_business_hours),
+        &after.standard_business_hours,
+    );
+    push_location_json_change(
+        &mut changes,
+        "shipping_hours",
+        before.map(|hours| &hours.shipping_hours),
+        &after.shipping_hours,
+    );
+    push_location_json_change(
+        &mut changes,
+        "receiving_hours",
+        before.map(|hours| &hours.receiving_hours),
+        &after.receiving_hours,
+    );
+    push_location_json_change(
+        &mut changes,
+        "appointment_hours",
+        before.map(|hours| &hours.appointment_hours),
+        &after.appointment_hours,
+    );
+    push_location_json_change(
+        &mut changes,
+        "guard_shack_hours",
+        before.map(|hours| &hours.guard_shack_hours),
+        &after.guard_shack_hours,
+    );
+    push_location_json_change(
+        &mut changes,
+        "lunch_windows",
+        before.map(|hours| &hours.lunch_windows),
+        &after.lunch_windows,
+    );
+    push_location_json_change(
+        &mut changes,
+        "weekends",
+        before.map(|hours| &hours.weekends),
+        &after.weekends,
+    );
+    push_location_json_change(
+        &mut changes,
+        "holidays",
+        before.map(|hours| &hours.holidays),
+        &after.holidays,
+    );
+    push_location_json_change(
+        &mut changes,
+        "blackout_dates",
+        before.map(|hours| &hours.blackout_dates),
+        &after.blackout_dates,
+    );
+    push_location_json_change(
+        &mut changes,
+        "temporary_closures",
+        before.map(|hours| &hours.temporary_closures),
+        &after.temporary_closures,
+    );
+    changes
+}
+
+fn location_calendar_record_changes(
+    before: Option<&LocationCalendarRecord>,
+    after: &LocationCalendarRecord,
+) -> Vec<LocationFieldChange> {
+    let mut changes = Vec::new();
+    push_location_record_change(
+        &mut changes,
+        "timezone",
+        before.and_then(|calendar| calendar.timezone.clone()),
+        after.timezone.clone(),
+    );
+    push_location_json_change(
+        &mut changes,
+        "holidays",
+        before.map(|calendar| &calendar.holidays),
+        &after.holidays,
+    );
+    push_location_json_change(
+        &mut changes,
+        "temporary_closures",
+        before.map(|calendar| &calendar.temporary_closures),
+        &after.temporary_closures,
+    );
+    push_location_json_change(
+        &mut changes,
+        "blackout_dates",
+        before.map(|calendar| &calendar.blackout_dates),
+        &after.blackout_dates,
+    );
+    push_location_json_change(
+        &mut changes,
+        "special_operating_windows",
+        before.map(|calendar| &calendar.special_operating_windows),
+        &after.special_operating_windows,
+    );
+    changes
+}
+
+fn location_appointment_rules_record_changes(
+    before: Option<&LocationAppointmentRulesRecord>,
+    after: &LocationAppointmentRulesRecord,
+) -> Vec<LocationFieldChange> {
+    let mut changes = Vec::new();
+    push_location_record_change(
+        &mut changes,
+        "appointment_required",
+        before.map(|rules| rules.appointment_required.to_string()),
+        Some(after.appointment_required.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "fcfs_allowed",
+        before.map(|rules| rules.fcfs_allowed.to_string()),
+        Some(after.fcfs_allowed.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "appointment_method",
+        before.and_then(|rules| rules.appointment_method.clone()),
+        after.appointment_method.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "scheduling_lead_time_hours",
+        before.and_then(|rules| {
+            rules
+                .scheduling_lead_time_hours
+                .map(|lead_time| lead_time.to_string())
+        }),
+        after
+            .scheduling_lead_time_hours
+            .map(|lead_time| lead_time.to_string()),
+    );
+    push_location_json_change(
+        &mut changes,
+        "reschedule_rules",
+        before.map(|rules| &rules.reschedule_rules),
+        &after.reschedule_rules,
+    );
+    push_location_json_change(
+        &mut changes,
+        "late_arrival_rules",
+        before.map(|rules| &rules.late_arrival_rules),
+        &after.late_arrival_rules,
+    );
+    push_location_json_change(
+        &mut changes,
+        "cutoff_times",
+        before.map(|rules| &rules.cutoff_times),
+        &after.cutoff_times,
+    );
+    push_location_json_change(
+        &mut changes,
+        "check_in_requirements",
+        before.map(|rules| &rules.check_in_requirements),
+        &after.check_in_requirements,
+    );
+    push_location_record_change(
+        &mut changes,
+        "confirmation_number_required",
+        before.map(|rules| rules.confirmation_number_required.to_string()),
+        Some(after.confirmation_number_required.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "appointment_contact_id",
+        before.and_then(|rules| rules.appointment_contact_id.map(|id| id.to_string())),
+        after.appointment_contact_id.map(|id| id.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "appointment_contact",
+        before.and_then(|rules| rules.appointment_contact.clone()),
+        after.appointment_contact.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "scheduling_portal_url",
+        before.and_then(|rules| rules.scheduling_portal_url.clone()),
+        after.scheduling_portal_url.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "credentials_reference",
+        before.and_then(|rules| {
+            rules
+                .credentials_reference
+                .as_ref()
+                .map(|_| "present".to_string())
+        }),
+        after
+            .credentials_reference
+            .as_ref()
+            .map(|_| "present".to_string()),
+    );
+    changes
+}
+
+fn location_access_rules_record_changes(
+    before: Option<&LocationAccessRulesRecord>,
+    after: &LocationAccessRulesRecord,
+) -> Vec<LocationFieldChange> {
+    let mut changes = Vec::new();
+    push_location_record_change(
+        &mut changes,
+        "dock_count",
+        before.and_then(|rules| rules.dock_count.map(|value| value.to_string())),
+        after.dock_count.map(|value| value.to_string()),
+    );
+    push_location_json_change(
+        &mut changes,
+        "dock_hours",
+        before.map(|rules| &rules.dock_hours),
+        &after.dock_hours,
+    );
+    push_location_record_change(
+        &mut changes,
+        "trailer_drop_allowed",
+        before.map(|rules| rules.trailer_drop_allowed.to_string()),
+        Some(after.trailer_drop_allowed.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "overnight_parking_allowed",
+        before.map(|rules| rules.overnight_parking_allowed.to_string()),
+        Some(after.overnight_parking_allowed.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "driver_restroom_available",
+        before.map(|rules| rules.driver_restroom_available.to_string()),
+        Some(after.driver_restroom_available.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "lumper_required",
+        before.map(|rules| rules.lumper_required.to_string()),
+        Some(after.lumper_required.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "scale_on_site",
+        before.map(|rules| rules.scale_on_site.to_string()),
+        Some(after.scale_on_site.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "pallet_exchange_required",
+        before.map(|rules| rules.pallet_exchange_required.to_string()),
+        Some(after.pallet_exchange_required.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "load_locks_required",
+        before.map(|rules| rules.load_locks_required.to_string()),
+        Some(after.load_locks_required.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "straps_required",
+        before.map(|rules| rules.straps_required.to_string()),
+        Some(after.straps_required.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "ppe_required",
+        before.map(|rules| rules.ppe_required.to_string()),
+        Some(after.ppe_required.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "ppe_requirements",
+        before.and_then(|rules| rules.ppe_requirements.clone()),
+        after.ppe_requirements.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "truck_route_notes",
+        before.and_then(|rules| rules.truck_route_notes.clone()),
+        after.truck_route_notes.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "hazmat_restrictions",
+        before.and_then(|rules| rules.hazmat_restrictions.clone()),
+        after.hazmat_restrictions.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "reefer_plugin_available",
+        before.map(|rules| rules.reefer_plugin_available.to_string()),
+        Some(after.reefer_plugin_available.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "reefer_plugin_instructions",
+        before.and_then(|rules| rules.reefer_plugin_instructions.clone()),
+        after.reefer_plugin_instructions.clone(),
+    );
+    changes
+}
+
+fn location_geofence_record_changes(
+    before: &LocationGeofenceRecord,
+    after: &LocationGeofenceRecord,
+) -> Vec<LocationFieldChange> {
+    let mut changes = Vec::new();
+    push_location_record_change(
+        &mut changes,
+        "center_latitude",
+        before.center_latitude.map(|value| value.to_string()),
+        after.center_latitude.map(|value| value.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "center_longitude",
+        before.center_longitude.map(|value| value.to_string()),
+        after.center_longitude.map(|value| value.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "radius_meters",
+        before.radius_meters.map(|value| value.to_string()),
+        after.radius_meters.map(|value| value.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "confidence",
+        before.confidence.map(|value| value.to_string()),
+        after.confidence.map(|value| value.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "enabled",
+        Some(before.enabled.to_string()),
+        Some(after.enabled.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "source",
+        before.source.clone(),
+        after.source.clone(),
+    );
+    changes
+}
+
+fn location_restricted_instructions_record_changes(
+    before: Option<&LocationRestrictedInstructionsRecord>,
+    after: &LocationRestrictedInstructionsRecord,
+) -> Vec<LocationFieldChange> {
+    let mut changes = Vec::new();
+    push_location_record_change(
+        &mut changes,
+        "gate_code",
+        before.and_then(|record| record.gate_code.clone()),
+        after.gate_code.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "security_instructions",
+        before.and_then(|record| record.security_instructions.clone()),
+        after.security_instructions.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "restricted_routing_notes",
+        before.and_then(|record| record.restricted_routing_notes.clone()),
+        after.restricted_routing_notes.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "sensitive_facility_instructions",
+        before.and_then(|record| record.sensitive_facility_instructions.clone()),
+        after.sensitive_facility_instructions.clone(),
+    );
+    changes
+}
+
+fn push_location_json_change(
+    changes: &mut Vec<LocationFieldChange>,
+    field: &'static str,
+    before: Option<&serde_json::Value>,
+    after: &serde_json::Value,
+) {
+    if before != Some(after) {
+        changes.push(LocationFieldChange {
+            field,
+            before: before.map(serde_json::Value::to_string),
+            after: Some(after.to_string()),
+        });
+    }
+}
+
+fn location_contact_record_changes(
+    before: &LocationContactRecord,
+    after: &LocationContactRecord,
+) -> Vec<LocationFieldChange> {
+    let mut changes = Vec::new();
+    push_location_record_change(
+        &mut changes,
+        "name",
+        Some(before.name.clone()),
+        Some(after.name.clone()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "email",
+        before.email.clone(),
+        after.email.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "phone",
+        before.phone.clone(),
+        after.phone.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "role",
+        before.role.clone(),
+        after.role.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "preferred_communication_method",
+        before.preferred_communication_method.clone(),
+        after.preferred_communication_method.clone(),
+    );
+    push_location_record_change(
+        &mut changes,
+        "active",
+        Some(before.active.to_string()),
+        Some(after.active.to_string()),
+    );
+    push_location_record_change(
+        &mut changes,
+        "do_not_contact",
+        Some(before.do_not_contact.to_string()),
+        Some(after.do_not_contact.to_string()),
+    );
+    changes
+}
+
+fn push_location_record_change(
+    changes: &mut Vec<LocationFieldChange>,
+    field: &'static str,
+    before: Option<String>,
+    after: Option<String>,
+) {
+    if before != after {
+        changes.push(LocationFieldChange {
+            field,
+            before,
+            after,
+        });
+    }
 }
 
 fn location_update_changes(
@@ -4282,6 +8872,1105 @@ mod tests {
     }
 
     #[test]
+    fn location_contact_update_validation_checks_fields_and_noop_state() {
+        let empty = LocationContactUpdateRequest::default();
+        assert_eq!(
+            validate_location_contact_update_request(&empty).unwrap_err(),
+            "location_contact_update_no_changes"
+        );
+
+        let invalid_email = LocationContactUpdateRequest {
+            email: Some("bad email".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_contact_update_request(&invalid_email).unwrap_err(),
+            "invalid_location_contact_email"
+        );
+
+        let invalid_phone = LocationContactUpdateRequest {
+            phone: Some("12".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_contact_update_request(&invalid_phone).unwrap_err(),
+            "invalid_location_contact_phone"
+        );
+
+        let invalid_method = LocationContactUpdateRequest {
+            preferred_communication_method: Some("fax".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_contact_update_request(&invalid_method).unwrap_err(),
+            "invalid_location_contact_method"
+        );
+
+        let valid = LocationContactUpdateRequest {
+            role: Some("guard shack".to_string()),
+            preferred_communication_method: Some("phone".to_string()),
+            active: Some(false),
+            do_not_contact: Some(true),
+            ..Default::default()
+        };
+        assert!(validate_location_contact_update_request(&valid).is_ok());
+    }
+
+    #[test]
+    fn location_contact_update_permission_gates_sensitive_contact_fields() {
+        let user = crate::api::auth::AuthUser {
+            id: Uuid::from_u128(840),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let sensitive_update = LocationContactUpdateRequest {
+            email: Some("dock@example.com".to_string()),
+            phone: Some("2145550100".to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            validate_location_contact_update_permission(&user, &sensitive_update).unwrap_err(),
+            "location_contact_sensitive_forbidden"
+        );
+    }
+
+    #[test]
+    fn location_contact_update_routes_mount_validation_scope_and_audit_contracts() {
+        let source = include_str!("locations.rs");
+
+        assert!(source.contains("\"/:id/contacts/:contact_id\""));
+        assert!(source.contains("patch(update_location_contact)"));
+        assert!(source.contains("struct LocationContactUpdateRequest"));
+        assert!(source.contains("struct LocationContactUpdateResponse"));
+        assert!(source.contains("validate_location_contact_update_request"));
+        assert!(source.contains("validate_location_contact_update_permission"));
+        assert!(source.contains("locations.contacts.sensitive"));
+        assert!(source.contains("and entity_type = 'location'"));
+        assert!(source.contains("and entity_id = $2"));
+        assert!(source.contains("and id = $3"));
+        assert!(source.contains("location_contact_update"));
+        assert!(source.contains("PATCH /api/locations/:id/contacts/:contact_id"));
+        assert!(source.contains("location_contact_update_audit_failed"));
+    }
+
+    #[test]
+    fn location_contact_update_audit_records_changed_fields_with_redacted_sensitive_values() {
+        let user = crate::api::auth::AuthUser {
+            id: Uuid::from_u128(841),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![
+                SEARCH_NETWORK.to_string(),
+                "locations.contacts.sensitive".to_string(),
+            ],
+        };
+        let before = LocationContactRecord {
+            id: Uuid::from_u128(842),
+            location_id: Some(Uuid::from_u128(843)),
+            name: "Dock Desk".to_string(),
+            email: Some("old@example.com".to_string()),
+            phone: Some("2145550100".to_string()),
+            role: Some("shipping".to_string()),
+            preferred_communication_method: Some("email".to_string()),
+            active: true,
+            do_not_contact: false,
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+        };
+        let mut after = before.clone();
+        after.email = Some("new@example.com".to_string());
+        after.do_not_contact = true;
+        let changes = location_contact_record_changes(&before, &after);
+
+        let event = location_contact_update_audit_event(
+            &user,
+            "Saber Logistics",
+            before.location_id.unwrap(),
+            &before,
+            &after,
+            &changes,
+            Some("corr-contacts"),
+        );
+
+        assert_eq!(event.route, "PATCH /api/locations/:id/contacts/:contact_id");
+        assert_eq!(event.operation, "location_contact_update");
+        assert_eq!(event.result_type.as_deref(), Some("location_contact"));
+        assert_eq!(
+            event.filters["changed_fields"],
+            json!(["email", "do_not_contact"])
+        );
+        assert_eq!(event.filters["changes"]["email"]["before"], "[redacted]");
+        assert_eq!(event.filters["changes"]["email"]["after"], "[redacted]");
+        assert_eq!(event.filters["changes"]["do_not_contact"]["after"], "true");
+    }
+
+    #[test]
+    fn location_hours_validation_covers_supported_hours_and_closure_payloads() {
+        let request = LocationHoursUpdateRequest {
+            timezone: Some("America/Chicago".to_string()),
+            standard_business_hours: Some(json!([
+                {"day": "monday", "open_time": "08:00", "close_time": "17:00"},
+                {"day": "friday", "open": "08:00", "close": "15:00"}
+            ])),
+            shipping_hours: Some(json!({"weekday": {"start_time": "07:00", "end_time": "16:00"}})),
+            receiving_hours: Some(json!({"weekday": {"start": "09:00", "end": "18:00"}})),
+            appointment_hours: Some(
+                json!({"lead_window": {"start_time": "10:00", "end_time": "14:00"}}),
+            ),
+            guard_shack_hours: Some(
+                json!({"monday": {"open_time": "06:00", "close_time": "20:00"}}),
+            ),
+            lunch_windows: Some(
+                json!([{"day_of_week": "mon", "start_time": "12:00", "end_time": "12:30"}]),
+            ),
+            weekends: Some(
+                json!({"saturday": {"open_time": "08:00", "close_time": "12:00"}, "sunday": "closed"}),
+            ),
+            holidays: Some(json!([{"date": "2026-12-25", "label": "Christmas", "closed": true}])),
+            blackout_dates: Some(
+                json!([{"start_date": "2026-07-01", "end_date": "2026-07-03", "reason": "inventory"}]),
+            ),
+            temporary_closures: Some(
+                json!([{"start_date": "2026-08-10", "end_date": "2026-08-11", "reason": "storm"}]),
+            ),
+        };
+        let normalized = validate_location_hours_update_request(&request).expect("valid hours");
+
+        assert_eq!(normalized.timezone.as_deref(), Some("America/Chicago"));
+        assert!(normalized.standard_business_hours.is_some());
+        assert!(normalized.temporary_closures.is_some());
+
+        let invalid_time = LocationHoursUpdateRequest {
+            standard_business_hours: Some(
+                json!([{"day": "monday", "open_time": "8:00", "close_time": "17:00"}]),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_hours_update_request(&invalid_time).unwrap_err(),
+            "invalid_location_hours_time"
+        );
+
+        let invalid_window = LocationHoursUpdateRequest {
+            shipping_hours: Some(
+                json!([{"day": "monday", "start_time": "18:00", "end_time": "17:00"}]),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_hours_update_request(&invalid_window).unwrap_err(),
+            "invalid_location_hours_window"
+        );
+
+        let invalid_day = LocationHoursUpdateRequest {
+            receiving_hours: Some(
+                json!([{"day": "funday", "start_time": "08:00", "end_time": "17:00"}]),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_hours_update_request(&invalid_day).unwrap_err(),
+            "invalid_location_hours_day"
+        );
+
+        let invalid_date_range = LocationHoursUpdateRequest {
+            temporary_closures: Some(
+                json!([{"start_date": "2026-09-10", "end_date": "2026-09-01"}]),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_hours_update_request(&invalid_date_range).unwrap_err(),
+            "invalid_location_hours_date_range"
+        );
+    }
+
+    #[test]
+    fn location_hours_routes_mount_get_put_contract_and_audit() {
+        let source = include_str!("locations.rs");
+
+        assert!(source.contains("\"/:id/hours\""));
+        assert!(source.contains("get(get_location_hours).put(update_location_hours)"));
+        assert!(source.contains("struct LocationHoursUpdateRequest"));
+        assert!(source.contains("struct LocationHoursUpdateResponse"));
+        assert!(source.contains("location_hours_update"));
+        assert!(source.contains("PUT /api/locations/:id/hours"));
+        assert!(source.contains("GET /api/locations/:id/hours"));
+        assert!(source.contains("missing_location_hours"));
+        assert!(source.contains("location_hours_update_audit_failed"));
+        assert!(source.contains("location_hours"));
+        assert!(source.contains("standard_business_hours"));
+        assert!(source.contains("temporary_closures"));
+    }
+
+    #[test]
+    fn location_hours_update_audit_records_changed_fields() {
+        let user = crate::api::auth::AuthUser {
+            id: Uuid::from_u128(850),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let hours = LocationHoursRecord {
+            id: Uuid::from_u128(851),
+            location_id: Uuid::from_u128(852),
+            timezone: Some("America/Chicago".to_string()),
+            standard_business_hours: json!([{"day": "monday", "open_time": "08:00", "close_time": "17:00"}]),
+            shipping_hours: json!({}),
+            receiving_hours: json!({}),
+            appointment_hours: json!({}),
+            guard_shack_hours: json!({}),
+            lunch_windows: json!([]),
+            weekends: json!({}),
+            holidays: json!([]),
+            blackout_dates: json!([]),
+            temporary_closures: json!([]),
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+        };
+        let changes = location_hours_record_changes(None, &hours);
+
+        let event = location_hours_update_audit_event(
+            &user,
+            "Saber Logistics",
+            hours.location_id,
+            None,
+            &hours,
+            &changes,
+            Some("corr-hours"),
+        );
+
+        assert_eq!(event.route, "PUT /api/locations/:id/hours");
+        assert_eq!(event.operation, "location_hours_update");
+        assert_eq!(event.result_type.as_deref(), Some("location_hours"));
+        assert_eq!(event.correlation_id.as_deref(), Some("corr-hours"));
+        assert!(event.filters["changed_fields"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("standard_business_hours")));
+        assert_eq!(event.filters["after"]["timezone"], "America/Chicago");
+    }
+
+    #[test]
+    fn location_calendar_validation_rejects_impossible_dates_and_overlaps() {
+        let valid = LocationCalendarUpdateRequest {
+            timezone: Some("America/Chicago".to_string()),
+            holidays: Some(json!([{"date": "2026-12-25", "label": "Christmas"}])),
+            temporary_closures: Some(
+                json!([{"start_date": "2026-07-01", "end_date": "2026-07-03", "reason": "inventory"}]),
+            ),
+            blackout_dates: Some(
+                json!([{"start_date": "2026-08-01", "end_date": "2026-08-02", "reason": "maintenance"}]),
+            ),
+            special_operating_windows: Some(
+                json!([{"start_date": "2026-09-01", "end_date": "2026-09-01", "start_time": "09:00", "end_time": "13:00", "reason": "holiday receiving"}]),
+            ),
+        };
+        let normalized = validate_location_calendar_update_request(&valid).expect("valid calendar");
+
+        assert_eq!(normalized.timezone.as_deref(), Some("America/Chicago"));
+        assert!(normalized.holidays.is_some());
+        assert!(normalized.special_operating_windows.is_some());
+
+        let impossible_date = LocationCalendarUpdateRequest {
+            holidays: Some(json!([{"date": "2026-02-31"}])),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_calendar_update_request(&impossible_date).unwrap_err(),
+            "invalid_location_calendar_date"
+        );
+
+        let reversed_range = LocationCalendarUpdateRequest {
+            temporary_closures: Some(
+                json!([{"start_date": "2026-07-10", "end_date": "2026-07-01"}]),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_calendar_update_request(&reversed_range).unwrap_err(),
+            "invalid_location_calendar_date_range"
+        );
+
+        let overlap = LocationCalendarUpdateRequest {
+            temporary_closures: Some(
+                json!([{"start_date": "2026-07-01", "end_date": "2026-07-03"}]),
+            ),
+            blackout_dates: Some(json!([{"start_date": "2026-07-03", "end_date": "2026-07-04"}])),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_calendar_update_request(&overlap).unwrap_err(),
+            "location_calendar_entries_overlap"
+        );
+
+        let bad_window = LocationCalendarUpdateRequest {
+            special_operating_windows: Some(
+                json!([{"date": "2026-10-01", "start_time": "18:00", "end_time": "08:00"}]),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_calendar_update_request(&bad_window).unwrap_err(),
+            "invalid_location_hours_window"
+        );
+    }
+
+    #[test]
+    fn location_calendar_routes_mount_link_workflows_and_audit_contracts() {
+        let source = include_str!("locations.rs");
+
+        assert!(source.contains("\"/:id/calendar\""));
+        assert!(source.contains("get(get_location_calendar).put(update_location_calendar)"));
+        assert!(source.contains("struct LocationCalendarUpdateRequest"));
+        assert!(source.contains("struct LocationCalendarUpdateResponse"));
+        assert!(source.contains("location_calendar_update"));
+        assert!(source.contains("GET /api/locations/:id/calendar"));
+        assert!(source.contains("PUT /api/locations/:id/calendar"));
+        assert!(source.contains("missing_location_calendar"));
+        assert!(source.contains("location_calendar_entries_overlap"));
+        assert!(source.contains("appointments"));
+        assert!(source.contains("detention"));
+        assert!(source.contains("tracking"));
+        assert!(source.contains("tasks"));
+    }
+
+    #[test]
+    fn location_calendar_update_audit_records_workflow_links_and_changed_fields() {
+        let user = crate::api::auth::AuthUser {
+            id: Uuid::from_u128(860),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let calendar = LocationCalendarRecord {
+            id: Uuid::from_u128(861),
+            location_id: Uuid::from_u128(862),
+            timezone: Some("America/Chicago".to_string()),
+            holidays: json!([{"date": "2026-12-25"}]),
+            temporary_closures: json!([]),
+            blackout_dates: json!([]),
+            special_operating_windows: json!([{"date": "2026-12-24", "start_time": "08:00", "end_time": "12:00"}]),
+            linked_workflows: location_calendar_linked_workflows()
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+        };
+        let changes = location_calendar_record_changes(None, &calendar);
+
+        let event = location_calendar_update_audit_event(
+            &user,
+            "Saber Logistics",
+            calendar.location_id,
+            None,
+            &calendar,
+            &changes,
+            Some("corr-calendar"),
+        );
+
+        assert_eq!(event.route, "PUT /api/locations/:id/calendar");
+        assert_eq!(event.operation, "location_calendar_update");
+        assert_eq!(event.result_type.as_deref(), Some("location_calendar"));
+        assert_eq!(event.correlation_id.as_deref(), Some("corr-calendar"));
+        assert!(event.filters["linked_workflows"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("appointments")));
+        assert!(event.filters["changed_fields"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("special_operating_windows")));
+    }
+
+    #[test]
+    fn location_appointment_rules_validation_covers_required_fields_and_payloads() {
+        let request = LocationAppointmentRulesUpdateRequest {
+            appointment_required: Some(true),
+            fcfs_allowed: Some(false),
+            appointment_method: Some("Portal".to_string()),
+            scheduling_lead_time_hours: Some(24),
+            reschedule_rules: Some(json!({"allowed_until_hours_before": 4})),
+            late_arrival_rules: Some(json!({"grace_period_minutes": 15})),
+            cutoff_times: Some(
+                json!({"day": "monday", "start_time": "08:00", "end_time": "16:00"}),
+            ),
+            check_in_requirements: Some(
+                json!(["photo_id", {"open_time": "07:00", "close_time": "18:00"}]),
+            ),
+            confirmation_number_required: Some(true),
+            appointment_contact_id: Some(Uuid::from_u128(870)),
+            appointment_contact: Some("Appointment Desk".to_string()),
+            scheduling_portal_url: Some("https://schedule.example.test/dock".to_string()),
+            credentials_reference: Some("vault://locations/dock-9/appointment".to_string()),
+        };
+        let normalized =
+            validate_location_appointment_rules_update_request(&request).expect("valid rules");
+
+        assert_eq!(normalized.appointment_method.as_deref(), Some("portal"));
+        assert_eq!(normalized.scheduling_lead_time_hours, Some(24));
+        assert_eq!(
+            normalized.credentials_reference.as_deref(),
+            Some("vault://locations/dock-9/appointment")
+        );
+        assert!(normalized.cutoff_times.is_some());
+
+        let invalid_method = LocationAppointmentRulesUpdateRequest {
+            appointment_method: Some("unsupported method".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_appointment_rules_update_request(&invalid_method).unwrap_err(),
+            "invalid_location_appointment_method"
+        );
+
+        let invalid_lead_time = LocationAppointmentRulesUpdateRequest {
+            scheduling_lead_time_hours: Some(721),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_appointment_rules_update_request(&invalid_lead_time).unwrap_err(),
+            "invalid_location_appointment_lead_time"
+        );
+
+        let invalid_portal = LocationAppointmentRulesUpdateRequest {
+            scheduling_portal_url: Some("schedule.example.test".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_appointment_rules_update_request(&invalid_portal).unwrap_err(),
+            "invalid_location_scheduling_portal_url"
+        );
+
+        let invalid_payload = LocationAppointmentRulesUpdateRequest {
+            reschedule_rules: Some(json!("call first")),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_appointment_rules_update_request(&invalid_payload).unwrap_err(),
+            "invalid_location_appointment_rule_payload"
+        );
+
+        let invalid_cutoff_window = LocationAppointmentRulesUpdateRequest {
+            cutoff_times: Some(json!({"start_time": "17:00", "end_time": "08:00"})),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_appointment_rules_update_request(&invalid_cutoff_window).unwrap_err(),
+            "invalid_location_hours_window"
+        );
+
+        let raw_credentials = LocationAppointmentRulesUpdateRequest {
+            credentials_reference: Some("password=secret123".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_appointment_rules_update_request(&raw_credentials).unwrap_err(),
+            "invalid_location_credentials_reference"
+        );
+    }
+
+    #[test]
+    fn location_appointment_rules_route_contract_persists_validates_and_audits() {
+        let source = include_str!("locations.rs");
+
+        assert!(source.contains("\"/:id/appointment-rules\""));
+        assert!(source.contains(
+            "get(get_location_appointment_rules).put(update_location_appointment_rules)"
+        ));
+        assert!(source.contains("struct LocationAppointmentRulesUpdateRequest"));
+        assert!(source.contains("struct LocationAppointmentRulesUpdateResponse"));
+        assert!(source.contains("location_appointment_rules_update"));
+        assert!(source.contains("GET /api/locations/:id/appointment-rules"));
+        assert!(source.contains("PUT /api/locations/:id/appointment-rules"));
+        assert!(source.contains("missing_location_appointment_rules"));
+        assert!(source.contains("missing_location_appointment_method"));
+        assert!(source.contains("missing_location_appointment_lead_time"));
+        assert!(source.contains("missing_location_appointment_contact"));
+        assert!(source.contains("missing_location_scheduling_portal_url"));
+        assert!(source.contains("missing_location_credentials_reference"));
+        assert!(source.contains("location_appointment_credentials_forbidden"));
+        assert!(source.contains("locations.appointment.credentials"));
+        assert!(source.contains("linked_appointment_contact_not_found"));
+        assert!(source.contains("linked_appointment_contact_lookup_failed"));
+        assert!(source.contains("location_appointment_rules_update_audit_failed"));
+        assert!(source.contains("location_appointment_rules"));
+    }
+
+    #[test]
+    fn location_appointment_rules_audit_records_setup_blockers_and_changed_fields() {
+        let user = crate::api::auth::AuthUser {
+            id: Uuid::from_u128(880),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let rules = LocationAppointmentRulesRecord {
+            id: Uuid::from_u128(881),
+            location_id: Uuid::from_u128(882),
+            appointment_required: true,
+            fcfs_allowed: false,
+            appointment_method: Some("portal".to_string()),
+            scheduling_lead_time_hours: Some(24),
+            reschedule_rules: json!({"allowed_until_hours_before": 4}),
+            late_arrival_rules: json!({"grace_period_minutes": 15}),
+            cutoff_times: json!({"day": "monday", "start_time": "08:00", "end_time": "16:00"}),
+            check_in_requirements: json!(["photo_id"]),
+            confirmation_number_required: true,
+            appointment_contact_id: Some(Uuid::from_u128(883)),
+            appointment_contact: Some("Appointment Desk".to_string()),
+            scheduling_portal_url: Some("https://schedule.example.test/dock".to_string()),
+            credentials_reference: Some("vault://locations/dock-9/appointment".to_string()),
+            credentials_reference_present: true,
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+        };
+        let changes = location_appointment_rules_record_changes(None, &rules);
+
+        let event = location_appointment_rules_update_audit_event(
+            &user,
+            "Saber Logistics",
+            rules.location_id,
+            None,
+            &rules,
+            &changes,
+            Some("corr-appt"),
+        );
+
+        assert_eq!(event.route, "PUT /api/locations/:id/appointment-rules");
+        assert_eq!(event.operation, "location_appointment_rules_update");
+        assert_eq!(
+            event.result_type.as_deref(),
+            Some("location_appointment_rules")
+        );
+        assert_eq!(event.correlation_id.as_deref(), Some("corr-appt"));
+        assert_eq!(event.filters["setup_blockers"], json!([]));
+        assert!(event.filters["changed_fields"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("appointment_required")));
+        assert_eq!(event.filters["after"]["appointment_method"], "portal");
+        assert_eq!(
+            event.filters["after"]["credentials_reference_present"],
+            true
+        );
+        assert_eq!(
+            event.filters["changes"]["credentials_reference"]["after"],
+            "present"
+        );
+    }
+
+    #[test]
+    fn location_appointment_credentials_are_permission_gated_and_redacted() {
+        let restricted = crate::api::auth::AuthUser {
+            id: Uuid::from_u128(884),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let allowed = crate::api::auth::AuthUser {
+            permissions: vec!["locations.appointment.credentials".to_string()],
+            ..restricted.clone()
+        };
+        let rules = LocationAppointmentRulesRecord {
+            id: Uuid::from_u128(885),
+            location_id: Uuid::from_u128(886),
+            appointment_required: true,
+            fcfs_allowed: false,
+            appointment_method: Some("portal".to_string()),
+            scheduling_lead_time_hours: Some(24),
+            reschedule_rules: json!({}),
+            late_arrival_rules: json!({}),
+            cutoff_times: json!({}),
+            check_in_requirements: json!({}),
+            confirmation_number_required: false,
+            appointment_contact_id: None,
+            appointment_contact: Some("Appointment Desk".to_string()),
+            scheduling_portal_url: Some("https://schedule.example.test/dock".to_string()),
+            credentials_reference: Some("vault://locations/dock-9/appointment".to_string()),
+            credentials_reference_present: true,
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+        };
+
+        let redacted = location_appointment_rules_response_record(&rules, &restricted);
+        assert_eq!(redacted.credentials_reference, None);
+        assert!(redacted.credentials_reference_present);
+
+        let visible = location_appointment_rules_response_record(&rules, &allowed);
+        assert_eq!(
+            visible.credentials_reference.as_deref(),
+            Some("vault://locations/dock-9/appointment")
+        );
+        assert!(location_appointment_rule_setup_blockers(Some(&rules)).is_empty());
+    }
+
+    #[test]
+    fn location_access_rules_validation_covers_supported_fields_and_bad_inputs() {
+        let request = LocationAccessRulesUpdateRequest {
+            dock_count: Some(12),
+            dock_hours: Some(json!([
+                {"day": "monday", "open_time": "06:00", "close_time": "18:00"},
+                {"day": "friday", "start_time": "07:00", "end_time": "15:00"}
+            ])),
+            trailer_drop_allowed: Some(true),
+            overnight_parking_allowed: Some(true),
+            driver_restroom_available: Some(true),
+            lumper_required: Some(true),
+            scale_on_site: Some(true),
+            pallet_exchange_required: Some(true),
+            load_locks_required: Some(true),
+            straps_required: Some(true),
+            ppe_required: Some(true),
+            ppe_requirements: Some("Vest and safety shoes".to_string()),
+            truck_route_notes: Some("Use east gate from Industrial Rd".to_string()),
+            hazmat_restrictions: Some("No class 1 explosives".to_string()),
+            reefer_plugin_available: Some(true),
+            reefer_plugin_instructions: Some("Use pedestal 4".to_string()),
+        };
+        let normalized =
+            validate_location_access_rules_update_request(&request).expect("valid access rules");
+
+        assert_eq!(normalized.dock_count, Some(12));
+        assert!(normalized.trailer_drop_allowed.unwrap_or(false));
+        assert_eq!(
+            normalized.truck_route_notes.as_deref(),
+            Some("Use east gate from Industrial Rd")
+        );
+        assert!(normalized.dock_hours.is_some());
+
+        let missing = LocationAccessRulesUpdateRequest::default();
+        assert_eq!(
+            validate_location_access_rules_update_request(&missing).unwrap_err(),
+            "missing_location_access_rules_update_fields"
+        );
+
+        let bad_dock_count = LocationAccessRulesUpdateRequest {
+            dock_count: Some(1000),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_access_rules_update_request(&bad_dock_count).unwrap_err(),
+            "invalid_location_access_dock_count"
+        );
+
+        let bad_payload = LocationAccessRulesUpdateRequest {
+            dock_hours: Some(json!("always open")),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_access_rules_update_request(&bad_payload).unwrap_err(),
+            "invalid_location_access_rules_payload"
+        );
+
+        let bad_window = LocationAccessRulesUpdateRequest {
+            dock_hours: Some(json!({"open_time": "18:00", "close_time": "08:00"})),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_access_rules_update_request(&bad_window).unwrap_err(),
+            "invalid_location_hours_window"
+        );
+    }
+
+    #[test]
+    fn location_access_rules_route_contract_persists_validates_and_audits() {
+        let source = include_str!("locations.rs");
+        let migration = include_str!("../../migrations/0191_location_access_rules.sql");
+
+        assert!(source.contains("\"/:id/access-rules\""));
+        assert!(source.contains("get(get_location_access_rules).put(update_location_access_rules)"));
+        assert!(source.contains("struct LocationAccessRulesUpdateRequest"));
+        assert!(source.contains("struct LocationAccessRulesUpdateResponse"));
+        assert!(source.contains("location_access_rules_update"));
+        assert!(source.contains("PUT /api/locations/:id/access-rules"));
+        assert!(source.contains("missing_location_access_rules"));
+        assert!(source.contains("invalid_location_access_dock_count"));
+        assert!(source.contains("location_access_rules_update_audit_failed"));
+        for token in [
+            "dock_count",
+            "dock_hours",
+            "trailer_drop_allowed",
+            "overnight_parking_allowed",
+            "driver_restroom_available",
+            "lumper_required",
+            "scale_on_site",
+            "pallet_exchange_required",
+            "load_locks_required",
+            "straps_required",
+            "ppe_required",
+            "truck_route_notes",
+            "hazmat_restrictions",
+            "reefer_plugin_available",
+        ] {
+            assert!(source.contains(token), "missing access token {token}");
+            assert!(migration.contains(token), "missing migration token {token}");
+        }
+        assert!(migration.contains("create table if not exists location_access_rules"));
+        assert!(migration.contains("location_access_rules_company_location_idx"));
+    }
+
+    #[test]
+    fn location_access_rules_audit_records_safe_snapshot_and_changes() {
+        let user = crate::api::auth::AuthUser {
+            id: Uuid::from_u128(887),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let rules = LocationAccessRulesRecord {
+            id: Uuid::from_u128(888),
+            location_id: Uuid::from_u128(889),
+            dock_count: Some(12),
+            dock_hours: json!([{"day": "monday", "open_time": "06:00", "close_time": "18:00"}]),
+            trailer_drop_allowed: true,
+            overnight_parking_allowed: true,
+            driver_restroom_available: true,
+            lumper_required: true,
+            scale_on_site: true,
+            pallet_exchange_required: true,
+            load_locks_required: true,
+            straps_required: true,
+            ppe_required: true,
+            ppe_requirements: Some("Vest and safety shoes".to_string()),
+            truck_route_notes: Some("Use east gate".to_string()),
+            hazmat_restrictions: Some("No class 1 explosives".to_string()),
+            reefer_plugin_available: true,
+            reefer_plugin_instructions: Some("Use pedestal 4".to_string()),
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+        };
+        let changes = location_access_rules_record_changes(None, &rules);
+
+        let event = location_access_rules_update_audit_event(
+            &user,
+            "Saber Logistics",
+            rules.location_id,
+            None,
+            &rules,
+            &changes,
+            Some("corr-access"),
+        );
+
+        assert_eq!(event.route, "PUT /api/locations/:id/access-rules");
+        assert_eq!(event.operation, "location_access_rules_update");
+        assert_eq!(event.result_type.as_deref(), Some("location_access_rules"));
+        assert_eq!(event.correlation_id.as_deref(), Some("corr-access"));
+        assert_eq!(event.filters["after"]["dock_count"], 12);
+        assert_eq!(event.filters["after"]["ppe_requirements_present"], true);
+        assert_eq!(event.filters["after"]["truck_route_notes_present"], true);
+        assert!(event.filters["changed_fields"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("dock_count")));
+        assert!(location_access_rule_setup_blockers(Some(&rules)).is_empty());
+    }
+
+    #[test]
+    fn location_geofence_validation_rejects_impossible_values_and_requires_complete_enabled_state()
+    {
+        let invalid_latitude = LocationGeofenceUpdateRequest {
+            center_latitude: Some(91.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_geofence_update_request(&invalid_latitude).unwrap_err(),
+            "invalid_location_geofence_latitude"
+        );
+
+        let invalid_longitude = LocationGeofenceUpdateRequest {
+            center_longitude: Some(-181.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_geofence_update_request(&invalid_longitude).unwrap_err(),
+            "invalid_location_geofence_longitude"
+        );
+
+        let invalid_radius = LocationGeofenceUpdateRequest {
+            radius_meters: Some(49),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_geofence_update_request(&invalid_radius).unwrap_err(),
+            "invalid_location_geofence_radius"
+        );
+
+        let empty = LocationGeofenceUpdateRequest::default();
+        assert_eq!(
+            validate_location_geofence_update_request(&empty).unwrap_err(),
+            "missing_location_geofence_update_fields"
+        );
+
+        let incomplete_enabled = LocationGeofenceRecord {
+            location_id: Uuid::from_u128(893),
+            center_latitude: Some(32.7767),
+            center_longitude: None,
+            radius_meters: Some(250),
+            confidence: Some(0.9),
+            enabled: true,
+            source: Some("manual".to_string()),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+        };
+        assert_eq!(
+            validate_projected_location_geofence(&incomplete_enabled).unwrap_err(),
+            "location_geofence_coordinates_required"
+        );
+
+        let valid = LocationGeofenceUpdateRequest {
+            center_latitude: Some(32.7767),
+            center_longitude: Some(-96.7970),
+            radius_meters: Some(250),
+            confidence: Some(0.9),
+            enabled: Some(true),
+            source: Some("Manual survey".to_string()),
+        };
+        let normalized = validate_location_geofence_update_request(&valid).expect("valid geofence");
+        assert_eq!(normalized.center_latitude, Some(32.7767));
+        assert_eq!(normalized.source.as_deref(), Some("Manual survey"));
+    }
+
+    #[test]
+    fn location_geofence_route_contract_validates_persists_and_audits() {
+        let source = include_str!("locations.rs");
+        let migration = include_str!("../../migrations/0194_location_geofence_confidence.sql");
+
+        assert!(source.contains("\"/:id/geofence\""));
+        assert!(source.contains("get(get_location_geofence).put(update_location_geofence)"));
+        assert!(source.contains("struct LocationGeofenceUpdateRequest"));
+        assert!(source.contains("location_geofence_update"));
+        assert!(source.contains("PUT /api/locations/:id/geofence"));
+        assert!(source.contains("location_geofence_update_no_changes"));
+        assert!(source.contains("invalid_location_geofence_latitude"));
+        assert!(source.contains("invalid_location_geofence_longitude"));
+        assert!(source.contains("invalid_location_geofence_radius"));
+        assert!(source.contains("invalid_location_geofence_confidence"));
+        assert!(source.contains("location_geofence_update_audit_failed"));
+        for token in [
+            "center_latitude",
+            "center_longitude",
+            "radius_meters",
+            "confidence",
+            "enabled",
+            "source",
+        ] {
+            assert!(source.contains(token), "missing geofence token {token}");
+        }
+        for token in [
+            "geofence_confidence",
+            "locations_geofence_latitude_check",
+            "locations_geofence_longitude_check",
+            "locations_geofence_radius_check",
+            "locations_enabled_geofence_complete_check",
+        ] {
+            assert!(migration.contains(token), "missing migration token {token}");
+        }
+    }
+
+    #[test]
+    fn location_geofence_audit_records_changed_fields() {
+        let user = crate::api::auth::AuthUser {
+            id: Uuid::from_u128(894),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let before = LocationGeofenceRecord {
+            location_id: Uuid::from_u128(895),
+            center_latitude: None,
+            center_longitude: None,
+            radius_meters: None,
+            confidence: None,
+            enabled: false,
+            source: None,
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+        };
+        let after = LocationGeofenceRecord {
+            center_latitude: Some(32.7767),
+            center_longitude: Some(-96.7970),
+            radius_meters: Some(250),
+            confidence: Some(0.9),
+            enabled: true,
+            source: Some("Manual survey".to_string()),
+            ..before.clone()
+        };
+        let changes = location_geofence_record_changes(&before, &after);
+        let event = location_geofence_update_audit_event(
+            &user,
+            "Saber Logistics",
+            after.location_id,
+            &before,
+            &after,
+            &changes,
+            Some("corr-geofence"),
+        );
+
+        assert_eq!(event.route, "PUT /api/locations/:id/geofence");
+        assert_eq!(event.operation, "location_geofence_update");
+        assert_eq!(event.result_type.as_deref(), Some("location_geofence"));
+        assert_eq!(event.correlation_id.as_deref(), Some("corr-geofence"));
+        assert_eq!(event.filters["after"]["enabled"], true);
+        assert_eq!(event.filters["after"]["radius_meters"], 250);
+        assert!(event.filters["changed_fields"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("center_latitude")));
+    }
+
+    #[test]
+    fn location_restricted_instructions_validation_requires_reason_and_field() {
+        let request = LocationRestrictedInstructionsUpdateRequest {
+            gate_code: Some("Gate 42".to_string()),
+            security_instructions: Some("Check in with guard shack".to_string()),
+            restricted_routing_notes: Some("Use east gate only".to_string()),
+            sensitive_facility_instructions: Some("Do not stage near tank farm".to_string()),
+            reason: Some("New facility security packet".to_string()),
+        };
+        let normalized = validate_location_restricted_instructions_update_request(&request)
+            .expect("valid restricted instructions");
+
+        assert_eq!(normalized.gate_code.as_deref(), Some("Gate 42"));
+        assert_eq!(normalized.reason.as_str(), "New facility security packet");
+
+        let missing_reason = LocationRestrictedInstructionsUpdateRequest {
+            gate_code: Some("Gate 42".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_restricted_instructions_update_request(&missing_reason).unwrap_err(),
+            "location_restricted_instructions_reason_required"
+        );
+
+        let missing_field = LocationRestrictedInstructionsUpdateRequest {
+            reason: Some("Routine update".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_restricted_instructions_update_request(&missing_field).unwrap_err(),
+            "missing_location_restricted_instructions_update_fields"
+        );
+
+        let blank_gate_code = LocationRestrictedInstructionsUpdateRequest {
+            gate_code: Some(" ".to_string()),
+            reason: Some("Routine update".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_restricted_instructions_update_request(&blank_gate_code).unwrap_err(),
+            "missing_location_gate_code"
+        );
+    }
+
+    #[test]
+    fn location_restricted_instructions_route_contract_redacts_and_audits() {
+        let source = include_str!("locations.rs");
+        let migration = include_str!("../../migrations/0193_location_restricted_instructions.sql");
+
+        assert!(source.contains("\"/:id/restricted-instructions\""));
+        assert!(source.contains(
+            "get(get_location_restricted_instructions).put(update_location_restricted_instructions)"
+        ));
+        assert!(source.contains("struct LocationRestrictedInstructionsUpdateRequest"));
+        assert!(source.contains("location_restricted_instructions_update"));
+        assert!(source.contains("PUT /api/locations/:id/restricted-instructions"));
+        assert!(source.contains("location_restricted_instructions_forbidden"));
+        assert!(source.contains("location_restricted_instructions_reason_required"));
+        assert!(source.contains("location_restricted_instructions_change_audit_map"));
+        assert!(source.contains("locations.restricted_instructions"));
+        for token in [
+            "gate_code",
+            "security_instructions",
+            "restricted_routing_notes",
+            "sensitive_facility_instructions",
+            "last_update_reason",
+        ] {
+            assert!(
+                source.contains(token),
+                "missing restricted instruction token {token}"
+            );
+            assert!(migration.contains(token), "missing migration token {token}");
+        }
+        assert!(migration.contains("create table if not exists location_restricted_instructions"));
+        assert!(migration.contains("location_restricted_instructions_company_location_idx"));
+    }
+
+    #[test]
+    fn location_restricted_instructions_response_and_audit_redact_values() {
+        let restricted = crate::api::auth::AuthUser {
+            id: Uuid::from_u128(890),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let allowed = crate::api::auth::AuthUser {
+            permissions: vec!["locations.restricted_instructions".to_string()],
+            ..restricted.clone()
+        };
+        let record = LocationRestrictedInstructionsRecord {
+            id: Uuid::from_u128(891),
+            location_id: Uuid::from_u128(892),
+            gate_code: Some("Gate 42".to_string()),
+            security_instructions: Some("Check in with guard shack".to_string()),
+            restricted_routing_notes: Some("Use east gate only".to_string()),
+            sensitive_facility_instructions: Some("Do not stage near tank farm".to_string()),
+            restricted_fields_redacted: false,
+            redaction_reason: None,
+            last_update_reason: Some("New security packet".to_string()),
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 5, 1, 0, 0).unwrap(),
+        };
+
+        let redacted = location_restricted_instructions_response_record(&record, &restricted);
+        assert_eq!(redacted.gate_code.as_deref(), Some("[restricted]"));
+        assert!(redacted.restricted_fields_redacted);
+        assert_eq!(
+            redacted.redaction_reason,
+            Some("location_restricted_instructions_permission_required")
+        );
+
+        let visible = location_restricted_instructions_response_record(&record, &allowed);
+        assert_eq!(visible.gate_code.as_deref(), Some("Gate 42"));
+        assert!(!visible.restricted_fields_redacted);
+
+        let changes = location_restricted_instructions_record_changes(None, &record);
+        let event = location_restricted_instructions_update_audit_event(
+            &allowed,
+            "Saber Logistics",
+            record.location_id,
+            None,
+            &record,
+            &changes,
+            "New security packet",
+            Some("corr-restricted"),
+        );
+
+        assert_eq!(
+            event.route,
+            "PUT /api/locations/:id/restricted-instructions"
+        );
+        assert_eq!(event.operation, "location_restricted_instructions_update");
+        assert_eq!(
+            event.result_type.as_deref(),
+            Some("location_restricted_instructions")
+        );
+        assert_eq!(event.filters["after"]["gate_code_present"], true);
+        assert_eq!(event.filters["changes"]["gate_code"]["after"], "[redacted]");
+        assert_eq!(event.filters["reason"], "New security packet");
+    }
+
+    #[test]
     fn location_update_route_contract_supports_controlled_fields_scope_and_audit() {
         let source = include_str!("locations.rs");
 
@@ -4292,6 +9981,10 @@ mod tests {
         assert!(source.contains("where id = $1 and company_name = $2"));
         assert!(source.contains("write_location_update_audit"));
         assert!(source.contains("location_update_audit_failed"));
+        assert!(source.contains("restricted_instructions_reason"));
+        assert!(source.contains("location_restricted_instructions_allowed(&user)"));
+        assert!(source.contains("location_restricted_instructions_forbidden"));
+        assert!(source.contains("location_restricted_instructions_reason_required"));
         for field in [
             "facility_name",
             "location_type",
@@ -4326,6 +10019,22 @@ mod tests {
             validate_location_update_request(&invalid).unwrap_err(),
             "missing_location_facility_name"
         );
+
+        let restricted_without_reason = LocationUpdateRequest {
+            restricted_instructions: Some("Use guard shack gate code".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_update_request(&restricted_without_reason).unwrap_err(),
+            "location_restricted_instructions_reason_required"
+        );
+
+        let restricted_with_reason = LocationUpdateRequest {
+            restricted_instructions: Some("Use guard shack gate code".to_string()),
+            restricted_instructions_reason: Some("Security update".to_string()),
+            ..Default::default()
+        };
+        assert!(validate_location_update_request(&restricted_with_reason).is_ok());
 
         let valid = LocationUpdateRequest {
             facility_name: Some("Dock 10".to_string()),
@@ -4406,6 +10115,8 @@ mod tests {
             facility_name: Some("Dock 10".to_string()),
             city: Some("Fort Worth".to_string()),
             dispatch_instructions: Some("Use north gate".to_string()),
+            restricted_instructions: Some("Gate code 1234".to_string()),
+            restricted_instructions_reason: Some("Security update".to_string()),
             ..Default::default()
         };
         let changes = location_update_changes(&before, &request);
@@ -4416,6 +10127,7 @@ mod tests {
             &before,
             &after,
             &changes,
+            Some("Security update"),
             Some("corr-10"),
         );
 
@@ -4431,12 +10143,24 @@ mod tests {
         assert_eq!(event.filters["changed_fields"][1], "city");
         assert_eq!(event.filters["changed_fields"][2], "dispatch_instructions");
         assert_eq!(
+            event.filters["changed_fields"][3],
+            "restricted_instructions"
+        );
+        assert_eq!(
             event.filters["changes"]["facility_name"]["before"],
             "Dock 9"
         );
         assert_eq!(
             event.filters["changes"]["facility_name"]["after"],
             "Dock 10"
+        );
+        assert_eq!(
+            event.filters["changes"]["restricted_instructions"]["after"],
+            "[redacted]"
+        );
+        assert_eq!(
+            event.filters["restricted_instructions_reason"],
+            "Security update"
         );
     }
 

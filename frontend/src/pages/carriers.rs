@@ -17,6 +17,8 @@ const COLUMNS: &[&str] = &[
     "Compliance",
     "Preferred Lanes",
     "Equipment",
+    "Assignment",
+    "Capacity",
     "Open Loads",
     "Last Load",
     "On-Time",
@@ -101,6 +103,21 @@ struct CarrierDetail {
     remittance_address: Option<String>,
     operating_regions: Option<String>,
     equipment_offered: Option<String>,
+    #[serde(default)]
+    equipment_profile: Vec<String>,
+    #[serde(default)]
+    assignment_eligible: bool,
+    assignment_state: Option<String>,
+    #[serde(default)]
+    assignment_blockers: Vec<String>,
+    #[serde(default)]
+    assignment_override_allowed: bool,
+    equipment_count: Option<i64>,
+    available_capacity: Option<i64>,
+    recurring_capacity: Option<String>,
+    seasonal_capacity: Option<String>,
+    preferred_regions: Option<String>,
+    capacity_notes: Option<String>,
     notes: Option<String>,
     risk_notes: Option<String>,
     audit_summary: Option<String>,
@@ -132,6 +149,64 @@ struct CarrierListResponse {
 
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
+struct CarrierPerformanceResponse {
+    performance: CarrierPerformanceSummary,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct CarrierPerformanceSummary {
+    carrier_id: String,
+    carrier_name: String,
+    loads_completed: i64,
+    on_time_pickup_rate: Option<f64>,
+    on_time_delivery_rate: Option<f64>,
+    tender_acceptance_rate: Option<f64>,
+    fall_off_rate: Option<f64>,
+    tracking_responsiveness_rate: Option<f64>,
+    tracking_responsiveness_score: Option<i32>,
+    tracking_responsiveness_state: String,
+    tracking_responsiveness_tasks_route: Option<String>,
+    tracking_responsiveness_inputs: CarrierTrackingResponsivenessInputs,
+    claims_count: i64,
+    damage_count: i64,
+    late_paperwork_count: i64,
+    billing_disputes_count: i64,
+    customer_complaints_count: i64,
+    #[serde(default)]
+    lane_performance: Vec<CarrierLanePerformanceSummary>,
+    last_used_date: Option<String>,
+    #[serde(default)]
+    financial_restricted: bool,
+    revenue_cents: Option<i64>,
+    cost_cents: Option<i64>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierTrackingResponsivenessInputs {
+    check_calls_due: i64,
+    check_calls_on_time: i64,
+    gps_updates_due: i64,
+    gps_updates_on_time: i64,
+    eta_updates_due: i64,
+    eta_updates_on_time: i64,
+    customer_updates_due: i64,
+    customer_updates_ready: i64,
+    late_responses: i64,
+    failed_contact_attempts: i64,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct CarrierLanePerformanceSummary {
+    lane: String,
+    loads_completed: i64,
+    on_time_delivery_rate: f64,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
 struct CarrierRow {
     id: String,
     name: String,
@@ -147,6 +222,22 @@ struct CarrierRow {
     compliance_state: Option<String>,
     preferred_lanes: Option<String>,
     equipment_types: Option<String>,
+    #[serde(default)]
+    equipment_profile: Vec<String>,
+    #[serde(default)]
+    assignment_eligible: bool,
+    assignment_state: Option<String>,
+    #[serde(default)]
+    assignment_blockers: Vec<String>,
+    #[serde(default)]
+    assignment_override_allowed: bool,
+    capacity_label: Option<String>,
+    equipment_count: Option<i64>,
+    available_capacity: Option<i64>,
+    recurring_capacity: Option<String>,
+    seasonal_capacity: Option<String>,
+    preferred_regions: Option<String>,
+    capacity_notes: Option<String>,
     open_loads: Option<i64>,
     last_load: Option<String>,
     on_time_score: Option<String>,
@@ -588,6 +679,80 @@ pub fn CarrierDetailPage() -> impl IntoView {
     }
 }
 
+#[component]
+pub fn CarrierPerformancePage() -> impl IntoView {
+    let navigate = use_navigate();
+    let params = use_params_map();
+    let carrier_id = create_memo(move |_| {
+        params
+            .get()
+            .get("carrier_id")
+            .cloned()
+            .unwrap_or_else(|| "Unknown".to_string())
+    });
+    let performance = create_rw_signal(None::<CarrierPerformanceSummary>);
+    let loading = create_rw_signal(true);
+    let error = create_rw_signal(None::<String>);
+    let auth_navigate = navigate.clone();
+
+    create_effect(move |_| {
+        let id = carrier_id.get();
+        loading.set(true);
+        error.set(None);
+        performance.set(None);
+        let auth_navigate = auth_navigate.clone();
+
+        spawn_local(async move {
+            match Request::get(&carrier_performance_route(&id)).send().await {
+                Ok(response) if response.ok() => {
+                    match response.json::<CarrierPerformanceResponse>().await {
+                        Ok(record) => performance.set(Some(record.performance)),
+                        Err(_) => error.set(Some("Carrier performance unavailable".to_string())),
+                    }
+                }
+                Ok(response) => {
+                    let status = response.status();
+                    if status == 401 || status == 403 {
+                        auth_navigate("/login", Default::default());
+                    } else {
+                        error.set(Some(detail_error_message(status, "Carrier performance")));
+                    }
+                }
+                Err(_) => error.set(Some("Carrier performance unavailable".to_string())),
+            }
+
+            loading.set(false);
+        });
+    });
+
+    view! {
+        <section class="feature-page">
+            <header class="feature-header">
+                <div>
+                    <p class="eyebrow">"Network"</p>
+                    <h1>{move || performance.get().map(|record| record.carrier_name).unwrap_or_else(|| "Carrier Performance".to_string())}</h1>
+                </div>
+                <a class="primary-action" href=move || format!("/carriers/{}", carrier_id.get())>"Overview"</a>
+            </header>
+            <nav class="detail-subnav" aria-label="Carrier sections">
+                <a href=move || format!("/carriers/{}", carrier_id.get())>"Overview"</a>
+                <a class="active" href="#">"Performance"</a>
+                <a href=move || format!("/carriers/{}/lanes", carrier_id.get())>"Lanes"</a>
+                <a href=move || format!("/carriers/{}/compliance", carrier_id.get())>"Compliance"</a>
+            </nav>
+            <section class="work-area detail-shell">
+                <div class="grid-header">
+                    <h2>"Performance Summary"</h2>
+                    <div class="grid-tools">
+                        <a href=move || format!("/loads?carrier={}", carrier_id.get())>"Loads"</a>
+                    </div>
+                </div>
+                {move || carrier_performance_panel(loading.get(), error.get(), performance.get())}
+            </section>
+        </section>
+    }
+}
+
 fn detail_error_message(status: u16, label: &str) -> String {
     if status == 404 {
         format!("{label} not found")
@@ -670,7 +835,9 @@ fn carrier_directory_cells(row: &CarrierRow) -> Vec<String> {
         optional_value(row.insurance_state.clone()),
         optional_value(row.compliance_state.clone()),
         optional_value(row.preferred_lanes.clone()),
-        optional_value(row.equipment_types.clone()),
+        carrier_equipment_display(row),
+        carrier_assignment_label(row),
+        carrier_capacity_label(row),
         row.open_loads
             .map(|value| value.to_string())
             .unwrap_or_else(|| "-".to_string()),
@@ -686,6 +853,156 @@ fn carrier_directory_cells(row: &CarrierRow) -> Vec<String> {
 
 fn carrier_primary_dispatch_contact(row: &CarrierRow) -> String {
     optional_value(row.email.clone().or_else(|| row.phone.clone()))
+}
+
+fn carrier_equipment_display(row: &CarrierRow) -> String {
+    let tags = carrier_equipment_tags(&row.equipment_profile);
+    if tags.is_empty() {
+        optional_value(row.equipment_types.clone())
+    } else {
+        tags.join(", ")
+    }
+}
+
+fn carrier_detail_equipment_display(record: &CarrierDetail) -> String {
+    let tags = carrier_equipment_tags(&record.equipment_profile);
+    if tags.is_empty() {
+        optional_value(record.equipment_offered.clone())
+    } else {
+        tags.join(", ")
+    }
+}
+
+fn carrier_equipment_tags(profile: &[String]) -> Vec<&'static str> {
+    profile
+        .iter()
+        .filter_map(|code| carrier_equipment_label(code))
+        .collect()
+}
+
+fn carrier_equipment_label(code: &str) -> Option<&'static str> {
+    match code {
+        "dry_van" => Some("Dry Van"),
+        "reefer" => Some("Reefer"),
+        "flatbed" => Some("Flatbed"),
+        "step_deck" => Some("Step Deck"),
+        "power_only" => Some("Power Only"),
+        "box_truck" => Some("Box Truck"),
+        "sprinter" => Some("Sprinter"),
+        "container_chassis" => Some("Container/Chassis"),
+        "hazmat_capable" => Some("Hazmat"),
+        "team_capable" => Some("Team"),
+        "liftgate" => Some("Liftgate"),
+        "pallet_jack" => Some("Pallet Jack"),
+        "temperature_controlled" => Some("Temp Controlled"),
+        "high_value_capable" => Some("High Value"),
+        _ => None,
+    }
+}
+
+fn carrier_equipment_profile_contains(profile: &[String], needle: &str) -> bool {
+    let needle = normalized_carrier_equipment_token(needle);
+    needle.is_empty()
+        || profile.iter().any(|code| {
+            normalized_carrier_equipment_token(code).contains(&needle)
+                || carrier_equipment_label(code)
+                    .map(|label| normalized_carrier_equipment_token(label).contains(&needle))
+                    .unwrap_or(false)
+        })
+}
+
+fn carrier_equipment_profile_matches_requirement(profile: &[String], requirement: &str) -> bool {
+    normalize_carrier_equipment_code(requirement)
+        .map(|required| profile.iter().any(|code| code == required))
+        .unwrap_or(false)
+}
+
+fn carrier_assignment_label(row: &CarrierRow) -> String {
+    if row.assignment_eligible {
+        "Eligible".to_string()
+    } else {
+        carrier_label(row.assignment_state.as_deref().unwrap_or("blocked"))
+    }
+}
+
+fn carrier_detail_assignment_label(record: &CarrierDetail) -> String {
+    if record.assignment_eligible {
+        "Eligible".to_string()
+    } else if record.assignment_override_allowed {
+        format!(
+            "{} - Override available",
+            carrier_label(record.assignment_state.as_deref().unwrap_or("blocked"))
+        )
+    } else {
+        carrier_label(record.assignment_state.as_deref().unwrap_or("blocked"))
+    }
+}
+
+fn carrier_assignment_blockers_label(blockers: &[String]) -> String {
+    if blockers.is_empty() {
+        "-".to_string()
+    } else {
+        blockers
+            .iter()
+            .map(|blocker| carrier_label(blocker))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn normalize_carrier_equipment_code(value: &str) -> Option<&'static str> {
+    match normalized_carrier_equipment_token(value).as_str() {
+        "dry_van" | "van" | "dryvan" => Some("dry_van"),
+        "reefer" | "refrigerated" => Some("reefer"),
+        "flatbed" | "flat_bed" => Some("flatbed"),
+        "step_deck" | "stepdeck" => Some("step_deck"),
+        "power_only" | "poweronly" => Some("power_only"),
+        "box_truck" | "boxtruck" => Some("box_truck"),
+        "sprinter" | "sprinter_van" => Some("sprinter"),
+        "container_chassis" | "container" | "chassis" => Some("container_chassis"),
+        "hazmat" | "hazmat_capable" => Some("hazmat_capable"),
+        "team" | "team_capable" => Some("team_capable"),
+        "liftgate" | "lift_gate" => Some("liftgate"),
+        "pallet_jack" | "palletjack" => Some("pallet_jack"),
+        "temperature_controlled" | "temperature_control" | "temp_controlled" => {
+            Some("temperature_controlled")
+        }
+        "high_value" | "high_value_capable" => Some("high_value_capable"),
+        _ => None,
+    }
+}
+
+fn normalized_carrier_equipment_token(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['/', '-'], "_")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+fn carrier_capacity_label(row: &CarrierRow) -> String {
+    row.capacity_label
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            row.available_capacity.map(|available| {
+                if available == 1 {
+                    "1 available".to_string()
+                } else {
+                    format!("{available} available")
+                }
+            })
+        })
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn carrier_assignment_href(row: &CarrierRow) -> String {
+    format!(
+        "/loads?carrier={}&capacity=available",
+        carrier_query_encode(&row.id)
+    )
 }
 
 fn carrier_detail_href(row: &CarrierRow) -> String {
@@ -900,9 +1217,14 @@ fn filtered_carrier_rows(rows: &[CarrierRow], filters: &CarrierFilters) -> Vec<C
 
 fn carrier_row_matches_filters(row: &CarrierRow, filters: &CarrierFilters) -> bool {
     carrier_matches_status(row, &filters.status)
-        && carrier_contains(row.equipment_types.as_deref(), &filters.equipment)
-        && carrier_contains(row.preferred_lanes.as_deref(), &filters.lane)
-        && carrier_contains(row.preferred_lanes.as_deref(), &filters.region)
+        && (carrier_contains(row.equipment_types.as_deref(), &filters.equipment)
+            || carrier_equipment_profile_contains(&row.equipment_profile, &filters.equipment)
+            || carrier_contains(row.capacity_notes.as_deref(), &filters.equipment))
+        && (carrier_contains(row.preferred_lanes.as_deref(), &filters.lane)
+            || carrier_contains(row.recurring_capacity.as_deref(), &filters.lane)
+            || carrier_contains(row.seasonal_capacity.as_deref(), &filters.lane))
+        && (carrier_contains(row.preferred_lanes.as_deref(), &filters.region)
+            || carrier_contains(row.preferred_regions.as_deref(), &filters.region))
         && carrier_contains(row.safety_state.as_deref(), &filters.safety)
         && carrier_contains(row.assigned_owner.as_deref(), &filters.owner)
         && carrier_matches_flag(row, &filters.flag)
@@ -1079,12 +1401,40 @@ fn carrier_profile_rows(record: &CarrierDetail, permissions: &[String]) -> Vec<(
             optional_value(record.operating_regions.clone()),
         ),
         (
+            "Preferred regions".to_string(),
+            optional_value(record.preferred_regions.clone()),
+        ),
+        (
             "Onboarding".to_string(),
             carrier_onboarding_progress(record),
         ),
         (
             "Equipment".to_string(),
-            optional_value(record.equipment_offered.clone()),
+            carrier_detail_equipment_display(record),
+        ),
+        (
+            "Assignment".to_string(),
+            carrier_detail_assignment_label(record),
+        ),
+        (
+            "Assignment blockers".to_string(),
+            carrier_assignment_blockers_label(&record.assignment_blockers),
+        ),
+        (
+            "Capacity".to_string(),
+            carrier_detail_capacity_label(record),
+        ),
+        (
+            "Recurring capacity".to_string(),
+            optional_value(record.recurring_capacity.clone()),
+        ),
+        (
+            "Seasonal capacity".to_string(),
+            optional_value(record.seasonal_capacity.clone()),
+        ),
+        (
+            "Capacity notes".to_string(),
+            optional_value(record.capacity_notes.clone()),
         ),
         ("Notes".to_string(), optional_value(record.notes.clone())),
         (
@@ -1101,6 +1451,212 @@ fn carrier_profile_rows(record: &CarrierDetail, permissions: &[String]) -> Vec<(
     ]
 }
 
+fn carrier_performance_panel(
+    loading: bool,
+    error: Option<String>,
+    performance: Option<CarrierPerformanceSummary>,
+) -> View {
+    if loading {
+        view! { <div class="preview-message">"Loading performance..."</div> }.into_view()
+    } else if let Some(error) = error {
+        view! { <div class="error-state">{error}</div> }.into_view()
+    } else if let Some(record) = performance {
+        let rows = carrier_performance_rows(&record);
+        let lanes = carrier_performance_lane_rows(&record);
+        view! {
+            <div class="carrier-profile-inspector">
+                <dl class="inspector-list">
+                    {rows.into_iter().map(|(label, value)| view! {
+                        <div>
+                            <dt>{label}</dt>
+                            <dd>{value}</dd>
+                        </div>
+                    }).collect_view()}
+                </dl>
+                <div class="table-frame compact-table">
+                    <table>
+                        <thead>
+                            <tr><th>"Lane"</th><th>"Performance"</th></tr>
+                        </thead>
+                        <tbody>
+                            {lanes.into_iter().map(|(lane, value)| view! {
+                                <tr><td>{lane}</td><td>{value}</td></tr>
+                            }).collect_view()}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        }
+        .into_view()
+    } else {
+        view! { <div class="preview-message">"No performance records"</div> }.into_view()
+    }
+}
+
+fn carrier_performance_rows(record: &CarrierPerformanceSummary) -> Vec<(String, String)> {
+    let mut rows = vec![
+        (
+            "Loads completed".to_string(),
+            record.loads_completed.to_string(),
+        ),
+        (
+            "On-time pickup".to_string(),
+            carrier_percent_value(record.on_time_pickup_rate),
+        ),
+        (
+            "On-time delivery".to_string(),
+            carrier_percent_value(record.on_time_delivery_rate),
+        ),
+        (
+            "Tender acceptance".to_string(),
+            carrier_percent_value(record.tender_acceptance_rate),
+        ),
+        (
+            "Fall-off rate".to_string(),
+            carrier_percent_value(record.fall_off_rate),
+        ),
+        (
+            "Tracking responsiveness".to_string(),
+            carrier_percent_value(record.tracking_responsiveness_rate),
+        ),
+        (
+            "Tracking score".to_string(),
+            carrier_tracking_score_label(record),
+        ),
+        (
+            "Tracking signals".to_string(),
+            carrier_tracking_signal_label(&record.tracking_responsiveness_inputs),
+        ),
+        (
+            "Tracking task".to_string(),
+            optional_value(record.tracking_responsiveness_tasks_route.clone()),
+        ),
+        ("Claims".to_string(), record.claims_count.to_string()),
+        ("Damage".to_string(), record.damage_count.to_string()),
+        (
+            "Late paperwork".to_string(),
+            record.late_paperwork_count.to_string(),
+        ),
+        (
+            "Billing disputes".to_string(),
+            record.billing_disputes_count.to_string(),
+        ),
+        (
+            "Customer complaints".to_string(),
+            record.customer_complaints_count.to_string(),
+        ),
+        (
+            "Last used".to_string(),
+            optional_value(record.last_used_date.clone()),
+        ),
+    ];
+
+    if record.financial_restricted {
+        rows.push(("Financial".to_string(), "Restricted".to_string()));
+    } else {
+        rows.push((
+            "Revenue".to_string(),
+            carrier_money_value(record.revenue_cents),
+        ));
+        rows.push(("Cost".to_string(), carrier_money_value(record.cost_cents)));
+    }
+
+    rows
+}
+
+fn carrier_performance_lane_rows(record: &CarrierPerformanceSummary) -> Vec<(String, String)> {
+    if record.lane_performance.is_empty() {
+        return vec![("No lane history".to_string(), "-".to_string())];
+    }
+
+    record
+        .lane_performance
+        .iter()
+        .map(|lane| {
+            (
+                lane.lane.clone(),
+                format!(
+                    "{} loads / {} OTD",
+                    lane.loads_completed,
+                    carrier_percent_value(Some(lane.on_time_delivery_rate))
+                ),
+            )
+        })
+        .collect()
+}
+
+fn carrier_tracking_score_label(record: &CarrierPerformanceSummary) -> String {
+    let Some(score) = record.tracking_responsiveness_score else {
+        return carrier_label(&record.tracking_responsiveness_state);
+    };
+    format!(
+        "{} / 100 ({})",
+        score,
+        carrier_label(&record.tracking_responsiveness_state)
+    )
+}
+
+fn carrier_tracking_signal_label(inputs: &CarrierTrackingResponsivenessInputs) -> String {
+    format!(
+        "Calls {}/{}, GPS {}/{}, ETA {}/{}, customer {}/{}, late {}, failed {}",
+        inputs.check_calls_on_time,
+        inputs.check_calls_due,
+        inputs.gps_updates_on_time,
+        inputs.gps_updates_due,
+        inputs.eta_updates_on_time,
+        inputs.eta_updates_due,
+        inputs.customer_updates_ready,
+        inputs.customer_updates_due,
+        inputs.late_responses,
+        inputs.failed_contact_attempts
+    )
+}
+
+fn carrier_performance_route(carrier_id: &str) -> String {
+    format!("/api/carriers/{carrier_id}/performance")
+}
+
+fn carrier_percent_value(value: Option<f64>) -> String {
+    value
+        .map(|value| {
+            if value.fract() == 0.0 {
+                format!("{value:.0}%")
+            } else {
+                format!("{value:.2}%")
+            }
+        })
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn carrier_money_value(value: Option<i64>) -> String {
+    value.map(format_cents).unwrap_or_else(|| "-".to_string())
+}
+
+fn format_cents(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let cents_abs = cents.abs();
+    let dollars = cents_abs / 100;
+    let cents_part = cents_abs % 100;
+    let mut digits = dollars.to_string();
+    let mut grouped = String::new();
+    while digits.len() > 3 {
+        let split_at = digits.len() - 3;
+        let chunk = digits.split_off(split_at);
+        if grouped.is_empty() {
+            grouped = chunk;
+        } else {
+            grouped = format!("{chunk},{grouped}");
+        }
+    }
+    if grouped.is_empty() {
+        grouped = digits;
+    } else if !digits.is_empty() {
+        grouped = format!("{digits},{grouped}");
+    }
+
+    format!("{sign}${grouped}.{cents_part:02}")
+}
+
 fn carrier_profile_links(record: &CarrierDetail) -> Vec<(String, String)> {
     vec![
         (
@@ -1110,6 +1666,10 @@ fn carrier_profile_links(record: &CarrierDetail) -> Vec<(String, String)> {
         (
             "Documents".to_string(),
             format!("/documents?carrier={}", carrier_query_encode(&record.name)),
+        ),
+        (
+            "Assignment".to_string(),
+            format!("/loads?carrier={}&capacity=available", record.id),
         ),
         (
             "Compliance".to_string(),
@@ -1140,6 +1700,23 @@ fn carrier_profile_links(record: &CarrierDetail) -> Vec<(String, String)> {
             format!("/carriers/{}/audit", record.id),
         ),
     ]
+}
+
+fn carrier_detail_capacity_label(record: &CarrierDetail) -> String {
+    match (record.equipment_count, record.available_capacity) {
+        (Some(equipment), Some(available)) => {
+            format!("{equipment} trucks / {available} available")
+        }
+        (Some(equipment), None) => format!("{equipment} trucks"),
+        (None, Some(available)) => {
+            if available == 1 {
+                "1 available".to_string()
+            } else {
+                format!("{available} available")
+            }
+        }
+        (None, None) => "-".to_string(),
+    }
 }
 
 fn carrier_sensitive_value(value: Option<String>, permissions: &[String]) -> String {
@@ -1283,6 +1860,18 @@ mod tests {
             compliance_state: Some("eligible".to_string()),
             preferred_lanes: Some("Southeast".to_string()),
             equipment_types: Some("Van".to_string()),
+            equipment_profile: vec!["dry_van".to_string()],
+            assignment_eligible: true,
+            assignment_state: Some("eligible".to_string()),
+            assignment_blockers: Vec::new(),
+            assignment_override_allowed: false,
+            capacity_label: Some("12 trucks / 8 available".to_string()),
+            equipment_count: Some(12),
+            available_capacity: Some(8),
+            recurring_capacity: Some("Tue-Fri Atlanta outbound".to_string()),
+            seasonal_capacity: Some("Produce season +4 reefers".to_string()),
+            preferred_regions: Some("Southeast".to_string()),
+            capacity_notes: Some("Call before tender".to_string()),
             open_loads: Some(3),
             last_load: Some("SL-1001".to_string()),
             on_time_score: Some("98%".to_string()),
@@ -1304,7 +1893,9 @@ mod tests {
                 "clear",
                 "eligible",
                 "Southeast",
-                "Van",
+                "Dry Van",
+                "Eligible",
+                "12 trucks / 8 available",
                 "3",
                 "SL-1001",
                 "98%",
@@ -1317,6 +1908,283 @@ mod tests {
         );
         assert_eq!(carrier_detail_href(&row), "/carriers/carrier-123");
         assert_eq!(COLUMNS.len(), carrier_directory_cells(&row).len());
+    }
+
+    #[test]
+    fn carrier_capacity_labels_are_stable_for_directory_and_assignment_links() {
+        let row = CarrierRow {
+            id: "capacity-carrier".to_string(),
+            name: "Capacity Carrier".to_string(),
+            status: "active".to_string(),
+            mc_number: None,
+            dot_number: None,
+            email: None,
+            phone: None,
+            updated_at: "2026-06-05T10:15:00Z".to_string(),
+            insurance_state: Some("clear".to_string()),
+            authority_state: Some("active".to_string()),
+            safety_state: Some("satisfactory".to_string()),
+            compliance_state: Some("eligible".to_string()),
+            preferred_lanes: Some("Dallas TX".to_string()),
+            equipment_types: Some("Reefer".to_string()),
+            equipment_profile: vec!["reefer".to_string()],
+            assignment_eligible: true,
+            assignment_state: Some("eligible".to_string()),
+            assignment_blockers: Vec::new(),
+            assignment_override_allowed: false,
+            capacity_label: None,
+            equipment_count: None,
+            available_capacity: Some(3),
+            recurring_capacity: Some("Weekday Dallas outbound".to_string()),
+            seasonal_capacity: None,
+            preferred_regions: Some("Texas".to_string()),
+            capacity_notes: None,
+            open_loads: None,
+            last_load: None,
+            on_time_score: None,
+            claims_flag: None,
+            tracking_responsiveness: None,
+            assigned_owner: None,
+            risk_flags: None,
+        };
+
+        assert_eq!(carrier_capacity_label(&row), "3 available");
+        assert_eq!(
+            carrier_assignment_href(&row),
+            "/loads?carrier=capacity-carrier&capacity=available"
+        );
+        assert!(carrier_row_matches_filters(
+            &row,
+            &CarrierFilters {
+                region: "texas".to_string(),
+                lane: "weekday".to_string(),
+                equipment: "reefer".to_string(),
+                ..Default::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn carrier_equipment_profile_renders_compact_tags_and_filters_assignment_capabilities() {
+        let row = CarrierRow {
+            id: "equipment-carrier".to_string(),
+            name: "Equipment Carrier".to_string(),
+            status: "active".to_string(),
+            mc_number: None,
+            dot_number: None,
+            email: None,
+            phone: None,
+            updated_at: "2026-06-05T10:15:00Z".to_string(),
+            insurance_state: Some("clear".to_string()),
+            authority_state: Some("active".to_string()),
+            safety_state: Some("satisfactory".to_string()),
+            compliance_state: Some("eligible".to_string()),
+            preferred_lanes: None,
+            equipment_types: None,
+            equipment_profile: vec![
+                "dry_van".to_string(),
+                "reefer".to_string(),
+                "hazmat_capable".to_string(),
+                "temperature_controlled".to_string(),
+                "high_value_capable".to_string(),
+            ],
+            assignment_eligible: true,
+            assignment_state: Some("eligible".to_string()),
+            assignment_blockers: Vec::new(),
+            assignment_override_allowed: false,
+            capacity_label: None,
+            equipment_count: None,
+            available_capacity: None,
+            recurring_capacity: None,
+            seasonal_capacity: None,
+            preferred_regions: None,
+            capacity_notes: None,
+            open_loads: None,
+            last_load: None,
+            on_time_score: None,
+            claims_flag: None,
+            tracking_responsiveness: None,
+            assigned_owner: None,
+            risk_flags: None,
+        };
+
+        assert_eq!(
+            carrier_equipment_tags(&row.equipment_profile).join(", "),
+            "Dry Van, Reefer, Hazmat, Temp Controlled, High Value"
+        );
+        assert_eq!(
+            carrier_equipment_display(&row),
+            "Dry Van, Reefer, Hazmat, Temp Controlled, High Value"
+        );
+        assert!(carrier_row_matches_filters(
+            &row,
+            &CarrierFilters {
+                equipment: "hazmat".to_string(),
+                ..Default::default()
+            }
+        ));
+        assert!(carrier_equipment_profile_matches_requirement(
+            &row.equipment_profile,
+            "temperature-controlled"
+        ));
+        assert!(!carrier_equipment_profile_matches_requirement(
+            &row.equipment_profile,
+            "flatbed"
+        ));
+    }
+
+    #[test]
+    fn carrier_assignment_eligibility_labels_are_visible_in_directory_and_inspector() {
+        let row = CarrierRow {
+            id: "blocked-carrier".to_string(),
+            name: "Blocked Carrier".to_string(),
+            status: "blocked".to_string(),
+            mc_number: None,
+            dot_number: None,
+            email: None,
+            phone: None,
+            updated_at: "2026-06-05T10:15:00Z".to_string(),
+            insurance_state: Some("expired".to_string()),
+            authority_state: Some("inactive".to_string()),
+            safety_state: Some("review".to_string()),
+            compliance_state: Some("blocked".to_string()),
+            preferred_lanes: None,
+            equipment_types: None,
+            equipment_profile: Vec::new(),
+            assignment_eligible: false,
+            assignment_state: Some("blocked".to_string()),
+            assignment_blockers: vec![
+                "carrier_status_blocked".to_string(),
+                "insurance_not_eligible".to_string(),
+            ],
+            assignment_override_allowed: true,
+            capacity_label: None,
+            equipment_count: None,
+            available_capacity: None,
+            recurring_capacity: None,
+            seasonal_capacity: None,
+            preferred_regions: None,
+            capacity_notes: None,
+            open_loads: None,
+            last_load: None,
+            on_time_score: None,
+            claims_flag: None,
+            tracking_responsiveness: None,
+            assigned_owner: None,
+            risk_flags: None,
+        };
+
+        assert_eq!(carrier_assignment_label(&row), "Blocked");
+        assert_eq!(
+            carrier_assignment_blockers_label(&row.assignment_blockers),
+            "Carrier Status Blocked, Insurance Not Eligible"
+        );
+        assert!(carrier_directory_cells(&row).contains(&"Blocked".to_string()));
+    }
+
+    #[test]
+    fn carrier_performance_rows_show_scorecard_and_gate_financials() {
+        let restricted = CarrierPerformanceSummary {
+            carrier_id: "carrier-1".to_string(),
+            carrier_name: "Roadline Logistics".to_string(),
+            loads_completed: 40,
+            on_time_pickup_rate: Some(90.0),
+            on_time_delivery_rate: Some(85.0),
+            tender_acceptance_rate: Some(75.0),
+            fall_off_rate: Some(5.0),
+            tracking_responsiveness_rate: Some(90.0),
+            tracking_responsiveness_score: Some(85),
+            tracking_responsiveness_state: "responsive".to_string(),
+            tracking_responsiveness_tasks_route: None,
+            tracking_responsiveness_inputs: CarrierTrackingResponsivenessInputs {
+                check_calls_due: 20,
+                check_calls_on_time: 18,
+                gps_updates_due: 20,
+                gps_updates_on_time: 18,
+                eta_updates_due: 10,
+                eta_updates_on_time: 9,
+                customer_updates_due: 10,
+                customer_updates_ready: 9,
+                late_responses: 2,
+                failed_contact_attempts: 1,
+            },
+            claims_count: 3,
+            damage_count: 1,
+            late_paperwork_count: 5,
+            billing_disputes_count: 4,
+            customer_complaints_count: 2,
+            lane_performance: vec![CarrierLanePerformanceSummary {
+                lane: "TX-GA".to_string(),
+                loads_completed: 12,
+                on_time_delivery_rate: 83.33,
+            }],
+            last_used_date: Some("2026-06-01".to_string()),
+            financial_restricted: true,
+            revenue_cents: None,
+            cost_cents: None,
+        };
+
+        let rows = carrier_performance_rows(&restricted);
+
+        assert!(rows.contains(&("Loads completed".to_string(), "40".to_string())));
+        assert!(rows.contains(&("On-time pickup".to_string(), "90%".to_string())));
+        assert!(rows.contains(&("On-time delivery".to_string(), "85%".to_string())));
+        assert!(rows.contains(&("Tender acceptance".to_string(), "75%".to_string())));
+        assert!(rows.contains(&("Fall-off rate".to_string(), "5%".to_string())));
+        assert!(rows.contains(&("Tracking responsiveness".to_string(), "90%".to_string())));
+        assert!(rows.contains(&(
+            "Tracking score".to_string(),
+            "85 / 100 (Responsive)".to_string()
+        )));
+        assert!(rows.contains(&(
+            "Tracking signals".to_string(),
+            "Calls 18/20, GPS 18/20, ETA 9/10, customer 9/10, late 2, failed 1".to_string()
+        )));
+        assert!(rows.contains(&("Claims".to_string(), "3".to_string())));
+        assert!(rows.contains(&("Damage".to_string(), "1".to_string())));
+        assert!(rows.contains(&("Late paperwork".to_string(), "5".to_string())));
+        assert!(rows.contains(&("Billing disputes".to_string(), "4".to_string())));
+        assert!(rows.contains(&("Customer complaints".to_string(), "2".to_string())));
+        assert!(rows.contains(&("Financial".to_string(), "Restricted".to_string())));
+        assert_eq!(
+            carrier_performance_lane_rows(&restricted),
+            vec![("TX-GA".to_string(), "12 loads / 83.33% OTD".to_string())]
+        );
+
+        let permitted = CarrierPerformanceSummary {
+            financial_restricted: false,
+            revenue_cents: Some(250_000),
+            cost_cents: Some(190_000),
+            ..restricted
+        };
+        let rows = carrier_performance_rows(&permitted);
+        assert!(rows.contains(&("Revenue".to_string(), "$2,500.00".to_string())));
+        assert!(rows.contains(&("Cost".to_string(), "$1,900.00".to_string())));
+        assert_eq!(
+            carrier_performance_route("carrier-1"),
+            "/api/carriers/carrier-1/performance"
+        );
+
+        let poor = CarrierPerformanceSummary {
+            tracking_responsiveness_score: Some(12),
+            tracking_responsiveness_state: "poor_tracking".to_string(),
+            tracking_responsiveness_tasks_route: Some(
+                "/tasks?related_type=carrier&related=carrier-1&condition=poor_tracking".to_string(),
+            ),
+            financial_restricted: true,
+            revenue_cents: None,
+            cost_cents: None,
+            ..permitted
+        };
+        let rows = carrier_performance_rows(&poor);
+        assert!(rows.contains(&(
+            "Tracking score".to_string(),
+            "12 / 100 (Poor Tracking)".to_string()
+        )));
+        assert!(rows.contains(&(
+            "Tracking task".to_string(),
+            "/tasks?related_type=carrier&related=carrier-1&condition=poor_tracking".to_string()
+        )));
     }
 
     #[test]
@@ -1364,6 +2232,18 @@ mod tests {
                 compliance_state: Some("eligible".to_string()),
                 preferred_lanes: Some("Southeast Atlanta GA".to_string()),
                 equipment_types: Some("Reefer Van".to_string()),
+                equipment_profile: vec!["reefer".to_string(), "dry_van".to_string()],
+                assignment_eligible: true,
+                assignment_state: Some("eligible".to_string()),
+                assignment_blockers: Vec::new(),
+                assignment_override_allowed: false,
+                capacity_label: Some("12 trucks / 8 available".to_string()),
+                equipment_count: Some(12),
+                available_capacity: Some(8),
+                recurring_capacity: Some("Weekday Atlanta outbound".to_string()),
+                seasonal_capacity: Some("Produce season".to_string()),
+                preferred_regions: Some("Southeast".to_string()),
+                capacity_notes: Some("Prefers morning tenders".to_string()),
                 open_loads: None,
                 last_load: None,
                 on_time_score: None,
@@ -1387,6 +2267,18 @@ mod tests {
                 compliance_state: Some("failed".to_string()),
                 preferred_lanes: Some("Midwest".to_string()),
                 equipment_types: Some("Flatbed".to_string()),
+                equipment_profile: vec!["flatbed".to_string()],
+                assignment_eligible: false,
+                assignment_state: Some("blocked".to_string()),
+                assignment_blockers: vec!["carrier_status_blocked".to_string()],
+                assignment_override_allowed: true,
+                capacity_label: Some("No available capacity".to_string()),
+                equipment_count: Some(0),
+                available_capacity: Some(0),
+                recurring_capacity: None,
+                seasonal_capacity: None,
+                preferred_regions: Some("Midwest".to_string()),
+                capacity_notes: None,
                 open_loads: None,
                 last_load: None,
                 on_time_score: None,
@@ -1455,6 +2347,18 @@ mod tests {
                 compliance_state: Some("failed".to_string()),
                 preferred_lanes: None,
                 equipment_types: None,
+                equipment_profile: Vec::new(),
+                assignment_eligible: false,
+                assignment_state: Some("blocked".to_string()),
+                assignment_blockers: vec!["carrier_status_blocked".to_string()],
+                assignment_override_allowed: true,
+                capacity_label: None,
+                equipment_count: None,
+                available_capacity: None,
+                recurring_capacity: None,
+                seasonal_capacity: None,
+                preferred_regions: None,
+                capacity_notes: None,
                 open_loads: None,
                 last_load: Some("SL-2".to_string()),
                 on_time_score: Some("91%".to_string()),
@@ -1478,6 +2382,18 @@ mod tests {
                 compliance_state: Some("eligible".to_string()),
                 preferred_lanes: None,
                 equipment_types: None,
+                equipment_profile: Vec::new(),
+                assignment_eligible: true,
+                assignment_state: Some("eligible".to_string()),
+                assignment_blockers: Vec::new(),
+                assignment_override_allowed: false,
+                capacity_label: None,
+                equipment_count: None,
+                available_capacity: None,
+                recurring_capacity: None,
+                seasonal_capacity: None,
+                preferred_regions: None,
+                capacity_notes: None,
                 open_loads: None,
                 last_load: Some("SL-1".to_string()),
                 on_time_score: Some("98%".to_string()),
@@ -1519,6 +2435,17 @@ mod tests {
             remittance_address: Some("Restricted address".to_string()),
             operating_regions: Some("Southeast".to_string()),
             equipment_offered: Some("Van".to_string()),
+            equipment_profile: vec!["dry_van".to_string(), "reefer".to_string()],
+            assignment_eligible: true,
+            assignment_state: Some("eligible".to_string()),
+            assignment_blockers: Vec::new(),
+            assignment_override_allowed: false,
+            equipment_count: Some(12),
+            available_capacity: Some(8),
+            recurring_capacity: Some("Weekday Atlanta outbound".to_string()),
+            seasonal_capacity: Some("Produce season +4 reefers".to_string()),
+            preferred_regions: Some("Southeast".to_string()),
+            capacity_notes: Some("Call before tender".to_string()),
             notes: Some("Reviewed".to_string()),
             risk_notes: Some("Risk note".to_string()),
             audit_summary: Some("Updated by Ops".to_string()),
@@ -1535,6 +2462,14 @@ mod tests {
         assert!(restricted.contains(&("Banking".to_string(), "Restricted".to_string())));
         assert!(restricted.contains(&("Risk notes".to_string(), "Restricted".to_string())));
         assert!(restricted.contains(&("Onboarding".to_string(), "In Progress 60%".to_string())));
+        assert!(restricted.contains(&(
+            "Capacity".to_string(),
+            "12 trucks / 8 available".to_string()
+        )));
+        assert!(restricted.contains(&(
+            "Recurring capacity".to_string(),
+            "Weekday Atlanta outbound".to_string()
+        )));
 
         let permitted = carrier_profile_rows(
             &record,
@@ -1550,6 +2485,10 @@ mod tests {
         assert!(links.contains(&(
             "Loads".to_string(),
             "/loads?carrier=Saber+Carrier".to_string()
+        )));
+        assert!(links.contains(&(
+            "Assignment".to_string(),
+            "/loads?carrier=carrier-123&capacity=available".to_string()
         )));
         assert!(links.contains(&(
             "Tasks".to_string(),

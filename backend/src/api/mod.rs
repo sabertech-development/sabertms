@@ -261,13 +261,23 @@ mod route_integration_tests {
                 Method::POST,
                 "/api/assets".to_string(),
                 Some(
-                    r#"{"unit_number":"TRK-100","asset_type":"tractor","status":"available","ownership_type":"company_owned","equipment_class":"sleeper","terminal":"DFW"}"#,
+                    r#"{"unit_number":"TRK-100","asset_type":"tractor","status":"available","ownership_type":"owned","owner":"Fleet Ops","equipment_class":"tractor","terminal":"DFW","home_base":"Dallas North","yard":"Yard A","operating_region":"South","available_now":true,"last_known_location":"Dallas, TX","location_confidence":"gps"}"#,
                 ),
             ),
             (
                 Method::PATCH,
                 format!("/api/assets/{id}"),
-                Some(r#"{"status":"maintenance","terminal":"DFW","notes":"PM due"}"#),
+                Some(
+                    r#"{"terminal":"ATL","home_base":"Atlanta","yard":"Door 7","operating_region":"Southeast","current_load":"LD-400","next_planned_load":"LD-500","available_now":false,"available_after":"2026-06-07T12:00:00Z","dispatch_hold":true,"location_confidence":"telematics","ownership_type":"leased","owner":"Asset Desk","lessor":"LeaseCo","lease_start":"2026-01-01","lease_end":"2026-12-31","ownership_notes":"Lease reviewed"}"#,
+                ),
+            ),
+            (Method::GET, format!("/api/assets/{id}/assignments"), None),
+            (
+                Method::POST,
+                format!("/api/assets/{id}/assignments"),
+                Some(
+                    r#"{"assignment_type":"load","load_id":"LD-400","reason":"Dispatch tendered","reefer_required":true}"#,
+                ),
             ),
             (Method::GET, "/api/loadboard/search?q=SBR".to_string(), None),
             (

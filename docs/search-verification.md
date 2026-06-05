@@ -64,11 +64,12 @@ The Playwright flow serves the Leptos frontend with `trunk serve`, mocks the aut
 
 ### SV-03 Authenticated user searches customers
 
-1. Search for a known customer name or reference.
+1. Search for a known customer name, legal name, DBA, contact, city, state, external id, or account owner.
 2. Select the `Customers` scope tab.
 3. Expected: the URL includes `scope=customers`.
-4. Expected: at least one result has type `Customer`.
-5. Expected: opening the result navigates to `/customers/:customer_id`.
+4. Expected: at least one result has type `Customer` and includes operator-safe matched fields such as Legal Name, DBA, Account Owner, Primary Contact, City, or State when those fields matched.
+5. Expected: restricted external identifiers can match a customer but appear only as `Matched external identifier`, not as raw identifier values.
+6. Expected: opening the result navigates to `/customers/:customer_id`.
 
 ### SV-04 Authenticated user searches carriers
 

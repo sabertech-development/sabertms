@@ -20,6 +20,7 @@ alter table assets add column if not exists capabilities text;
 alter table assets add column if not exists lessor text;
 alter table assets add column if not exists notes text;
 alter table assets add column if not exists ownership_cost text;
+alter table assets add column if not exists ownership_notes text;
 
 create index if not exists assets_company_updated_idx
     on assets(company_name, updated_at desc);

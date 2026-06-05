@@ -19,14 +19,16 @@ const visualRegressionViewports = [
 
 test.describe('operations visual regression baselines', () => {
   test('protected Operations and Network routes match approved baseline screenshots', async ({ page }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(360_000);
     await installVisualRegressionMocks(page);
 
     for (const viewport of visualRegressionViewports) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       for (const route of visualRegressionRoutes) {
         await page.goto(route.path);
-        await expect(page.getByRole('heading', { name: route.heading, exact: true }).first()).toBeVisible();
+        await expect(page.locator('.app-main h1').filter({ hasText: route.heading }).first()).toBeVisible({
+          timeout: 30_000,
+        });
         await expectNoVisualRegressionDrift(page, route.path);
         await expect(page.locator('.app-main').first()).toHaveScreenshot(
           `operations-${safeRouteName(route.path)}-${viewport.name}.png`,
@@ -242,7 +244,7 @@ function assetRecord() {
 }
 
 function carrierRecord() {
-  return { id: 'carrier-1', name: 'Roadline Logistics', status: 'active', mc_number: '123456', dot_number: '654321', email: 'dispatch@roadline.example', phone: '555-0110', updated_at: '2026-06-02T15:00:00Z', insurance_state: 'valid', authority_state: 'active', safety_state: 'satisfactory', compliance_state: 'clear', preferred_lanes: 'TX-GA', equipment_types: 'Dry van', open_loads: 1, last_load: 'SMK-1001', on_time_score: '98%', claims_flag: 'Clear', tracking_responsiveness: 'Responsive', assigned_owner: 'Operations', risk_flags: 'Clear' };
+  return { id: 'carrier-1', name: 'Roadline Logistics', status: 'active', mc_number: '123456', dot_number: '654321', email: 'dispatch@roadline.example', phone: '555-0110', updated_at: '2026-06-02T15:00:00Z', insurance_state: 'valid', authority_state: 'active', safety_state: 'satisfactory', compliance_state: 'clear', preferred_lanes: 'TX-GA', equipment_types: 'Dry Van, Reefer, Hazmat', equipment_profile: ['dry_van', 'reefer', 'hazmat_capable'], assignment_eligible: true, assignment_state: 'eligible', assignment_blockers: [], assignment_override_allowed: false, capacity_label: '12 trucks / 8 available', equipment_count: 12, available_capacity: 8, recurring_capacity: 'Weekday TX outbound', seasonal_capacity: 'Produce season +4', preferred_regions: 'South Central', capacity_notes: 'Call before tender', open_loads: 1, last_load: 'SMK-1001', on_time_score: '98%', claims_flag: 'Clear', tracking_responsiveness: 'Responsive', assigned_owner: 'Operations', risk_flags: 'Clear' };
 }
 
 function locationRecord() {

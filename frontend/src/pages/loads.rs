@@ -1221,6 +1221,16 @@ struct NewLoadDraft {
     #[serde(default)]
     customer_id: String,
     customer: String,
+    #[serde(default)]
+    customer_load_creation_blocked: bool,
+    #[serde(default)]
+    customer_setup_reason: String,
+    #[serde(default)]
+    customer_setup_blockers: Vec<String>,
+    #[serde(default)]
+    customer_setup_warnings: Vec<String>,
+    #[serde(default)]
+    customer_required_reference_types: Vec<String>,
     customer_contact: String,
     billing_contact: String,
     po_number: String,
@@ -1406,7 +1416,33 @@ struct NewLoadCustomerLookupRecord {
     #[serde(default)]
     email: Option<String>,
     #[serde(default)]
+    credit_status: Option<String>,
+    #[serde(default)]
+    credit_hold_reason: Option<String>,
+    #[serde(default)]
+    status_reason: Option<String>,
+    #[serde(default)]
+    load_creation_blocked: bool,
+    #[serde(default)]
+    setup_blockers: Vec<NewLoadCustomerSetupIssue>,
+    #[serde(default)]
+    data_quality_issues: Vec<NewLoadCustomerSetupIssue>,
+    #[serde(default)]
     load_defaults: Option<NewLoadCustomerDefaults>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct NewLoadCustomerSetupIssue {
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    severity: Option<String>,
+    #[serde(default)]
+    blocks_production: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -3130,8 +3166,8 @@ fn new_load_map_error(
     let field = match code {
         "source_record_required" | "duplicate_tender_source" => "source_record_id",
         "load_number_required" => "load_number",
-        "customer_required" => "customer",
-        "reference_required" => "references",
+        "customer_required" | "customer_load_creation_blocked" => "customer",
+        "reference_required" | "missing_required_reference" => "references",
         "contact_required" => "customer_contact",
         "origin_required" => "origin",
         "destination_required" => "destination",
@@ -3174,7 +3210,8 @@ fn new_load_map_error(
         _ => "form",
     };
     let section = match code {
-        "customer_required" => "Customer",
+        "customer_required" | "customer_load_creation_blocked" => "Customer",
+        "missing_required_reference" => "Identity",
         _ => section,
     };
     (section, field, code)
@@ -3207,6 +3244,19 @@ fn new_load_validation_blockers(
     }
     new_load_push_errors(&mut issues, "Intake", new_load_intake_errors(draft));
     new_load_push_errors(&mut issues, "Identity", new_load_identity_errors(draft));
+    new_load_push_errors(
+        &mut issues,
+        "Identity",
+        new_load_reference_rule_errors(draft, &draft.customer_required_reference_types),
+    );
+    if draft.customer_load_creation_blocked {
+        issues.push(new_load_issue(
+            "Customer",
+            "customer",
+            "customer_load_creation_blocked",
+            "blocker",
+        ));
+    }
     new_load_push_errors(&mut issues, "Lane", new_load_lane_errors(draft));
     new_load_push_errors(&mut issues, "Equipment", new_load_equipment_errors(draft));
     new_load_push_errors(
@@ -3245,6 +3295,14 @@ fn new_load_validation_warnings(draft: &NewLoadDraft) -> Vec<NewLoadReviewItem> 
             "Lane",
             "delivery_window",
             "delivery_window_missing",
+            "warning",
+        ));
+    }
+    if !draft.customer_setup_warnings.is_empty() {
+        warnings.push(new_load_issue(
+            "Customer",
+            "customer",
+            "customer_setup_warning",
             "warning",
         ));
     }
@@ -3296,6 +3354,9 @@ fn new_load_review_issue_label(code: &str) -> &'static str {
         "load_number_required" => "Enter a load number.",
         "customer_required" => "Enter a customer.",
         "reference_required" => "Add at least one customer reference.",
+        "missing_required_reference" => "Add the customer-required reference values.",
+        "customer_load_creation_blocked" => "Customer setup blocks new load creation.",
+        "customer_setup_warning" => "Review customer setup before creating.",
         "contact_required" => "Add a customer, carrier, billing, or driver contact.",
         "origin_required" => "Enter an origin.",
         "destination_required" => "Enter a destination.",
@@ -3988,14 +4049,88 @@ fn new_load_apply_customer_selection(
 ) {
     draft.customer_id = customer.id.trim().to_string();
     draft.customer = customer.name.trim().to_string();
+    draft.customer_load_creation_blocked = new_load_customer_blocks_creation(customer);
+    draft.customer_setup_reason = new_load_customer_setup_reason(customer).unwrap_or_default();
+    draft.customer_setup_blockers = new_load_customer_setup_codes(customer, true);
+    draft.customer_setup_warnings = new_load_customer_setup_codes(customer, false);
     if draft.customer_contact.trim().is_empty() {
         if let Some(email) = customer.email.as_deref().and_then(new_load_trimmed_value) {
             draft.customer_contact = email.to_string();
         }
     }
     if let Some(defaults) = customer.load_defaults.as_ref() {
+        draft.customer_required_reference_types = defaults.reference_requirements.clone();
         new_load_apply_customer_defaults(draft, defaults);
+    } else {
+        draft.customer_required_reference_types.clear();
     }
+}
+
+fn new_load_customer_blocks_creation(customer: &NewLoadCustomerLookupRecord) -> bool {
+    customer.load_creation_blocked
+        || customer.status.trim().eq_ignore_ascii_case("blocked")
+        || new_load_customer_setup_codes(customer, true)
+            .iter()
+            .any(|code| code != "customer_credit_hold_warning")
+}
+
+fn new_load_customer_setup_reason(customer: &NewLoadCustomerLookupRecord) -> Option<String> {
+    customer
+        .status_reason
+        .clone()
+        .or_else(|| customer.credit_hold_reason.clone())
+        .or_else(|| {
+            customer
+                .setup_blockers
+                .iter()
+                .chain(customer.data_quality_issues.iter())
+                .find_map(|issue| issue.label.clone())
+        })
+}
+
+fn new_load_customer_setup_codes(
+    customer: &NewLoadCustomerLookupRecord,
+    blockers: bool,
+) -> Vec<String> {
+    let mut codes = Vec::new();
+    if blockers
+        && (customer.load_creation_blocked || customer.status.eq_ignore_ascii_case("blocked"))
+    {
+        codes.push("customer_load_creation_blocked".to_string());
+    }
+    if !blockers
+        && (customer.status.eq_ignore_ascii_case("credit_hold")
+            || customer.credit_status.as_deref().is_some_and(|value| {
+                value.eq_ignore_ascii_case("credit_hold") || value.eq_ignore_ascii_case("hold")
+            }))
+    {
+        codes.push("customer_credit_hold_warning".to_string());
+    }
+
+    for issue in customer
+        .setup_blockers
+        .iter()
+        .chain(customer.data_quality_issues.iter())
+    {
+        let blocks = issue.blocks_production
+            || issue
+                .severity
+                .as_deref()
+                .is_some_and(|severity| severity.eq_ignore_ascii_case("high"));
+        if blocks != blockers {
+            continue;
+        }
+        let code = issue
+            .code
+            .as_deref()
+            .or(issue.key.as_deref())
+            .unwrap_or("customer_setup_review_required")
+            .trim();
+        if !code.is_empty() && !codes.iter().any(|existing| existing == code) {
+            codes.push(code.to_string());
+        }
+    }
+    codes
 }
 
 fn new_load_apply_customer_defaults(draft: &mut NewLoadDraft, defaults: &NewLoadCustomerDefaults) {
@@ -4245,6 +4380,16 @@ fn new_load_create_submission_plan_with_documents(
 ) -> Result<NewLoadSubmissionPlan, &'static str> {
     if let Some(code) = new_load_permission_policy(permissions).create_denial_code {
         return Err(code);
+    }
+    let blockers = new_load_validation_blockers(draft, permissions);
+    if blockers
+        .iter()
+        .any(|blocker| blocker.code == "customer_load_creation_blocked")
+    {
+        return Err("customer_load_creation_blocked");
+    }
+    if !blockers.is_empty() {
+        return Err("new_load_blocked");
     }
 
     Ok(NewLoadSubmissionPlan {
@@ -15416,6 +15561,18 @@ mod tests {
             name: "Saber Customer".to_string(),
             status: "active".to_string(),
             email: Some("ops@saber.test".to_string()),
+            credit_status: Some("credit_hold".to_string()),
+            credit_hold_reason: Some("Credit review pending".to_string()),
+            status_reason: None,
+            load_creation_blocked: false,
+            setup_blockers: Vec::new(),
+            data_quality_issues: vec![NewLoadCustomerSetupIssue {
+                code: Some("missing_service_rules".to_string()),
+                label: Some("Configure service rules".to_string()),
+                severity: Some("medium".to_string()),
+                blocks_production: false,
+                ..Default::default()
+            }],
             load_defaults: Some(NewLoadCustomerDefaults {
                 default_mode: Some("truckload".to_string()),
                 default_equipment_type: Some("Reefer".to_string()),
@@ -15445,6 +15602,25 @@ mod tests {
         assert!(draft
             .special_handling
             .contains("Instructions: Food-grade trailer"));
+        assert_eq!(
+            draft.customer_required_reference_types,
+            vec!["po".to_string(), "bol".to_string()]
+        );
+        assert!(!draft.customer_load_creation_blocked);
+        assert!(draft
+            .customer_setup_warnings
+            .contains(&"customer_credit_hold_warning".to_string()));
+        assert!(draft
+            .customer_setup_warnings
+            .contains(&"missing_service_rules".to_string()));
+        assert_eq!(draft.customer_setup_reason, "Credit review pending");
+
+        let warning_codes =
+            new_load_validation_warning_codes(&draft, &["loads.create".to_string()]);
+        assert!(warning_codes.contains(&"customer_setup_warning".to_string()));
+        let blocker_codes =
+            new_load_validation_blocker_codes(&draft, &["loads.create".to_string()]);
+        assert!(blocker_codes.contains(&"missing_required_reference".to_string()));
 
         let mut override_draft = NewLoadDraft {
             customer_contact: "dispatch@override.test".to_string(),
@@ -15480,6 +15656,64 @@ mod tests {
             "550e8400-e29b-41d4-a716-446655440000"
         );
         assert_eq!(payload["customer"], "Saber Customer");
+    }
+
+    #[test]
+    fn new_load_customer_selection_blocks_customer_setup_that_prevents_load_creation() {
+        let selected = NewLoadCustomerLookupRecord {
+            id: "550e8400-e29b-41d4-a716-446655440010".to_string(),
+            name: "Blocked Customer".to_string(),
+            status: "blocked".to_string(),
+            email: None,
+            credit_status: None,
+            credit_hold_reason: None,
+            status_reason: Some("Missing billing setup".to_string()),
+            load_creation_blocked: true,
+            setup_blockers: vec![NewLoadCustomerSetupIssue {
+                key: Some("billing".to_string()),
+                label: Some("Complete billing setup".to_string()),
+                severity: Some("high".to_string()),
+                blocks_production: true,
+                ..Default::default()
+            }],
+            data_quality_issues: Vec::new(),
+            load_defaults: None,
+        };
+        let mut draft = NewLoadDraft {
+            load_number: "SBR-410".to_string(),
+            customer_contact: "ops@saber.test".to_string(),
+            po_number: "PO-410".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+            pickup_window: "2026-05-25T08:00".to_string(),
+            delivery_window: "2026-05-25T14:00".to_string(),
+            equipment_type: "Dry Van".to_string(),
+            ..Default::default()
+        };
+
+        new_load_apply_customer_selection(&mut draft, &selected);
+
+        assert!(draft.customer_load_creation_blocked);
+        assert_eq!(draft.customer_setup_reason, "Missing billing setup");
+        assert!(draft
+            .customer_setup_blockers
+            .contains(&"customer_load_creation_blocked".to_string()));
+        assert!(draft
+            .customer_setup_blockers
+            .contains(&"billing".to_string()));
+        assert!(
+            new_load_validation_blocker_codes(&draft, &["loads.create".to_string()])
+                .contains(&"customer_load_creation_blocked".to_string())
+        );
+        assert_eq!(
+            new_load_create_submission_plan(
+                &draft,
+                &["loads.create".to_string()],
+                "idem".to_string()
+            )
+            .unwrap_err(),
+            "customer_load_creation_blocked"
+        );
     }
 
     #[test]
