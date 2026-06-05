@@ -9585,7 +9585,7 @@ mod tests {
     #[test]
     fn location_access_rules_route_contract_persists_validates_and_audits() {
         let source = include_str!("locations.rs");
-        let migration = include_str!("../../migrations/0191_location_access_rules.sql");
+        let migration = include_str!("../../migrations/0201_location_access_rules.sql");
 
         assert!(source.contains("\"/:id/access-rules\""));
         assert!(source.contains("get(get_location_access_rules).put(update_location_access_rules)"));

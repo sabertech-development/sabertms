@@ -9055,7 +9055,7 @@ mod tests {
     #[test]
     fn carrier_claims_incidents_route_contract_validates_redacts_links_and_audits() {
         let source = include_str!("carriers.rs");
-        let migration = include_str!("../../migrations/0197_carrier_claims_incidents.sql");
+        let migration = include_str!("../../migrations/0202_carrier_claims_incidents.sql");
 
         for required in [
             "\"/:id/claims-incidents\"",
