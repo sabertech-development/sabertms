@@ -18523,7 +18523,7 @@ mod tests {
     fn shipper_geofence_support_routes_are_company_scoped_durable_and_audited() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+            include_str!("../../../backend/migrations/0269_shipper_operational_followup.sql");
 
         for required in [
             "\"/:id/geofences\"",
@@ -18685,7 +18685,7 @@ mod tests {
     fn shipper_check_in_routes_are_company_scoped_durable_tracking_linked_and_audited() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+            include_str!("../../../backend/migrations/0269_shipper_operational_followup.sql");
 
         for required in [
             "\"/:id/check-ins\"",
@@ -20706,7 +20706,7 @@ mod tests {
     fn shipper_restricted_instructions_routes_are_permission_gated_durable_and_audited() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+            include_str!("../../../backend/migrations/0269_shipper_operational_followup.sql");
 
         for required in [
             "\"/:id/restricted-instructions\"",
@@ -20876,7 +20876,7 @@ mod tests {
     fn shipper_commodity_rules_routes_are_company_scoped_durable_and_audited() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+            include_str!("../../../backend/migrations/0269_shipper_operational_followup.sql");
 
         for required in [
             "\"/:id/commodity-rules\"",
@@ -21041,7 +21041,7 @@ mod tests {
     fn shipper_packaging_rules_routes_are_company_scoped_durable_and_audited() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+            include_str!("../../../backend/migrations/0269_shipper_operational_followup.sql");
 
         for required in [
             "\"/:id/packaging-rules\"",
@@ -21191,7 +21191,7 @@ mod tests {
     fn shipper_document_requirements_routes_are_company_scoped_durable_and_audited() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+            include_str!("../../../backend/migrations/0269_shipper_operational_followup.sql");
 
         for required in [
             "\"/:id/document-requirements\"",
@@ -21330,7 +21330,7 @@ mod tests {
     fn shipper_documents_routes_are_company_scoped_scanned_and_audited() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+            include_str!("../../../backend/migrations/0269_shipper_operational_followup.sql");
 
         for required in [
             "\"/:id/documents\"",
@@ -21485,7 +21485,7 @@ mod tests {
     fn shipper_load_defaults_routes_are_company_scoped_durable_and_audited() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+            include_str!("../../../backend/migrations/0269_shipper_operational_followup.sql");
 
         for required in [
             "\"/:id/load-defaults\"",
@@ -21627,7 +21627,7 @@ mod tests {
     fn shipper_required_reference_rules_routes_are_company_scoped_durable_and_audited() {
         let source = include_str!("shippers.rs");
         let migration =
-            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+            include_str!("../../../backend/migrations/0269_shipper_operational_followup.sql");
 
         for required in [
             "\"/:id/required-reference-rules\"",
