@@ -250,8 +250,30 @@ pub fn ShippersPage() -> impl IntoView {
                     <h1>"Shippers"</h1>
                 </div>
                 <div class="header-actions">
-                    <button class="secondary-action" type="button">"Refresh"</button>
-                    <button class="primary-action" type="button">"New Shipper"</button>
+                    <button
+                        class="secondary-action"
+                        type="button"
+                        disabled=move || !shipper_can_read(&permissions.get())
+                        aria-disabled=move || (!shipper_can_read(&permissions.get())).to_string()
+                    >
+                        "Refresh"
+                    </button>
+                    <button
+                        class="secondary-action"
+                        type="button"
+                        disabled=move || !shipper_can_export(&permissions.get())
+                        aria-disabled=move || (!shipper_can_export(&permissions.get())).to_string()
+                    >
+                        "Export"
+                    </button>
+                    <button
+                        class="primary-action"
+                        type="button"
+                        disabled=move || !shipper_can_create(&permissions.get())
+                        aria-disabled=move || (!shipper_can_create(&permissions.get())).to_string()
+                    >
+                        "New Shipper"
+                    </button>
                 </div>
             </div>
 
@@ -266,6 +288,8 @@ pub fn ShippersPage() -> impl IntoView {
                                     type="button"
                                     role="tab"
                                     aria-selected=(*tab == "Directory").to_string()
+                                    disabled=move || !shipper_tab_allowed(*tab, &permissions.get())
+                                    aria-disabled=move || (!shipper_tab_allowed(*tab, &permissions.get())).to_string()
                                 >
                                     {*tab}
                                 </button>
@@ -1014,7 +1038,7 @@ fn shipper_can_view_restricted_instructions(permissions: &[String]) -> bool {
     permissions.iter().any(|permission| {
         matches!(
             permission.as_str(),
-            "shippers.instructions" | "shippers.admin" | "search.admin"
+            "shippers.instructions" | "shippers.restricted" | "shippers.admin" | "search.admin"
         )
     })
 }
@@ -1026,6 +1050,44 @@ fn shipper_can_view_sensitive_notes(permissions: &[String]) -> bool {
             "shippers.sensitive" | "shippers.admin" | "search.admin"
         )
     })
+}
+
+fn shipper_has_permission(permissions: &[String], permission: &str) -> bool {
+    permissions.iter().any(|candidate| {
+        candidate == permission || candidate == "shippers.admin" || candidate == "search.admin"
+    })
+}
+
+fn shipper_can_read(permissions: &[String]) -> bool {
+    shipper_has_permission(permissions, "shippers.read")
+        || permissions
+            .iter()
+            .any(|permission| permission == "search.network")
+}
+
+fn shipper_can_create(permissions: &[String]) -> bool {
+    shipper_has_permission(permissions, "shippers.create")
+}
+
+fn shipper_can_update(permissions: &[String]) -> bool {
+    shipper_has_permission(permissions, "shippers.update")
+}
+
+fn shipper_can_contact(permissions: &[String]) -> bool {
+    shipper_has_permission(permissions, "shippers.contact")
+}
+
+fn shipper_can_export(permissions: &[String]) -> bool {
+    shipper_has_permission(permissions, "shippers.export")
+}
+
+fn shipper_tab_allowed(tab: &str, permissions: &[String]) -> bool {
+    match tab {
+        "Directory" => shipper_can_read(permissions),
+        "Onboarding" => shipper_can_create(permissions),
+        "Review" => shipper_can_update(permissions),
+        _ => false,
+    }
 }
 
 fn shipper_directory_cells(shipper: &ShipperRow) -> Vec<String> {
@@ -1446,5 +1508,39 @@ mod tests {
             "Audit".to_string(),
             "/shippers/shipper-123/audit".to_string()
         )));
+    }
+
+    #[test]
+    fn shipper_permissions_gate_frontend_controls_by_action() {
+        let read_only = vec!["search.network".to_string()];
+        assert!(shipper_can_read(&read_only));
+        assert!(!shipper_can_create(&read_only));
+        assert!(!shipper_can_update(&read_only));
+        assert!(!shipper_can_export(&read_only));
+        assert!(shipper_tab_allowed("Directory", &read_only));
+        assert!(!shipper_tab_allowed("Onboarding", &read_only));
+        assert!(!shipper_tab_allowed("Review", &read_only));
+
+        let creator = vec!["shippers.create".to_string()];
+        assert!(shipper_can_create(&creator));
+        assert!(shipper_tab_allowed("Onboarding", &creator));
+
+        let updater = vec!["shippers.update".to_string()];
+        assert!(shipper_can_update(&updater));
+        assert!(shipper_tab_allowed("Review", &updater));
+
+        let exporter = vec!["shippers.export".to_string()];
+        assert!(shipper_can_export(&exporter));
+
+        let admin = vec!["shippers.admin".to_string()];
+        assert!(shipper_can_read(&admin));
+        assert!(shipper_can_create(&admin));
+        assert!(shipper_can_update(&admin));
+        assert!(shipper_can_contact(&admin));
+        assert!(shipper_can_export(&admin));
+        assert!(shipper_can_view_restricted_instructions(&admin));
+        assert!(shipper_tab_allowed("Directory", &admin));
+        assert!(shipper_tab_allowed("Onboarding", &admin));
+        assert!(shipper_tab_allowed("Review", &admin));
     }
 }

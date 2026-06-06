@@ -23,6 +23,21 @@ use crate::{
     state::AppState,
 };
 
+const SHIPPER_PERMISSION_READ: &str = "shippers.read";
+const SHIPPER_PERMISSION_CREATE: &str = "shippers.create";
+const SHIPPER_PERMISSION_UPDATE: &str = "shippers.update";
+const SHIPPER_PERMISSION_CONTACT: &str = "shippers.contact";
+const SHIPPER_PERMISSION_PICKUP_RULE: &str = "shippers.pickup_rule";
+const SHIPPER_PERMISSION_ACCESS_RULE: &str = "shippers.access_rule";
+const SHIPPER_PERMISSION_COMMODITY_RULE: &str = "shippers.commodity_rule";
+const SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT: &str = "shippers.document_requirement";
+const SHIPPER_PERMISSION_LOAD_DEFAULT: &str = "shippers.load_default";
+const SHIPPER_PERMISSION_RESTRICTED: &str = "shippers.restricted";
+const SHIPPER_PERMISSION_EXPORT: &str = "shippers.export";
+const SHIPPER_PERMISSION_MERGE: &str = "shippers.merge";
+const SHIPPER_PERMISSION_ARCHIVE: &str = "shippers.archive";
+const SHIPPER_PERMISSION_ADMIN: &str = "shippers.admin";
+
 pub fn shipper_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_shippers).post(create_shipper))
@@ -1807,7 +1822,7 @@ async fn list_shippers(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -1837,7 +1852,7 @@ async fn export_shippers(
         Ok(user) => user,
         Err(response) => return response,
     };
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_EXPORT) {
         return response;
     }
     let Some(company_name) = user
@@ -2059,7 +2074,7 @@ async fn create_shipper(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CREATE) {
         return response;
     }
 
@@ -2276,7 +2291,7 @@ async fn validate_shipper_import(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CREATE) {
         return response;
     }
 
@@ -2317,7 +2332,7 @@ async fn import_shippers(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CREATE) {
         return response;
     }
 
@@ -2446,7 +2461,7 @@ async fn update_shipper(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
         return response;
     }
 
@@ -2686,7 +2701,7 @@ async fn get_shipper_block(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -2734,7 +2749,7 @@ async fn post_shipper_block(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE) {
         return response;
     }
 
@@ -2815,7 +2830,7 @@ async fn post_shipper_block_restore(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE) {
         return response;
     }
 
@@ -2903,7 +2918,7 @@ async fn get_shipper_needs_review(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -2949,7 +2964,7 @@ async fn post_shipper_needs_review(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
         return response;
     }
 
@@ -3033,7 +3048,7 @@ async fn post_shipper_needs_review_complete(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
         return response;
     }
 
@@ -3140,7 +3155,7 @@ async fn get_shipper_archive(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -3191,7 +3206,7 @@ async fn post_shipper_archive(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE) {
         return response;
     }
 
@@ -3272,7 +3287,7 @@ async fn post_shipper_archive_restore(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE) {
         return response;
     }
 
@@ -3366,7 +3381,7 @@ async fn get_shipper_duplicate_candidates(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -3413,7 +3428,7 @@ async fn review_shipper_duplicate(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_MERGE) {
         return response;
     }
 
@@ -3529,7 +3544,7 @@ async fn merge_shipper(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_MERGE) {
         return response;
     }
     if !shipper_can_merge_records(&user) {
@@ -3657,7 +3672,7 @@ async fn list_shipper_tasks(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -3719,7 +3734,7 @@ async fn create_shipper_task(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
         return response;
     }
     if !shipper_task_create_allowed(&user) {
@@ -3863,7 +3878,7 @@ async fn list_shipper_pickup_locations(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -3904,7 +3919,7 @@ async fn create_shipper_pickup_location(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
         return response;
     }
 
@@ -4045,7 +4060,7 @@ async fn update_shipper_pickup_location(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
         return response;
     }
 
@@ -4209,7 +4224,7 @@ async fn list_shipper_geofences(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE) {
         return response;
     }
 
@@ -4254,7 +4269,7 @@ async fn put_shipper_geofences(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE) {
         return response;
     }
 
@@ -4354,7 +4369,7 @@ async fn list_shipper_check_ins(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -4399,7 +4414,7 @@ async fn create_shipper_check_in(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
         return response;
     }
 
@@ -4478,7 +4493,7 @@ async fn update_shipper_check_in(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
         return response;
     }
 
@@ -4566,7 +4581,7 @@ async fn list_shipper_pickup_load_history(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -4612,7 +4627,7 @@ async fn list_shipper_open_pickup_loads(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -4684,7 +4699,7 @@ async fn get_shipper_performance(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -4725,7 +4740,7 @@ async fn get_shipper_detention_analytics(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -4775,7 +4790,7 @@ async fn get_shipper_missed_pickup_analytics(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -4825,7 +4840,7 @@ async fn get_shipper_risk_flags(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -4874,7 +4889,7 @@ async fn get_shipper_data_quality(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
         return response;
     }
 
@@ -4920,7 +4935,7 @@ async fn get_shipper_pickup_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE) {
         return response;
     }
 
@@ -4961,7 +4976,7 @@ async fn put_shipper_pickup_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE) {
         return response;
     }
 
@@ -5043,7 +5058,7 @@ async fn get_shipper_appointment_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE) {
         return response;
     }
 
@@ -5094,7 +5109,7 @@ async fn put_shipper_appointment_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE) {
         return response;
     }
 
@@ -5197,7 +5212,7 @@ async fn get_shipper_access_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE) {
         return response;
     }
 
@@ -5238,7 +5253,7 @@ async fn put_shipper_access_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE) {
         return response;
     }
 
@@ -5318,7 +5333,7 @@ async fn get_shipper_restricted_instructions(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_RESTRICTED) {
         return response;
     }
 
@@ -5367,7 +5382,7 @@ async fn put_shipper_restricted_instructions(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_RESTRICTED) {
         return response;
     }
     if !shipper_restricted_instructions_allowed(&user) {
@@ -5454,7 +5469,7 @@ async fn get_shipper_commodity_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE) {
         return response;
     }
 
@@ -5497,7 +5512,7 @@ async fn put_shipper_commodity_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE) {
         return response;
     }
 
@@ -5578,7 +5593,7 @@ async fn get_shipper_packaging_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE) {
         return response;
     }
 
@@ -5621,7 +5636,7 @@ async fn put_shipper_packaging_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE) {
         return response;
     }
 
@@ -5702,7 +5717,9 @@ async fn get_shipper_document_requirements(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT)
+    {
         return response;
     }
 
@@ -5746,7 +5763,9 @@ async fn put_shipper_document_requirements(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT)
+    {
         return response;
     }
 
@@ -5827,7 +5846,9 @@ async fn list_shipper_documents(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT)
+    {
         return response;
     }
     if !shipper_documents_allowed(&user) {
@@ -5877,7 +5898,9 @@ async fn update_shipper_documents(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT)
+    {
         return response;
     }
     if !shipper_documents_allowed(&user) {
@@ -5987,7 +6010,7 @@ async fn get_shipper_load_defaults(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT) {
         return response;
     }
 
@@ -6028,7 +6051,7 @@ async fn put_shipper_load_defaults(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT) {
         return response;
     }
 
@@ -6107,7 +6130,7 @@ async fn get_shipper_required_reference_rules(
         Ok(user) => user,
         Err(response) => return response,
     };
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT) {
         return response;
     }
     let Some(company_name) = user
@@ -6147,7 +6170,7 @@ async fn put_shipper_required_reference_rules(
         Ok(user) => user,
         Err(response) => return response,
     };
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT) {
         return response;
     }
     let Some(company_name) = user
@@ -6224,7 +6247,7 @@ async fn list_shipper_contacts(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CONTACT) {
         return response;
     }
 
@@ -6265,7 +6288,7 @@ async fn create_shipper_contact(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CONTACT) {
         return response;
     }
 
@@ -6369,7 +6392,7 @@ async fn update_shipper_contact(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CONTACT) {
         return response;
     }
 
@@ -10144,6 +10167,42 @@ fn normalize_shipper_contact_update(
         active: request.active,
         do_not_contact: request.do_not_contact,
     })
+}
+
+fn shipper_permission_allowed(user: &AuthUser, permission: &str) -> bool {
+    has_permission(user, permission)
+        || has_permission(user, SHIPPER_PERMISSION_ADMIN)
+        || has_permission(user, "search.admin")
+        || (permission == SHIPPER_PERMISSION_READ && has_permission(user, SEARCH_NETWORK))
+}
+
+fn require_shipper_permission(user: &AuthUser, permission: &str) -> Result<(), Response> {
+    if shipper_permission_allowed(user, permission) {
+        Ok(())
+    } else {
+        require_permission(user, permission)
+    }
+}
+
+#[cfg(test)]
+fn shipper_permission_name(permission: &str) -> &'static str {
+    match permission {
+        SHIPPER_PERMISSION_READ => "read",
+        SHIPPER_PERMISSION_CREATE => "create",
+        SHIPPER_PERMISSION_UPDATE => "update",
+        SHIPPER_PERMISSION_CONTACT => "contact",
+        SHIPPER_PERMISSION_PICKUP_RULE => "pickup_rule",
+        SHIPPER_PERMISSION_ACCESS_RULE => "access_rule",
+        SHIPPER_PERMISSION_COMMODITY_RULE => "commodity_rule",
+        SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT => "document_requirement",
+        SHIPPER_PERMISSION_LOAD_DEFAULT => "load_default",
+        SHIPPER_PERMISSION_RESTRICTED => "restricted",
+        SHIPPER_PERMISSION_EXPORT => "export",
+        SHIPPER_PERMISSION_MERGE => "merge",
+        SHIPPER_PERMISSION_ARCHIVE => "archive",
+        SHIPPER_PERMISSION_ADMIN => "admin",
+        _ => "unknown",
+    }
 }
 
 fn shipper_contact_sensitive_allowed(user: &AuthUser) -> bool {
@@ -19230,7 +19289,16 @@ fn shipper_sort_token(value: Option<String>) -> String {
 mod tests {
     use uuid::Uuid;
 
+    use super::{
+        shipper_permission_allowed, shipper_permission_name, SHIPPER_PERMISSION_ACCESS_RULE,
+        SHIPPER_PERMISSION_ADMIN, SHIPPER_PERMISSION_ARCHIVE, SHIPPER_PERMISSION_COMMODITY_RULE,
+        SHIPPER_PERMISSION_CONTACT, SHIPPER_PERMISSION_CREATE,
+        SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT, SHIPPER_PERMISSION_EXPORT,
+        SHIPPER_PERMISSION_LOAD_DEFAULT, SHIPPER_PERMISSION_MERGE, SHIPPER_PERMISSION_PICKUP_RULE,
+        SHIPPER_PERMISSION_READ, SHIPPER_PERMISSION_RESTRICTED, SHIPPER_PERMISSION_UPDATE,
+    };
     use crate::api::auth::AuthUser;
+    use crate::api::permissions::SEARCH_NETWORK;
 
     #[test]
     fn shipper_shell_route_is_auth_scoped_and_empty_until_storage_exists() {
@@ -21691,6 +21759,148 @@ mod tests {
             assert!(
                 route_docs.contains(expected),
                 "missing route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_permission_matrix_defines_and_enforces_route_permissions() {
+        let source = include_str!("shippers.rs");
+        let frontend = include_str!("../../../frontend/src/pages/shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "SHIPPER_PERMISSION_READ",
+            "SHIPPER_PERMISSION_CREATE",
+            "SHIPPER_PERMISSION_UPDATE",
+            "SHIPPER_PERMISSION_CONTACT",
+            "SHIPPER_PERMISSION_PICKUP_RULE",
+            "SHIPPER_PERMISSION_ACCESS_RULE",
+            "SHIPPER_PERMISSION_COMMODITY_RULE",
+            "SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT",
+            "SHIPPER_PERMISSION_LOAD_DEFAULT",
+            "SHIPPER_PERMISSION_RESTRICTED",
+            "SHIPPER_PERMISSION_EXPORT",
+            "SHIPPER_PERMISSION_MERGE",
+            "SHIPPER_PERMISSION_ARCHIVE",
+            "SHIPPER_PERMISSION_ADMIN",
+            "require_shipper_permission",
+            "shipper_permission_allowed",
+            "shipper_permission_name",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper permission source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_READ)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_CREATE)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_CONTACT)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_RESTRICTED)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_EXPORT)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_MERGE)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE)",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing route permission enforcement {expected}"
+            );
+        }
+
+        let read_only = AuthUser {
+            id: Uuid::from_u128(910),
+            email: "readonly@saber.test".to_string(),
+            display_name: "Read Only".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        assert!(shipper_permission_allowed(
+            &read_only,
+            SHIPPER_PERMISSION_READ
+        ));
+        assert!(!shipper_permission_allowed(
+            &read_only,
+            SHIPPER_PERMISSION_CREATE
+        ));
+
+        let creator = AuthUser {
+            permissions: vec![SHIPPER_PERMISSION_CREATE.to_string()],
+            ..read_only.clone()
+        };
+        assert!(shipper_permission_allowed(
+            &creator,
+            SHIPPER_PERMISSION_CREATE
+        ));
+        assert_eq!(shipper_permission_name(SHIPPER_PERMISSION_EXPORT), "export");
+
+        let admin = AuthUser {
+            permissions: vec![SHIPPER_PERMISSION_ADMIN.to_string()],
+            ..read_only
+        };
+        for permission in [
+            SHIPPER_PERMISSION_READ,
+            SHIPPER_PERMISSION_CREATE,
+            SHIPPER_PERMISSION_UPDATE,
+            SHIPPER_PERMISSION_CONTACT,
+            SHIPPER_PERMISSION_PICKUP_RULE,
+            SHIPPER_PERMISSION_ACCESS_RULE,
+            SHIPPER_PERMISSION_COMMODITY_RULE,
+            SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT,
+            SHIPPER_PERMISSION_LOAD_DEFAULT,
+            SHIPPER_PERMISSION_RESTRICTED,
+            SHIPPER_PERMISSION_EXPORT,
+            SHIPPER_PERMISSION_MERGE,
+            SHIPPER_PERMISSION_ARCHIVE,
+        ] {
+            assert!(
+                shipper_permission_allowed(&admin, permission),
+                "admin missing permission {permission}"
+            );
+        }
+
+        for expected in [
+            "shipper_can_read",
+            "shipper_can_create",
+            "shipper_can_update",
+            "shipper_can_contact",
+            "shipper_can_export",
+            "shipper_tab_allowed",
+        ] {
+            assert!(
+                frontend.contains(expected),
+                "missing shipper frontend permission gate {expected}"
+            );
+        }
+
+        for expected in [
+            "Shipper permissions",
+            "shippers.read",
+            "shippers.create",
+            "shippers.update",
+            "shippers.contact",
+            "shippers.pickup_rule",
+            "shippers.access_rule",
+            "shippers.commodity_rule",
+            "shippers.document_requirement",
+            "shippers.load_default",
+            "shippers.restricted",
+            "shippers.export",
+            "shippers.merge",
+            "shippers.archive",
+            "shippers.admin",
+            "Frontend controls",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper permission route doc {expected}"
             );
         }
     }
