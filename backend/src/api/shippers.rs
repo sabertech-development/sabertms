@@ -9,7 +9,7 @@ use axum::{
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -17,13 +17,17 @@ use uuid::Uuid;
 use crate::{
     api::auth::{api_error, require_user, AuthUser},
     api::permissions::{has_permission, require_permission, SEARCH_DOCUMENTS, SEARCH_NETWORK},
-    search::audit::{correlation_id_from_headers, write_search_audit, SearchAuditEvent},
+    search::audit::{
+        correlation_id_from_headers, write_search_audit, SearchAuditEvent, INSERT_SEARCH_AUDIT_SQL,
+    },
     state::AppState,
 };
 
 pub fn shipper_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_shippers).post(create_shipper))
+        .route("/export", get(export_shippers))
+        .route("/import", post(import_shippers))
         .route("/import/validate", post(validate_shipper_import))
         .route("/:id", patch(update_shipper))
         .route(
@@ -134,7 +138,7 @@ pub fn shipper_routes() -> Router<AppState> {
         .route("/:id/contacts/:contact_id", patch(update_shipper_contact))
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct ShipperListQuery {
     pub limit: Option<i64>,
     pub cursor: Option<i64>,
@@ -246,6 +250,27 @@ pub struct ShipperImportValidateResponse {
     pub rejected_count: usize,
     pub created_count: usize,
     pub headers: Vec<String>,
+    pub errors: Vec<ShipperImportValidationError>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperImportRequest {
+    pub csv: String,
+    pub validation_token: Option<String>,
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShipperImportResponse {
+    pub validation_only: bool,
+    pub imported: bool,
+    pub replayed: bool,
+    pub validation_token: String,
+    pub idempotency_key: String,
+    pub accepted_count: usize,
+    pub rejected_count: usize,
+    pub created_count: usize,
+    pub created_shipper_ids: Vec<Uuid>,
     pub errors: Vec<ShipperImportValidationError>,
 }
 
@@ -1803,6 +1828,227 @@ async fn list_shippers(
     .into_response()
 }
 
+async fn export_shippers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ShipperListQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let filters = ShipperDirectoryFilters::from_query(query.clone());
+    let records = match sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            String,
+        ),
+    >(
+        r#"
+        select shippers.id::text,
+               shippers.name,
+               shippers.legal_name,
+               shippers.status,
+               shippers.owner,
+               shippers.primary_contact,
+               shippers.after_hours_contact,
+               shippers.pickup_instructions,
+               shippers.driver_facing_instructions,
+               shippers.internal_notes,
+               restricted.restricted_routing_notes,
+               appointments.credentials_reference,
+               shippers.updated_at::text
+        from shippers
+        left join shipper_restricted_facility_instructions restricted
+          on restricted.company_name = shippers.company_name
+         and restricted.shipper_id = shippers.id
+        left join shipper_appointment_rules appointments
+          on appointments.company_name = shippers.company_name
+         and appointments.shipper_id = shippers.id
+        where shippers.company_name = $1
+          and ($2 = '' or lower(shippers.status) = $2)
+          and ($3 = '' or coalesce(shippers.owner, '') ilike '%' || $3 || '%' escape '\')
+        order by lower(shippers.name), shippers.id
+        limit $4
+        offset $5
+        "#,
+    )
+    .bind(company_name)
+    .bind(filters.status.unwrap_or_default().to_ascii_lowercase())
+    .bind(filters.owner.unwrap_or_default())
+    .bind(filters.limit)
+    .bind(filters.cursor)
+    .fetch_all(db)
+    .await
+    {
+        Ok(records) => records,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_export_query_failed",
+            )
+        }
+    };
+    let fields = [
+        "id",
+        "name",
+        "legal_name",
+        "status",
+        "owner",
+        "primary_contact",
+        "after_hours_contact",
+        "pickup_instructions",
+        "driver_facing_instructions",
+        "internal_notes",
+        "restricted_routing_notes",
+        "credentials_reference",
+        "updated_at",
+    ];
+    let sensitive_allowed = has_permission(&user, "shippers.export.sensitive")
+        || has_permission(&user, "shippers.restricted")
+        || has_permission(&user, "shippers.sensitive")
+        || has_permission(&user, "shippers.admin")
+        || has_permission(&user, "search.admin");
+    let redacted_fields = if sensitive_allowed {
+        Vec::new()
+    } else {
+        vec![
+            "sensitive_contact_restricted",
+            "restricted_instructions_restricted",
+            "credentials_reference_restricted",
+            "internal_notes_restricted",
+        ]
+    };
+    if write_search_audit(
+        db,
+        SearchAuditEvent::new(
+            Some(user.id),
+            None,
+            "shippers",
+            json!({
+                "route": "GET /api/shippers/export",
+                "operation": "shipper_export",
+                "result_count": records.len(),
+                "fields_included": fields,
+                "redacted_fields": redacted_fields,
+                "active_filters": ["status", "owner"],
+            }),
+            records.len(),
+            1,
+        )
+        .for_company(Some(company_name))
+        .with_route("GET /api/shippers/export")
+        .with_operation("shipper_export")
+        .with_record(Some("shipper_export"), None)
+        .with_correlation_id(correlation_id_from_headers(&headers).as_deref()),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_export_audit_failed",
+        );
+    }
+    let csv_cell = |value: &str| {
+        let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
+        if normalized.contains(',') || normalized.contains('"') || normalized.contains('\n') {
+            format!("\"{}\"", normalized.replace('"', "\"\""))
+        } else {
+            normalized
+        }
+    };
+    let mut csv = fields
+        .iter()
+        .map(|field| csv_cell(field))
+        .collect::<Vec<_>>()
+        .join(",");
+    csv.push('\n');
+    for (
+        id,
+        name,
+        legal_name,
+        status,
+        owner,
+        primary_contact,
+        after_hours_contact,
+        pickup_instructions,
+        driver_facing_instructions,
+        internal_notes,
+        restricted_routing_notes,
+        credentials_reference,
+        updated_at,
+    ) in records
+    {
+        let redact = |value: Option<String>| {
+            if sensitive_allowed {
+                value.unwrap_or_default()
+            } else {
+                value.map(|_| "[redacted]".to_string()).unwrap_or_default()
+            }
+        };
+        let values = [
+            id,
+            name,
+            legal_name.unwrap_or_default(),
+            status,
+            owner.unwrap_or_default(),
+            redact(primary_contact),
+            redact(after_hours_contact),
+            redact(pickup_instructions),
+            redact(driver_facing_instructions),
+            redact(internal_notes),
+            redact(restricted_routing_notes),
+            redact(credentials_reference),
+            updated_at,
+        ];
+        csv.push_str(
+            &values
+                .iter()
+                .map(|value| csv_cell(value))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        csv.push('\n');
+    }
+    let mut response = csv.into_response();
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        axum::http::HeaderValue::from_static(r#"attachment; filename="saber-shippers-export.csv""#),
+    );
+    response
+}
+
 async fn create_shipper(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2058,6 +2304,134 @@ async fn validate_shipper_import(
             "shipper_import_reference_lookup_failed",
         ),
         Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+    }
+}
+
+async fn import_shippers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ShipperImportRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let Some(idempotency_key) = shipper_import_idempotency_key(&headers, &request) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "shipper_import_idempotency_key_required",
+        );
+    };
+    if !shipper_import_idempotency_key_valid(&idempotency_key) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_shipper_import_idempotency_key",
+        );
+    }
+
+    let Some(validation_token) = request
+        .validation_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "shipper_import_validation_token_required",
+        );
+    };
+
+    let expected_token = shipper_import_validation_token(&request.csv);
+    if validation_token != expected_token {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "shipper_import_validation_token_invalid",
+        );
+    }
+
+    let request_hash = shipper_import_request_hash(&request.csv, validation_token);
+    match fetch_shipper_import_idempotency_replay(db, company_name, &idempotency_key).await {
+        Ok(Some(replay)) if replay.request_hash == request_hash => {
+            let mut response = replay.response;
+            response.replayed = true;
+            return Json(response).into_response();
+        }
+        Ok(Some(_)) => {
+            return api_error(StatusCode::CONFLICT, "shipper_import_idempotency_conflict")
+        }
+        Ok(None) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_import_idempotency_lookup_failed",
+            )
+        }
+    }
+
+    let validation = match validate_shipper_import_csv(db, company_name, &request.csv).await {
+        Ok(response) => response,
+        Err("shipper_import_duplicate_lookup_failed") => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_import_duplicate_lookup_failed",
+            )
+        }
+        Err("shipper_import_reference_lookup_failed") => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_import_reference_lookup_failed",
+            )
+        }
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    if !validation.valid {
+        return api_error(StatusCode::BAD_REQUEST, "shipper_import_validation_failed");
+    }
+
+    let rows = match shipper_import_rows_from_csv(&request.csv) {
+        Ok(rows) => rows,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    match execute_shipper_import(
+        db,
+        &user,
+        company_name,
+        rows,
+        &validation,
+        validation_token,
+        &idempotency_key,
+        &request_hash,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    {
+        Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
+        Err(ShipperImportExecutionError::Import) => {
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_import_failed")
+        }
+        Err(ShipperImportExecutionError::Audit) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_import_audit_failed",
+        ),
     }
 }
 
@@ -6649,6 +7023,29 @@ const SHIPPER_IMPORT_ALLOWED_HEADERS: &[&str] = &[
     "notes",
 ];
 
+#[derive(Debug)]
+struct ShipperImportRow {
+    request: ShipperCreateRequest,
+}
+
+#[derive(Debug)]
+struct ResolvedShipperImportRow {
+    values: NormalizedShipperCreate,
+    customer_links: Vec<ShipperCustomerLink>,
+}
+
+#[derive(Debug)]
+struct ShipperImportReplay {
+    request_hash: String,
+    response: ShipperImportResponse,
+}
+
+#[derive(Debug)]
+enum ShipperImportExecutionError {
+    Import,
+    Audit,
+}
+
 async fn validate_shipper_import_csv(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -6751,6 +7148,284 @@ async fn validate_shipper_import_csv(
         headers,
         errors,
     })
+}
+
+fn shipper_import_rows_from_csv(csv: &str) -> Result<Vec<ShipperImportRow>, &'static str> {
+    let rows = parse_shipper_import_csv(csv)?;
+    if rows.len() < 2 {
+        return Err("shipper_import_rows_required");
+    }
+    let headers = rows[0]
+        .iter()
+        .map(|header| shipper_import_header_token(header))
+        .collect::<Vec<_>>();
+    let header_map = shipper_import_header_map(&headers);
+    Ok(rows
+        .iter()
+        .skip(1)
+        .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+        .map(|row| ShipperImportRow {
+            request: shipper_import_create_request(row, &header_map),
+        })
+        .collect())
+}
+
+async fn execute_shipper_import(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    rows: Vec<ShipperImportRow>,
+    validation: &ShipperImportValidateResponse,
+    validation_token: &str,
+    idempotency_key: &str,
+    request_hash: &str,
+    correlation_id: Option<&str>,
+) -> Result<ShipperImportResponse, ShipperImportExecutionError> {
+    let mut resolved_rows = Vec::with_capacity(rows.len());
+    for row in rows {
+        let values = normalize_shipper_create_request(&row.request)
+            .map_err(|_| ShipperImportExecutionError::Import)?;
+        let customer_links =
+            fetch_shipper_customer_links(db, company_name, &values.linked_customer_links)
+                .await
+                .map_err(|_| ShipperImportExecutionError::Import)?;
+        resolved_rows.push(ResolvedShipperImportRow {
+            values,
+            customer_links,
+        });
+    }
+
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|_| ShipperImportExecutionError::Import)?;
+    let mut created_shipper_ids = Vec::new();
+
+    for row in resolved_rows {
+        let shipper_id = insert_shipper_import_shipper(&mut tx, company_name, &row.values)
+            .await
+            .map_err(|_| ShipperImportExecutionError::Import)?;
+        sync_shipper_import_customer_links(&mut tx, company_name, shipper_id, &row.customer_links)
+            .await
+            .map_err(|_| ShipperImportExecutionError::Import)?;
+        created_shipper_ids.push(shipper_id);
+    }
+
+    let response = ShipperImportResponse {
+        validation_only: false,
+        imported: true,
+        replayed: false,
+        validation_token: validation_token.to_string(),
+        idempotency_key: idempotency_key.to_string(),
+        accepted_count: validation.accepted_count,
+        rejected_count: 0,
+        created_count: created_shipper_ids.len(),
+        created_shipper_ids,
+        errors: Vec::new(),
+    };
+    let event =
+        shipper_import_audit_event(actor, company_name, &response, request_hash, correlation_id);
+    write_shipper_import_audit_in_transaction(&mut tx, event)
+        .await
+        .map_err(|_| ShipperImportExecutionError::Audit)?;
+    tx.commit()
+        .await
+        .map_err(|_| ShipperImportExecutionError::Import)?;
+
+    Ok(response)
+}
+
+async fn insert_shipper_import_shipper(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    values: &NormalizedShipperCreate,
+) -> Result<Uuid, sqlx::Error> {
+    let shipper_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"
+        insert into shippers (
+            id, company_name, name, legal_name, dba_name, status, shipper_type, owner,
+            status_reason, primary_contact, primary_pickup_location, approved_pending_setup,
+            linked_customer, linked_customers, after_hours_contact, pickup_instructions,
+            driver_facing_instructions, internal_notes
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $18, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+        "#,
+    )
+    .bind(shipper_id)
+    .bind(company_name)
+    .bind(&values.name)
+    .bind(&values.legal_name)
+    .bind(&values.dba_name)
+    .bind(&values.status)
+    .bind(&values.shipper_type)
+    .bind(&values.owner)
+    .bind(&values.primary_contact)
+    .bind(&values.primary_pickup_location)
+    .bind(values.approved_pending_setup)
+    .bind(&values.linked_customer)
+    .bind(&values.linked_customers)
+    .bind(&values.after_hours_contact)
+    .bind(&values.pickup_instructions)
+    .bind(&values.driver_facing_instructions)
+    .bind(&values.internal_notes)
+    .bind(&values.status_reason)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(shipper_id)
+}
+
+async fn sync_shipper_import_customer_links(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    shipper_id: Uuid,
+    customer_links: &[ShipperCustomerLink],
+) -> Result<(), sqlx::Error> {
+    for link in customer_links {
+        sqlx::query(
+            r#"
+            insert into shipper_customer_links (
+                id, company_name, shipper_id, customer_id, customer_name,
+                customer_rule_profile, active
+            )
+            values ($1, $2, $3, $4, $5, $6, true)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(shipper_id)
+        .bind(link.customer_id)
+        .bind(&link.customer_name)
+        .bind(&link.rule_profile)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(())
+}
+
+fn shipper_import_idempotency_key(
+    headers: &HeaderMap,
+    request: &ShipperImportRequest,
+) -> Option<String> {
+    headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .or(request.idempotency_key.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn shipper_import_idempotency_key_valid(value: &str) -> bool {
+    (8..=128).contains(&value.len())
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
+}
+
+async fn fetch_shipper_import_idempotency_replay(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    idempotency_key: &str,
+) -> Result<Option<ShipperImportReplay>, sqlx::Error> {
+    let filters = sqlx::query_scalar::<_, Value>(
+        r#"
+        select filters
+        from search_audit_log
+        where company_name = $1
+          and scope = 'shippers'
+          and operation = 'shipper_import'
+          and filters->>'idempotency_key' = $2
+        order by created_at desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(idempotency_key)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(filters.and_then(shipper_import_replay_from_audit_filters))
+}
+
+fn shipper_import_replay_from_audit_filters(filters: Value) -> Option<ShipperImportReplay> {
+    let request_hash = filters.get("request_hash")?.as_str()?.to_string();
+    let response = filters.get("response")?.clone();
+    let response = serde_json::from_value::<ShipperImportResponse>(response).ok()?;
+    Some(ShipperImportReplay {
+        request_hash,
+        response,
+    })
+}
+
+fn shipper_import_request_hash(csv: &str, validation_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"shipper-import-request-v1:");
+    hasher.update(validation_token.as_bytes());
+    hasher.update(b":");
+    hasher.update(csv.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn shipper_import_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    response: &ShipperImportResponse,
+    request_hash: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "shippers",
+        json!({
+            "operation": "shipper_import",
+            "validation_token": response.validation_token,
+            "idempotency_key": response.idempotency_key,
+            "request_hash": request_hash,
+            "accepted_count": response.accepted_count,
+            "rejected_count": response.rejected_count,
+            "created_count": response.created_count,
+            "created_shipper_ids": response.created_shipper_ids,
+            "response": response,
+            "changed_fields": ["shipper_import"],
+        }),
+        response.created_count,
+        1,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/shippers/import")
+    .with_operation("shipper_import")
+    .with_record(Some("shipper_import"), None)
+    .with_correlation_id(correlation_id)
+}
+
+async fn write_shipper_import_audit_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: SearchAuditEvent,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(INSERT_SEARCH_AUDIT_SQL)
+        .bind(Uuid::new_v4())
+        .bind(event.user_id)
+        .bind(event.company_name)
+        .bind(event.route)
+        .bind(event.operation)
+        .bind(event.result_type)
+        .bind(event.record_id)
+        .bind(event.source)
+        .bind(event.success)
+        .bind(event.correlation_id)
+        .bind(event.query)
+        .bind(event.scope)
+        .bind(event.filters.to_string())
+        .bind(event.result_count)
+        .bind(event.duration_ms)
+        .execute(&mut **tx)
+        .await
+        .map(|_| ())
 }
 
 fn validate_shipper_import_headers(
@@ -20914,6 +21589,110 @@ mod tests {
             .iter()
             .any(|error| error.code == "duplicate_import_shipper_name"));
         assert_eq!(super::shipper_import_rejected_rows(&errors), 2);
+    }
+
+    #[test]
+    fn shipper_import_execution_requires_validation_idempotency_and_audits_results() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/import\", post(import_shippers)",
+            "ShipperImportRequest",
+            "ShipperImportResponse",
+            "import_shippers",
+            "shipper_import_rows_from_csv",
+            "execute_shipper_import",
+            "insert_shipper_import_shipper",
+            "sync_shipper_import_customer_links",
+            "shipper_import_idempotency_key",
+            "shipper_import_idempotency_key_valid",
+            "fetch_shipper_import_idempotency_replay",
+            "shipper_import_replay_from_audit_filters",
+            "shipper_import_request_hash",
+            "shipper_import_audit_event",
+            "write_shipper_import_audit_in_transaction",
+            "shipper_import_validation_token_required",
+            "shipper_import_validation_token_invalid",
+            "shipper_import_idempotency_conflict",
+            "shipper_import_validation_failed",
+            "shipper_import_audit_failed",
+            "created_shipper_ids",
+            "operation = 'shipper_import'",
+            "POST /api/shippers/import",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper import execution source contract {expected}"
+            );
+        }
+
+        let csv = "name,status,shipper_type,owner,primary_contact,approved_pending_setup\nAcme Foods,active,customer shipper,Ops,Dock Desk,true\n";
+        let token = super::shipper_import_validation_token(csv);
+        let request_hash = super::shipper_import_request_hash(csv, &token);
+        assert_eq!(
+            request_hash,
+            super::shipper_import_request_hash(csv, &token)
+        );
+        assert!(super::shipper_import_idempotency_key_valid(
+            "shipper-import:acme-001"
+        ));
+        assert!(!super::shipper_import_idempotency_key_valid("short"));
+
+        for expected in [
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "Shipper import execution",
+            "validation_token",
+            "idempotency_key",
+            "replayed=true",
+            "created_shipper_ids",
+            "shipper_import",
+            "shipper_import_idempotency_conflict",
+            "shipper_import_validation_failed",
+            "shipper_import_audit_failed",
+            "browser `/shippers/import`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper import execution route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_export_route_contract() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "\"/export\", get(export_shippers)",
+            "async fn export_shippers",
+            "GET /api/shippers/export",
+            "shipper_export_query_failed",
+            "shipper_export_audit_failed",
+            "sensitive_contact_restricted",
+            "restricted_instructions_restricted",
+            "credentials_reference_restricted",
+            "internal_notes_restricted",
+            "text/csv; charset=utf-8",
+            "saber-shippers-export.csv",
+            "[redacted]",
+        ] {
+            assert!(source.contains(expected), "missing {expected}");
+        }
+        for expected in [
+            "GET  /api/shippers/export",
+            "Shipper export",
+            "redacted_fields",
+            "shipper_export_query_failed",
+            "shipper_export_audit_failed",
+            "browser `/shippers`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing route doc {expected}"
+            );
+        }
     }
 
     #[test]

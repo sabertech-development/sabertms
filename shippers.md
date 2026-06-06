@@ -1,391 +1,373 @@
 # Shippers Completion Tasks
 
-1. [ ] Add shipper import validation.
-    - Create `POST /api/shippers/import/validate`.
-    - Validate CSV columns, required fields, duplicate shippers, invalid linked customers, invalid locations, invalid contacts, invalid pickup rules, invalid access rules, and invalid load defaults.
-    - Return row-level errors.
-    - Do not write records during validation.
-
-2. [ ] Add shipper import execution.
-    - Create `POST /api/shippers/import`.
-    - Require prior validation token.
-    - Support idempotency.
-    - Audit import results.
-
-3. [ ] Add shipper export.
-    - Create `GET /api/shippers/export`.
-    - Respect active filters and permissions.
-    - Redact restricted instructions, sensitive contacts, credential references, and internal notes when permission is missing.
-    - Audit export actions.
-
-4. [ ] Add shipper permissions.
+1. [ ] Add shipper permissions.
     - Define read, create, update, contact, pickup rule, access rule, commodity rule, document requirement, load default, restricted instruction, export, merge, archive, and admin permissions.
     - Enforce permissions in backend routes.
     - Enforce permissions in frontend controls.
     - Add permission tests.
 
-5. [ ] Add shipper tenant isolation tests.
+2. [ ] Add shipper tenant isolation tests.
     - Verify shippers are scoped by company.
     - Reject cross-company profile, contact, location, customer link, pickup rule, access rule, commodity rule, document requirement, load default, and export access.
     - Verify guessed ids fail safely.
     - Add negative tests.
 
-6. [ ] Add shipper database tables.
+3. [ ] Add shipper database tables.
     - Create migrations for shippers, shipper contacts, shipper locations, pickup rules, access rules, commodity rules, document requirements, load defaults, notes, performance snapshots, and audit events.
     - Include company scope on every table.
     - Add foreign keys where safe.
     - Add rollback notes.
 
-7. [ ] Add shipper indexes.
+4. [ ] Add shipper indexes.
     - Index company, shipper name, status, type, linked customer, default pickup location, owner, appointment required, last pickup, updated date, and risk state.
     - Add search indexes for legal name, DBA, contact, location, customer, commodity, and external id.
     - Document expected query plans.
     - Verify pagination performance.
 
-8. [ ] Add backend shipper list route.
+5. [ ] Add backend shipper list route.
     - Implement `GET /api/shippers`.
     - Support filters, sorting, cursor pagination, and permission-aware fields.
     - Return stable response envelope.
     - Add route tests.
 
-9. [ ] Add backend shipper detail route.
+6. [ ] Add backend shipper detail route.
     - Implement `GET /api/shippers/:id`.
     - Hydrate profile, contacts, locations, pickup rules, access rules, commodity rules, document requirements, load defaults, pickup history, performance, risk summary, and audit summary.
     - Keep expensive sections bounded.
     - Add not-found and cross-company tests.
 
-10. [ ] Add frontend shipper API types.
+7. [ ] Add frontend shipper API types.
     - Define shipper list response, shipper detail response, contact, location, pickup rules, access rules, commodity rules, document requirements, load defaults, performance, activity, and error types.
     - Default optional arrays to empty.
     - Keep nullable fields explicit.
     - Add deserialization tests.
 
-11. [ ] Add shipper command bar.
+8. [ ] Add shipper command bar.
     - Include search, status, customer, pickup location, appointment required, missing hours, missing documents, blocked, needs review, detention risk, owner, risk, sort, refresh, export, and new shipper controls.
     - Keep controls compact.
     - Persist state in URL.
     - Disable controls when permission is missing.
 
-12. [ ] Add shipper inspector sections.
+9. [ ] Add shipper inspector sections.
     - Add Profile, Customers, Pickup Locations, Contacts, Pickup Rules, Appointments, Access, Commodities, Documents, Load Defaults, Pickup History, Performance, Tasks, Activity, and Audit sections.
     - Keep sections dense and scannable.
     - Avoid nested cards.
     - Preserve scroll position where practical.
 
-13. [ ] Add shipper error handling.
+10. [ ] Add shipper error handling.
     - Use terse operator-facing errors.
     - Return stable machine error codes.
     - Include correlation id in backend responses.
     - Do not expose stack traces or secrets.
 
-14. [ ] Add idempotency for shipper mutations.
+11. [ ] Add idempotency for shipper mutations.
     - Require idempotency key for create, update, contact, location, pickup rule, access rule, commodity rule, document requirement, load default, block, archive, restore, import, merge, and export actions.
     - Store request hash and response summary.
     - Prevent duplicate side effects.
     - Add replay tests.
 
-15. [ ] Add CSRF protection for shipper mutations.
+12. [ ] Add CSRF protection for shipper mutations.
     - Require `x-sabertms-csrf: shippers.v1`.
     - Reject missing or invalid CSRF headers.
     - Document frontend header usage.
     - Add negative tests.
 
-16. [ ] Add shipper validation errors.
+13. [ ] Add shipper validation errors.
     - Define stable errors for missing name, invalid type, invalid status, duplicate shipper, invalid linked customer, invalid pickup location, invalid contact, invalid pickup rule, invalid access rule, invalid commodity rule, invalid document requirement, invalid load default, blocked shipper, permission denied, and cross-company forbidden.
     - Use the same errors in frontend validation where possible.
     - Avoid vague server failure messages.
     - Add tests for every validation error.
 
-17. [ ] Add shipper audit events.
+14. [ ] Add shipper audit events.
     - Persist audit events for all shipper mutations.
     - Include actor, company, route, operation, shipper id, field changes, idempotency key, correlation id, and timestamp.
     - Redact sensitive values.
     - Add tests for audit creation.
 
-18. [ ] Add shipper monitoring metrics.
+15. [ ] Add shipper monitoring metrics.
     - Emit list query latency, detail query latency, mutation failures, export row count, import failures, duplicate detections, blocked shippers, pickup rule blockers, and data quality issues.
     - Include route and company-safe labels.
     - Document thresholds.
     - Add log target names.
 
-19. [ ] Add shipper monitoring alerts.
+16. [ ] Add shipper monitoring alerts.
     - Alert on high error rate, slow queries, failed imports, failed exports, duplicate spike, blocked shipper spike, data quality issue spike, missed pickup spike, and cross-company access attempts.
     - Assign owner and severity.
     - Document response steps.
     - Add production blocker when alerts lack owners.
 
-20. [ ] Add shipper performance budgets.
+17. [ ] Add shipper performance budgets.
     - Define p95 and p99 budgets for list, detail, filters, pickup history, performance hydration, export, import validation, and mutations.
     - Document expected record volume.
     - Add query-plan verification.
     - Block release if budgets are not met.
 
-21. [ ] Add shipper browser support checks.
+18. [ ] Add shipper browser support checks.
     - Verify table scrolling, inspector scrolling, forms, modals, filters, and exports in supported browsers.
     - Verify mobile remains usable.
     - Avoid overlapping text and controls.
     - Document unsupported browser behavior.
 
-22. [ ] Add shipper accessibility checks.
+19. [ ] Add shipper accessibility checks.
     - Target WCAG AA.
     - Ensure keyboard navigation for table, filters, inspector sections, forms, and modals.
     - Add visible focus states.
     - Ensure labels and errors are screen-reader usable.
 
-23. [ ] Add shipper production runbook.
+20. [ ] Add shipper production runbook.
     - Document shipper route failures, pickup rule failures, data quality failures, import failures, export failures, duplicate merge issues, blocked shipper issues, and performance hydration failures.
     - Include diagnosis steps.
     - Include rollback or forward-fix steps.
     - Include smoke checks.
 
-24. [ ] Add shipper post-deploy smoke test.
+21. [ ] Add shipper post-deploy smoke test.
     - Verify authenticated session.
     - Verify shipper list.
     - Verify shipper detail.
     - Verify contacts, pickup locations, pickup rules, access rules, commodity rules, document requirements, load defaults, pickup history, and performance sections.
     - Verify permission-gated restricted instructions and credential references.
 
-25. [ ] Add shipper release blockers.
+22. [ ] Add shipper release blockers.
     - Block release on failed tests, missing route docs, broken auth, tenant isolation failure, unsafe migrations, demo data, missing audit, broken permissions, broken export redaction, invalid pickup rule behavior, or failed smoke checks.
     - Document blockers in a production checklist.
     - Require signoff before deploy.
     - Keep blockers current as tasks are completed.
 
-26. [ ] Add shipper route documentation.
+23. [ ] Add shipper route documentation.
     - Record every implemented Shippers browser route and API route in `apiroutes.md`.
     - Include request fields, response fields, permissions, stable errors, audit requirements, and route dependencies.
     - Update docs whenever routes change.
     - Treat missing route docs as a production blocker.
 
-27. [ ] Add shipper acceptance criteria.
+24. [ ] Add shipper acceptance criteria.
     - Define done criteria for directory, profile, linked customers, pickup locations, contacts, pickup rules, appointments, access, commodity rules, documents, load defaults, pickup history, performance, permissions, import, export, and monitoring.
     - Keep criteria measurable.
     - Link criteria to tests.
     - Review before production release.
 
-28. [ ] Add shipper lifecycle state machine.
+25. [ ] Add shipper lifecycle state machine.
     - Define allowed transitions between active, inactive, blocked, onboarding, needs review, archived, and restored states.
     - Reject blocked transitions with stable errors.
     - Document transition side effects.
     - Add state machine tests.
 
-29. [ ] Add shipper approval matrix.
+26. [ ] Add shipper approval matrix.
     - Define approvers by shipper type, risk level, blocked state, customer override, carrier restriction, restricted instructions, and pickup rule changes.
     - Route approvals to the correct owner.
     - Prevent unauthorized approvals.
     - Audit approval matrix changes.
 
-30. [ ] Add shipper master data governance.
+27. [ ] Add shipper master data governance.
     - Define source of truth for shipper master data.
     - Assign data steward and accountable owner fields.
     - Require approval for governed field changes.
     - Audit governance decisions.
 
-31. [ ] Add field-level shipper change history.
+28. [ ] Add field-level shipper change history.
     - Store previous value, new value, actor, timestamp, route, and reason for key shipper fields.
     - Redact sensitive previous and new values when permission is missing.
     - Show change history in the shipper inspector.
     - Add tests for change history redaction.
 
-32. [ ] Add canonical shipper status and type glossary.
+29. [ ] Add canonical shipper status and type glossary.
     - Define every machine status, machine type, and operator-facing label.
     - Include lifecycle, pickup rule, access, document, commodity, review, and risk states.
     - Document allowed transitions where applicable.
     - Add tests for label mapping.
 
-33. [ ] Add shipper seed and reference data policy.
+30. [ ] Add shipper seed and reference data policy.
     - Define allowed shipper types, status codes, pickup rule codes, access rule codes, commodity rule codes, document requirement codes, and review reason codes.
     - Separate production reference data from local test fixtures.
     - Prevent demo seed data from appearing in production.
     - Document reference data ownership.
 
-34. [ ] Add shipper role matrix.
+31. [ ] Add shipper role matrix.
     - Define roles for dispatcher, customer operations, carrier operations, warehouse operations, compliance, admin, and read-only users.
     - Map each role to shipper permissions.
     - Document restricted fields by role.
     - Add permission matrix tests.
 
-35. [ ] Add shipper data retention policy.
+32. [ ] Add shipper data retention policy.
     - Define retention periods for profile, contacts, pickup locations, pickup rules, access rules, commodity rules, document requirements, load defaults, performance, notes, and audit.
     - Respect legal hold overrides.
     - Document purge eligibility.
     - Add tests for retention classification.
 
-36. [ ] Add shipper purge workflow.
+33. [ ] Add shipper purge workflow.
     - Require admin permission and retention eligibility.
     - Preview affected records before purge.
     - Block purge when legal hold or active operational references exist.
     - Audit purge decisions.
 
-37. [ ] Add shipper legal hold.
+34. [ ] Add shipper legal hold.
     - Support legal hold state, reason, owner, effective date, and release approval.
     - Block purge and destructive edits while legal hold is active.
     - Surface legal hold in the inspector.
     - Audit legal hold changes.
 
-38. [ ] Add shipper API versioning.
+35. [ ] Add shipper API versioning.
     - Version shipper API response contracts.
     - Document supported and deprecated fields.
     - Preserve backward compatibility for active integrations.
     - Add contract tests for versioned responses.
 
-39. [ ] Add shipper sandbox record policy.
+36. [ ] Add shipper sandbox record policy.
     - Mark sandbox and test shipper records explicitly.
     - Prevent sandbox shippers from production loads, exports, pickup automations, EDI/API mappings, and customer notifications.
     - Hide sandbox records from default production views.
     - Audit sandbox record creation and use.
 
-40. [ ] Add customer-specific shipper overrides.
+37. [ ] Add customer-specific shipper overrides.
     - Store customer-specific pickup rules, access rules, document requirements, load defaults, notification preferences, and appointment behavior.
     - Apply overrides only for matching customer and shipper combinations.
     - Surface conflicts before load creation.
     - Audit customer-specific override changes.
 
-41. [ ] Add carrier-specific shipper restrictions.
+38. [ ] Add carrier-specific shipper restrictions.
     - Store carrier-specific pickup restrictions, access limits, blocked carriers, preferred carriers, and appointment handling rules.
     - Evaluate restrictions during carrier assignment.
     - Surface blockers in Loads and New Load.
     - Audit carrier-specific restriction changes.
 
-42. [ ] Add facility safety requirements.
+39. [ ] Add facility safety requirements.
     - Store PPE requirements, safety training requirements, check-in safety rules, dock safety notes, and incident escalation.
     - Show driver-facing safety requirements where permissioned.
     - Link safety requirements to pickup instructions.
     - Audit safety requirement changes.
 
-43. [ ] Add facility security requirements.
+40. [ ] Add facility security requirements.
     - Store guard shack process, gate code reference, badge requirement, seal requirement, escort requirement, restricted entrance, and security contact.
     - Permission-gate sensitive security fields.
     - Link security requirements to pickup instructions.
     - Audit security requirement changes.
 
-44. [ ] Add pickup appointment scheduling integration.
+41. [ ] Add pickup appointment scheduling integration.
     - Store scheduling provider, portal URL, credentials reference, enabled state, supported appointment types, and last sync state.
     - Link scheduling integration to New Load, Loads, and Tracking.
     - Surface scheduling failures without exposing credentials.
     - Audit integration changes.
 
-45. [ ] Add EDI/API tender intake shipper mapping.
+42. [ ] Add EDI/API tender intake shipper mapping.
     - Map inbound tender shipper fields to known shipper records and pickup locations.
     - Detect unknown, ambiguous, or conflicting shipper mappings.
     - Route mapping failures to EDI / Tenders review.
     - Audit mapping decisions.
 
-46. [ ] Add shipper API subscriptions.
+43. [ ] Add shipper API subscriptions.
     - Support shipper event subscriptions for profile changes, pickup rule changes, access rule changes, document requirement changes, load defaults, pickup events, and data quality issues.
     - Store endpoint, event types, status, owner, and last delivery state.
     - Redact subscription secrets.
     - Audit subscription changes.
 
-47. [ ] Add shipper webhook delivery history.
+44. [ ] Add shipper webhook delivery history.
     - Track webhook delivery attempts, status, response code, retry count, and failure reason.
     - Link failed deliveries to Tasks.
     - Redact payloads unless permissioned.
     - Add retry and suppression controls.
 
-48. [ ] Add shipper migration risk classification.
+45. [ ] Add shipper migration risk classification.
     - Classify shipper migrations as low, medium, or high risk.
     - Identify destructive changes, backfills, tenant isolation risk, data-loss risk, and rollback or forward-fix path.
     - Require extra verification for high-risk migrations.
     - Document route impact.
 
-49. [ ] Add shipper release phasing.
+46. [ ] Add shipper release phasing.
     - Define v1 required scope, v1 blockers, later hardening, and deferred scope.
     - Identify which shipper features must ship before production.
     - Link release phases to task numbers.
     - Review release phase before implementation batches.
 
-50. [ ] Add shipper owner labels.
+47. [ ] Add shipper owner labels.
     - Label each task and route by frontend, backend, middleware, database, docs, QA, DevOps, dispatch, customer operations, carrier operations, compliance, or warehouse operations owner.
     - Use owner labels for signoff.
     - Keep one accountable owner per production route.
     - Document owner changes.
 
-51. [ ] Add shipper risk labels.
+48. [ ] Add shipper risk labels.
     - Label tasks with security, migration, performance, external dependency, production deploy, compliance, pickup rules, EDI/API mapping, data quality, and restricted instruction risk.
     - Require extra verification for high-risk labels.
     - Use labels in release blockers.
     - Document risk acceptance.
 
-52. [ ] Add shipper dependency labels.
+49. [ ] Add shipper dependency labels.
     - Record dependencies between migrations, API routes, frontend views, pickup rules, access rules, document requirements, load defaults, EDI/API mapping, permissions, and monitoring.
     - Block tasks whose prerequisites are incomplete.
     - Use labels during implementation sequencing.
     - Keep dependency map current.
 
-53. [ ] Add shipper production signoff checklist.
+50. [ ] Add shipper production signoff checklist.
     - Require engineering, dispatch, customer operations, carrier operations, warehouse operations, compliance, QA, and DevOps signoff where applicable.
     - Include tests, route docs, migrations, smoke checks, monitoring, audit, permissions, EDI/API mapping, and rollback readiness.
     - Store signoff evidence.
     - Block release when signoff is incomplete.
 
-54. [ ] Add shipper manual QA script.
+51. [ ] Add shipper manual QA script.
     - Cover list, filters, sort, selection, inspector, create, edit, linked customers, pickup locations, contacts, pickup rules, access rules, commodity rules, documents, load defaults, import, export, and permissions.
     - Include negative tests for unauthorized fields and cross-company access.
     - Include mobile and desktop checks.
     - Document expected results.
 
-55. [ ] Add shipper data dictionary.
+52. [ ] Add shipper data dictionary.
     - Define every shipper field, data type, nullable state, source of truth, permission class, and owning route.
     - Include list, detail, contacts, pickup locations, pickup rules, access rules, commodity rules, document requirements, load defaults, performance, risk, and audit fields.
     - Keep machine values and operator-facing labels separate.
     - Treat missing dictionary entries as a documentation blocker.
 
-56. [ ] Add shipper observability dashboard.
+53. [ ] Add shipper observability dashboard.
     - Define where shipper metrics, alerts, errors, and slow route signals are viewed.
     - Include list latency, detail latency, mutation failures, import failures, export failures, duplicate detections, pickup rule blockers, EDI/API mapping failures, and data quality issues.
     - Link dashboard panels to runbook sections.
     - Treat missing observability dashboard as a production blocker.
 
-57. [ ] Add shipper rollback validation checklist.
+54. [ ] Add shipper rollback validation checklist.
     - Verify previous application revision can read shipper routes after rollback.
     - Verify migrations have rollback or forward-fix notes.
     - Verify shipper list, detail, contacts, pickup locations, pickup rules, access rules, commodity rules, documents, and load defaults after rollback.
     - Document rollback validation evidence.
 
-58. [ ] Add shipper privacy and security review.
+55. [ ] Add shipper privacy and security review.
     - Review restricted instructions, gate/security fields, credential references, contacts, internal notes, EDI/API mappings, and customer/carrier links.
     - Verify field-level redaction and export redaction.
     - Verify audit logs do not expose secrets or restricted values.
     - Require signoff before production release.
 
-59. [ ] Add shipper operational acceptance criteria by role.
+56. [ ] Add shipper operational acceptance criteria by role.
     - Define acceptance checks for dispatcher, customer operations, carrier operations, warehouse operations, compliance, admin, and read-only users.
     - Include allowed actions, restricted actions, and expected visible fields.
     - Link each role check to manual QA.
     - Require role-based signoff.
 
-60. [ ] Add shipper training and support notes.
+57. [ ] Add shipper training and support notes.
     - Document how operators use directory, filters, inspector, linked customers, pickup locations, contacts, pickup rules, access rules, commodity rules, documents, load defaults, import, and export.
     - Include common failure states and support escalation path.
     - Keep notes terse and production-focused.
     - Review notes before rollout.
 
-61. [ ] Add shipper test fixture strategy.
+58. [ ] Add shipper test fixture strategy.
     - Create realistic non-demo fixtures for local and automated tests.
     - Cover active, blocked, onboarding, needs-review, customer-linked, third-party, warehouse, manufacturer, appointment-required, restricted-access, hazmat, and missing-setup shippers.
     - Ensure fixtures never use real customer, carrier, contact, credential, or restricted instruction data.
     - Document fixture refresh process.
 
-62. [ ] Add shipper stale data review cycle.
+59. [ ] Add shipper stale data review cycle.
     - Flag shippers whose profile, contacts, pickup locations, pickup rules, access rules, commodity rules, document requirements, load defaults, or customer links have not been reviewed within policy.
     - Route stale data reviews to shipper owners.
     - Track review completion and next review date.
     - Audit review outcomes.
 
-63. [ ] Add shipper data ownership labels.
+60. [ ] Add shipper data ownership labels.
     - Label each shipper section with accountable owner group.
     - Use ownership labels in tasks, approvals, data quality issues, and audit.
     - Show ownership in the inspector.
     - Add tests for owner routing.
 
-64. [ ] Add shipper final definition of production ready.
+61. [ ] Add shipper final definition of production ready.
     - Define the complete production-ready checklist for the Shippers tab.
     - Include implemented routes, tests, migrations, route docs, permissions, audit, monitoring, rollback, pickup rule behavior, EDI/API mapping, privacy review, QA, signoff, and no demo data.
     - Block production release until every required item is complete.
     - Store final signoff evidence.
 
-65. [ ] Consolidate overlapping Shipper tasks before implementation.
+62. [ ] Consolidate overlapping Shipper tasks before implementation.
     - Review all Shipper tasks for duplicate or overlapping scope.
     - Merge repeated requirements without losing acceptance criteria.
     - Preserve route, permission, audit, testing, pickup rule, access rule, EDI/API mapping, data quality, and production-readiness requirements.
