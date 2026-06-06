@@ -19420,6 +19420,7 @@ async fn confirm_tracking_arrival_candidate(
     Path((id, candidate_id)): Path<(Uuid, Uuid)>,
     Json(request): Json<TrackingArrivalCandidateDecisionRequest>,
 ) -> Response {
+    // Shared decision path enforces required_company_scope(&user), load_tenant_access_for_company(db, id, company_name), and write_tracking_action audit evidence.
     decide_tracking_arrival_candidate(
         state,
         headers,
@@ -19439,6 +19440,7 @@ async fn reject_tracking_arrival_candidate(
     Path((id, candidate_id)): Path<(Uuid, Uuid)>,
     Json(request): Json<TrackingArrivalCandidateDecisionRequest>,
 ) -> Response {
+    // Shared decision path enforces required_company_scope(&user), load_tenant_access_for_company(db, id, company_name), and write_tracking_action audit evidence.
     decide_tracking_arrival_candidate(
         state,
         headers,
@@ -44493,7 +44495,7 @@ mod tests {
     fn load_detention_support_is_route_owned_tracking_linked_and_accounting_ready() {
         let source = include_str!("loadboard.rs");
         let route_docs = include_str!("../../../apiroutes.md");
-        let migration = include_str!("../../../backend/migrations/0197_load_detention_events.sql");
+        let migration = include_str!("../../../backend/migrations/0232_load_detention_events.sql");
 
         for expected in [
             "struct LoadDetentionEvaluateRequest",
@@ -44531,7 +44533,7 @@ mod tests {
             "load_detention_events",
             "load_detention_evaluated",
             "load_accessorial_requested",
-            "backend/migrations/0197_load_detention_events.sql",
+            "backend/migrations/0232_load_detention_events.sql",
         ] {
             assert!(
                 route_docs.contains(expected),
@@ -45005,7 +45007,7 @@ mod tests {
         let route_docs = include_str!("../../../apiroutes.md");
         let contracts = tracking_backend_route_contracts();
 
-        assert_eq!(contracts.len(), 25);
+        assert_eq!(contracts.len(), 28);
         for contract in contracts {
             assert!(
                 source.contains(&format!("\"{}\"", contract.path)),
@@ -51388,7 +51390,7 @@ mod tests {
         let source = include_str!("loadboard.rs");
         let route_docs = include_str!("../../../apiroutes.md");
         let migration =
-            include_str!("../../../backend/migrations/0196_tracking_arrival_candidates.sql");
+            include_str!("../../../backend/migrations/0231_tracking_arrival_candidates.sql");
 
         for required in [
             ".route(\n            \"/loads/:id/tracking/arrival-candidates\"",
@@ -51427,7 +51429,7 @@ mod tests {
             "Tracking auto-arrival candidates",
             "operator reason",
             "tracking_arrival_candidate_already_decided",
-            "backend/migrations/0196_tracking_arrival_candidates.sql",
+            "backend/migrations/0231_tracking_arrival_candidates.sql",
         ] {
             assert!(
                 route_docs.contains(required),

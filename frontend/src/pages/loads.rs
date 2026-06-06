@@ -14646,7 +14646,14 @@ mod tests {
             "1 tender available"
         );
 
-        for state in ["idle", "loading", "empty", "error", "offline", "unauthorized"] {
+        for state in [
+            "idle",
+            "loading",
+            "empty",
+            "error",
+            "offline",
+            "unauthorized",
+        ] {
             let label = new_load_source_choice_status_label("template", state, 0);
             assert!(!label.to_ascii_lowercase().contains("error:"));
             assert_ne!(label, state);

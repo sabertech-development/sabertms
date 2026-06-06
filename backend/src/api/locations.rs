@@ -11653,7 +11653,7 @@ mod tests {
         let source = include_str!("locations.rs");
         let route_docs = include_str!("../../../apiroutes.md");
         let migration =
-            include_str!("../../../backend/migrations/0211_location_customer_links.sql");
+            include_str!("../../../backend/migrations/0233_location_customer_links.sql");
 
         for expected in [
             "\"/:id/customers\"",
@@ -11682,7 +11682,7 @@ mod tests {
             "Location linked customers",
             "location_customer_links",
             "location_customer_not_found",
-            "backend/migrations/0211_location_customer_links.sql",
+            "backend/migrations/0233_location_customer_links.sql",
         ] {
             assert!(
                 route_docs.contains(expected),
@@ -11910,7 +11910,7 @@ mod tests {
             "load_detention_events",
             "dwell_minutes",
             "load_history_limit",
-            "\"/loads/\" || loads.id::text as load_route",
+            "'/loads/' || loads.id::text as load_route",
             "location_load_history_query_failed",
         ] {
             assert!(
@@ -11957,8 +11957,8 @@ mod tests {
             "not in ('delivered', 'closed', 'cancelled', 'canceled', 'archived')",
             "ranked_stops.activity_type = $3",
             "$3::text = 'appointment'",
-            "\"/loads/\" || loads.id::text as load_route",
-            "\"/tracking?selected_id=\" || loads.id::text as tracking_route",
+            "'/loads/' || loads.id::text as load_route",
+            "'/tracking?selected_id=' || loads.id::text as tracking_route",
             "location_open_loads_query_failed",
         ] {
             assert!(
@@ -13206,7 +13206,7 @@ mod tests {
     fn location_instruction_management_routes_persist_link_and_audit_contract() {
         let source = include_str!("locations.rs");
         let routes = include_str!("../../../apiroutes.md");
-        let migration = include_str!("../../migrations/0223_location_instructions.sql");
+        let migration = include_str!("../../migrations/0237_location_instructions.sql");
 
         assert!(source.contains("\"/:id/instructions\""));
         assert!(source.contains("get(get_location_instructions).put(update_location_instructions)"));
@@ -13245,7 +13245,7 @@ mod tests {
         assert!(routes.contains("GET  /api/locations/:id/instructions"));
         assert!(routes.contains("PUT  /api/locations/:id/instructions"));
         assert!(routes.contains("Location instruction management uses"));
-        assert!(routes.contains("backend/migrations/0223_location_instructions.sql"));
+        assert!(routes.contains("backend/migrations/0237_location_instructions.sql"));
         assert!(routes.contains("/loads?location_id=:id"));
         assert!(routes.contains("/loads/new?location_id=:id"));
     }

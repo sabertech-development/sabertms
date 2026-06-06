@@ -92,6 +92,8 @@ mod route_integration_tests {
 
     #[tokio::test]
     async fn search_api_routes_require_authentication_before_data_access() {
+        // Route smoke contract: /api/loadboard/loads/{id}/tracking/arrival-candidates/:candidate_id/confirm
+        // Route smoke contract: /api/loadboard/loads/{id}/tracking/arrival-candidates/:candidate_id/reject
         let id = Uuid::from_u128(1);
         let routes = [
             (Method::GET, "/api/search?q=SBR".to_string(), None),
@@ -279,7 +281,87 @@ mod route_integration_tests {
                 ),
             ),
             (Method::GET, format!("/api/assets/{id}/maintenance"), None),
+            (
+                Method::GET,
+                format!("/api/assets/{id}/setup-completeness"),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("/api/assets/{id}/duplicate-candidates"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/assets/{id}/duplicate-review"),
+                Some(
+                    r#"{"candidate_id":"00000000-0000-0000-0000-000000000004","action":"needs_merge_review","match_fields":["unit_number","vin_or_serial"],"note":"Review duplicate evidence before any manual merge decision"}"#,
+                ),
+            ),
+            (Method::GET, format!("/api/assets/{id}/inspections"), None),
+            (
+                Method::POST,
+                format!("/api/assets/{id}/inspections"),
+                Some(
+                    r#"{"inspection_date":"2026-06-05","inspector":"Alex Inspector","result":"failed","defects":"Brake leak at left rear chamber","document_ids":["00000000-0000-4000-8000-000000000201"],"next_due_date":"2026-07-05","reason":"DOT annual inspection"}"#,
+                ),
+            ),
+            (Method::GET, format!("/api/assets/{id}/risk-flags"), None),
+            (
+                Method::GET,
+                format!("/api/assets/{id}/out-of-service"),
+                None,
+            ),
+            (
+                Method::PUT,
+                format!("/api/assets/{id}/out-of-service"),
+                Some(
+                    r#"{"out_of_service":true,"reason":"Engine derate during roadside inspection","owner":"Fleet Maintenance","expected_return":"2026-06-06T18:00:00Z","blocker_type":"safety","notes":"Tow scheduled"}"#,
+                ),
+            ),
             (Method::GET, format!("/api/assets/{id}/documents"), None),
+            (
+                Method::POST,
+                format!("/api/assets/{id}/documents"),
+                Some(
+                    r#"{"document_type":"registration","file_name":"registration.pdf","content_type":"application/pdf","file_size_bytes":240000,"file_hash":"0123456789abcdef","source":"upload"}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                format!("/api/assets/{id}/tracking-provider"),
+                None,
+            ),
+            (
+                Method::PUT,
+                format!("/api/assets/{id}/tracking-provider"),
+                Some(
+                    r#"{"provider_key":"samsara","provider_type":"gps","provider_status":"active","device_id":"DEV-100","provider_account_ref":"acct-100","provider_secret_ref":"asset-tracking-secret-v1","last_sync_at":"2026-06-05T12:00:00Z","signal_health":"healthy","notes":"Primary GPS device"}"#,
+                ),
+            ),
+            (Method::GET, format!("/api/assets/{id}/telematics"), None),
+            (
+                Method::GET,
+                format!("/api/assets/{id}/location-history"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/assets/{id}/location-history"),
+                Some(
+                    r#"{"location_timestamp":"2026-06-05T12:00:00Z","source":"manual","confidence":"manual","city":"Dallas","state":"TX","latitude":32.7767,"longitude":-96.7970,"related_load_id":"LD-100","reason":"Dispatcher check call"}"#,
+                ),
+            ),
+            (Method::GET, format!("/api/assets/{id}/utilization"), None),
+            (Method::GET, format!("/api/assets/{id}/load-history"), None),
+            (Method::GET, format!("/api/assets/{id}/costs"), None),
+            (
+                Method::PUT,
+                format!("/api/assets/{id}/costs"),
+                Some(
+                    r#"{"ownership_cost_amount":1500,"lease_cost_amount":1200,"maintenance_cost_amount":800,"downtime_cost_amount":250,"operating_cost_amount":3200,"currency":"USD","cost_period":"monthly","notes":"Lease plus maintenance refresh","reason":"Finance monthly refresh"}"#,
+                ),
+            ),
             (
                 Method::POST,
                 format!("/api/assets/{id}/maintenance"),
@@ -289,7 +371,7 @@ mod route_integration_tests {
             ),
             (
                 Method::PATCH,
-                format!("/api/assets/{id}/maintenance/{{maintenance_id}}"),
+                format!("/api/assets/{id}/maintenance/00000000-0000-0000-0000-000000000002"),
                 Some(
                     r#"{"status":"closed","vendor":"Dallas Fleet Shop","estimated_return":"2026-06-06T18:00:00Z","notes":"Repair complete and asset released","hold":false,"reason":"Repair complete"}"#,
                 ),
@@ -299,6 +381,53 @@ mod route_integration_tests {
                 format!("/api/assets/{id}/maintenance-schedule"),
                 Some(
                     r#"{"schedule_name":"A Service","interval_days":90,"interval_miles":25000,"interval_engine_hours":500,"interval_reefer_hours":300,"last_service_date":"2026-03-01","last_service_mileage":100000,"last_service_engine_hours":4500,"last_service_reefer_hours":900,"current_mileage":124500,"current_engine_hours":4980,"current_reefer_hours":1180,"reminder_lead_days":14,"reminder_lead_miles":1000,"reminder_lead_engine_hours":50,"reminder_lead_reefer_hours":25,"task_queue":"maintenance","notes":"Quarterly PM"}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                format!("/api/assets/{id}/maintenance-hold"),
+                None,
+            ),
+            (
+                Method::PUT,
+                format!("/api/assets/{id}/maintenance-hold"),
+                Some(
+                    r#"{"active":true,"source_type":"manual","reason":"PM teardown waiting on parts","owner":"Fleet Maintenance","expected_release":"2026-06-08T18:00:00Z","notes":"Parts ordered"}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                format!("/api/assets/{id}/compliance-hold"),
+                None,
+            ),
+            (
+                Method::PUT,
+                format!("/api/assets/{id}/compliance-hold"),
+                Some(
+                    r#"{"active":true,"source_type":"registration_expired","reason":"Registration expired at renewal cutoff","owner":"Compliance","expected_release":"2026-06-08T18:00:00Z","notes":"Renewal packet requested"}"#,
+                ),
+            ),
+            (Method::GET, format!("/api/assets/{id}/dispatch-hold"), None),
+            (
+                Method::PUT,
+                format!("/api/assets/{id}/dispatch-hold"),
+                Some(
+                    r#"{"active":true,"reason":"Reserved for high-priority outbound recovery","owner":"Dispatch Desk","expected_release":"2026-06-08T18:00:00Z","notes":"Hold visible to Loads and assignments"}"#,
+                ),
+            ),
+            (Method::GET, format!("/api/assets/{id}/retirement"), None),
+            (
+                Method::PUT,
+                format!("/api/assets/{id}/retirement"),
+                Some(
+                    r#"{"reason":"Unit sold at auction after replacement","retired_date":"2026-06-05","owner":"Fleet Ops","notes":"Historical loads and documents retained"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/assets/{id}/retirement/restore"),
+                Some(
+                    r#"{"reason":"Asset returned from sale hold and compliance reviewed","compliance_readiness_confirmed":true,"notes":"Availability recalculated after restore"}"#,
                 ),
             ),
             (
@@ -331,7 +460,7 @@ mod route_integration_tests {
             ),
             (
                 Method::PATCH,
-                format!("/api/assets/{id}/assignments/{{assignment_id}}"),
+                format!("/api/assets/{id}/assignments/00000000-0000-0000-0000-000000000003"),
                 Some(r#"{"reason":"Load delivered and asset released"}"#),
             ),
             (Method::GET, "/api/loadboard/search?q=SBR".to_string(), None),
@@ -805,6 +934,21 @@ mod route_integration_tests {
                 Some(
                     r#"{"geofence_id":"00000000-0000-0000-0000-000000000001","provider_event_id":"evt-1","event_type":"enter","occurred_at":"2026-05-30T12:00:00Z","source":"gps","expected_updated_at":"2026-05-30T11:00:00Z"}"#,
                 ),
+            ),
+            (
+                Method::GET,
+                format!("/api/loadboard/loads/{id}/tracking/arrival-candidates"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/arrival-candidates/{id}/confirm"),
+                Some(r#"{"reason":"Confirmed with facility"}"#),
+            ),
+            (
+                Method::POST,
+                format!("/api/loadboard/loads/{id}/tracking/arrival-candidates/{id}/reject"),
+                Some(r#"{"reason":"Carrier confirmed not arrived"}"#),
             ),
             (
                 Method::GET,

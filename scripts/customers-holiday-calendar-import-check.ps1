@@ -11,7 +11,7 @@ function Assert-Contains {
 
 $backend = 'backend/src/api/customers.rs'
 $frontend = 'frontend/src/pages/customers.rs'
-$migration = 'backend/migrations/0224_customer_holiday_calendar_imports.sql'
+$migration = 'backend/migrations/0238_customer_holiday_calendar_imports.sql'
 $routeDocs = 'docs/customers-route-documentation.md'
 $apiRoutes = 'apiroutes.md'
 $featureDoc = 'docs/customers-holiday-calendar-import.md'
@@ -93,7 +93,7 @@ foreach ($path in @($routeDocs, $apiRoutes, $featureDoc)) {
     )) { Assert-Contains $path $needle 'documentation holiday calendar import contract' }
 }
 
-Assert-Contains $rollback '0224_customer_holiday_calendar_imports.sql' 'rollback classification'
-Assert-Contains $manifest '0224_customer_holiday_calendar_imports.sql' 'migration manifest'
+Assert-Contains $rollback '0238_customer_holiday_calendar_imports.sql' 'rollback classification'
+Assert-Contains $manifest '0238_customer_holiday_calendar_imports.sql' 'migration manifest'
 
 Write-Output 'Customers holiday calendar import contract passed.'

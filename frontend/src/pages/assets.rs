@@ -32,6 +32,7 @@ const COLUMNS: &[&str] = &[
     "Movement",
     "Owner",
     "Risk",
+    "Setup",
 ];
 const ASSET_TYPE_FILTERS: &[(&str, &str)] = &[
     ("", "All types"),
@@ -144,6 +145,7 @@ struct AssetMaintenanceSummaryResponse {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct AssetMaintenanceSummaryRow {
+    #[allow(dead_code)]
     asset_id: String,
     unit_number: String,
     #[serde(default)]
@@ -322,6 +324,8 @@ struct AssetRow {
     owner: Option<String>,
     #[serde(default)]
     risk_flags: Option<String>,
+    #[serde(default)]
+    setup_blockers: Option<String>,
     #[serde(default)]
     updated_at: Option<String>,
     #[serde(default)]
@@ -1579,6 +1583,7 @@ fn asset_directory_cells(asset: &AssetRow) -> Vec<String> {
         asset_cell(asset.last_movement.clone()),
         asset_cell(asset.owner.clone()),
         asset_cell(asset.risk_flags.clone()),
+        asset_cell(asset.setup_blockers.clone()),
     ]
 }
 
@@ -1699,6 +1704,10 @@ fn asset_profile_rows(asset: &AssetRow, permissions: &[String]) -> Vec<(String, 
             "Ownership cost".to_string(),
             sensitive(asset.ownership_cost.clone()),
         ),
+        (
+            "Setup blockers".to_string(),
+            asset_cell(asset.setup_blockers.clone()),
+        ),
     ]
 }
 
@@ -1706,6 +1715,10 @@ fn asset_profile_links(asset: &AssetRow) -> Vec<(String, String)> {
     let id = urlencoding::encode(asset.id.as_str()).to_string();
     vec![
         ("Loads".to_string(), format!("/loads?asset={id}")),
+        (
+            "Setup".to_string(),
+            format!("/assets/{id}/setup-completeness"),
+        ),
         ("Documents".to_string(), format!("/documents?asset={id}")),
         (
             "Maintenance".to_string(),
@@ -2197,6 +2210,7 @@ mod tests {
             last_movement: Some("2026-05-28".to_string()),
             owner: Some("Saber Fleet".to_string()),
             risk_flags: Some("maintenance due".to_string()),
+            setup_blockers: Some("Registration document missing".to_string()),
             updated_at: None,
             plate_state: None,
             make: None,
@@ -2242,6 +2256,7 @@ mod tests {
                 "2026-05-28",
                 "Saber Fleet",
                 "maintenance due",
+                "Registration document missing",
             ]
         );
         assert_eq!(asset_selected_href(&row), "/assets?selected_id=asset%201");
@@ -2358,6 +2373,7 @@ mod tests {
                 last_movement: Some("2026-05-28".to_string()),
                 owner: Some("Zeta".to_string()),
                 risk_flags: None,
+                setup_blockers: None,
                 updated_at: Some("2026-05-27T12:00:00Z".to_string()),
                 plate_state: None,
                 make: None,
@@ -2405,6 +2421,7 @@ mod tests {
                 last_movement: Some("2026-05-29".to_string()),
                 owner: Some("Alpha".to_string()),
                 risk_flags: None,
+                setup_blockers: None,
                 updated_at: Some("2026-05-28T12:00:00Z".to_string()),
                 plate_state: None,
                 make: None,
@@ -2463,6 +2480,10 @@ mod tests {
         assert!(
             readonly_rows.contains(&("Last known location".to_string(), "Dallas, TX".to_string()))
         );
+        assert!(readonly_rows.contains(&(
+            "Setup blockers".to_string(),
+            "Registration document missing".to_string()
+        )));
 
         let sensitive_rows = asset_profile_rows(&asset, &sensitive);
         assert!(sensitive_rows.contains(&("Ownership cost".to_string(), "$1,250/mo".to_string())));
@@ -2477,6 +2498,10 @@ mod tests {
             asset_profile_links(&asset),
             vec![
                 ("Loads".to_string(), "/loads?asset=asset-100".to_string()),
+                (
+                    "Setup".to_string(),
+                    "/assets/asset-100/setup-completeness".to_string()
+                ),
                 (
                     "Documents".to_string(),
                     "/documents?asset=asset-100".to_string()
@@ -2672,6 +2697,7 @@ mod tests {
             last_movement: Some("2026-05-28".to_string()),
             owner: Some("Saber Fleet".to_string()),
             risk_flags: Some("maintenance due".to_string()),
+            setup_blockers: Some("Registration document missing".to_string()),
             updated_at: Some("2026-05-28T12:00:00Z".to_string()),
             plate_state: Some("TX".to_string()),
             make: Some("Freightliner".to_string()),

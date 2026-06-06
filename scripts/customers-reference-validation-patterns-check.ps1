@@ -11,7 +11,7 @@ function Assert-Contains {
 
 $backend = 'backend/src/api/customers.rs'
 $frontend = 'frontend/src/pages/customers.rs'
-$migration = 'backend/migrations/0219_customer_reference_validation_patterns.sql'
+$migration = 'backend/migrations/0236_customer_reference_validation_patterns.sql'
 $routeDocs = 'docs/customers-route-documentation.md'
 $apiRoutes = 'apiroutes.md'
 $featureDoc = 'docs/customers-reference-validation-patterns.md'
@@ -95,7 +95,7 @@ foreach ($path in @($routeDocs, $apiRoutes, $featureDoc)) {
     )) { Assert-Contains $path $needle 'documentation reference validation pattern contract' }
 }
 
-Assert-Contains $rollback '0219_customer_reference_validation_patterns.sql' 'rollback classification'
-Assert-Contains $manifest '0219_customer_reference_validation_patterns.sql' 'migration manifest'
+Assert-Contains $rollback '0236_customer_reference_validation_patterns.sql' 'rollback classification'
+Assert-Contains $manifest '0236_customer_reference_validation_patterns.sql' 'migration manifest'
 
 Write-Output 'Customers reference validation patterns contract passed.'

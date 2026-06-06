@@ -4,7 +4,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch},
+    routing::{get, patch, post},
     Json, Router,
 };
 use chrono::{DateTime, NaiveDate, Utc};
@@ -54,6 +54,36 @@ pub fn shipper_routes() -> Router<AppState> {
         .route(
             "/:id/missed-pickups",
             get(get_shipper_missed_pickup_analytics),
+        )
+        .route("/:id/risk-flags", get(get_shipper_risk_flags))
+        .route("/:id/data-quality", get(get_shipper_data_quality))
+        .route(
+            "/:id/block",
+            get(get_shipper_block).post(post_shipper_block),
+        )
+        .route("/:id/block/restore", post(post_shipper_block_restore))
+        .route(
+            "/:id/needs-review",
+            get(get_shipper_needs_review).post(post_shipper_needs_review),
+        )
+        .route(
+            "/:id/needs-review/complete",
+            post(post_shipper_needs_review_complete),
+        )
+        .route(
+            "/:id/archive",
+            get(get_shipper_archive).post(post_shipper_archive),
+        )
+        .route("/:id/archive/restore", post(post_shipper_archive_restore))
+        .route(
+            "/:id/duplicate-candidates",
+            get(get_shipper_duplicate_candidates),
+        )
+        .route("/:id/duplicate-review", post(review_shipper_duplicate))
+        .route("/:id/merge", post(merge_shipper))
+        .route(
+            "/:id/tasks",
+            get(list_shipper_tasks).post(create_shipper_task),
         )
         .route(
             "/:id/pickup-rules",
@@ -129,6 +159,8 @@ pub struct ShipperRecord {
     pub linked_customer_ids: Option<String>,
     pub linked_customer_rule_profiles: Option<String>,
     pub open_pickup_loads: Option<i64>,
+    pub open_task_count: Option<i64>,
+    pub tasks_route: Option<String>,
     pub appointment_required: Option<bool>,
     pub pickup_hours_status: Option<String>,
     pub dock_restrictions: Option<String>,
@@ -219,6 +251,306 @@ pub struct ShipperUpdateRequest {
 pub struct ShipperUpdateResponse {
     pub shipper: ShipperRecord,
     pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone, PartialEq)]
+pub struct ShipperBlockRecord {
+    pub id: Uuid,
+    pub shipper_id: Uuid,
+    pub block_state: String,
+    pub reason: String,
+    pub owner: String,
+    pub effective_date: NaiveDate,
+    pub expires_at: Option<NaiveDate>,
+    pub restored_at: Option<DateTime<Utc>>,
+    pub restore_reason: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperBlockResponse {
+    pub shipper_id: Uuid,
+    pub block: Option<ShipperBlockRecord>,
+    pub blocks_new_pickup_use: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperBlockRequest {
+    pub reason: Option<String>,
+    pub owner: Option<String>,
+    pub effective_date: Option<String>,
+    pub expires_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperBlockUpdateResponse {
+    pub shipper_id: Uuid,
+    pub block: ShipperBlockRecord,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperBlockRestoreRequest {
+    pub restore_reason: Option<String>,
+    pub restore_status: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperBlockRestoreResponse {
+    pub shipper_id: Uuid,
+    pub block: ShipperBlockRecord,
+    pub restored_status: String,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone, PartialEq)]
+pub struct ShipperNeedsReviewRecord {
+    pub id: Uuid,
+    pub shipper_id: Uuid,
+    pub review_state: String,
+    pub source: String,
+    pub reason: String,
+    pub owner: String,
+    pub due_date: Option<NaiveDate>,
+    pub next_review_date: Option<NaiveDate>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub completion_reason: Option<String>,
+    pub task_id: Option<Uuid>,
+    pub notes: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperNeedsReviewResponse {
+    pub shipper_id: Uuid,
+    pub review: Option<ShipperNeedsReviewRecord>,
+    pub task_route: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperNeedsReviewRequest {
+    pub reason: Option<String>,
+    pub owner: Option<String>,
+    pub source: Option<String>,
+    pub due_date: Option<String>,
+    pub next_review_date: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperNeedsReviewUpdateResponse {
+    pub shipper_id: Uuid,
+    pub review: ShipperNeedsReviewRecord,
+    pub task_route: String,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperNeedsReviewCompleteRequest {
+    pub completion_reason: Option<String>,
+    pub next_review_date: Option<String>,
+    pub restore_status: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperNeedsReviewCompleteResponse {
+    pub shipper_id: Uuid,
+    pub review: ShipperNeedsReviewRecord,
+    pub restored_status: String,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone, PartialEq)]
+pub struct ShipperArchiveRecord {
+    pub id: Uuid,
+    pub shipper_id: Uuid,
+    pub archive_state: String,
+    pub reason: String,
+    pub owner: String,
+    pub archived_at: DateTime<Utc>,
+    pub restored_at: Option<DateTime<Utc>>,
+    pub restore_reason: Option<String>,
+    pub restore_status: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperArchiveResponse {
+    pub shipper_id: Uuid,
+    pub archive: Option<ShipperArchiveRecord>,
+    pub blocks_new_pickup_use: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperArchiveRequest {
+    pub reason: Option<String>,
+    pub owner: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperArchiveUpdateResponse {
+    pub shipper_id: Uuid,
+    pub archive: ShipperArchiveRecord,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperArchiveRestoreRequest {
+    pub restore_reason: Option<String>,
+    pub restore_status: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperArchiveRestoreResponse {
+    pub shipper_id: Uuid,
+    pub archive: ShipperArchiveRecord,
+    pub restored_status: String,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct ShipperDuplicateCandidateRecord {
+    pub candidate_id: Uuid,
+    pub candidate_name: String,
+    pub candidate_status: String,
+    pub candidate_route: String,
+    pub legal_name: Option<String>,
+    pub dba_name: Option<String>,
+    pub linked_customer: Option<String>,
+    pub pickup_location: Option<String>,
+    pub contact: Option<String>,
+    pub external_id: Option<String>,
+    pub match_fields: Vec<String>,
+    pub match_score: i32,
+    pub merge_review_route: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperDuplicateCandidatesResponse {
+    pub shipper_id: Uuid,
+    pub candidates: Vec<ShipperDuplicateCandidateRecord>,
+    pub duplicate_review_route: String,
+    pub auto_merge_allowed: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperDuplicateReviewRequest {
+    pub candidate_id: Option<Uuid>,
+    pub action: String,
+    #[serde(default)]
+    pub match_fields: Vec<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperDuplicateReviewResponse {
+    pub shipper_id: Uuid,
+    pub candidate_id: Uuid,
+    pub action: String,
+    pub audited: bool,
+    pub auto_merged: bool,
+    pub merge_route: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperMergeRequest {
+    pub duplicate_shipper_id: Option<Uuid>,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub preview_acknowledged: bool,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct ShipperMergePreview {
+    pub survivor_shipper_id: Uuid,
+    pub duplicate_shipper_id: Uuid,
+    pub affected_loads: i64,
+    pub affected_customers: i64,
+    pub affected_locations: i64,
+    pub affected_contacts: i64,
+    pub affected_documents: i64,
+    pub affected_tasks: i64,
+    pub affected_rules: i64,
+    pub affected_defaults: i64,
+    pub affected_audit_records: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ShipperMergeImpact {
+    pub preview: ShipperMergePreview,
+    pub irreversible: bool,
+    pub affected_sections: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperMergeResponse {
+    pub survivor_shipper_id: Uuid,
+    pub duplicate_shipper_id: Uuid,
+    pub impact: ShipperMergeImpact,
+    pub merged: bool,
+    pub archived_duplicate: bool,
+    pub audit_written: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperTaskListQuery {
+    pub limit: Option<i64>,
+    pub include_closed: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ShipperTaskCreateRequest {
+    pub title: String,
+    pub condition: String,
+    pub task_type: Option<String>,
+    pub priority: Option<String>,
+    pub queue: Option<String>,
+    pub assigned_user_id: Option<Uuid>,
+    pub due_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct ShipperTaskRecord {
+    pub task_id: Uuid,
+    pub title: String,
+    pub status: String,
+    pub task_type: Option<String>,
+    pub priority: Option<String>,
+    pub queue: Option<String>,
+    pub assigned_user_id: Option<Uuid>,
+    pub assigned_user_email: Option<String>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub condition: String,
+    pub route: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperTaskListResponse {
+    pub shipper_id: Uuid,
+    pub tasks: Vec<ShipperTaskRecord>,
+    pub open_task_count: i64,
+    pub task_create_route: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperTaskCreateResponse {
+    pub shipper_id: Uuid,
+    pub task: ShipperTaskRecord,
+    pub duplicate_blocked: bool,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -716,6 +1048,119 @@ pub struct ShipperMissedPickupAnalyticsResponse {
 struct ShipperMissedPickupAnalyticsSourceRow {
     shipper_name: String,
     pickup_load_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct ShipperRiskFlagRecord {
+    pub code: String,
+    pub label: String,
+    pub severity: String,
+    pub source: String,
+    pub detail: Option<String>,
+    pub route: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ShipperRiskFlagsResponse {
+    pub shipper_id: Uuid,
+    pub shipper_name: String,
+    pub risk_flags: Vec<ShipperRiskFlagRecord>,
+    pub risk_score: i64,
+    pub detention_risk: Option<String>,
+    pub table_route: String,
+    pub inspector_route: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ShipperRiskFlagInputs {
+    blocked_status: bool,
+    missing_pickup_location: bool,
+    missing_contact: bool,
+    missing_hours: bool,
+    appointment_required_without_method: bool,
+    missing_documents: bool,
+    high_detention: bool,
+    missed_pickups: bool,
+    duplicate_candidate: bool,
+    restricted_commodity_conflict: bool,
+    detention_event_count: i64,
+    pickup_load_count: i64,
+    missed_pickup_count: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct ShipperRiskFlagSourceRow {
+    shipper_name: String,
+    blocked_status: bool,
+    missing_pickup_location: bool,
+    missing_contact: bool,
+    missing_hours: bool,
+    appointment_required_without_method: bool,
+    missing_documents: bool,
+    high_detention: bool,
+    missed_pickups: bool,
+    duplicate_candidate: bool,
+    restricted_commodity_conflict: bool,
+    detention_event_count: i64,
+    pickup_load_count: i64,
+    missed_pickup_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ShipperDataQualityIssue {
+    pub code: String,
+    pub label: String,
+    pub severity: String,
+    pub owner: Option<String>,
+    pub customer: Option<String>,
+    pub location: Option<String>,
+    pub status: String,
+    pub correction_route: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ShipperDataQualityResponse {
+    pub shipper_id: Uuid,
+    pub shipper_name: String,
+    pub issue_count: i64,
+    pub issues: Vec<ShipperDataQualityIssue>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ShipperDataQualityInputs {
+    shipper_name: String,
+    owner: Option<String>,
+    status: String,
+    customer: Option<String>,
+    location: Option<String>,
+    missing_required_fields: Vec<String>,
+    invalid_linked_customer: bool,
+    missing_pickup_location: bool,
+    invalid_contact: bool,
+    missing_pickup_rules: bool,
+    missing_access_rules: bool,
+    missing_document_requirements: bool,
+    duplicate_candidate: bool,
+    invalid_load_defaults: bool,
+}
+
+#[derive(Debug, FromRow)]
+struct ShipperDataQualitySourceRow {
+    shipper_name: String,
+    owner: Option<String>,
+    status: String,
+    customer: Option<String>,
+    location: Option<String>,
+    missing_required_fields: Vec<String>,
+    invalid_linked_customer: bool,
+    missing_pickup_location: bool,
+    invalid_contact: bool,
+    missing_pickup_rules: bool,
+    missing_access_rules: bool,
+    missing_document_requirements: bool,
+    duplicate_candidate: bool,
+    invalid_load_defaults: bool,
 }
 
 #[derive(Debug, FromRow)]
@@ -1409,6 +1854,8 @@ async fn create_shipper(
             null::text as linked_customer_ids,
             null::text as linked_customer_rule_profiles,
             null::bigint as open_pickup_loads,
+            null::bigint as open_task_count,
+            null::text as tasks_route,
             null::boolean as appointment_required,
             null::text as pickup_hours_status,
             null::text as dock_restrictions,
@@ -1647,6 +2094,8 @@ async fn update_shipper(
             null::text as linked_customer_ids,
             null::text as linked_customer_rule_profiles,
             null::bigint as open_pickup_loads,
+            null::bigint as open_task_count,
+            null::text as tasks_route,
             null::boolean as appointment_required,
             null::text as pickup_hours_status,
             null::text as dock_restrictions,
@@ -1784,6 +2233,1183 @@ async fn update_shipper(
         changed_fields: changes.iter().map(|change| change.field).collect(),
     })
     .into_response()
+}
+
+async fn get_shipper_block(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let shipper = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    match fetch_shipper_block(db, company_name, id).await {
+        Ok(block) => Json(ShipperBlockResponse {
+            shipper_id: id,
+            blocks_new_pickup_use: shipper_blocks_new_pickup_use(&shipper.status, block.is_some()),
+            block,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_block_query_failed",
+        ),
+    }
+}
+
+async fn post_shipper_block(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperBlockRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let values = match normalize_shipper_block_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    let block = match block_shipper(db, company_name, id, &values).await {
+        Ok(block) => block,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_block_update_failed",
+            )
+        }
+    };
+
+    let after = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    if write_shipper_block_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &after,
+        &block,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_block_audit_failed",
+        );
+    }
+
+    Json(ShipperBlockUpdateResponse {
+        shipper_id: id,
+        block,
+        changed_fields: vec!["status", "status_reason", "block_state"],
+    })
+    .into_response()
+}
+
+async fn post_shipper_block_restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperBlockRestoreRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let values = match normalize_shipper_block_restore_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    let Some(active_block) = fetch_shipper_block(db, company_name, id)
+        .await
+        .unwrap_or(None)
+    else {
+        return api_error(StatusCode::BAD_REQUEST, "shipper_block_not_active");
+    };
+
+    let block = match restore_shipper_block(db, company_name, id, active_block.id, &values).await {
+        Ok(block) => block,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_block_restore_failed",
+            )
+        }
+    };
+
+    let after = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    if write_shipper_block_restore_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &after,
+        &block,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_block_restore_audit_failed",
+        );
+    }
+
+    Json(ShipperBlockRestoreResponse {
+        shipper_id: id,
+        block,
+        restored_status: after.status,
+        changed_fields: vec!["status", "status_reason", "block_state", "restore_reason"],
+    })
+    .into_response()
+}
+
+async fn get_shipper_needs_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    match fetch_shipper_needs_review(db, company_name, id).await {
+        Ok(review) => Json(ShipperNeedsReviewResponse {
+            shipper_id: id,
+            review,
+            task_route: shipper_needs_review_task_route(id),
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_needs_review_query_failed",
+        ),
+    }
+}
+
+async fn post_shipper_needs_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperNeedsReviewRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let values = match normalize_shipper_needs_review_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    let review = match mark_shipper_needs_review(db, company_name, id, &values).await {
+        Ok(review) => review,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_needs_review_update_failed",
+            )
+        }
+    };
+
+    let after = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    let task_route = shipper_needs_review_task_route(id);
+    if write_shipper_needs_review_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &after,
+        &review,
+        &task_route,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_needs_review_audit_failed",
+        );
+    }
+
+    Json(ShipperNeedsReviewUpdateResponse {
+        shipper_id: id,
+        review,
+        task_route,
+        changed_fields: vec!["status", "status_reason", "owner", "review_state"],
+    })
+    .into_response()
+}
+
+async fn post_shipper_needs_review_complete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperNeedsReviewCompleteRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let values = match normalize_shipper_needs_review_complete_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    let Some(active_review) = (match fetch_shipper_needs_review(db, company_name, id).await {
+        Ok(review) => review,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_needs_review_query_failed",
+            )
+        }
+    }) else {
+        return api_error(StatusCode::BAD_REQUEST, "shipper_needs_review_not_active");
+    };
+
+    let review = match complete_shipper_needs_review(
+        db,
+        company_name,
+        id,
+        active_review.id,
+        &values,
+    )
+    .await
+    {
+        Ok(review) => review,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_needs_review_complete_failed",
+            )
+        }
+    };
+
+    let after = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    if write_shipper_needs_review_complete_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &after,
+        &review,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_needs_review_complete_audit_failed",
+        );
+    }
+
+    Json(ShipperNeedsReviewCompleteResponse {
+        shipper_id: id,
+        review,
+        restored_status: after.status,
+        changed_fields: vec![
+            "status",
+            "status_reason",
+            "review_state",
+            "completion_reason",
+            "next_review_date",
+        ],
+    })
+    .into_response()
+}
+
+async fn get_shipper_archive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let shipper = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    match fetch_shipper_archive(db, company_name, id).await {
+        Ok(archive) => Json(ShipperArchiveResponse {
+            shipper_id: id,
+            blocks_new_pickup_use: shipper_blocks_new_pickup_use(
+                &shipper.status,
+                archive.is_some(),
+            ),
+            archive,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_archive_query_failed",
+        ),
+    }
+}
+
+async fn post_shipper_archive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperArchiveRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let values = match normalize_shipper_archive_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    let archive = match archive_shipper(db, company_name, id, &values).await {
+        Ok(archive) => archive,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_archive_update_failed",
+            )
+        }
+    };
+
+    let after = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    if write_shipper_archive_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &after,
+        &archive,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_archive_audit_failed",
+        );
+    }
+
+    Json(ShipperArchiveUpdateResponse {
+        shipper_id: id,
+        archive,
+        changed_fields: vec!["status", "status_reason", "owner", "archive_state"],
+    })
+    .into_response()
+}
+
+async fn post_shipper_archive_restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperArchiveRestoreRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let values = match normalize_shipper_archive_restore_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    let Some(active_archive) = (match fetch_shipper_archive(db, company_name, id).await {
+        Ok(archive) => archive,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_archive_query_failed",
+            )
+        }
+    }) else {
+        return api_error(StatusCode::BAD_REQUEST, "shipper_archive_not_active");
+    };
+
+    let archive =
+        match restore_shipper_archive(db, company_name, id, active_archive.id, &values).await {
+            Ok(archive) => archive,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "shipper_archive_restore_failed",
+                )
+            }
+        };
+
+    let after = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+
+    if write_shipper_archive_restore_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &after,
+        &archive,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_archive_restore_audit_failed",
+        );
+    }
+
+    Json(ShipperArchiveRestoreResponse {
+        shipper_id: id,
+        archive,
+        restored_status: after.status,
+        changed_fields: vec!["status", "status_reason", "archive_state", "restore_reason"],
+    })
+    .into_response()
+}
+
+async fn get_shipper_duplicate_candidates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    match fetch_shipper_duplicate_candidates(db, company_name, id).await {
+        Ok(candidates) => Json(ShipperDuplicateCandidatesResponse {
+            shipper_id: id,
+            candidates,
+            duplicate_review_route: format!("/api/shippers/{id}/duplicate-review"),
+            auto_merge_allowed: false,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_duplicate_candidates_query_failed",
+        ),
+    }
+}
+
+async fn review_shipper_duplicate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperDuplicateReviewRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let Some(candidate_id) = request.candidate_id else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "shipper_duplicate_candidate_required",
+        );
+    };
+    if id == candidate_id {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "shipper_duplicate_candidate_required",
+        );
+    }
+
+    let Some(action) = normalize_shipper_duplicate_review_action(Some(request.action.as_str()))
+    else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_shipper_duplicate_review_action",
+        );
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+    if let Err(response) = require_shipper_exists(db, company_name, candidate_id).await {
+        return response;
+    }
+
+    let detected_candidates = match fetch_shipper_duplicate_candidates(db, company_name, id).await {
+        Ok(candidates) => candidates,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_duplicate_candidates_query_failed",
+            )
+        }
+    };
+    let Some(detected_candidate) = detected_candidates
+        .iter()
+        .find(|candidate| candidate.candidate_id == candidate_id)
+    else {
+        return api_error(
+            StatusCode::CONFLICT,
+            "shipper_duplicate_candidate_not_detected",
+        );
+    };
+    let reviewed_match_fields = if request.match_fields.is_empty() {
+        detected_candidate.match_fields.clone()
+    } else {
+        request
+            .match_fields
+            .iter()
+            .filter(|field| detected_candidate.match_fields.contains(field))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+
+    if write_shipper_duplicate_review_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        candidate_id,
+        &action,
+        &reviewed_match_fields,
+        request.note.as_deref(),
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_duplicate_review_audit_failed",
+        );
+    }
+
+    Json(ShipperDuplicateReviewResponse {
+        shipper_id: id,
+        candidate_id,
+        action,
+        audited: true,
+        auto_merged: false,
+        merge_route: Some(format!("/api/shippers/{id}/merge")),
+    })
+    .into_response()
+}
+
+async fn merge_shipper(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperMergeRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !shipper_can_merge_records(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let duplicate_shipper_id = match request.duplicate_shipper_id {
+        Some(value) if value != id => value,
+        _ => return api_error(StatusCode::BAD_REQUEST, "shipper_merge_duplicate_required"),
+    };
+    let reason = normalize_shipper_text(request.reason.as_deref());
+    if request.confirm && reason.is_none() {
+        return api_error(StatusCode::BAD_REQUEST, "shipper_merge_reason_required");
+    }
+    if request.confirm && !request.preview_acknowledged {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "shipper_merge_preview_acknowledgement_required",
+        );
+    }
+
+    let survivor = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+    let duplicate = match fetch_shipper_record(db, company_name, duplicate_shipper_id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+    };
+    if duplicate.status.trim().eq_ignore_ascii_case("archived") {
+        return api_error(StatusCode::CONFLICT, "shipper_merge_duplicate_archived");
+    }
+
+    let preview =
+        match fetch_shipper_merge_preview(db, company_name, id, duplicate_shipper_id).await {
+            Ok(preview) => preview,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "shipper_merge_preview_failed",
+                )
+            }
+        };
+
+    if !request.confirm {
+        return Json(ShipperMergeResponse {
+            survivor_shipper_id: id,
+            duplicate_shipper_id,
+            impact: shipper_merge_impact(preview),
+            merged: false,
+            archived_duplicate: false,
+            audit_written: false,
+        })
+        .into_response();
+    }
+
+    if execute_shipper_merge(
+        db,
+        company_name,
+        id,
+        duplicate_shipper_id,
+        &preview,
+        reason.as_deref().unwrap_or_default(),
+        user.id,
+    )
+    .await
+    .is_err()
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_merge_failed");
+    }
+
+    if write_shipper_merge_audit(
+        db,
+        &user,
+        company_name,
+        &survivor,
+        &duplicate,
+        &preview,
+        reason.as_deref().unwrap_or_default(),
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_merge_audit_failed",
+        );
+    }
+
+    Json(ShipperMergeResponse {
+        survivor_shipper_id: id,
+        duplicate_shipper_id,
+        impact: shipper_merge_impact(preview),
+        merged: true,
+        archived_duplicate: true,
+        audit_written: true,
+    })
+    .into_response()
+}
+
+async fn list_shipper_tasks(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ShipperTaskListQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    let include_closed = query.include_closed.unwrap_or(false);
+    let limit = query.limit.unwrap_or(25).clamp(1, 100);
+    let tasks = match fetch_shipper_tasks(db, company_name, id, limit, include_closed).await {
+        Ok(tasks) => tasks,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_tasks_query_failed",
+            )
+        }
+    };
+    let open_task_count = match count_open_shipper_tasks(db, company_name, id).await {
+        Ok(count) => count,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_tasks_query_failed",
+            )
+        }
+    };
+
+    Json(ShipperTaskListResponse {
+        shipper_id: id,
+        tasks,
+        open_task_count,
+        task_create_route: format!("/api/shippers/{id}/tasks"),
+    })
+    .into_response()
+}
+
+async fn create_shipper_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ShipperTaskCreateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !shipper_task_create_allowed(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_shipper_exists(db, company_name, id).await {
+        return response;
+    }
+
+    let title = request.title.trim();
+    if title.is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "shipper_task_title_required");
+    }
+    let condition = match shipper_task_condition_token(&request.condition) {
+        Some(condition) => condition,
+        None => return api_error(StatusCode::BAD_REQUEST, "invalid_shipper_task_condition"),
+    };
+    let priority = match request.priority.as_deref() {
+        Some(value) => match shipper_task_priority_token(value) {
+            Some(priority) => priority,
+            None => return api_error(StatusCode::BAD_REQUEST, "invalid_shipper_task_priority"),
+        },
+        None => "normal",
+    };
+    let task_type = match request.task_type.as_deref() {
+        Some(value) => match shipper_task_type_token(value) {
+            Some(task_type) => task_type,
+            None => return api_error(StatusCode::BAD_REQUEST, "invalid_shipper_task_type"),
+        },
+        None => "shipper_follow_up",
+    };
+    let queue = match request.queue.as_deref() {
+        Some(value) => match shipper_task_queue_token(value) {
+            Some(queue) => Some(queue),
+            None => return api_error(StatusCode::BAD_REQUEST, "invalid_shipper_task_queue"),
+        },
+        None => Some("shipper_operations"),
+    };
+
+    if let Some(assigned_user_id) = request.assigned_user_id {
+        match shipper_task_assignee_belongs_to_company(db, company_name, assigned_user_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return api_error(StatusCode::BAD_REQUEST, "invalid_shipper_task_assignee")
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "shipper_task_assignee_validation_failed",
+                )
+            }
+        }
+    }
+
+    let source_record_ref = shipper_task_source_record_ref(id, condition);
+    match fetch_duplicate_active_shipper_task(db, company_name, id, &source_record_ref).await {
+        Ok(Some(_)) => return api_error(StatusCode::CONFLICT, "duplicate_active_shipper_task"),
+        Ok(None) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_task_duplicate_detection_failed",
+            )
+        }
+    }
+
+    let task = match insert_shipper_task(
+        db,
+        company_name,
+        id,
+        &user,
+        title,
+        task_type,
+        priority,
+        queue,
+        request.assigned_user_id,
+        request.due_at,
+        &source_record_ref,
+    )
+    .await
+    {
+        Ok(task) => task,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_task_create_failed",
+            )
+        }
+    };
+
+    if write_shipper_task_create_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        &task,
+        condition,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_task_create_audit_failed",
+        );
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(ShipperTaskCreateResponse {
+            shipper_id: id,
+            task,
+            duplicate_blocked: false,
+        }),
+    )
+        .into_response()
 }
 
 async fn list_shipper_pickup_locations(
@@ -2352,6 +3978,9 @@ async fn create_shipper_check_in(
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
         return response;
     }
+    if let Err(response) = require_shipper_pickup_use_allowed(db, company_name, id).await {
+        return response;
+    }
 
     let values = match normalize_shipper_check_in_create(&request) {
         Ok(values) => values,
@@ -2741,6 +4370,101 @@ async fn get_shipper_missed_pickup_analytics(
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_missed_pickup_analytics_query_failed",
+        ),
+    }
+}
+
+async fn get_shipper_risk_flags(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_shipper_risk_flag_inputs(db, company_name, id).await {
+        Ok(Some((shipper_name, inputs))) => {
+            let risk_flags = shipper_risk_flags_from_inputs(id, &inputs);
+            Json(ShipperRiskFlagsResponse {
+                shipper_id: id,
+                shipper_name,
+                risk_score: shipper_risk_score(&risk_flags),
+                detention_risk: shipper_detention_risk_label(&inputs),
+                table_route: "/shippers".to_string(),
+                inspector_route: format!("/shippers/{id}"),
+                risk_flags,
+            })
+            .into_response()
+        }
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_risk_flags_query_failed",
+        ),
+    }
+}
+
+async fn get_shipper_data_quality(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_shipper_data_quality_inputs(db, company_name, id).await {
+        Ok(Some(inputs)) => {
+            let issues = shipper_data_quality_issues_from_inputs(id, &inputs);
+            Json(ShipperDataQualityResponse {
+                shipper_id: id,
+                shipper_name: inputs.shipper_name,
+                issue_count: issues.len() as i64,
+                issues,
+            })
+            .into_response()
+        }
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_data_quality_query_failed",
         ),
     }
 }
@@ -4377,6 +6101,54 @@ struct NormalizedShipperUpdate {
     internal_notes: Option<String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NormalizedShipperBlock {
+    reason: String,
+    owner: String,
+    effective_date: NaiveDate,
+    expires_at: Option<NaiveDate>,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NormalizedShipperBlockRestore {
+    restore_reason: String,
+    restore_status: String,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NormalizedShipperNeedsReview {
+    reason: String,
+    owner: String,
+    source: String,
+    due_date: Option<NaiveDate>,
+    next_review_date: Option<NaiveDate>,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NormalizedShipperNeedsReviewComplete {
+    completion_reason: String,
+    next_review_date: Option<NaiveDate>,
+    restore_status: String,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NormalizedShipperArchive {
+    reason: String,
+    owner: String,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct NormalizedShipperArchiveRestore {
+    restore_reason: String,
+    restore_status: String,
+    notes: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct ShipperFieldChange {
     field: &'static str,
@@ -4874,6 +6646,169 @@ fn validate_shipper_update_request(request: &ShipperUpdateRequest) -> Result<(),
     )?;
 
     Ok(())
+}
+
+fn normalize_shipper_block_request(
+    request: &ShipperBlockRequest,
+) -> Result<NormalizedShipperBlock, &'static str> {
+    let reason =
+        normalize_shipper_text(request.reason.as_deref()).ok_or("shipper_block_reason_required")?;
+    let owner =
+        normalize_shipper_text(request.owner.as_deref()).ok_or("shipper_block_owner_required")?;
+    let effective_date = match normalize_shipper_text(request.effective_date.as_deref()) {
+        Some(value) => NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+            .map_err(|_| "shipper_block_effective_date_invalid")?,
+        None => Utc::now().date_naive(),
+    };
+    let expires_at = match normalize_shipper_text(request.expires_at.as_deref()) {
+        Some(value) => Some(
+            NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+                .map_err(|_| "shipper_block_expiration_invalid")?,
+        ),
+        None => None,
+    };
+    if matches!(expires_at, Some(value) if value < effective_date) {
+        return Err("shipper_block_expiration_invalid");
+    }
+
+    Ok(NormalizedShipperBlock {
+        reason,
+        owner,
+        effective_date,
+        expires_at,
+        notes: normalize_shipper_text(request.notes.as_deref()),
+    })
+}
+
+fn normalize_shipper_block_restore_request(
+    request: &ShipperBlockRestoreRequest,
+) -> Result<NormalizedShipperBlockRestore, &'static str> {
+    let restore_reason = normalize_shipper_text(request.restore_reason.as_deref())
+        .ok_or("shipper_block_restore_reason_required")?;
+    let restore_status = normalize_shipper_status(request.restore_status.as_deref())
+        .unwrap_or_else(|| "active".to_string());
+    if !matches!(
+        restore_status.as_str(),
+        "active" | "restored" | "needs_review"
+    ) {
+        return Err("shipper_block_restore_status_invalid");
+    }
+
+    Ok(NormalizedShipperBlockRestore {
+        restore_reason,
+        restore_status,
+        notes: normalize_shipper_text(request.notes.as_deref()),
+    })
+}
+
+fn normalize_shipper_review_source(value: Option<&str>) -> Option<String> {
+    let normalized = normalize_shipper_token(value)?;
+    match normalized.as_str() {
+        "data_quality" | "operator" | "stale_review" | "performance_risk" => Some(normalized),
+        _ => None,
+    }
+}
+
+fn parse_shipper_review_date(
+    value: Option<&str>,
+    error: &'static str,
+) -> Result<Option<NaiveDate>, &'static str> {
+    match normalize_shipper_text(value) {
+        Some(value) => NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+            .map(Some)
+            .map_err(|_| error),
+        None => Ok(None),
+    }
+}
+
+fn normalize_shipper_needs_review_request(
+    request: &ShipperNeedsReviewRequest,
+) -> Result<NormalizedShipperNeedsReview, &'static str> {
+    let reason = normalize_shipper_text(request.reason.as_deref())
+        .ok_or("shipper_needs_review_reason_required")?;
+    let owner = normalize_shipper_text(request.owner.as_deref())
+        .ok_or("shipper_needs_review_owner_required")?;
+    let source = normalize_shipper_review_source(request.source.as_deref())
+        .ok_or("shipper_needs_review_source_invalid")?;
+    let due_date = parse_shipper_review_date(
+        request.due_date.as_deref(),
+        "shipper_needs_review_due_date_invalid",
+    )?;
+    let next_review_date = parse_shipper_review_date(
+        request.next_review_date.as_deref(),
+        "shipper_needs_review_next_date_invalid",
+    )?;
+
+    Ok(NormalizedShipperNeedsReview {
+        reason,
+        owner,
+        source,
+        due_date,
+        next_review_date,
+        notes: normalize_shipper_text(request.notes.as_deref()),
+    })
+}
+
+fn normalize_shipper_needs_review_complete_request(
+    request: &ShipperNeedsReviewCompleteRequest,
+) -> Result<NormalizedShipperNeedsReviewComplete, &'static str> {
+    let completion_reason = normalize_shipper_text(request.completion_reason.as_deref())
+        .ok_or("shipper_needs_review_completion_reason_required")?;
+    let next_review_date = parse_shipper_review_date(
+        request.next_review_date.as_deref(),
+        "shipper_needs_review_next_date_invalid",
+    )?;
+    let restore_status = normalize_shipper_status(request.restore_status.as_deref())
+        .unwrap_or_else(|| "active".to_string());
+    if !matches!(
+        restore_status.as_str(),
+        "active" | "inactive" | "onboarding"
+    ) {
+        return Err("shipper_needs_review_restore_status_invalid");
+    }
+
+    Ok(NormalizedShipperNeedsReviewComplete {
+        completion_reason,
+        next_review_date,
+        restore_status,
+        notes: normalize_shipper_text(request.notes.as_deref()),
+    })
+}
+
+fn normalize_shipper_archive_request(
+    request: &ShipperArchiveRequest,
+) -> Result<NormalizedShipperArchive, &'static str> {
+    let reason = normalize_shipper_text(request.reason.as_deref())
+        .ok_or("shipper_archive_reason_required")?;
+    let owner =
+        normalize_shipper_text(request.owner.as_deref()).ok_or("shipper_archive_owner_required")?;
+
+    Ok(NormalizedShipperArchive {
+        reason,
+        owner,
+        notes: normalize_shipper_text(request.notes.as_deref()),
+    })
+}
+
+fn normalize_shipper_archive_restore_request(
+    request: &ShipperArchiveRestoreRequest,
+) -> Result<NormalizedShipperArchiveRestore, &'static str> {
+    let restore_reason = normalize_shipper_text(request.restore_reason.as_deref())
+        .ok_or("shipper_archive_restore_reason_required")?;
+    let restore_status = normalize_shipper_status(request.restore_status.as_deref())
+        .unwrap_or_else(|| "active".to_string());
+    if !matches!(
+        restore_status.as_str(),
+        "active" | "inactive" | "onboarding" | "needs_review"
+    ) {
+        return Err("shipper_archive_restore_status_invalid");
+    }
+
+    Ok(NormalizedShipperArchiveRestore {
+        restore_reason,
+        restore_status,
+        notes: normalize_shipper_text(request.notes.as_deref()),
+    })
 }
 
 fn normalize_shipper_customer_links(
@@ -5664,6 +7599,316 @@ fn shipper_missed_pickup_analytics_limit(limit: Option<i64>) -> i64 {
         Some(value) if (1..=100).contains(&value) => value,
         Some(value) if value > 100 => 100,
         _ => 25,
+    }
+}
+
+fn shipper_risk_flags_from_inputs(
+    shipper_id: Uuid,
+    inputs: &ShipperRiskFlagInputs,
+) -> Vec<ShipperRiskFlagRecord> {
+    let mut flags = Vec::new();
+    let mut push_flag = |code: &str,
+                         label: &str,
+                         severity: &str,
+                         source: &str,
+                         detail: Option<String>,
+                         route: Option<String>| {
+        flags.push(ShipperRiskFlagRecord {
+            code: code.to_string(),
+            label: label.to_string(),
+            severity: severity.to_string(),
+            source: source.to_string(),
+            detail,
+            route,
+        });
+    };
+
+    if inputs.blocked_status {
+        push_flag(
+            "blocked_status",
+            "Blocked shipper",
+            "critical",
+            "shipper_status",
+            Some("Status blocks new pickup use until the shipper is restored.".to_string()),
+            Some(format!("/shippers/{shipper_id}")),
+        );
+    }
+    if inputs.missing_pickup_location {
+        push_flag(
+            "missing_pickup_location",
+            "Missing pickup location",
+            "high",
+            "shipper_pickup_locations",
+            Some("No active pickup location is available for dispatch.".to_string()),
+            Some(format!("/shippers/{shipper_id}/locations")),
+        );
+    }
+    if inputs.missing_contact {
+        push_flag(
+            "missing_contact",
+            "Missing pickup contact",
+            "high",
+            "contacts",
+            Some("No active reachable shipper contact is on file.".to_string()),
+            Some(format!("/shippers/{shipper_id}/contacts")),
+        );
+    }
+    if inputs.missing_hours {
+        push_flag(
+            "missing_hours",
+            "Missing pickup hours",
+            "medium",
+            "shipper_access_rules",
+            Some("Dock or access hours are not configured.".to_string()),
+            Some(format!("/shippers/{shipper_id}/access-rules")),
+        );
+    }
+    if inputs.appointment_required_without_method {
+        push_flag(
+            "appointment_required_without_method",
+            "Appointment method missing",
+            "high",
+            "shipper_appointment_rules",
+            Some(
+                "Pickup requires an appointment but no scheduling method is configured."
+                    .to_string(),
+            ),
+            Some(format!("/shippers/{shipper_id}/appointment-rules")),
+        );
+    }
+    if inputs.missing_documents {
+        push_flag(
+            "missing_documents",
+            "Required pickup documents missing",
+            "high",
+            "shipper_document_requirements",
+            Some(
+                "Required shipper documents are configured but no document links are present."
+                    .to_string(),
+            ),
+            Some(format!("/shippers/{shipper_id}/documents")),
+        );
+    }
+    if inputs.high_detention {
+        push_flag(
+            "high_detention",
+            "High detention",
+            "high",
+            "load_detention_events",
+            Some(format!(
+                "{} pickup detention events across {} shipper loads.",
+                inputs.detention_event_count, inputs.pickup_load_count
+            )),
+            Some(format!("/loads?shipper={shipper_id}&issue=detention")),
+        );
+    }
+    if inputs.missed_pickups {
+        push_flag(
+            "missed_pickups",
+            "Missed pickups",
+            "high",
+            "load_events",
+            Some(format!(
+                "{} missed pickups across {} shipper loads.",
+                inputs.missed_pickup_count, inputs.pickup_load_count
+            )),
+            Some(format!(
+                "/tasks?related_type=shipper&related={shipper_id}&condition=missed_pickup"
+            )),
+        );
+    }
+    if inputs.duplicate_candidate {
+        push_flag(
+            "duplicate_candidate",
+            "Possible duplicate shipper",
+            "medium",
+            "shippers",
+            Some("Another same-company shipper has a matching normalized name.".to_string()),
+            Some(format!("/shippers?duplicate_candidate={shipper_id}")),
+        );
+    }
+    if inputs.restricted_commodity_conflict {
+        push_flag(
+            "restricted_commodity_conflict",
+            "Restricted commodity conflict",
+            "high",
+            "shipper_commodity_rules",
+            Some(
+                "Commodity rules contain restricted or review-required freight handling."
+                    .to_string(),
+            ),
+            Some(format!("/shippers/{shipper_id}/commodity-rules")),
+        );
+    }
+
+    flags
+}
+
+fn shipper_risk_score(flags: &[ShipperRiskFlagRecord]) -> i64 {
+    flags
+        .iter()
+        .map(|flag| match flag.severity.as_str() {
+            "critical" => 10,
+            "high" => 6,
+            "medium" => 3,
+            _ => 1,
+        })
+        .sum()
+}
+
+fn shipper_detention_risk_label(inputs: &ShipperRiskFlagInputs) -> Option<String> {
+    if inputs.detention_event_count <= 0 {
+        return None;
+    }
+    let rate = if inputs.pickup_load_count > 0 {
+        inputs.detention_event_count as f64 / inputs.pickup_load_count as f64
+    } else {
+        0.0
+    };
+    if inputs.detention_event_count >= 5 || rate >= 0.20 {
+        Some("High".to_string())
+    } else if inputs.detention_event_count >= 2 || rate >= 0.10 {
+        Some("Medium".to_string())
+    } else {
+        Some("Low".to_string())
+    }
+}
+
+fn shipper_data_quality_issues_from_inputs(
+    shipper_id: Uuid,
+    inputs: &ShipperDataQualityInputs,
+) -> Vec<ShipperDataQualityIssue> {
+    let mut issues = Vec::new();
+
+    if !inputs.missing_required_fields.is_empty() {
+        issues.push(shipper_data_quality_issue(
+            shipper_id,
+            inputs,
+            "missing_required_fields",
+            "Missing required fields",
+            "high",
+            format!(
+                "Required shipper fields missing: {}.",
+                inputs.missing_required_fields.join(", ")
+            ),
+            format!("/shippers/{shipper_id}"),
+        ));
+    }
+    if inputs.invalid_linked_customer {
+        issues.push(shipper_data_quality_issue(
+            shipper_id,
+            inputs,
+            "invalid_linked_customer",
+            "Invalid linked customer",
+            "high",
+            "Linked customer evidence does not resolve to an active same-company customer."
+                .to_string(),
+            format!("/shippers/{shipper_id}"),
+        ));
+    }
+    if inputs.missing_pickup_location {
+        issues.push(shipper_data_quality_issue(
+            shipper_id,
+            inputs,
+            "missing_pickup_location",
+            "Missing pickup location",
+            "high",
+            "No active pickup location is available for new pickup work.".to_string(),
+            format!("/shippers/{shipper_id}/locations"),
+        ));
+    }
+    if inputs.invalid_contact {
+        issues.push(shipper_data_quality_issue(
+            shipper_id,
+            inputs,
+            "invalid_contact",
+            "Invalid contact",
+            "high",
+            "Primary or default pickup contact does not resolve to an active reachable shipper contact."
+                .to_string(),
+            format!("/shippers/{shipper_id}/contacts"),
+        ));
+    }
+    if inputs.missing_pickup_rules {
+        issues.push(shipper_data_quality_issue(
+            shipper_id,
+            inputs,
+            "missing_pickup_rules",
+            "Missing pickup rules",
+            "medium",
+            "Pickup rules have not been configured for this shipper.".to_string(),
+            format!("/shippers/{shipper_id}/pickup-rules"),
+        ));
+    }
+    if inputs.missing_access_rules {
+        issues.push(shipper_data_quality_issue(
+            shipper_id,
+            inputs,
+            "missing_access_rules",
+            "Missing access rules",
+            "medium",
+            "Dock and access rules have not been configured for this shipper.".to_string(),
+            format!("/shippers/{shipper_id}/access-rules"),
+        ));
+    }
+    if inputs.missing_document_requirements {
+        issues.push(shipper_data_quality_issue(
+            shipper_id,
+            inputs,
+            "missing_document_requirements",
+            "Missing document requirements",
+            "medium",
+            "Document requirements have not been configured for this shipper.".to_string(),
+            format!("/shippers/{shipper_id}/document-requirements"),
+        ));
+    }
+    if inputs.duplicate_candidate {
+        issues.push(shipper_data_quality_issue(
+            shipper_id,
+            inputs,
+            "duplicate_candidate",
+            "Possible duplicate shipper",
+            "medium",
+            "Another same-company shipper has overlapping name, legal name, or DBA evidence."
+                .to_string(),
+            format!("/shippers?duplicate_candidate={shipper_id}"),
+        ));
+    }
+    if inputs.invalid_load_defaults {
+        issues.push(shipper_data_quality_issue(
+            shipper_id,
+            inputs,
+            "invalid_load_defaults",
+            "Invalid load defaults",
+            "high",
+            "Load defaults reference a missing customer, invalid contact, invalid mode, or missing origin."
+                .to_string(),
+            format!("/shippers/{shipper_id}/load-defaults"),
+        ));
+    }
+
+    issues
+}
+
+fn shipper_data_quality_issue(
+    _shipper_id: Uuid,
+    inputs: &ShipperDataQualityInputs,
+    code: &str,
+    label: &str,
+    severity: &str,
+    detail: String,
+    correction_route: String,
+) -> ShipperDataQualityIssue {
+    ShipperDataQualityIssue {
+        code: code.to_string(),
+        label: label.to_string(),
+        severity: severity.to_string(),
+        owner: inputs.owner.clone(),
+        customer: inputs.customer.clone(),
+        location: inputs.location.clone(),
+        status: inputs.status.clone(),
+        correction_route,
+        detail: Some(detail),
     }
 }
 
@@ -6868,6 +9113,14 @@ fn shipper_status_blocks_new_pickup(status: &str) -> bool {
     )
 }
 
+fn shipper_blocks_new_pickup_use(status: &str, has_active_block: bool) -> bool {
+    has_active_block || shipper_status_blocks_new_pickup(status)
+}
+
+fn shipper_needs_review_task_route(shipper_id: Uuid) -> String {
+    format!("/tasks?related_type=shipper&related={shipper_id}&condition=needs_review")
+}
+
 fn shipper_operational_use_state(shipper: &ShipperRecord) -> &'static str {
     if shipper_status_blocks_new_pickup(&shipper.status) {
         "new_pickup_blocked"
@@ -6997,6 +9250,725 @@ async fn shipper_update_duplicate_name_exists(
     .await
 }
 
+async fn fetch_shipper_duplicate_candidates(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Vec<ShipperDuplicateCandidateRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperDuplicateCandidateRecord>(
+        r#"
+        with source_shipper as (
+            select id,
+                   name,
+                   legal_name,
+                   dba_name,
+                   linked_customer,
+                   primary_pickup_location,
+                   primary_contact,
+                   external_id
+            from shippers
+            where company_name = $1
+              and id = $2
+        ),
+        source_customers as (
+            select lower(scl.customer_id::text) as token
+            from shipper_customer_links scl
+            where scl.company_name = $1
+              and scl.shipper_id = $2
+              and scl.active
+            union
+            select lower(trim(coalesce(linked_customer, ''))) as token
+            from source_shipper
+            where nullif(trim(coalesce(linked_customer, '')), '') is not null
+        ),
+        candidate_customers as (
+            select scl.shipper_id,
+                   array_agg(distinct lower(scl.customer_id::text)) as tokens
+            from shipper_customer_links scl
+            where scl.company_name = $1
+              and scl.active
+            group by scl.shipper_id
+        ),
+        source_locations as (
+            select lower(spl.location_id::text) as token
+            from shipper_pickup_locations spl
+            where spl.company_name = $1
+              and spl.shipper_id = $2
+              and spl.active
+              and spl.location_id is not null
+            union
+            select lower(trim(coalesce(primary_pickup_location, ''))) as token
+            from source_shipper
+            where nullif(trim(coalesce(primary_pickup_location, '')), '') is not null
+        ),
+        candidate_locations as (
+            select spl.shipper_id,
+                   array_agg(distinct lower(coalesce(spl.location_id::text, spl.facility_name))) as tokens
+            from shipper_pickup_locations spl
+            where spl.company_name = $1
+              and spl.active
+            group by spl.shipper_id
+        ),
+        source_contacts as (
+            select lower(trim(coalesce(c.email, c.phone, c.name, ''))) as token
+            from contacts c
+            where c.company_name = $1
+              and c.entity_type = 'shipper'
+              and c.entity_id = $2
+              and c.active
+            union
+            select lower(trim(coalesce(primary_contact, ''))) as token
+            from source_shipper
+            where nullif(trim(coalesce(primary_contact, '')), '') is not null
+        ),
+        candidate_contacts as (
+            select c.entity_id as shipper_id,
+                   array_agg(distinct lower(trim(coalesce(c.email, c.phone, c.name, '')))) as tokens
+            from contacts c
+            where c.company_name = $1
+              and c.entity_type = 'shipper'
+              and c.active
+            group by c.entity_id
+        ),
+        scored_candidates as (
+            select candidate.id as candidate_id,
+                   candidate.name as candidate_name,
+                   candidate.status as candidate_status,
+                   '/shippers/' || candidate.id::text as candidate_route,
+                   candidate.legal_name,
+                   candidate.dba_name,
+                   candidate.linked_customer,
+                   candidate.primary_pickup_location as pickup_location,
+                   candidate.primary_contact as contact,
+                   candidate.external_id,
+                   array_remove(array[
+                       case
+                           when nullif(lower(trim(coalesce(source.legal_name, source.name, ''))), '') is not null
+                            and lower(trim(coalesce(source.legal_name, source.name, ''))) =
+                                lower(trim(coalesce(candidate.legal_name, candidate.name, '')))
+                           then 'legal_name'
+                       end,
+                       case
+                           when nullif(lower(trim(coalesce(source.dba_name, ''))), '') is not null
+                            and lower(trim(coalesce(source.dba_name, ''))) =
+                                lower(trim(coalesce(candidate.dba_name, '')))
+                           then 'dba_name'
+                       end,
+                       case
+                           when exists (
+                               select 1
+                               from source_customers sc
+                               where sc.token <> ''
+                                 and (
+                                     sc.token = lower(trim(coalesce(candidate.linked_customer, '')))
+                                     or sc.token = any(coalesce(cc.tokens, array[]::text[]))
+                                 )
+                           )
+                           then 'linked_customer'
+                       end,
+                       case
+                           when exists (
+                               select 1
+                               from source_locations sl
+                               where sl.token <> ''
+                                 and (
+                                     sl.token = lower(trim(coalesce(candidate.primary_pickup_location, '')))
+                                     or sl.token = any(coalesce(cl.tokens, array[]::text[]))
+                                 )
+                           )
+                           then 'pickup_location'
+                       end,
+                       case
+                           when exists (
+                               select 1
+                               from source_contacts scon
+                               where scon.token <> ''
+                                 and (
+                                     scon.token = lower(trim(coalesce(candidate.primary_contact, '')))
+                                     or scon.token = any(coalesce(ccon.tokens, array[]::text[]))
+                                 )
+                           )
+                           then 'contact'
+                       end,
+                       case
+                           when nullif(lower(regexp_replace(coalesce(source.external_id, ''), '[^[:alnum:]]', '', 'g')), '') is not null
+                            and lower(regexp_replace(coalesce(source.external_id, ''), '[^[:alnum:]]', '', 'g')) =
+                                lower(regexp_replace(coalesce(candidate.external_id, ''), '[^[:alnum:]]', '', 'g'))
+                           then 'external_id'
+                       end
+                   ]::text[], null) as match_fields
+            from source_shipper source
+            join shippers candidate
+              on candidate.company_name = $1
+             and candidate.id <> source.id
+            left join candidate_customers cc
+              on cc.shipper_id = candidate.id
+            left join candidate_locations cl
+              on cl.shipper_id = candidate.id
+            left join candidate_contacts ccon
+              on ccon.shipper_id = candidate.id
+        )
+        select candidate_id,
+               candidate_name,
+               candidate_status,
+               candidate_route,
+               legal_name,
+               dba_name,
+               linked_customer,
+               pickup_location,
+               contact,
+               external_id,
+               match_fields,
+               (
+                   case when 'external_id' = any(match_fields) then 50 else 0 end
+                 + case when 'linked_customer' = any(match_fields) then 25 else 0 end
+                 + case when 'pickup_location' = any(match_fields) then 20 else 0 end
+                 + case when 'contact' = any(match_fields) then 20 else 0 end
+                 + case when 'legal_name' = any(match_fields) then 20 else 0 end
+                 + case when 'dba_name' = any(match_fields) then 15 else 0 end
+               )::int as match_score,
+               '/api/shippers/' || $2::text || '/duplicate-review' as merge_review_route
+        from scored_candidates
+        where cardinality(match_fields) > 0
+        order by match_score desc, candidate_name asc, candidate_id asc
+        limit 25
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_all(db)
+    .await
+}
+
+fn normalize_shipper_duplicate_review_action(value: Option<&str>) -> Option<String> {
+    let action = normalize_shipper_token(value)?;
+    match action.as_str() {
+        "needs_merge_review" | "mark_duplicate" | "not_duplicate" | "dismiss" => Some(action),
+        _ => None,
+    }
+}
+
+async fn fetch_shipper_merge_preview(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    survivor_shipper_id: Uuid,
+    duplicate_shipper_id: Uuid,
+) -> Result<ShipperMergePreview, sqlx::Error> {
+    sqlx::query_as::<_, ShipperMergePreview>(
+        r#"
+        with merge_pair as (
+            select survivor.id as survivor_shipper_id,
+                   duplicate.id as duplicate_shipper_id,
+                   duplicate.name as duplicate_name
+            from shippers survivor
+            join shippers duplicate
+              on duplicate.company_name = survivor.company_name
+             and duplicate.id = $3
+            where survivor.company_name = $1
+              and survivor.id = $2
+        )
+        select survivor_shipper_id,
+               duplicate_shipper_id,
+               (
+                   select count(distinct l.id)::bigint
+                   from loads l
+                   left join load_events le on le.load_id = l.id
+                   where l.company_name = $1
+                     and (
+                         lower(coalesce(le.event_data->>'shipper_id', '')) = lower($3::text)
+                         or lower(coalesce(le.event_data->>'shipper', le.event_data->>'shipper_name', '')) = lower(merge_pair.duplicate_name)
+                     )
+               ) as affected_loads,
+               (
+                   select count(*)::bigint
+                   from shipper_customer_links
+                   where company_name = $1
+                     and shipper_id = $3
+                     and active
+               ) as affected_customers,
+               (
+                   select count(*)::bigint
+                   from shipper_pickup_locations
+                   where company_name = $1
+                     and shipper_id = $3
+                     and active
+               ) as affected_locations,
+               (
+                   select count(*)::bigint
+                   from contacts
+                   where company_name = $1
+                     and entity_type = 'shipper'
+                     and entity_id = $3
+               ) as affected_contacts,
+               (
+                   select
+                       (select count(*) from documents where company_name = $1 and entity_type = 'shipper' and entity_id = $3)
+                     + (select count(*) from shipper_document_links where company_name = $1 and shipper_id = $3)
+               )::bigint as affected_documents,
+               (
+                   select count(*)::bigint
+                   from tasks
+                   where company_name = $1
+                     and entity_type = 'shipper'
+                     and entity_id = $3
+               ) as affected_tasks,
+               (
+                   select
+                       (select count(*) from shipper_pickup_rules where company_name = $1 and shipper_id = $3)
+                     + (select count(*) from shipper_appointment_rules where company_name = $1 and shipper_id = $3)
+                     + (select count(*) from shipper_access_rules where company_name = $1 and shipper_id = $3)
+                     + (select count(*) from shipper_commodity_rules where company_name = $1 and shipper_id = $3)
+                     + (select count(*) from shipper_packaging_rules where company_name = $1 and shipper_id = $3)
+                     + (select count(*) from shipper_document_requirements where company_name = $1 and shipper_id = $3)
+               )::bigint as affected_rules,
+               (
+                   select count(*)::bigint
+                   from shipper_load_defaults
+                   where company_name = $1
+                     and shipper_id = $3
+               ) as affected_defaults,
+               (
+                   select count(*)::bigint
+                   from search_audit_log
+                   where company_name = $1
+                     and (
+                         record_id = $3::text
+                         or filters::text ilike '%' || $3::text || '%'
+                     )
+               ) as affected_audit_records
+        from merge_pair
+        "#,
+    )
+    .bind(company_name)
+    .bind(survivor_shipper_id)
+    .bind(duplicate_shipper_id)
+    .fetch_one(db)
+    .await
+}
+
+fn shipper_merge_impact(preview: ShipperMergePreview) -> ShipperMergeImpact {
+    let mut affected_sections = Vec::new();
+    for (count, section) in [
+        (preview.affected_loads, "loads"),
+        (preview.affected_customers, "customers"),
+        (preview.affected_locations, "locations"),
+        (preview.affected_contacts, "contacts"),
+        (preview.affected_documents, "documents"),
+        (preview.affected_tasks, "tasks"),
+        (preview.affected_rules, "rules"),
+        (preview.affected_defaults, "defaults"),
+        (preview.affected_audit_records, "audit"),
+    ] {
+        if count > 0 {
+            affected_sections.push(section.to_string());
+        }
+    }
+
+    ShipperMergeImpact {
+        preview,
+        irreversible: true,
+        affected_sections,
+    }
+}
+
+async fn execute_shipper_merge(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    survivor_shipper_id: Uuid,
+    duplicate_shipper_id: Uuid,
+    preview: &ShipperMergePreview,
+    reason: &str,
+    actor_user_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    for sql in [
+        "update contacts set entity_id = $2, updated_at = now() where company_name = $1 and entity_type = 'shipper' and entity_id = $3",
+        "update documents set entity_id = $2, updated_at = now() where company_name = $1 and entity_type = 'shipper' and entity_id = $3",
+        "update tasks set entity_id = $2, source_record_ref = replace(coalesce(source_record_ref, ''), $3::text, $2::text), updated_at = now() where company_name = $1 and entity_type = 'shipper' and entity_id = $3",
+        "update shipper_customer_links scl set shipper_id = $2, updated_at = now() where company_name = $1 and shipper_id = $3 and not exists (select 1 from shipper_customer_links existing where existing.company_name = $1 and existing.shipper_id = $2 and existing.customer_id = scl.customer_id)",
+        "update shipper_pickup_locations set shipper_id = $2, updated_at = now() where company_name = $1 and shipper_id = $3",
+        "update shipper_geofence_profiles set shipper_id = $2, updated_at = now() where company_name = $1 and shipper_id = $3",
+        "update shipper_document_links sdl set shipper_id = $2, updated_at = now() where company_name = $1 and shipper_id = $3 and not exists (select 1 from shipper_document_links existing where existing.company_name = $1 and existing.shipper_id = $2 and existing.document_id = sdl.document_id)",
+        "update shipper_pickup_rules spr set shipper_id = $2, updated_at = now() where company_name = $1 and shipper_id = $3 and not exists (select 1 from shipper_pickup_rules existing where existing.company_name = $1 and existing.shipper_id = $2)",
+        "update shipper_appointment_rules sar set shipper_id = $2, updated_at = now() where company_name = $1 and shipper_id = $3 and not exists (select 1 from shipper_appointment_rules existing where existing.company_name = $1 and existing.shipper_id = $2)",
+        "update shipper_access_rules sar set shipper_id = $2, updated_at = now() where company_name = $1 and shipper_id = $3 and not exists (select 1 from shipper_access_rules existing where existing.company_name = $1 and existing.shipper_id = $2)",
+        "update shipper_commodity_rules scr set shipper_id = $2, updated_at = now() where company_name = $1 and shipper_id = $3 and not exists (select 1 from shipper_commodity_rules existing where existing.company_name = $1 and existing.shipper_id = $2 and existing.commodity_name = scr.commodity_name)",
+        "update shipper_packaging_rules spr set shipper_id = $2, updated_at = now() where company_name = $1 and shipper_id = $3 and not exists (select 1 from shipper_packaging_rules existing where existing.company_name = $1 and existing.shipper_id = $2 and existing.packaging_type = spr.packaging_type)",
+        "update shipper_document_requirements sdr set shipper_id = $2, updated_at = now() where company_name = $1 and shipper_id = $3 and not exists (select 1 from shipper_document_requirements existing where existing.company_name = $1 and existing.shipper_id = $2 and existing.document_type = sdr.document_type)",
+        "update shipper_load_defaults sld set shipper_id = $2, updated_at = now() where company_name = $1 and shipper_id = $3 and not exists (select 1 from shipper_load_defaults existing where existing.company_name = $1 and existing.shipper_id = $2)",
+    ] {
+        sqlx::query(sql)
+            .bind(company_name)
+            .bind(survivor_shipper_id)
+            .bind(duplicate_shipper_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    sqlx::query(
+        r#"
+        insert into shipper_merge_records (
+            id, company_name, survivor_shipper_id, duplicate_shipper_id,
+            reason, merged_by_user_id, affected_loads, affected_customers,
+            affected_locations, affected_contacts, affected_documents, affected_tasks,
+            affected_rules, affected_defaults, affected_audit_records, irreversible
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, true)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(survivor_shipper_id)
+    .bind(duplicate_shipper_id)
+    .bind(reason)
+    .bind(actor_user_id)
+    .bind(preview.affected_loads)
+    .bind(preview.affected_customers)
+    .bind(preview.affected_locations)
+    .bind(preview.affected_contacts)
+    .bind(preview.affected_documents)
+    .bind(preview.affected_tasks)
+    .bind(preview.affected_rules)
+    .bind(preview.affected_defaults)
+    .bind(preview.affected_audit_records)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update shippers
+        set status = 'archived',
+            status_reason = 'Merged into shipper ' || $2::text,
+            updated_at = now()
+        where company_name = $1
+          and id = $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(survivor_shipper_id)
+    .bind(duplicate_shipper_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await
+}
+
+fn shipper_can_merge_records(user: &AuthUser) -> bool {
+    ["shippers.merge", "shippers.admin", "search.admin"]
+        .iter()
+        .any(|permission| has_permission(user, permission))
+}
+
+async fn fetch_shipper_tasks(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    limit: i64,
+    include_closed: bool,
+) -> Result<Vec<ShipperTaskRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperTaskRecord>(
+        r#"
+        select tasks.id as task_id,
+               tasks.title,
+               tasks.status,
+               tasks.task_type,
+               tasks.priority,
+               tasks.queue,
+               tasks.assigned_user_id,
+               assigned_user.email as assigned_user_email,
+               tasks.due_at,
+               case
+                   when split_part(coalesce(tasks.source_record_ref, ''), ':', 1) = $2::text
+                       then coalesce(nullif(split_part(tasks.source_record_ref, ':', 2), ''), 'general')
+                   else 'general'
+               end as condition,
+               '/tasks/' || tasks.id::text as route,
+               tasks.created_at,
+               tasks.updated_at
+        from tasks
+        left join users assigned_user
+          on assigned_user.id = tasks.assigned_user_id
+         and assigned_user.company_name = tasks.company_name
+        where tasks.company_name = $1
+          and tasks.entity_type = 'shipper'
+          and tasks.entity_id = $2
+          and (
+              $3::bool
+              or lower(coalesce(tasks.status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+          )
+        order by
+          case when lower(coalesce(tasks.status, '')) in ('done', 'closed', 'completed', 'cancelled', 'canceled') then 1 else 0 end asc,
+          tasks.due_at asc nulls last,
+          tasks.updated_at desc,
+          tasks.id asc
+        limit $4
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(include_closed)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+async fn count_open_shipper_tasks(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from tasks
+        where company_name = $1
+          and entity_type = 'shipper'
+          and entity_id = $2
+          and lower(coalesce(status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_duplicate_active_shipper_task(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    source_record_ref: &str,
+) -> Result<Option<ShipperTaskRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperTaskRecord>(
+        r#"
+        select tasks.id as task_id,
+               tasks.title,
+               tasks.status,
+               tasks.task_type,
+               tasks.priority,
+               tasks.queue,
+               tasks.assigned_user_id,
+               assigned_user.email as assigned_user_email,
+               tasks.due_at,
+               coalesce(nullif(split_part(tasks.source_record_ref, ':', 2), ''), 'general') as condition,
+               '/tasks/' || tasks.id::text as route,
+               tasks.created_at,
+               tasks.updated_at
+        from tasks
+        left join users assigned_user
+          on assigned_user.id = tasks.assigned_user_id
+         and assigned_user.company_name = tasks.company_name
+        where tasks.company_name = $1
+          and tasks.entity_type = 'shipper'
+          and tasks.entity_id = $2
+          and tasks.source = 'shipper_inspector'
+          and tasks.source_record_ref = $3
+          and lower(coalesce(tasks.status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+        order by tasks.created_at asc, tasks.id asc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(source_record_ref)
+    .fetch_optional(db)
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_shipper_task(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    user: &AuthUser,
+    title: &str,
+    task_type: &str,
+    priority: &str,
+    queue: Option<&str>,
+    assigned_user_id: Option<Uuid>,
+    due_at: Option<DateTime<Utc>>,
+    source_record_ref: &str,
+) -> Result<ShipperTaskRecord, sqlx::Error> {
+    sqlx::query_as::<_, ShipperTaskRecord>(
+        r#"
+        with inserted as (
+            insert into tasks (
+                id, company_name, entity_type, entity_id, title, status, task_type, priority,
+                queue, assigned_user_id, due_at, source_record_ref, source, created_by_user_id
+            )
+            values ($1, $2, 'shipper', $3, $4, 'open', $5, $6, $7, $8, $9, $10, 'shipper_inspector', $11)
+            returning id, company_name, title, status, task_type, priority, queue, assigned_user_id,
+                      due_at, source_record_ref, created_at, updated_at
+        )
+        select inserted.id as task_id,
+               inserted.title,
+               inserted.status,
+               inserted.task_type,
+               inserted.priority,
+               inserted.queue,
+               inserted.assigned_user_id,
+               assigned_user.email as assigned_user_email,
+               inserted.due_at,
+               coalesce(nullif(split_part(inserted.source_record_ref, ':', 2), ''), 'general') as condition,
+               '/tasks/' || inserted.id::text as route,
+               inserted.created_at,
+               inserted.updated_at
+        from inserted
+        left join users assigned_user
+          on assigned_user.id = inserted.assigned_user_id
+         and assigned_user.company_name = inserted.company_name
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(title)
+    .bind(task_type)
+    .bind(priority)
+    .bind(queue)
+    .bind(assigned_user_id)
+    .bind(due_at)
+    .bind(source_record_ref)
+    .bind(user.id)
+    .fetch_one(db)
+    .await
+}
+
+async fn shipper_task_assignee_belongs_to_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    assigned_user_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists(
+            select 1
+            from users
+            where id = $1
+              and company_name = $2
+        )
+        "#,
+    )
+    .bind(assigned_user_id)
+    .bind(company_name)
+    .fetch_one(db)
+    .await
+}
+
+async fn write_shipper_task_create_audit(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    company_name: &str,
+    shipper_id: Uuid,
+    task: &ShipperTaskRecord,
+    condition: &str,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        SearchAuditEvent::new(
+            Some(user.id),
+            None,
+            "shippers",
+            json!({
+                "actor_email": user.email,
+                "company": company_name,
+                "shipper_id": shipper_id,
+                "task_id": task.task_id,
+                "title": task.title,
+                "condition": condition,
+                "task_type": task.task_type,
+                "priority": task.priority,
+                "queue": task.queue,
+                "assigned_user_id": task.assigned_user_id,
+                "due_at": task.due_at,
+                "duplicate_rule": "active shipper_inspector task per shipper condition"
+            }),
+            1,
+            0,
+        )
+        .for_company(Some(company_name))
+        .with_route("POST /api/shippers/:id/tasks")
+        .with_operation("shipper_task_create")
+        .with_record(Some("task"), Some(&task.task_id.to_string()))
+        .with_correlation_id(correlation_id),
+    )
+    .await
+}
+
+fn shipper_task_create_allowed(user: &AuthUser) -> bool {
+    has_permission(user, "tasks.create")
+        || has_permission(user, "tasks.admin")
+        || has_permission(user, "shippers.tasks")
+        || has_permission(user, "shippers.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn shipper_task_condition_token(value: &str) -> Option<&'static str> {
+    match shipper_task_token(value).as_str() {
+        "needs_review" | "review" => Some("needs_review"),
+        "data_quality" | "data_quality_issue" => Some("data_quality"),
+        "duplicate_candidate" | "duplicate" => Some("duplicate_candidate"),
+        "missing_documents" | "documents" | "document_requirements" => Some("documents"),
+        "pickup_rules" | "pickup_setup" | "setup" => Some("pickup_rules"),
+        "access_rules" | "facility_access" => Some("access_rules"),
+        "appointment" | "appointment_rules" => Some("appointment_rules"),
+        "missed_pickup" | "missed_pickups" => Some("missed_pickup"),
+        "detention" | "detention_review" => Some("detention"),
+        "general" | "follow_up" => Some("general"),
+        _ => None,
+    }
+}
+
+fn shipper_task_type_token(value: &str) -> Option<&'static str> {
+    match shipper_task_token(value).as_str() {
+        "shipper_follow_up" | "follow_up" | "call" => Some("shipper_follow_up"),
+        "document_request" | "documents" => Some("document_request"),
+        "data_quality_review" | "data_quality" | "review" => Some("data_quality_review"),
+        "duplicate_review" | "duplicate" => Some("duplicate_review"),
+        "exception_resolution" | "detention" | "missed_pickup" => Some("exception_resolution"),
+        _ => None,
+    }
+}
+
+fn shipper_task_priority_token(value: &str) -> Option<&'static str> {
+    match shipper_task_token(value).as_str() {
+        "low" => Some("low"),
+        "normal" | "medium" => Some("normal"),
+        "high" => Some("high"),
+        "urgent" => Some("urgent"),
+        _ => None,
+    }
+}
+
+fn shipper_task_queue_token(value: &str) -> Option<&'static str> {
+    match shipper_task_token(value).as_str() {
+        "shipper_operations" | "shipper_ops" | "shippers" => Some("shipper_operations"),
+        "documents" | "shipper_documents" => Some("shipper_documents"),
+        "data_quality" | "quality" => Some("data_quality"),
+        "tracking" | "tracking_ops" => Some("tracking_ops"),
+        "accounting" | "billing" => Some("billing"),
+        _ => None,
+    }
+}
+
+fn shipper_task_source_record_ref(shipper_id: Uuid, condition: &str) -> String {
+    format!("{shipper_id}:{condition}")
+}
+
+fn shipper_task_token(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .replace("follow-up", "follow_up")
+        .replace(|ch: char| !ch.is_ascii_alphanumeric(), "_")
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
 async fn require_shipper_exists(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -7023,6 +9995,590 @@ async fn require_shipper_exists(
             "shipper_lookup_failed",
         )),
     }
+}
+
+async fn require_shipper_pickup_use_allowed(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<(), Response> {
+    let row = sqlx::query_as::<_, (String, bool)>(
+        r#"
+        select shippers.status,
+               exists (
+                   select 1
+                   from shipper_block_records blocks
+                   where blocks.company_name = shippers.company_name
+                     and blocks.shipper_id = shippers.id
+                     and blocks.active
+                     and blocks.block_state = 'active'
+                     and (blocks.expires_at is null or blocks.expires_at >= current_date)
+               ) as has_active_block
+        from shippers
+        where shippers.company_name = $1
+          and shippers.id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_optional(db)
+    .await;
+
+    match row {
+        Ok(Some((status, has_active_block))) => {
+            if shipper_blocks_new_pickup_use(&status, has_active_block) {
+                Err(api_error(StatusCode::CONFLICT, "shipper_block_active"))
+            } else {
+                Ok(())
+            }
+        }
+        Ok(None) => Err(api_error(StatusCode::NOT_FOUND, "not_found")),
+        Err(_) => Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_block_query_failed",
+        )),
+    }
+}
+
+async fn fetch_shipper_block(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Option<ShipperBlockRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperBlockRecord>(
+        r#"
+        select id,
+               shipper_id,
+               block_state,
+               reason,
+               owner,
+               effective_date,
+               expires_at,
+               restored_at,
+               restore_reason,
+               notes,
+               created_at,
+               updated_at
+        from shipper_block_records
+        where company_name = $1
+          and shipper_id = $2
+          and active
+          and block_state = 'active'
+          and (expires_at is null or expires_at >= current_date)
+        order by effective_date desc, created_at desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn block_shipper(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    values: &NormalizedShipperBlock,
+) -> Result<ShipperBlockRecord, sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    sqlx::query(
+        r#"
+        update shipper_block_records
+        set active = false,
+            block_state = 'superseded',
+            updated_at = now()
+        where company_name = $1
+          and shipper_id = $2
+          and active
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let block = sqlx::query_as::<_, ShipperBlockRecord>(
+        r#"
+        insert into shipper_block_records (
+            id, company_name, shipper_id, block_state, reason, owner,
+            effective_date, expires_at, notes, active
+        )
+        values ($1, $2, $3, 'active', $4, $5, $6, $7, $8, true)
+        returning id,
+               shipper_id,
+               block_state,
+               reason,
+               owner,
+               effective_date,
+               expires_at,
+               restored_at,
+               restore_reason,
+               notes,
+               created_at,
+               updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&values.reason)
+    .bind(&values.owner)
+    .bind(values.effective_date)
+    .bind(values.expires_at)
+    .bind(&values.notes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update shippers
+        set status = 'blocked',
+            status_reason = $3,
+            owner = coalesce(nullif(trim($4), ''), owner),
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&values.reason)
+    .bind(&values.owner)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(block)
+}
+
+async fn restore_shipper_block(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    block_id: Uuid,
+    values: &NormalizedShipperBlockRestore,
+) -> Result<ShipperBlockRecord, sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    let block = sqlx::query_as::<_, ShipperBlockRecord>(
+        r#"
+        update shipper_block_records
+        set active = false,
+            block_state = 'restored',
+            restored_at = now(),
+            restore_reason = $4,
+            notes = coalesce($5, notes),
+            updated_at = now()
+        where company_name = $1
+          and shipper_id = $2
+          and id = $3
+          and active
+        returning id,
+               shipper_id,
+               block_state,
+               reason,
+               owner,
+               effective_date,
+               expires_at,
+               restored_at,
+               restore_reason,
+               notes,
+               created_at,
+               updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(block_id)
+    .bind(&values.restore_reason)
+    .bind(&values.notes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update shippers
+        set status = $3,
+            status_reason = $4,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&values.restore_status)
+    .bind(&values.restore_reason)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(block)
+}
+
+async fn fetch_shipper_needs_review(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Option<ShipperNeedsReviewRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperNeedsReviewRecord>(
+        r#"
+        select id,
+               shipper_id,
+               review_state,
+               source,
+               reason,
+               owner,
+               due_date,
+               next_review_date,
+               completed_at,
+               completion_reason,
+               task_id,
+               notes,
+               created_at,
+               updated_at
+        from shipper_review_records
+        where company_name = $1
+          and shipper_id = $2
+          and active
+          and review_state = 'needs_review'
+        order by created_at desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn mark_shipper_needs_review(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    values: &NormalizedShipperNeedsReview,
+) -> Result<ShipperNeedsReviewRecord, sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    sqlx::query(
+        r#"
+        update shipper_review_records
+        set active = false,
+            review_state = 'superseded',
+            updated_at = now()
+        where company_name = $1
+          and shipper_id = $2
+          and active
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let review = sqlx::query_as::<_, ShipperNeedsReviewRecord>(
+        r#"
+        insert into shipper_review_records (
+            id, company_name, shipper_id, review_state, source, reason, owner,
+            due_date, next_review_date, task_id, notes, active
+        )
+        values ($1, $2, $3, 'needs_review', $4, $5, $6, $7, $8, null, $9, true)
+        returning id,
+               shipper_id,
+               review_state,
+               source,
+               reason,
+               owner,
+               due_date,
+               next_review_date,
+               completed_at,
+               completion_reason,
+               task_id,
+               notes,
+               created_at,
+               updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&values.source)
+    .bind(&values.reason)
+    .bind(&values.owner)
+    .bind(values.due_date)
+    .bind(values.next_review_date)
+    .bind(&values.notes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update shippers
+        set status = 'needs_review',
+            status_reason = $3,
+            owner = coalesce(nullif(trim($4), ''), owner),
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&values.reason)
+    .bind(&values.owner)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(review)
+}
+
+async fn complete_shipper_needs_review(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    review_id: Uuid,
+    values: &NormalizedShipperNeedsReviewComplete,
+) -> Result<ShipperNeedsReviewRecord, sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    let review = sqlx::query_as::<_, ShipperNeedsReviewRecord>(
+        r#"
+        update shipper_review_records
+        set active = false,
+            review_state = 'completed',
+            completed_at = now(),
+            completion_reason = $4,
+            next_review_date = coalesce($5, next_review_date),
+            notes = coalesce($6, notes),
+            updated_at = now()
+        where company_name = $1
+          and shipper_id = $2
+          and id = $3
+          and active
+        returning id,
+               shipper_id,
+               review_state,
+               source,
+               reason,
+               owner,
+               due_date,
+               next_review_date,
+               completed_at,
+               completion_reason,
+               task_id,
+               notes,
+               created_at,
+               updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(review_id)
+    .bind(&values.completion_reason)
+    .bind(values.next_review_date)
+    .bind(&values.notes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update shippers
+        set status = $3,
+            status_reason = $4,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&values.restore_status)
+    .bind(&values.completion_reason)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(review)
+}
+
+async fn fetch_shipper_archive(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Option<ShipperArchiveRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperArchiveRecord>(
+        r#"
+        select id,
+               shipper_id,
+               archive_state,
+               reason,
+               owner,
+               archived_at,
+               restored_at,
+               restore_reason,
+               restore_status,
+               notes,
+               created_at,
+               updated_at
+        from shipper_archive_records
+        where company_name = $1
+          and shipper_id = $2
+          and active
+          and archive_state = 'active'
+        order by archived_at desc, created_at desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn archive_shipper(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    values: &NormalizedShipperArchive,
+) -> Result<ShipperArchiveRecord, sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    sqlx::query(
+        r#"
+        update shipper_archive_records
+        set active = false,
+            archive_state = 'superseded',
+            updated_at = now()
+        where company_name = $1
+          and shipper_id = $2
+          and active
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let archive = sqlx::query_as::<_, ShipperArchiveRecord>(
+        r#"
+        insert into shipper_archive_records (
+            id, company_name, shipper_id, archive_state, reason, owner,
+            archived_at, notes, active
+        )
+        values ($1, $2, $3, 'active', $4, $5, now(), $6, true)
+        returning id,
+               shipper_id,
+               archive_state,
+               reason,
+               owner,
+               archived_at,
+               restored_at,
+               restore_reason,
+               restore_status,
+               notes,
+               created_at,
+               updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&values.reason)
+    .bind(&values.owner)
+    .bind(&values.notes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update shippers
+        set status = 'archived',
+            status_reason = $3,
+            owner = coalesce(nullif(trim($4), ''), owner),
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&values.reason)
+    .bind(&values.owner)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(archive)
+}
+
+async fn restore_shipper_archive(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    archive_id: Uuid,
+    values: &NormalizedShipperArchiveRestore,
+) -> Result<ShipperArchiveRecord, sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    let archive = sqlx::query_as::<_, ShipperArchiveRecord>(
+        r#"
+        update shipper_archive_records
+        set active = false,
+            archive_state = 'restored',
+            restored_at = now(),
+            restore_reason = $4,
+            restore_status = $5,
+            notes = coalesce($6, notes),
+            updated_at = now()
+        where company_name = $1
+          and shipper_id = $2
+          and id = $3
+          and active
+        returning id,
+               shipper_id,
+               archive_state,
+               reason,
+               owner,
+               archived_at,
+               restored_at,
+               restore_reason,
+               restore_status,
+               notes,
+               created_at,
+               updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(archive_id)
+    .bind(&values.restore_reason)
+    .bind(&values.restore_status)
+    .bind(&values.notes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update shippers
+        set status = $3,
+            status_reason = $4,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(&values.restore_status)
+    .bind(&values.restore_reason)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(archive)
 }
 
 async fn shipper_linked_location_exists(
@@ -8831,6 +12387,458 @@ async fn fetch_shipper_missed_pickup_analytics(
     )))
 }
 
+async fn fetch_shipper_risk_flag_inputs(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Option<(String, ShipperRiskFlagInputs)>, sqlx::Error> {
+    let row = sqlx::query_as::<_, ShipperRiskFlagSourceRow>(
+        r#"
+        with selected_shipper as (
+            select id,
+                   name,
+                   status,
+                   nullif(trim(coalesce(primary_contact, '')), '') as primary_contact,
+                   nullif(trim(coalesce(primary_pickup_location, '')), '') as primary_pickup_location,
+                   nullif(trim(coalesce(legal_name, '')), '') as legal_name,
+                   nullif(trim(coalesce(dba_name, '')), '') as dba_name
+            from shippers
+            where company_name = $1
+              and id = $2
+        ),
+        active_pickup_locations as (
+            select id,
+                   location_id,
+                   appointment_required,
+                   appointment_state
+            from shipper_pickup_locations
+            where company_name = $1
+              and shipper_id = $2
+              and active
+        ),
+        active_contacts as (
+            select count(*)::bigint as contact_count
+            from contacts
+            where company_name = $1
+              and entity_type = 'shipper'
+              and entity_id = $2
+              and active
+              and not do_not_contact
+        ),
+        pickup_rule_state as (
+            select bool_or(appointment_required)::boolean as appointment_required
+            from shipper_pickup_rules
+            where company_name = $1
+              and shipper_id = $2
+        ),
+        appointment_rule_state as (
+            select nullif(trim(coalesce(appointment_method, '')), '') as appointment_method
+            from shipper_appointment_rules
+            where company_name = $1
+              and shipper_id = $2
+        ),
+        access_rule_state as (
+            select nullif(trim(coalesce(dock_hours, '')), '') as dock_hours
+            from shipper_access_rules
+            where company_name = $1
+              and shipper_id = $2
+        ),
+        document_requirement_state as (
+            select (
+                pickup_bol_required
+                or packing_list_required
+                or po_required
+                or pickup_confirmation_required
+                or scale_ticket_required
+                or temperature_log_required
+                or seal_record_required
+                or hazmat_papers_required
+                or nullif(trim(coalesce(custom_shipper_documents, '')), '') is not null
+            ) as documents_required
+            from shipper_document_requirements
+            where company_name = $1
+              and shipper_id = $2
+        ),
+        document_link_state as (
+            select count(*)::bigint as linked_document_count
+            from shipper_document_links
+            where company_name = $1
+              and shipper_id = $2
+        ),
+        commodity_rule_state as (
+            select exists (
+                select 1
+                from shipper_commodity_rules
+                where company_name = $1
+                  and shipper_id = $2
+                  and (
+                      nullif(trim(coalesce(restricted_commodities, '')), '') is not null
+                      or coalesce(hazmat_state, '') in ('restricted', 'prohibited', 'requires_review')
+                  )
+            ) as restricted_commodity_conflict
+        ),
+        duplicate_state as (
+            select exists (
+                select 1
+                from selected_shipper selected
+                join shippers other
+                  on other.company_name = $1
+                 and other.id <> selected.id
+                where (
+                    selected.legal_name is not null
+                    and lower(trim(coalesce(other.legal_name, other.name, ''))) = lower(selected.legal_name)
+                )
+                or (
+                    selected.dba_name is not null
+                    and lower(trim(coalesce(other.dba_name, other.name, ''))) = lower(selected.dba_name)
+                )
+                or (
+                    lower(trim(other.name)) in (
+                        lower(trim(coalesce(selected.legal_name, ''))),
+                        lower(trim(coalesce(selected.dba_name, '')))
+                    )
+                )
+            ) as duplicate_candidate
+        ),
+        matched_loads as (
+            select loads.id as load_id
+            from active_pickup_locations
+            join loads
+              on loads.company_name = $1
+             and loads.origin_location_id = active_pickup_locations.location_id
+            where active_pickup_locations.location_id is not null
+
+            union
+
+            select check_ins.load_id
+            from shipper_check_ins check_ins
+            where check_ins.company_name = $1
+              and check_ins.shipper_id = $2
+              and check_ins.load_id is not null
+
+            union
+
+            select loads.id as load_id
+            from shipper_geofence_profiles geofence_profiles
+            join load_events
+              on load_events.company_name = geofence_profiles.company_name
+             and load_events.event_data->>'geofence_id' = geofence_profiles.tracking_geofence_id::text
+            join loads
+              on loads.company_name = geofence_profiles.company_name
+             and loads.id = load_events.load_id
+            where geofence_profiles.company_name = $1
+              and geofence_profiles.shipper_id = $2
+              and geofence_profiles.use_for_arrival
+              and geofence_profiles.tracking_geofence_id is not null
+        ),
+        load_counts as (
+            select count(distinct load_id)::bigint as pickup_load_count
+            from matched_loads
+        ),
+        detention_counts as (
+            select count(*)::bigint as detention_event_count
+            from matched_loads
+            join load_detention_events detention
+              on detention.company_name = $1
+             and detention.load_id = matched_loads.load_id
+             and detention.stop_type = 'pickup'
+             and detention.detention_state in ('at_risk', 'accruing', 'accruing_billable', 'billable', 'detention_recorded')
+             and detention.created_at >= now() - interval '90 days'
+        ),
+        missed_pickup_counts as (
+            select count(distinct matched_loads.load_id)::bigint as missed_pickup_count
+            from matched_loads
+            join load_events
+              on load_events.company_name = $1
+             and load_events.load_id = matched_loads.load_id
+             and load_events.created_at >= now() - interval '90 days'
+            where lower(load_events.event_type) in ('missed_pickup', 'pickup_missed', 'missed_appointment')
+               or lower(coalesce(load_events.event_data->>'pickup_state', load_events.event_data->>'pickup_status', '')) in ('missed', 'missed_pickup')
+               or lower(coalesce(load_events.event_data->>'appointment_state', '')) in ('missed', 'missed_pickup')
+        )
+        select selected_shipper.name as shipper_name,
+               (selected_shipper.status = 'blocked') as blocked_status,
+               (
+                   selected_shipper.primary_pickup_location is null
+                   and not exists (select 1 from active_pickup_locations)
+               ) as missing_pickup_location,
+               (
+                   selected_shipper.primary_contact is null
+                   and coalesce((select contact_count from active_contacts), 0) = 0
+               ) as missing_contact,
+               (
+                   coalesce((select dock_hours from access_rule_state), '') in ('', '{}', 'null')
+               ) as missing_hours,
+               (
+                   (
+                       coalesce((select appointment_required from pickup_rule_state), false)
+                       or exists (
+                           select 1
+                           from active_pickup_locations
+                           where appointment_required
+                              or appointment_state in ('required', 'pending')
+                       )
+                   )
+                   and coalesce((select appointment_method from appointment_rule_state), '') not in (
+                       'phone', 'email', 'portal', 'edi', 'customer_managed', 'shipper_managed'
+                   )
+               ) as appointment_required_without_method,
+               (
+                   coalesce((select documents_required from document_requirement_state), false)
+                   and coalesce((select linked_document_count from document_link_state), 0) = 0
+               ) as missing_documents,
+               (
+                   coalesce((select detention_event_count from detention_counts), 0) >= 5
+                   or (
+                       coalesce((select pickup_load_count from load_counts), 0) > 0
+                       and coalesce((select detention_event_count from detention_counts), 0)::numeric
+                           / greatest((select pickup_load_count from load_counts), 1)::numeric >= 0.20
+                   )
+               ) as high_detention,
+               (coalesce((select missed_pickup_count from missed_pickup_counts), 0) > 0) as missed_pickups,
+               coalesce((select duplicate_candidate from duplicate_state), false) as duplicate_candidate,
+               coalesce((select restricted_commodity_conflict from commodity_rule_state), false) as restricted_commodity_conflict,
+               coalesce((select detention_event_count from detention_counts), 0)::bigint as detention_event_count,
+               coalesce((select pickup_load_count from load_counts), 0)::bigint as pickup_load_count,
+               coalesce((select missed_pickup_count from missed_pickup_counts), 0)::bigint as missed_pickup_count
+        from selected_shipper
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(row.map(|row| {
+        (
+            row.shipper_name,
+            ShipperRiskFlagInputs {
+                blocked_status: row.blocked_status,
+                missing_pickup_location: row.missing_pickup_location,
+                missing_contact: row.missing_contact,
+                missing_hours: row.missing_hours,
+                appointment_required_without_method: row.appointment_required_without_method,
+                missing_documents: row.missing_documents,
+                high_detention: row.high_detention,
+                missed_pickups: row.missed_pickups,
+                duplicate_candidate: row.duplicate_candidate,
+                restricted_commodity_conflict: row.restricted_commodity_conflict,
+                detention_event_count: row.detention_event_count,
+                pickup_load_count: row.pickup_load_count,
+                missed_pickup_count: row.missed_pickup_count,
+            },
+        )
+    }))
+}
+
+async fn fetch_shipper_data_quality_inputs(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+) -> Result<Option<ShipperDataQualityInputs>, sqlx::Error> {
+    let row = sqlx::query_as::<_, ShipperDataQualitySourceRow>(
+        r#"
+        with selected_shipper as (
+            select id,
+                   name,
+                   nullif(trim(coalesce(name, '')), '') as required_name,
+                   status,
+                   nullif(trim(coalesce(status, '')), '') as required_status,
+                   nullif(trim(coalesce(shipper_type, '')), '') as required_shipper_type,
+                   nullif(trim(coalesce(owner, '')), '') as owner,
+                   nullif(trim(coalesce(primary_contact, '')), '') as primary_contact,
+                   nullif(trim(coalesce(primary_pickup_location, '')), '') as primary_pickup_location,
+                   nullif(trim(coalesce(linked_customer, '')), '') as linked_customer,
+                   nullif(trim(coalesce(legal_name, '')), '') as legal_name,
+                   nullif(trim(coalesce(dba_name, '')), '') as dba_name
+            from shippers
+            where company_name = $1
+              and id = $2
+        ),
+        active_pickup_locations as (
+            select id,
+                   location_id,
+                   facility_name,
+                   active
+            from shipper_pickup_locations
+            where company_name = $1
+              and shipper_id = $2
+              and active
+        ),
+        active_contacts as (
+            select id,
+                   name,
+                   email,
+                   phone,
+                   active,
+                   do_not_contact
+            from contacts
+            where company_name = $1
+              and entity_type = 'shipper'
+              and entity_id = $2
+              and active
+        ),
+        customer_link_state as (
+            select count(*) filter (
+                       where customers.id is null
+                          or not links.active
+                          or nullif(trim(coalesce(links.customer_name, '')), '') is null
+                   )::bigint as invalid_link_count,
+                   max(customers.name) filter (where customers.id is not null) as customer
+            from shipper_customer_links links
+            left join customers
+              on customers.company_name = links.company_name
+             and customers.id = links.customer_id
+            where links.company_name = $1
+              and links.shipper_id = $2
+        ),
+        load_defaults_state as (
+            select exists (
+                select 1
+                from shipper_load_defaults defaults
+                left join customers default_customer
+                  on default_customer.company_name = defaults.company_name
+                 and default_customer.id = defaults.default_customer_id
+                left join contacts pickup_contact
+                  on pickup_contact.company_name = defaults.company_name
+                 and pickup_contact.entity_type = 'shipper'
+                 and pickup_contact.entity_id = defaults.shipper_id
+                 and pickup_contact.id = defaults.pickup_contact_id
+                 and pickup_contact.active
+                 and not pickup_contact.do_not_contact
+                where defaults.company_name = $1
+                  and defaults.shipper_id = $2
+                  and (
+                      (defaults.default_customer_id is not null and default_customer.id is null)
+                      or (defaults.pickup_contact_id is not null and pickup_contact.id is null)
+                      or coalesce(defaults.default_mode, '') not in ('', 'ftl', 'ltl', 'partial', 'intermodal', 'drayage', 'parcel', 'expedited', 'dedicated')
+                      or (defaults.apply_to_new_load and nullif(trim(coalesce(defaults.default_origin, '')), '') is null)
+                  )
+            ) as invalid_load_defaults
+        ),
+        duplicate_state as (
+            select exists (
+                select 1
+                from selected_shipper selected
+                join shippers other
+                  on other.company_name = $1
+                 and other.id <> selected.id
+                where (
+                    selected.legal_name is not null
+                    and lower(trim(coalesce(other.legal_name, other.name, ''))) = lower(selected.legal_name)
+                )
+                or (
+                    selected.dba_name is not null
+                    and lower(trim(coalesce(other.dba_name, other.name, ''))) = lower(selected.dba_name)
+                )
+                or (
+                    lower(trim(other.name)) in (
+                        lower(trim(coalesce(selected.legal_name, ''))),
+                        lower(trim(coalesce(selected.dba_name, '')))
+                    )
+                )
+            ) as duplicate_candidate
+        )
+        select selected_shipper.name as shipper_name,
+               selected_shipper.owner,
+               selected_shipper.status,
+               coalesce((select customer from customer_link_state), selected_shipper.linked_customer) as customer,
+               coalesce(
+                   (select facility_name from active_pickup_locations order by facility_name limit 1),
+                   selected_shipper.primary_pickup_location
+               ) as location,
+               array_remove(array[
+                   case when selected_shipper.required_name is null then 'name' end,
+                   case when selected_shipper.required_status is null then 'status' end,
+                   case when selected_shipper.required_shipper_type is null then 'shipper_type' end,
+                   case when selected_shipper.owner is null then 'owner' end
+               ], null)::text[] as missing_required_fields,
+               (
+                   coalesce((select invalid_link_count from customer_link_state), 0) > 0
+                   or (
+                       selected_shipper.linked_customer is not null
+                       and not exists (
+                           select 1
+                           from customers
+                           where company_name = $1
+                             and lower(trim(name)) = lower(selected_shipper.linked_customer)
+                       )
+                   )
+               ) as invalid_linked_customer,
+               (
+                   selected_shipper.primary_pickup_location is null
+                   and not exists (select 1 from active_pickup_locations)
+               ) as missing_pickup_location,
+               (
+                   (
+                       selected_shipper.primary_contact is not null
+                       and not exists (
+                           select 1
+                           from active_contacts
+                           where not do_not_contact
+                             and (
+                                 lower(trim(name)) = lower(selected_shipper.primary_contact)
+                                 or lower(trim(coalesce(email, ''))) = lower(selected_shipper.primary_contact)
+                                 or regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') = regexp_replace(selected_shipper.primary_contact, '[^0-9]', '', 'g')
+                             )
+                       )
+                   )
+                   or exists (
+                       select 1
+                       from active_contacts
+                       where do_not_contact
+                   )
+                   or (
+                       selected_shipper.primary_contact is null
+                       and not exists (select 1 from active_contacts where not do_not_contact)
+                   )
+               ) as invalid_contact,
+               not exists (
+                   select 1
+                   from shipper_pickup_rules
+                   where company_name = $1
+                     and shipper_id = $2
+               ) as missing_pickup_rules,
+               not exists (
+                   select 1
+                   from shipper_access_rules
+                   where company_name = $1
+                     and shipper_id = $2
+               ) as missing_access_rules,
+               not exists (
+                   select 1
+                   from shipper_document_requirements
+                   where company_name = $1
+                     and shipper_id = $2
+               ) as missing_document_requirements,
+               coalesce((select duplicate_candidate from duplicate_state), false) as duplicate_candidate,
+               coalesce((select invalid_load_defaults from load_defaults_state), false) as invalid_load_defaults
+        from selected_shipper
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(row.map(|row| ShipperDataQualityInputs {
+        shipper_name: row.shipper_name,
+        owner: row.owner,
+        status: row.status,
+        customer: row.customer,
+        location: row.location,
+        missing_required_fields: row.missing_required_fields,
+        invalid_linked_customer: row.invalid_linked_customer,
+        missing_pickup_location: row.missing_pickup_location,
+        invalid_contact: row.invalid_contact,
+        missing_pickup_rules: row.missing_pickup_rules,
+        missing_access_rules: row.missing_access_rules,
+        missing_document_requirements: row.missing_document_requirements,
+        duplicate_candidate: row.duplicate_candidate,
+        invalid_load_defaults: row.invalid_load_defaults,
+    }))
+}
+
 async fn fetch_shipper_pickup_rules(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -10251,6 +14259,15 @@ async fn fetch_shipper_record(
                   and scl.active
             ) as linked_customer_rule_profiles,
             null::bigint as open_pickup_loads,
+            (
+                select count(*)::bigint
+                from tasks
+                where tasks.company_name = shippers.company_name
+                  and tasks.entity_type = 'shipper'
+                  and tasks.entity_id = shippers.id
+                  and lower(coalesce(tasks.status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+            ) as open_task_count,
+            '/shippers/' || shippers.id::text || '/tasks' as tasks_route,
             null::boolean as appointment_required,
             null::text as pickup_hours_status,
             null::text as dock_restrictions,
@@ -10413,6 +14430,204 @@ async fn write_shipper_update_audit(
     write_search_audit(
         db,
         shipper_update_audit_event(actor, company_name, before, after, changes, correlation_id),
+    )
+    .await
+}
+
+async fn write_shipper_block_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &ShipperRecord,
+    after: &ShipperRecord,
+    block: &ShipperBlockRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_block_audit_event(actor, company_name, before, after, block, correlation_id),
+    )
+    .await
+}
+
+async fn write_shipper_block_restore_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &ShipperRecord,
+    after: &ShipperRecord,
+    block: &ShipperBlockRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_block_restore_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            block,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_shipper_needs_review_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &ShipperRecord,
+    after: &ShipperRecord,
+    review: &ShipperNeedsReviewRecord,
+    task_route: &str,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_needs_review_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            review,
+            task_route,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_shipper_needs_review_complete_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &ShipperRecord,
+    after: &ShipperRecord,
+    review: &ShipperNeedsReviewRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_needs_review_complete_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            review,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_shipper_archive_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &ShipperRecord,
+    after: &ShipperRecord,
+    archive: &ShipperArchiveRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_archive_audit_event(actor, company_name, before, after, archive, correlation_id),
+    )
+    .await
+}
+
+async fn write_shipper_archive_restore_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &ShipperRecord,
+    after: &ShipperRecord,
+    archive: &ShipperArchiveRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_archive_restore_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            archive,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_shipper_duplicate_review_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    shipper_id: Uuid,
+    candidate_id: Uuid,
+    action: &str,
+    match_fields: &[String],
+    note: Option<&str>,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into shipper_duplicate_reviews (
+            id, company_name, shipper_id, candidate_shipper_id, action,
+            match_fields, note, reviewed_by_user_id
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(candidate_id)
+    .bind(action)
+    .bind(match_fields)
+    .bind(note.and_then(|value| normalize_shipper_text(Some(value))))
+    .bind(actor.id)
+    .execute(db)
+    .await?;
+
+    write_search_audit(
+        db,
+        shipper_duplicate_review_audit_event(
+            actor,
+            company_name,
+            shipper_id,
+            candidate_id,
+            action,
+            match_fields,
+            note,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_shipper_merge_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    survivor: &ShipperRecord,
+    duplicate: &ShipperRecord,
+    preview: &ShipperMergePreview,
+    reason: &str,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        shipper_merge_audit_event(
+            actor,
+            company_name,
+            survivor,
+            duplicate,
+            preview,
+            reason,
+            correlation_id,
+        ),
     )
     .await
 }
@@ -12119,8 +16334,16 @@ fn restricted_instruction_presence_change(
 ) -> ShipperFieldChange {
     ShipperFieldChange {
         field,
-        before: json!(before.map(|_| "present")),
-        after: json!(after.map(|_| "present")),
+        before: if before == after {
+            before
+                .map(|_| json!("present"))
+                .unwrap_or(serde_json::Value::Null)
+        } else {
+            serde_json::Value::Null
+        },
+        after: after
+            .map(|_| json!("present"))
+            .unwrap_or(serde_json::Value::Null),
     }
 }
 
@@ -13116,6 +17339,295 @@ fn shipper_update_audit_event(
         .with_correlation_id(correlation_id)
 }
 
+fn shipper_block_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &ShipperRecord,
+    after: &ShipperRecord,
+    block: &ShipperBlockRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": after.id,
+        "before_status": before.status,
+        "after_status": after.status,
+        "before_status_reason": before.status_reason,
+        "after_status_reason": after.status_reason,
+        "block_state": block.block_state,
+        "reason_present": !block.reason.trim().is_empty(),
+        "owner": block.owner,
+        "effective_date": block.effective_date,
+        "expires_at": block.expires_at,
+        "notes_present": block.notes.is_some(),
+        "changed_fields": ["status", "status_reason", "block_state"],
+    });
+
+    SearchAuditEvent::new(Some(actor.id), Some(&after.name), "shippers", filters, 1, 0)
+        .for_company(Some(company_name))
+        .with_route("POST /api/shippers/:id/block")
+        .with_operation("shipper_block_action")
+        .with_record(Some("shipper_block_records"), Some(&block.id.to_string()))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
+fn shipper_block_restore_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &ShipperRecord,
+    after: &ShipperRecord,
+    block: &ShipperBlockRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": after.id,
+        "before_status": before.status,
+        "after_status": after.status,
+        "block_state": block.block_state,
+        "reason_present": !block.reason.trim().is_empty(),
+        "restore_reason_present": block.restore_reason.is_some(),
+        "restored_at": block.restored_at,
+        "changed_fields": ["status", "status_reason", "block_state", "restore_reason"],
+    });
+
+    SearchAuditEvent::new(Some(actor.id), Some(&after.name), "shippers", filters, 1, 0)
+        .for_company(Some(company_name))
+        .with_route("POST /api/shippers/:id/block/restore")
+        .with_operation("shipper_block_restore")
+        .with_record(Some("shipper_block_records"), Some(&block.id.to_string()))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
+fn shipper_needs_review_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &ShipperRecord,
+    after: &ShipperRecord,
+    review: &ShipperNeedsReviewRecord,
+    task_route: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": after.id,
+        "before_status": before.status,
+        "after_status": after.status,
+        "before_owner": before.owner,
+        "after_owner": after.owner,
+        "review_state": review.review_state,
+        "source": review.source,
+        "reason_present": !review.reason.trim().is_empty(),
+        "owner": review.owner,
+        "due_date": review.due_date,
+        "next_review_date": review.next_review_date,
+        "task_id": review.task_id,
+        "task_route": task_route,
+        "notes_present": review.notes.is_some(),
+        "changed_fields": ["status", "status_reason", "owner", "review_state"],
+    });
+
+    SearchAuditEvent::new(Some(actor.id), Some(&after.name), "shippers", filters, 1, 0)
+        .for_company(Some(company_name))
+        .with_route("POST /api/shippers/:id/needs-review")
+        .with_operation("shipper_needs_review_action")
+        .with_record(Some("shipper_review_records"), Some(&review.id.to_string()))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
+fn shipper_needs_review_complete_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &ShipperRecord,
+    after: &ShipperRecord,
+    review: &ShipperNeedsReviewRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": after.id,
+        "before_status": before.status,
+        "after_status": after.status,
+        "review_state": review.review_state,
+        "source": review.source,
+        "completion_reason_present": review.completion_reason.is_some(),
+        "completed_at": review.completed_at,
+        "next_review_date": review.next_review_date,
+        "changed_fields": [
+            "status",
+            "status_reason",
+            "review_state",
+            "completion_reason",
+            "next_review_date"
+        ],
+    });
+
+    SearchAuditEvent::new(Some(actor.id), Some(&after.name), "shippers", filters, 1, 0)
+        .for_company(Some(company_name))
+        .with_route("POST /api/shippers/:id/needs-review/complete")
+        .with_operation("shipper_needs_review_complete")
+        .with_record(Some("shipper_review_records"), Some(&review.id.to_string()))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
+fn shipper_archive_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &ShipperRecord,
+    after: &ShipperRecord,
+    archive: &ShipperArchiveRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": after.id,
+        "before_status": before.status,
+        "after_status": after.status,
+        "before_status_reason": before.status_reason,
+        "after_status_reason": after.status_reason,
+        "archive_state": archive.archive_state,
+        "reason_present": !archive.reason.trim().is_empty(),
+        "owner": archive.owner,
+        "archived_at": archive.archived_at,
+        "historical_loads_preserved": true,
+        "blocks_new_pickup_use": shipper_status_blocks_new_pickup(&after.status),
+        "notes_present": archive.notes.is_some(),
+        "changed_fields": ["status", "status_reason", "owner", "archive_state"],
+    });
+
+    SearchAuditEvent::new(Some(actor.id), Some(&after.name), "shippers", filters, 1, 0)
+        .for_company(Some(company_name))
+        .with_route("POST /api/shippers/:id/archive")
+        .with_operation("shipper_archive_action")
+        .with_record(
+            Some("shipper_archive_records"),
+            Some(&archive.id.to_string()),
+        )
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
+fn shipper_archive_restore_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &ShipperRecord,
+    after: &ShipperRecord,
+    archive: &ShipperArchiveRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let filters = json!({
+        "actor": actor.email,
+        "shipper_id": after.id,
+        "before_status": before.status,
+        "after_status": after.status,
+        "archive_state": archive.archive_state,
+        "reason_present": !archive.reason.trim().is_empty(),
+        "restore_reason_present": archive.restore_reason.is_some(),
+        "restore_status": archive.restore_status,
+        "restored_at": archive.restored_at,
+        "historical_loads_preserved": true,
+        "changed_fields": ["status", "status_reason", "archive_state", "restore_reason"],
+    });
+
+    SearchAuditEvent::new(Some(actor.id), Some(&after.name), "shippers", filters, 1, 0)
+        .for_company(Some(company_name))
+        .with_route("POST /api/shippers/:id/archive/restore")
+        .with_operation("shipper_archive_restore")
+        .with_record(
+            Some("shipper_archive_records"),
+            Some(&archive.id.to_string()),
+        )
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
+fn shipper_duplicate_review_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    shipper_id: Uuid,
+    candidate_id: Uuid,
+    action: &str,
+    match_fields: &[String],
+    note: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "shippers",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/shippers/:id/duplicate-review",
+            "operation": "shipper_duplicate_review",
+            "shipper_id": shipper_id,
+            "candidate_id": candidate_id,
+            "action": action,
+            "match_fields": match_fields,
+            "note_present": note.map(str::trim).is_some_and(|value| !value.is_empty()),
+            "auto_merged": false,
+            "merge_route": format!("/api/shippers/{shipper_id}/merge"),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/shippers/:id/duplicate-review")
+    .with_operation("shipper_duplicate_review")
+    .with_record(Some("shipper"), Some(&shipper_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn shipper_merge_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    survivor: &ShipperRecord,
+    duplicate: &ShipperRecord,
+    preview: &ShipperMergePreview,
+    reason: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "shippers",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/shippers/:id/merge",
+            "operation": "shipper_merge",
+            "survivor_shipper_id": survivor.id,
+            "survivor_shipper_name": survivor.name,
+            "duplicate_shipper_id": duplicate.id,
+            "duplicate_shipper_name": duplicate.name,
+            "duplicate_previous_status": duplicate.status,
+            "duplicate_archived": true,
+            "reason": reason,
+            "irreversible": true,
+            "affected_loads": preview.affected_loads,
+            "affected_customers": preview.affected_customers,
+            "affected_locations": preview.affected_locations,
+            "affected_contacts": preview.affected_contacts,
+            "affected_documents": preview.affected_documents,
+            "affected_tasks": preview.affected_tasks,
+            "affected_rules": preview.affected_rules,
+            "affected_defaults": preview.affected_defaults,
+            "affected_audit_records": preview.affected_audit_records,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/shippers/:id/merge")
+    .with_operation("shipper_merge")
+    .with_record(Some("shipper"), Some(&survivor.id))
+    .with_correlation_id(correlation_id)
+}
+
 fn shipper_update_changes(
     before: &ShipperRecord,
     after: &ShipperRecord,
@@ -13568,6 +18080,8 @@ mod tests {
             linked_customer_ids: None,
             linked_customer_rule_profiles: None,
             open_pickup_loads: None,
+            open_task_count: None,
+            tasks_route: None,
             appointment_required: None,
             pickup_hours_status: None,
             dock_restrictions: None,
@@ -14777,6 +19291,845 @@ mod tests {
             summary.missed_pickups[0].recovery_action,
             "create_tracking_task"
         );
+    }
+
+    #[test]
+    fn shipper_risk_flags_map_all_operator_risks_and_document_route() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/risk-flags\"",
+            "get(get_shipper_risk_flags)",
+            "struct ShipperRiskFlagsResponse",
+            "struct ShipperRiskFlagRecord",
+            "struct ShipperRiskFlagInputs",
+            "fetch_shipper_risk_flag_inputs",
+            "shipper_risk_flags_from_inputs",
+            "shipper_risk_score",
+            "shipper_detention_risk_label",
+            "blocked_status",
+            "missing_pickup_location",
+            "missing_contact",
+            "missing_hours",
+            "appointment_required_without_method",
+            "missing_documents",
+            "high_detention",
+            "missed_pickups",
+            "duplicate_candidate",
+            "restricted_commodity_conflict",
+            "shipper_risk_flags_query_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper risk flags contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/risk-flags",
+            "Shipper risk flags",
+            "Blocked shipper",
+            "Missing pickup location",
+            "Missing pickup contact",
+            "Missing pickup hours",
+            "Appointment method missing",
+            "Required pickup documents missing",
+            "High detention",
+            "Missed pickups",
+            "Possible duplicate shipper",
+            "Restricted commodity conflict",
+            "risk_score",
+            "detention_risk",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper risk flags route docs {expected}"
+            );
+        }
+
+        let inputs = super::ShipperRiskFlagInputs {
+            blocked_status: true,
+            missing_pickup_location: true,
+            missing_contact: true,
+            missing_hours: true,
+            appointment_required_without_method: true,
+            missing_documents: true,
+            high_detention: true,
+            missed_pickups: true,
+            duplicate_candidate: true,
+            restricted_commodity_conflict: true,
+            detention_event_count: 8,
+            pickup_load_count: 20,
+            missed_pickup_count: 3,
+        };
+        let flags = super::shipper_risk_flags_from_inputs(Uuid::from_u128(91), &inputs);
+        let codes: std::collections::HashSet<_> =
+            flags.iter().map(|flag| flag.code.as_str()).collect();
+        for expected in [
+            "blocked_status",
+            "missing_pickup_location",
+            "missing_contact",
+            "missing_hours",
+            "appointment_required_without_method",
+            "missing_documents",
+            "high_detention",
+            "missed_pickups",
+            "duplicate_candidate",
+            "restricted_commodity_conflict",
+        ] {
+            assert!(codes.contains(expected), "missing risk flag {expected}");
+        }
+        let labels: std::collections::HashSet<_> =
+            flags.iter().map(|flag| flag.label.as_str()).collect();
+        assert!(labels.contains("Blocked shipper"));
+        assert!(labels.contains("Appointment method missing"));
+        assert!(labels.contains("Required pickup documents missing"));
+        assert!(labels.contains("Restricted commodity conflict"));
+        assert_eq!(
+            flags
+                .iter()
+                .find(|flag| flag.code == "blocked_status")
+                .map(|flag| flag.severity.as_str()),
+            Some("critical")
+        );
+        assert_eq!(
+            super::shipper_detention_risk_label(&inputs).as_deref(),
+            Some("High")
+        );
+        assert!(super::shipper_risk_score(&flags) >= 30);
+    }
+
+    #[test]
+    fn shipper_data_quality_checks_generate_issues_and_document_route() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/data-quality\"",
+            "get(get_shipper_data_quality)",
+            "struct ShipperDataQualityResponse",
+            "struct ShipperDataQualityIssue",
+            "struct ShipperDataQualityInputs",
+            "fetch_shipper_data_quality_inputs",
+            "shipper_data_quality_issues_from_inputs",
+            "shipper_data_quality_issue",
+            "missing_required_fields",
+            "invalid_linked_customer",
+            "missing_pickup_location",
+            "invalid_contact",
+            "missing_pickup_rules",
+            "missing_access_rules",
+            "missing_document_requirements",
+            "duplicate_candidate",
+            "invalid_load_defaults",
+            "shipper_data_quality_query_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper data quality contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/data-quality",
+            "Shipper data quality checks",
+            "missing_required_fields",
+            "invalid_linked_customer",
+            "missing_pickup_location",
+            "invalid_contact",
+            "missing_pickup_rules",
+            "missing_access_rules",
+            "missing_document_requirements",
+            "duplicate_candidate",
+            "invalid_load_defaults",
+            "correction_route",
+            "owner",
+            "customer",
+            "location",
+            "status",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper data quality route docs {expected}"
+            );
+        }
+
+        let inputs = super::ShipperDataQualityInputs {
+            shipper_name: "North Dock Foods".to_string(),
+            owner: Some("ops-owner".to_string()),
+            status: "needs_review".to_string(),
+            customer: Some("Customer A".to_string()),
+            location: Some("North Dock".to_string()),
+            missing_required_fields: vec!["owner".to_string(), "shipper_type".to_string()],
+            invalid_linked_customer: true,
+            missing_pickup_location: true,
+            invalid_contact: true,
+            missing_pickup_rules: true,
+            missing_access_rules: true,
+            missing_document_requirements: true,
+            duplicate_candidate: true,
+            invalid_load_defaults: true,
+        };
+        let issues = super::shipper_data_quality_issues_from_inputs(Uuid::from_u128(91), &inputs);
+        let codes: std::collections::HashSet<_> =
+            issues.iter().map(|issue| issue.code.as_str()).collect();
+        for expected in [
+            "missing_required_fields",
+            "invalid_linked_customer",
+            "missing_pickup_location",
+            "invalid_contact",
+            "missing_pickup_rules",
+            "missing_access_rules",
+            "missing_document_requirements",
+            "duplicate_candidate",
+            "invalid_load_defaults",
+        ] {
+            assert!(
+                codes.contains(expected),
+                "missing data quality issue {expected}"
+            );
+        }
+        assert!(issues
+            .iter()
+            .all(|issue| issue.owner.as_deref() == Some("ops-owner")));
+        assert!(issues
+            .iter()
+            .all(|issue| issue.customer.as_deref() == Some("Customer A")));
+        assert!(issues
+            .iter()
+            .all(|issue| issue.location.as_deref() == Some("North Dock")));
+        assert!(issues.iter().all(|issue| issue.status == "needs_review"));
+        assert_eq!(
+            issues
+                .iter()
+                .find(|issue| issue.code == "missing_pickup_rules")
+                .map(|issue| issue.correction_route.as_str()),
+            Some("/shippers/00000000-0000-0000-0000-00000000005b/pickup-rules")
+        );
+        assert_eq!(
+            issues
+                .iter()
+                .find(|issue| issue.code == "invalid_load_defaults")
+                .map(|issue| issue.severity.as_str()),
+            Some("high")
+        );
+    }
+
+    #[test]
+    fn shipper_block_workflow_blocks_pickup_use_restores_and_audits() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration = include_str!("../../../backend/migrations/0257_shipper_block_workflow.sql");
+
+        for expected in [
+            "\"/:id/block\"",
+            "get(get_shipper_block).post(post_shipper_block)",
+            "\"/:id/block/restore\"",
+            "post(post_shipper_block_restore)",
+            "struct ShipperBlockRecord",
+            "struct ShipperBlockRequest",
+            "struct ShipperBlockRestoreRequest",
+            "fetch_shipper_block",
+            "block_shipper",
+            "restore_shipper_block",
+            "require_shipper_pickup_use_allowed",
+            "shipper_blocks_new_pickup_use",
+            "write_shipper_block_audit",
+            "write_shipper_block_restore_audit",
+            "shipper_block_reason_required",
+            "shipper_block_owner_required",
+            "shipper_block_effective_date_invalid",
+            "shipper_block_expiration_invalid",
+            "shipper_block_restore_reason_required",
+            "shipper_block_active",
+            "shipper_block_query_failed",
+            "shipper_block_update_failed",
+            "shipper_block_restore_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper block workflow contract {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists shipper_block_records",
+            "shipper_block_records_active_uidx",
+            "block_state text not null",
+            "effective_date date not null",
+            "expires_at date",
+            "restored_at timestamptz",
+            "restore_reason text",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing shipper block migration contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "blocked shipper workflow",
+            "shipper_block_reason_required",
+            "shipper_block_restore_reason_required",
+            "shipper_block_active",
+            "shipper_block_restore_failed",
+            "prevents new pickup use",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper block route docs {expected}"
+            );
+        }
+
+        assert!(super::shipper_blocks_new_pickup_use("blocked", true));
+        assert!(super::shipper_blocks_new_pickup_use("blocked", false));
+        assert!(!super::shipper_blocks_new_pickup_use("active", false));
+
+        let request = super::ShipperBlockRequest {
+            reason: Some("Security hold".to_string()),
+            owner: Some("compliance".to_string()),
+            effective_date: Some("2026-06-05".to_string()),
+            expires_at: Some("2026-06-30".to_string()),
+            notes: Some("Review paperwork".to_string()),
+        };
+        let normalized = super::normalize_shipper_block_request(&request).unwrap();
+        assert_eq!(normalized.reason, "Security hold");
+        assert_eq!(normalized.owner, "compliance");
+        assert_eq!(
+            normalized.effective_date,
+            chrono::NaiveDate::from_ymd_opt(2026, 6, 5).unwrap()
+        );
+
+        let restore = super::ShipperBlockRestoreRequest {
+            restore_reason: Some("Resolved".to_string()),
+            restore_status: Some("Active".to_string()),
+            notes: None,
+        };
+        let normalized_restore = super::normalize_shipper_block_restore_request(&restore).unwrap();
+        assert_eq!(normalized_restore.restore_reason, "Resolved");
+        assert_eq!(normalized_restore.restore_status, "active");
+
+        let invalid_restore = super::ShipperBlockRestoreRequest {
+            restore_reason: Some("Resolved".to_string()),
+            restore_status: Some("Archived".to_string()),
+            notes: None,
+        };
+        assert_eq!(
+            super::normalize_shipper_block_restore_request(&invalid_restore).unwrap_err(),
+            "shipper_block_restore_status_invalid"
+        );
+    }
+
+    #[test]
+    fn shipper_needs_review_workflow_routes_tasks_and_audits() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration =
+            include_str!("../../../backend/migrations/0258_shipper_needs_review_workflow.sql");
+
+        for expected in [
+            "\"/:id/needs-review\"",
+            "get(get_shipper_needs_review).post(post_shipper_needs_review)",
+            "\"/:id/needs-review/complete\"",
+            "post(post_shipper_needs_review_complete)",
+            "struct ShipperNeedsReviewRecord",
+            "struct ShipperNeedsReviewRequest",
+            "struct ShipperNeedsReviewCompleteRequest",
+            "fetch_shipper_needs_review",
+            "mark_shipper_needs_review",
+            "complete_shipper_needs_review",
+            "shipper_needs_review_task_route",
+            "write_shipper_needs_review_audit",
+            "write_shipper_needs_review_complete_audit",
+            "shipper_needs_review_reason_required",
+            "shipper_needs_review_owner_required",
+            "shipper_needs_review_source_invalid",
+            "shipper_needs_review_due_date_invalid",
+            "shipper_needs_review_next_date_invalid",
+            "shipper_needs_review_completion_reason_required",
+            "shipper_needs_review_not_active",
+            "shipper_needs_review_query_failed",
+            "shipper_needs_review_update_failed",
+            "shipper_needs_review_complete_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper needs-review workflow contract {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists shipper_review_records",
+            "shipper_review_records_active_uidx",
+            "review_state text not null",
+            "source text not null",
+            "due_date date",
+            "next_review_date date",
+            "completed_at timestamptz",
+            "completion_reason text",
+            "task_id uuid",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing shipper needs-review migration contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "needs-review workflow",
+            "Route review tasks to owner",
+            "shipper_needs_review_reason_required",
+            "shipper_needs_review_owner_required",
+            "shipper_needs_review_not_active",
+            "shipper_needs_review_complete_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper needs-review route docs {expected}"
+            );
+        }
+
+        assert_eq!(
+            super::shipper_needs_review_task_route(Uuid::from_u128(91)),
+            "/tasks?related_type=shipper&related=00000000-0000-0000-0000-00000000005b&condition=needs_review"
+        );
+        assert_eq!(
+            super::normalize_shipper_review_source(Some("Data Quality")).as_deref(),
+            Some("data_quality")
+        );
+        assert_eq!(
+            super::normalize_shipper_review_source(Some("performance risk")).as_deref(),
+            Some("performance_risk")
+        );
+
+        let request = super::ShipperNeedsReviewRequest {
+            reason: Some("Missing pickup setup".to_string()),
+            owner: Some("ops-review".to_string()),
+            source: Some("stale review".to_string()),
+            due_date: Some("2026-06-12".to_string()),
+            next_review_date: Some("2026-09-12".to_string()),
+            notes: Some("Coordinate with customer success".to_string()),
+        };
+        let normalized = super::normalize_shipper_needs_review_request(&request).unwrap();
+        assert_eq!(normalized.reason, "Missing pickup setup");
+        assert_eq!(normalized.owner, "ops-review");
+        assert_eq!(normalized.source, "stale_review");
+        assert_eq!(
+            normalized.due_date,
+            Some(chrono::NaiveDate::from_ymd_opt(2026, 6, 12).unwrap())
+        );
+        assert_eq!(
+            normalized.next_review_date,
+            Some(chrono::NaiveDate::from_ymd_opt(2026, 9, 12).unwrap())
+        );
+
+        let invalid = super::ShipperNeedsReviewRequest {
+            reason: Some("Missing pickup setup".to_string()),
+            owner: Some("ops-review".to_string()),
+            source: Some("external".to_string()),
+            due_date: None,
+            next_review_date: None,
+            notes: None,
+        };
+        assert_eq!(
+            super::normalize_shipper_needs_review_request(&invalid).unwrap_err(),
+            "shipper_needs_review_source_invalid"
+        );
+
+        let complete = super::ShipperNeedsReviewCompleteRequest {
+            completion_reason: Some("Setup corrected".to_string()),
+            next_review_date: Some("2026-12-01".to_string()),
+            restore_status: Some("Active".to_string()),
+            notes: Some("Ready for normal pickup use".to_string()),
+        };
+        let normalized_complete =
+            super::normalize_shipper_needs_review_complete_request(&complete).unwrap();
+        assert_eq!(normalized_complete.completion_reason, "Setup corrected");
+        assert_eq!(normalized_complete.restore_status, "active");
+        assert_eq!(
+            normalized_complete.next_review_date,
+            Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap())
+        );
+    }
+
+    #[test]
+    fn shipper_archive_workflow_preserves_history_blocks_use_restores_and_audits() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration =
+            include_str!("../../../backend/migrations/0260_shipper_archive_workflow.sql");
+
+        for expected in [
+            "\"/:id/archive\"",
+            "get(get_shipper_archive).post(post_shipper_archive)",
+            "\"/:id/archive/restore\"",
+            "post(post_shipper_archive_restore)",
+            "struct ShipperArchiveRecord",
+            "struct ShipperArchiveRequest",
+            "struct ShipperArchiveRestoreRequest",
+            "fetch_shipper_archive",
+            "archive_shipper",
+            "restore_shipper_archive",
+            "shipper_status_blocks_new_pickup",
+            "write_shipper_archive_audit",
+            "write_shipper_archive_restore_audit",
+            "shipper_archive_reason_required",
+            "shipper_archive_owner_required",
+            "shipper_archive_restore_reason_required",
+            "shipper_archive_restore_status_invalid",
+            "shipper_archive_not_active",
+            "shipper_archive_query_failed",
+            "shipper_archive_update_failed",
+            "shipper_archive_restore_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper archive workflow contract {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists shipper_archive_records",
+            "shipper_archive_records_active_uidx",
+            "archive_state text not null",
+            "archived_at timestamptz not null",
+            "restored_at timestamptz",
+            "restore_reason text",
+            "restore_status text",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing shipper archive migration contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "shipper archive workflow",
+            "without breaking historical loads",
+            "prevents new operational use",
+            "shipper_archive_reason_required",
+            "shipper_archive_restore_reason_required",
+            "shipper_archive_not_active",
+            "shipper_archive_restore_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper archive route docs {expected}"
+            );
+        }
+
+        assert!(super::shipper_status_blocks_new_pickup("archived"));
+        let mut archived_shipper = test_shipper_record();
+        archived_shipper.status = "archived".to_string();
+        assert_eq!(
+            super::shipper_operational_use_state(&archived_shipper),
+            "new_pickup_blocked"
+        );
+
+        let request = super::ShipperArchiveRequest {
+            reason: Some("Legacy shipper retired".to_string()),
+            owner: Some("ops-archive".to_string()),
+            notes: Some("Keep history available".to_string()),
+        };
+        let normalized = super::normalize_shipper_archive_request(&request).unwrap();
+        assert_eq!(normalized.reason, "Legacy shipper retired");
+        assert_eq!(normalized.owner, "ops-archive");
+
+        let restore = super::ShipperArchiveRestoreRequest {
+            restore_reason: Some("Customer reopened pickup site".to_string()),
+            restore_status: Some("Active".to_string()),
+            notes: None,
+        };
+        let normalized_restore =
+            super::normalize_shipper_archive_restore_request(&restore).unwrap();
+        assert_eq!(
+            normalized_restore.restore_reason,
+            "Customer reopened pickup site"
+        );
+        assert_eq!(normalized_restore.restore_status, "active");
+
+        let invalid_restore = super::ShipperArchiveRestoreRequest {
+            restore_reason: Some("Customer reopened pickup site".to_string()),
+            restore_status: Some("Archived".to_string()),
+            notes: None,
+        };
+        assert_eq!(
+            super::normalize_shipper_archive_restore_request(&invalid_restore).unwrap_err(),
+            "shipper_archive_restore_status_invalid"
+        );
+    }
+
+    #[test]
+    fn shipper_duplicate_detection_routes_review_without_auto_merge() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/duplicate-candidates\"",
+            "get(get_shipper_duplicate_candidates)",
+            "\"/:id/duplicate-review\"",
+            "post(review_shipper_duplicate)",
+            "struct ShipperDuplicateCandidateRecord",
+            "struct ShipperDuplicateReviewRequest",
+            "fetch_shipper_duplicate_candidates",
+            "normalize_shipper_duplicate_review_action",
+            "write_shipper_duplicate_review_audit",
+            "shipper_duplicate_review_audit_event",
+            "shipper_duplicate_candidates_query_failed",
+            "shipper_duplicate_candidate_not_detected",
+            "shipper_duplicate_review_audit_failed",
+            "shipper_duplicate_candidate_required",
+            "invalid_shipper_duplicate_review_action",
+            "legal_name",
+            "dba_name",
+            "linked_customer",
+            "pickup_location",
+            "contact",
+            "external_id",
+            "auto_merge_allowed: false",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper duplicate detection source contract {expected}"
+            );
+        }
+
+        for action in [
+            "needs_merge_review",
+            "mark_duplicate",
+            "not_duplicate",
+            "dismiss",
+        ] {
+            assert_eq!(
+                super::normalize_shipper_duplicate_review_action(Some(action)).as_deref(),
+                Some(action)
+            );
+        }
+        assert_eq!(
+            super::normalize_shipper_duplicate_review_action(Some("merge")),
+            None
+        );
+
+        for expected in [
+            "Shipper duplicate detection",
+            "GET  /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "legal name",
+            "DBA",
+            "linked customer",
+            "pickup location",
+            "contact",
+            "external id",
+            "merge review workflow",
+            "Do not auto-merge records",
+            "shipper_duplicate_review",
+            "shipper_duplicate_candidates_query_failed",
+            "shipper_duplicate_review_audit_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper duplicate detection route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_merge_workflow_requires_admin_preview_acknowledgement_and_audit() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration = include_str!("../../../backend/migrations/0267_shipper_merge_workflow.sql");
+
+        for expected in [
+            "\"/:id/merge\"",
+            "post(merge_shipper)",
+            "ShipperMergeRequest",
+            "ShipperMergePreview",
+            "ShipperMergeImpact",
+            "ShipperMergeResponse",
+            "merge_shipper",
+            "fetch_shipper_merge_preview",
+            "execute_shipper_merge",
+            "shipper_can_merge_records",
+            "write_shipper_merge_audit",
+            "shipper_merge_audit_event",
+            "shipper_merge_preview_acknowledgement_required",
+            "shipper_merge_reason_required",
+            "shipper_merge_duplicate_required",
+            "shipper_merge_duplicate_archived",
+            "shipper_merge_preview_failed",
+            "shipper_merge_failed",
+            "shipper_merge_audit_failed",
+            "\"operation\": \"shipper_merge\"",
+            "\"irreversible\": true",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper merge source contract {expected}"
+            );
+        }
+
+        let impact = super::shipper_merge_impact(super::ShipperMergePreview {
+            survivor_shipper_id: Uuid::from_u128(1),
+            duplicate_shipper_id: Uuid::from_u128(2),
+            affected_loads: 1,
+            affected_customers: 1,
+            affected_locations: 1,
+            affected_contacts: 1,
+            affected_documents: 1,
+            affected_tasks: 1,
+            affected_rules: 1,
+            affected_defaults: 1,
+            affected_audit_records: 1,
+        });
+        assert!(impact.irreversible);
+        for section in [
+            "loads",
+            "customers",
+            "locations",
+            "contacts",
+            "documents",
+            "tasks",
+            "rules",
+            "defaults",
+            "audit",
+        ] {
+            assert!(impact.affected_sections.contains(&section.to_string()));
+        }
+
+        for expected in [
+            "create table if not exists shipper_merge_records",
+            "survivor_shipper_id uuid not null",
+            "duplicate_shipper_id uuid not null",
+            "affected_loads bigint not null",
+            "affected_customers bigint not null",
+            "affected_locations bigint not null",
+            "affected_contacts bigint not null",
+            "affected_documents bigint not null",
+            "affected_tasks bigint not null",
+            "affected_rules bigint not null",
+            "affected_defaults bigint not null",
+            "affected_audit_records bigint not null",
+            "irreversible boolean not null default true",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing shipper merge migration contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Shipper merge workflow",
+            "POST /api/shippers/:id/merge",
+            "shippers.merge",
+            "preview_acknowledged",
+            "confirm=false",
+            "confirm=true",
+            "affected_loads",
+            "affected_customers",
+            "affected_locations",
+            "affected_contacts",
+            "affected_documents",
+            "affected_tasks",
+            "affected_rules",
+            "affected_defaults",
+            "affected_audit_records",
+            "shipper_merge",
+            "shipper_merge_preview_acknowledgement_required",
+            "shipper_merge_audit_failed",
+            "browser `/shippers/:shipper_id/merge-review`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper merge route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_tasks_route_contract_links_open_tasks_and_blocks_duplicate_conditions() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/tasks\"",
+            "get(list_shipper_tasks).post(create_shipper_task)",
+            "ShipperTaskRecord",
+            "ShipperTaskListResponse",
+            "ShipperTaskCreateRequest",
+            "ShipperTaskCreateResponse",
+            "fetch_shipper_tasks",
+            "count_open_shipper_tasks",
+            "fetch_duplicate_active_shipper_task",
+            "insert_shipper_task",
+            "shipper_task_source_record_ref",
+            "shipper_task_create_allowed",
+            "open_task_count",
+            "tasks_route",
+            "tasks.entity_type = 'shipper'",
+            "'/shippers/' || shippers.id::text || '/tasks' as tasks_route",
+            "entity_type = 'shipper'",
+            "source = 'shipper_inspector'",
+            "source_record_ref",
+            "duplicate_active_shipper_task",
+            "shipper_task_create_audit_failed",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/tasks",
+            "'/tasks/' || tasks.id::text",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper tasks source contract {expected}"
+            );
+        }
+
+        assert_eq!(
+            super::shipper_task_source_record_ref(Uuid::from_u128(91), "needs_review"),
+            "00000000-0000-0000-0000-00000000005b:needs_review"
+        );
+        assert_eq!(
+            super::shipper_task_condition_token("missing documents"),
+            Some("documents")
+        );
+        assert_eq!(
+            super::shipper_task_condition_token("duplicate candidate"),
+            Some("duplicate_candidate")
+        );
+        assert_eq!(
+            super::shipper_task_condition_token("unknown condition"),
+            None
+        );
+
+        for expected in [
+            "GET  /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "Shipper tasks integration",
+            "open_task_count",
+            "tasks_route",
+            "duplicate_active_shipper_task",
+            "source_record_ref='shipper_id:condition'",
+            "GET /api/tasks",
+            "POST /api/tasks",
+            "browser `/shippers/:shipper_id`",
+            "browser `/tasks/:task_id`",
+            "shipper_task_create_audit_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper tasks route doc {expected}"
+            );
+        }
     }
 
     #[test]
@@ -17063,6 +22416,8 @@ mod tests {
                 "customer_specific_shipper_rules:00000000-0000-0000-0000-000000002347".to_string(),
             ),
             open_pickup_loads: None,
+            open_task_count: None,
+            tasks_route: None,
             appointment_required: None,
             pickup_hours_status: None,
             dock_restrictions: None,

@@ -11,7 +11,7 @@ function Assert-Contains {
 
 $backend = 'backend/src/api/customers.rs'
 $frontend = 'frontend/src/pages/customers.rs'
-$migration = 'backend/migrations/0215_customer_webhook_delivery_history.sql'
+$migration = 'backend/migrations/0235_customer_webhook_delivery_history.sql'
 $routeDocs = 'docs/customers-route-documentation.md'
 $apiRoutes = 'apiroutes.md'
 $featureDoc = 'docs/customers-webhook-delivery-history.md'
@@ -98,7 +98,7 @@ foreach ($path in @($routeDocs, $apiRoutes, $featureDoc)) {
     )) { Assert-Contains $path $needle 'documentation webhook delivery history contract' }
 }
 
-Assert-Contains $rollback '0215_customer_webhook_delivery_history.sql' 'rollback classification'
-Assert-Contains $manifest '0215_customer_webhook_delivery_history.sql' 'migration manifest'
+Assert-Contains $rollback '0235_customer_webhook_delivery_history.sql' 'rollback classification'
+Assert-Contains $manifest '0235_customer_webhook_delivery_history.sql' 'migration manifest'
 
 Write-Output 'Customers webhook delivery history contract passed.'

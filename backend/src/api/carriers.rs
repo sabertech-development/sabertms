@@ -1,26 +1,50 @@
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::FromRow;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::{
     api::auth::{api_error, require_user, AuthUser},
     api::permissions::{has_permission, require_permission, SEARCH_DOCUMENTS, SEARCH_NETWORK},
-    search::audit::{correlation_id_from_headers, write_search_audit, SearchAuditEvent},
+    search::audit::{
+        correlation_id_from_headers, write_search_audit, SearchAuditEvent, INSERT_SEARCH_AUDIT_SQL,
+    },
     state::AppState,
 };
+
+const CARRIER_PERMISSION_READ: &str = "carriers.read";
+const CARRIER_PERMISSION_CREATE: &str = "carriers.create";
+const CARRIER_PERMISSION_UPDATE: &str = "carriers.update";
+const CARRIER_PERMISSION_CONTACT: &str = "carriers.contact";
+const CARRIER_PERMISSION_COMPLIANCE: &str = "carriers.compliance";
+const CARRIER_PERMISSION_INSURANCE: &str = "carriers.insurance";
+const CARRIER_PERMISSION_DOCUMENT: &str = "carriers.document";
+const CARRIER_PERMISSION_LANE: &str = "carriers.lane";
+const CARRIER_PERMISSION_RATE: &str = "carriers.rate";
+const CARRIER_PERMISSION_PERFORMANCE: &str = "carriers.performance";
+const CARRIER_PERMISSION_ONBOARDING: &str = "carriers.onboarding";
+const CARRIER_PERMISSION_APPROVE: &str = "carriers.approve";
+const CARRIER_PERMISSION_BLOCK: &str = "carriers.block";
+const CARRIER_PERMISSION_EXPORT: &str = "carriers.export";
+const CARRIER_PERMISSION_MERGE: &str = "carriers.merge";
+const CARRIER_PERMISSION_ADMIN: &str = "carriers.admin";
 
 pub fn carrier_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_carriers).post(create_carrier))
+        .route("/export", get(export_carriers))
+        .route("/import", post(import_carriers))
+        .route("/import/validate", post(validate_carrier_import))
         .route("/:id", get(get_carrier).patch(update_carrier))
         .route(
             "/:id/compliance",
@@ -75,6 +99,12 @@ pub fn carrier_routes() -> Router<AppState> {
             get(list_carrier_contacts).post(create_carrier_contact),
         )
         .route("/:id/contacts/:contact_id", patch(update_carrier_contact))
+        .route(
+            "/:id/duplicate-candidates",
+            get(get_carrier_duplicate_candidates),
+        )
+        .route("/:id/duplicate-review", post(review_carrier_duplicate))
+        .route("/:id/merge", post(merge_carrier))
         .route(
             "/:id/claims-incidents",
             get(get_carrier_claims_incidents).put(put_carrier_claims_incidents),
@@ -141,6 +171,10 @@ pub struct CarrierRecord {
     pub approval_state: Option<String>,
     pub open_task_count: i64,
     pub tasks_route: Option<String>,
+    pub setup_state: Option<String>,
+    pub setup_completion_percent: i32,
+    pub setup_blockers: Vec<String>,
+    pub setup_correction_routes: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -161,6 +195,32 @@ pub struct CarrierListQuery {
 #[derive(Debug, Serialize)]
 pub struct CarrierListResponse {
     pub carriers: Vec<CarrierRecord>,
+}
+
+#[derive(Debug, Clone, FromRow, PartialEq)]
+pub struct CarrierExportRecord {
+    pub id: Uuid,
+    pub legal_name: String,
+    pub dba_name: Option<String>,
+    pub status: String,
+    pub status_reason: Option<String>,
+    pub mc_number: Option<String>,
+    pub dot_number: Option<String>,
+    pub scac: Option<String>,
+    pub carrier_type: Option<String>,
+    pub owner: Option<String>,
+    pub dispatch_contact: Option<String>,
+    pub remittance_address: Option<String>,
+    pub tax_id: Option<String>,
+    pub banking_profile: Option<String>,
+    pub equipment_types: Option<String>,
+    pub operating_regions: Option<String>,
+    pub risk_flags: Option<String>,
+    pub risk_notes: Option<String>,
+    pub rate_summary: Option<String>,
+    pub claim_summary: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -212,6 +272,94 @@ pub struct CarrierTaskCreateResponse {
     pub duplicate_blocked: bool,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct CarrierDuplicateCandidateRecord {
+    pub candidate_id: Uuid,
+    pub candidate_name: String,
+    pub candidate_status: String,
+    pub candidate_route: String,
+    pub mc_number: Option<String>,
+    pub dot_number: Option<String>,
+    pub scac: Option<String>,
+    pub dba_name: Option<String>,
+    pub remittance_address: Option<String>,
+    pub sensitive_restricted: bool,
+    pub match_fields: Vec<String>,
+    pub match_score: i32,
+    pub merge_review_route: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierDuplicateCandidatesResponse {
+    pub carrier_id: Uuid,
+    pub candidates: Vec<CarrierDuplicateCandidateRecord>,
+    pub duplicate_review_route: String,
+    pub auto_merge_allowed: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierDuplicateReviewRequest {
+    pub candidate_id: Option<Uuid>,
+    pub action: String,
+    #[serde(default)]
+    pub match_fields: Vec<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierDuplicateReviewResponse {
+    pub carrier_id: Uuid,
+    pub candidate_id: Uuid,
+    pub action: String,
+    pub audited: bool,
+    pub auto_merged: bool,
+    pub merge_route: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierMergeRequest {
+    pub duplicate_carrier_id: Option<Uuid>,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub preview_acknowledged: bool,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct CarrierMergePreview {
+    pub survivor_carrier_id: Uuid,
+    pub duplicate_carrier_id: Uuid,
+    pub affected_loads: i64,
+    pub affected_tenders: i64,
+    pub affected_documents: i64,
+    pub affected_tasks: i64,
+    pub affected_contacts: i64,
+    pub affected_lanes: i64,
+    pub affected_compliance_records: i64,
+    pub affected_performance_records: i64,
+    pub affected_audit_records: i64,
+    pub affected_rate_agreements: i64,
+    pub affected_claims_incidents: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CarrierMergeImpact {
+    pub preview: CarrierMergePreview,
+    pub irreversible: bool,
+    pub affected_sections: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierMergeResponse {
+    pub survivor_carrier_id: Uuid,
+    pub duplicate_carrier_id: Uuid,
+    pub impact: CarrierMergeImpact,
+    pub merged: bool,
+    pub archived_duplicate: bool,
+    pub audit_written: bool,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct CarrierLanePerformanceSummary {
     pub lane: String,
@@ -250,6 +398,44 @@ struct CarrierPerformanceInputs {
     cost_cents: Option<i64>,
     last_used_date: Option<String>,
     lane_performance: Vec<CarrierLanePerformanceSummary>,
+}
+
+#[derive(Debug, Clone, Default, FromRow, PartialEq)]
+struct CarrierRiskInputs {
+    carrier_id: Uuid,
+    fall_offs: i64,
+    tracking_updates_due: i64,
+    tracking_updates_on_time: i64,
+    late_responses: i64,
+    failed_contact_attempts: i64,
+    claims_count: i64,
+    incident_count: i64,
+    late_paperwork_count: i64,
+    billing_disputes_count: i64,
+    customer_complaints_count: i64,
+    missing_document_count: i64,
+}
+
+#[derive(Debug, Clone, Default, FromRow, PartialEq)]
+struct CarrierSetupInputs {
+    carrier_id: Uuid,
+    contact_count: i64,
+    active_lane_count: i64,
+    w9_received: bool,
+    insurance_verified: bool,
+    authority_verified: bool,
+    agreement_signed: bool,
+    payment_setup_complete: bool,
+    tracking_setup_complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CarrierSetupCompleteness {
+    setup_state: String,
+    setup_completion_percent: i32,
+    setup_complete: bool,
+    setup_blockers: Vec<String>,
+    setup_correction_routes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -345,7 +531,7 @@ struct CarrierLanePerformanceRow {
     delivery_appointments: i64,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct CarrierCreateRequest {
     pub legal_name: Option<String>,
     pub dba_name: Option<String>,
@@ -378,6 +564,51 @@ pub struct CarrierCreateRequest {
 #[derive(Debug, Serialize)]
 pub struct CarrierCreateResponse {
     pub carrier: CarrierRecord,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierImportValidateRequest {
+    pub csv: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CarrierImportValidationError {
+    pub row_number: usize,
+    pub field: String,
+    pub code: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierImportValidateResponse {
+    pub validation_only: bool,
+    pub valid: bool,
+    pub validation_token: Option<String>,
+    pub accepted_count: usize,
+    pub rejected_count: usize,
+    pub created_count: usize,
+    pub headers: Vec<String>,
+    pub errors: Vec<CarrierImportValidationError>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CarrierImportRequest {
+    pub csv: String,
+    pub validation_token: Option<String>,
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CarrierImportResponse {
+    pub validation_only: bool,
+    pub imported: bool,
+    pub replayed: bool,
+    pub validation_token: String,
+    pub idempotency_key: String,
+    pub accepted_count: usize,
+    pub rejected_count: usize,
+    pub created_count: usize,
+    pub created_carrier_ids: Vec<Uuid>,
+    pub errors: Vec<CarrierImportValidationError>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1629,7 +1860,7 @@ async fn list_carriers(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_READ) {
         return response;
     }
 
@@ -1724,7 +1955,11 @@ async fn list_carriers(
                cp.onboarding_progress_percent,
                coalesce(ca.approval_state, 'pending') as approval_state,
                coalesce(carrier_tasks.open_task_count, 0)::bigint as open_task_count,
-               '/carriers/' || c.id::text || '/tasks' as tasks_route
+               '/carriers/' || c.id::text || '/tasks' as tasks_route,
+               'incomplete'::text as setup_state,
+               0::int as setup_completion_percent,
+               array[]::text[] as setup_blockers,
+               array[]::text[] as setup_correction_routes
         from carriers c
         left join (
             select carrier_id,
@@ -1817,9 +2052,93 @@ async fn list_carriers(
         .fetch_all(db)
         .await
     {
-        Ok(carriers) => Json(CarrierListResponse { carriers }).into_response(),
+        Ok(mut carriers) => {
+            if enrich_carrier_setup_completeness(db, company_name, &mut carriers)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "carrier_setup_completeness_query_failed",
+                );
+            }
+            if enrich_carrier_risk_flags(db, company_name, &mut carriers)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "carrier_risk_flags_query_failed",
+                );
+            }
+            Json(CarrierListResponse { carriers }).into_response()
+        }
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
     }
+}
+
+async fn export_carriers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<CarrierListQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_EXPORT) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let records = match carrier_export_records(db, company_name, &query).await {
+        Ok(records) => records,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_export_query_failed",
+            )
+        }
+    };
+    let redacted_fields = carrier_export_redacted_fields(&user);
+    let included_fields = carrier_export_included_fields();
+    let correlation_id = correlation_id_from_headers(&headers);
+
+    if write_search_audit(
+        db,
+        carrier_export_audit_event(
+            &user,
+            company_name,
+            &query,
+            records.len(),
+            &included_fields,
+            &redacted_fields,
+            correlation_id.as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_export_audit_failed",
+        );
+    }
+
+    carrier_export_csv_response(carriers_export_csv(&records, &user))
 }
 
 async fn create_carrier(
@@ -1832,7 +2151,7 @@ async fn create_carrier(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_CREATE) {
         return response;
     }
 
@@ -1953,7 +2272,13 @@ async fn create_carrier(
                banking_profile,
                null::text as packet_state,
                null::int as onboarding_progress_percent,
-               null::text as approval_state
+               'pending'::text as approval_state,
+               0::bigint as open_task_count,
+               '/carriers/' || id::text || '/tasks' as tasks_route,
+               'incomplete'::text as setup_state,
+               0::int as setup_completion_percent,
+               array[]::text[] as setup_blockers,
+               array[]::text[] as setup_correction_routes
         "#,
     )
     .bind(carrier_id)
@@ -1987,10 +2312,12 @@ async fn create_carrier(
     .fetch_one(db)
     .await;
 
-    let carrier = match inserted {
+    let mut carrier = match inserted {
         Ok(record) => record,
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_create_failed"),
     };
+    apply_carrier_setup_completeness(&mut carrier, CarrierSetupInputs::default());
+    apply_carrier_risk_flags(&mut carrier, CarrierRiskInputs::default());
 
     if write_carrier_create_audit(
         db,
@@ -2011,17 +2338,17 @@ async fn create_carrier(
     (StatusCode::CREATED, Json(CarrierCreateResponse { carrier })).into_response()
 }
 
-async fn get_carrier(
+async fn validate_carrier_import(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(id): Path<Uuid>,
+    Json(request): Json<CarrierImportValidateRequest>,
 ) -> Response {
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_CREATE) {
         return response;
     }
 
@@ -2038,72 +2365,495 @@ async fn get_carrier(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    match sqlx::query_as::<_, CarrierRecord>(
-        r#"
-        select id, name, status, status_reason, mc_number, dot_number, email, phone, created_at, updated_at,
-               case when lower(status) = 'active' then 'clear' else 'review' end as insurance_state,
-               case when lower(status) = 'active' then 'active' else 'inactive' end as authority_state,
-               case when lower(status) = 'active' then 'satisfactory' else 'review' end as safety_state,
-               case when lower(status) = 'active' then 'eligible' else 'failed' end as compliance_state,
-               null::text as preferred_lanes,
-               coalesce(nullif(array_to_string(carrier_equipment_profile, ', '), ''), equipment_offered) as equipment_types,
-               coalesce(carrier_equipment_profile, array[]::text[]) as equipment_profile,
-               (lower(status) = 'active') as assignment_eligible,
-               case when lower(status) = 'active' then 'eligible' else 'blocked' end as assignment_state,
-               case when lower(status) = 'active' then array[]::text[] else array['carrier_status_blocked']::text[] end as assignment_blockers,
-               (lower(status) in ('blocked', 'compliance_hold', 'insurance_hold', 'do_not_use')) as assignment_override_allowed,
-               case
-                   when equipment_count is not null and available_capacity is not null then equipment_count::text || ' trucks / ' || available_capacity::text || ' available'
-                   when equipment_count is not null then equipment_count::text || ' trucks'
-                   when available_capacity is not null then available_capacity::text || ' available'
-                   else null
-               end as capacity_label,
-               equipment_count,
-               available_capacity,
-               recurring_capacity,
-               seasonal_capacity,
-               preferred_regions,
-               capacity_notes,
-               null::bigint as open_loads,
-               null::text as last_load,
-               null::text as on_time_score,
-               null::text as claims_flag,
-               null::text as tracking_responsiveness,
-               null::text as assigned_owner,
-               null::text as risk_flags,
-               name as legal_name,
-               dba_name,
-               scac,
-               carrier_type,
-               owner,
-               coalesce(dispatch_contact, email, phone) as dispatch_contact,
-               after_hours_contact,
-               billing_contact,
-               remittance_address,
-               operating_regions,
-               equipment_offered,
-               notes,
-               null::text as risk_notes,
-               ('Updated ' || updated_at::text) as audit_summary,
-               tax_id,
-               banking_profile,
-               null::text as packet_state,
-               null::int as onboarding_progress_percent,
-               null::text as approval_state
-        from carriers
-        where company_name = $1
-          and id = $2
-        "#,
+    match validate_carrier_import_csv(db, company_name, &request.csv).await {
+        Ok(response) => Json(response).into_response(),
+        Err("carrier_import_duplicate_lookup_failed") => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_import_duplicate_lookup_failed",
+        ),
+        Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+    }
+}
+
+async fn import_carriers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CarrierImportRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_CREATE) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let Some(idempotency_key) = carrier_import_idempotency_key(&headers, &request) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "carrier_import_idempotency_key_required",
+        );
+    };
+    if !carrier_import_idempotency_key_valid(&idempotency_key) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_carrier_import_idempotency_key",
+        );
+    }
+
+    let Some(validation_token) = request
+        .validation_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "carrier_import_validation_token_required",
+        );
+    };
+
+    let expected_token = carrier_import_validation_token(&request.csv);
+    if validation_token != expected_token {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "carrier_import_validation_token_invalid",
+        );
+    }
+
+    let request_hash = carrier_import_request_hash(&request.csv, validation_token);
+    match fetch_carrier_import_idempotency_replay(db, company_name, &idempotency_key).await {
+        Ok(Some(replay)) if replay.request_hash == request_hash => {
+            let mut response = replay.response;
+            response.replayed = true;
+            return Json(response).into_response();
+        }
+        Ok(Some(_)) => {
+            return api_error(StatusCode::CONFLICT, "carrier_import_idempotency_conflict")
+        }
+        Ok(None) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_import_idempotency_lookup_failed",
+            )
+        }
+    }
+
+    let validation = match validate_carrier_import_csv(db, company_name, &request.csv).await {
+        Ok(response) => response,
+        Err("carrier_import_duplicate_lookup_failed") => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_import_duplicate_lookup_failed",
+            )
+        }
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    if !validation.valid {
+        return api_error(StatusCode::BAD_REQUEST, "carrier_import_validation_failed");
+    }
+
+    let rows = match carrier_import_rows_from_csv(&request.csv) {
+        Ok(rows) => rows,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    match execute_carrier_import(
+        db,
+        &user,
+        company_name,
+        rows,
+        &validation,
+        validation_token,
+        &idempotency_key,
+        &request_hash,
+        correlation_id_from_headers(&headers).as_deref(),
     )
-    .bind(company_name)
-    .bind(id)
-    .fetch_optional(db)
     .await
     {
-        Ok(Some(record)) => Json(record).into_response(),
+        Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
+        Err(CarrierImportExecutionError::Import) => {
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_import_failed")
+        }
+        Err(CarrierImportExecutionError::Audit) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_import_audit_failed",
+        ),
+    }
+}
+
+async fn get_carrier(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_READ) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_carrier_record(db, company_name, id).await {
+        Ok(Some(mut record)) => {
+            if enrich_carrier_setup_completeness(
+                db,
+                company_name,
+                std::slice::from_mut(&mut record),
+            )
+            .await
+            .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "carrier_setup_completeness_query_failed",
+                );
+            }
+            if enrich_carrier_risk_flags(db, company_name, std::slice::from_mut(&mut record))
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "carrier_risk_flags_query_failed",
+                );
+            }
+            Json(record).into_response()
+        }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
     }
+}
+
+async fn get_carrier_duplicate_candidates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_READ) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_carrier_record(db, company_name, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
+    }
+
+    match fetch_carrier_duplicate_candidates(
+        db,
+        company_name,
+        id,
+        carrier_can_view_sensitive_profile_fields(&user),
+    )
+    .await
+    {
+        Ok(candidates) => Json(CarrierDuplicateCandidatesResponse {
+            carrier_id: id,
+            candidates,
+            duplicate_review_route: format!("/api/carriers/{id}/duplicate-review"),
+            auto_merge_allowed: false,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_duplicate_candidates_query_failed",
+        ),
+    }
+}
+
+async fn review_carrier_duplicate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<CarrierDuplicateReviewRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_MERGE) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let Some(candidate_id) = request.candidate_id else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "carrier_duplicate_candidate_required",
+        );
+    };
+
+    let Some(action) = normalize_carrier_duplicate_review_action(Some(request.action.as_str()))
+    else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_carrier_duplicate_review_action",
+        );
+    };
+
+    if id == candidate_id {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "carrier_duplicate_candidate_required",
+        );
+    }
+
+    match fetch_carrier_record(db, company_name, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
+    }
+
+    match carrier_exists_for_company(db, company_name, candidate_id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
+    }
+
+    let detected_candidates = match fetch_carrier_duplicate_candidates(
+        db,
+        company_name,
+        id,
+        carrier_can_view_sensitive_profile_fields(&user),
+    )
+    .await
+    {
+        Ok(candidates) => candidates,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_duplicate_candidates_query_failed",
+            )
+        }
+    };
+    let Some(detected_candidate) = detected_candidates
+        .iter()
+        .find(|candidate| candidate.candidate_id == candidate_id)
+    else {
+        return api_error(
+            StatusCode::CONFLICT,
+            "carrier_duplicate_candidate_not_detected",
+        );
+    };
+    let reviewed_match_fields = if request.match_fields.is_empty() {
+        detected_candidate.match_fields.clone()
+    } else {
+        request
+            .match_fields
+            .iter()
+            .filter(|field| detected_candidate.match_fields.contains(field))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+
+    if write_carrier_duplicate_review_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        candidate_id,
+        &action,
+        &reviewed_match_fields,
+        request.note.as_deref(),
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_duplicate_review_audit_failed",
+        );
+    }
+
+    Json(CarrierDuplicateReviewResponse {
+        carrier_id: id,
+        candidate_id,
+        action,
+        audited: true,
+        auto_merged: false,
+        merge_route: Some(format!("/api/carriers/{id}/merge")),
+    })
+    .into_response()
+}
+
+async fn merge_carrier(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<CarrierMergeRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_MERGE) {
+        return response;
+    }
+    if !carrier_can_merge_records(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let duplicate_carrier_id = match request.duplicate_carrier_id {
+        Some(value) if value != id => value,
+        _ => return api_error(StatusCode::BAD_REQUEST, "carrier_merge_duplicate_required"),
+    };
+    let reason = normalize_carrier_text(request.reason.as_deref());
+    if request.confirm && reason.is_none() {
+        return api_error(StatusCode::BAD_REQUEST, "carrier_merge_reason_required");
+    }
+    if request.confirm && !request.preview_acknowledged {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "carrier_merge_preview_acknowledgement_required",
+        );
+    }
+
+    let survivor = match fetch_carrier_record(db, company_name, id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
+    };
+    let duplicate = match fetch_carrier_record(db, company_name, duplicate_carrier_id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
+    };
+    if normalized_carrier_value(&duplicate.status) == "archived" {
+        return api_error(StatusCode::CONFLICT, "carrier_merge_duplicate_archived");
+    }
+
+    let preview =
+        match fetch_carrier_merge_preview(db, company_name, id, duplicate_carrier_id).await {
+            Ok(preview) => preview,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "carrier_merge_preview_failed",
+                )
+            }
+        };
+
+    if !request.confirm {
+        return Json(CarrierMergeResponse {
+            survivor_carrier_id: id,
+            duplicate_carrier_id,
+            impact: carrier_merge_impact(preview),
+            merged: false,
+            archived_duplicate: false,
+            audit_written: false,
+        })
+        .into_response();
+    }
+
+    if let Err(_) = execute_carrier_merge(db, company_name, id, duplicate_carrier_id).await {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_merge_failed");
+    }
+
+    if write_carrier_merge_audit(
+        db,
+        &user,
+        company_name,
+        &survivor,
+        &duplicate,
+        &preview,
+        reason.as_deref().unwrap_or_default(),
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_merge_audit_failed",
+        );
+    }
+
+    Json(CarrierMergeResponse {
+        survivor_carrier_id: id,
+        duplicate_carrier_id,
+        impact: carrier_merge_impact(preview),
+        merged: true,
+        archived_duplicate: true,
+        audit_written: true,
+    })
+    .into_response()
 }
 
 async fn get_carrier_performance(
@@ -2116,7 +2866,7 @@ async fn get_carrier_performance(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_PERFORMANCE) {
         return response;
     }
 
@@ -2156,7 +2906,7 @@ async fn get_carrier_compliance(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_COMPLIANCE) {
         return response;
     }
 
@@ -2194,7 +2944,7 @@ async fn update_carrier_compliance(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_COMPLIANCE) {
         return response;
     }
 
@@ -2337,7 +3087,7 @@ async fn get_carrier_insurance(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_INSURANCE) {
         return response;
     }
 
@@ -2375,7 +3125,7 @@ async fn verify_carrier_insurance(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_INSURANCE) {
         return response;
     }
 
@@ -2482,7 +3232,7 @@ async fn get_carrier_authority(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_COMPLIANCE) {
         return response;
     }
 
@@ -2520,7 +3270,7 @@ async fn verify_carrier_authority(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_COMPLIANCE) {
         return response;
     }
 
@@ -2627,7 +3377,7 @@ async fn get_carrier_packet(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_ONBOARDING) {
         return response;
     }
 
@@ -2664,7 +3414,7 @@ async fn get_carrier_onboarding(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_ONBOARDING) {
         return response;
     }
 
@@ -2735,7 +3485,7 @@ async fn list_carrier_tasks(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_READ) {
         return response;
     }
 
@@ -2804,7 +3554,7 @@ async fn create_carrier_task(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_ONBOARDING) {
         return response;
     }
     if !carrier_task_create_allowed(&user) {
@@ -2957,7 +3707,7 @@ async fn run_carrier_onboarding_action(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_ONBOARDING) {
         return response;
     }
 
@@ -3116,7 +3866,7 @@ async fn get_carrier_approval(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_APPROVE) {
         return response;
     }
 
@@ -3154,7 +3904,7 @@ async fn run_carrier_approval_action(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_APPROVE) {
         return response;
     }
 
@@ -3256,7 +4006,7 @@ async fn get_carrier_block(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_BLOCK) {
         return response;
     }
 
@@ -3311,7 +4061,7 @@ async fn block_carrier(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_BLOCK) {
         return response;
     }
 
@@ -3411,7 +4161,7 @@ async fn restore_carrier_block(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_BLOCK) {
         return response;
     }
     if !carrier_block_restore_allowed(&user) {
@@ -3522,7 +4272,7 @@ async fn restore_carrier(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_BLOCK) {
         return response;
     }
     if !carrier_restore_allowed(&user) {
@@ -3645,7 +4395,7 @@ async fn get_carrier_load_history(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_READ) {
         return response;
     }
 
@@ -3701,7 +4451,7 @@ async fn get_carrier_tender_history(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_READ) {
         return response;
     }
 
@@ -3756,7 +4506,7 @@ async fn get_carrier_communication_history(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_CONTACT) {
         return response;
     }
 
@@ -3812,7 +4562,7 @@ async fn update_carrier_packet(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_ONBOARDING) {
         return response;
     }
 
@@ -3901,7 +4651,7 @@ async fn list_carrier_documents(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_DOCUMENT) {
         return response;
     }
 
@@ -3952,7 +4702,7 @@ async fn upload_carrier_document(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_DOCUMENT) {
         return response;
     }
 
@@ -4029,7 +4779,7 @@ async fn list_carrier_lanes(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_LANE) {
         return response;
     }
 
@@ -4077,7 +4827,7 @@ async fn create_carrier_lane(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_LANE) {
         return response;
     }
 
@@ -4167,7 +4917,7 @@ async fn update_carrier_lane(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_LANE) {
         return response;
     }
 
@@ -4270,7 +5020,7 @@ async fn update_carrier(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_UPDATE) {
         return response;
     }
 
@@ -4287,11 +5037,29 @@ async fn update_carrier(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    let before = match fetch_carrier_record(db, company_name, id).await {
+    let mut before = match fetch_carrier_record(db, company_name, id).await {
         Ok(Some(record)) => record,
         Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
     };
+    if enrich_carrier_setup_completeness(db, company_name, std::slice::from_mut(&mut before))
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_setup_completeness_query_failed",
+        );
+    }
+    if enrich_carrier_risk_flags(db, company_name, std::slice::from_mut(&mut before))
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_risk_flags_query_failed",
+        );
+    }
 
     if let Err(error) = validate_carrier_update_request(&request) {
         return api_error(StatusCode::BAD_REQUEST, error);
@@ -4431,7 +5199,26 @@ async fn update_carrier(
                banking_profile,
                null::text as packet_state,
                null::int as onboarding_progress_percent,
-               null::text as approval_state
+               coalesce((
+                   select approval_state
+                   from carrier_approval_workflows ca
+                   where ca.company_name = carriers.company_name
+                     and ca.carrier_id = carriers.id
+                   limit 1
+               ), 'pending') as approval_state,
+               coalesce((
+                   select count(*)::bigint
+                   from tasks
+                   where tasks.company_name = carriers.company_name
+                     and tasks.entity_type = 'carrier'
+                     and tasks.entity_id = carriers.id
+                     and lower(coalesce(tasks.status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+               ), 0)::bigint as open_task_count,
+               '/carriers/' || id::text || '/tasks' as tasks_route,
+               'incomplete'::text as setup_state,
+               0::int as setup_completion_percent,
+               array[]::text[] as setup_blockers,
+               array[]::text[] as setup_correction_routes
         "#,
     )
     .bind(company_name)
@@ -4497,12 +5284,30 @@ async fn update_carrier(
     .fetch_optional(db)
     .await;
 
-    let Some(after) = (match updated {
+    let Some(mut after) = (match updated {
         Ok(record) => record,
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_update_failed"),
     }) else {
         return api_error(StatusCode::NOT_FOUND, "not_found");
     };
+    if enrich_carrier_setup_completeness(db, company_name, std::slice::from_mut(&mut after))
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_setup_completeness_query_failed",
+        );
+    }
+    if enrich_carrier_risk_flags(db, company_name, std::slice::from_mut(&mut after))
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_risk_flags_query_failed",
+        );
+    }
 
     let changes = carrier_record_changes(&before, &after);
     if write_carrier_update_audit(
@@ -4543,7 +5348,7 @@ async fn list_carrier_contacts(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_CONTACT) {
         return response;
     }
 
@@ -4610,7 +5415,7 @@ async fn create_carrier_contact(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_CONTACT) {
         return response;
     }
 
@@ -4725,7 +5530,7 @@ async fn update_carrier_contact(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_CONTACT) {
         return response;
     }
 
@@ -4874,7 +5679,7 @@ async fn get_carrier_claims_incidents(
         Ok(user) => user,
         Err(response) => return response,
     };
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_CONTACT) {
         return response;
     }
     let Some(company_name) = user
@@ -4916,7 +5721,7 @@ async fn put_carrier_claims_incidents(
         Ok(user) => user,
         Err(response) => return response,
     };
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_CONTACT) {
         return response;
     }
     let Some(company_name) = user
@@ -4998,7 +5803,7 @@ async fn get_carrier_rates(
         Ok(user) => user,
         Err(response) => return response,
     };
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_RATE) {
         return response;
     }
     let Some(company_name) = user
@@ -5040,7 +5845,7 @@ async fn put_carrier_rates(
         Ok(user) => user,
         Err(response) => return response,
     };
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_carrier_permission(&user, CARRIER_PERMISSION_RATE) {
         return response;
     }
     let Some(company_name) = user
@@ -5670,6 +6475,44 @@ fn carrier_query_text(value: Option<String>) -> String {
     value.unwrap_or_default().trim().chars().take(80).collect()
 }
 
+fn carrier_permission_allowed(user: &AuthUser, permission: &str) -> bool {
+    has_permission(user, permission)
+        || has_permission(user, CARRIER_PERMISSION_ADMIN)
+        || has_permission(user, "search.admin")
+        || (permission == CARRIER_PERMISSION_READ && has_permission(user, SEARCH_NETWORK))
+}
+
+fn require_carrier_permission(user: &AuthUser, permission: &str) -> Result<(), Response> {
+    if carrier_permission_allowed(user, permission) {
+        Ok(())
+    } else {
+        require_permission(user, permission)
+    }
+}
+
+#[cfg(test)]
+fn carrier_permission_name(permission: &str) -> &'static str {
+    match permission {
+        CARRIER_PERMISSION_READ => "read",
+        CARRIER_PERMISSION_CREATE => "create",
+        CARRIER_PERMISSION_UPDATE => "update",
+        CARRIER_PERMISSION_CONTACT => "contact",
+        CARRIER_PERMISSION_COMPLIANCE => "compliance",
+        CARRIER_PERMISSION_INSURANCE => "insurance",
+        CARRIER_PERMISSION_DOCUMENT => "document",
+        CARRIER_PERMISSION_LANE => "lane",
+        CARRIER_PERMISSION_RATE => "rate",
+        CARRIER_PERMISSION_PERFORMANCE => "performance",
+        CARRIER_PERMISSION_ONBOARDING => "onboarding",
+        CARRIER_PERMISSION_APPROVE => "approve",
+        CARRIER_PERMISSION_BLOCK => "block",
+        CARRIER_PERMISSION_EXPORT => "export",
+        CARRIER_PERMISSION_MERGE => "merge",
+        CARRIER_PERMISSION_ADMIN => "admin",
+        _ => "unknown",
+    }
+}
+
 fn carrier_sort_clause(value: Option<String>) -> &'static str {
     match carrier_query_token(value).as_str() {
         "name_desc" => "lower(name) desc",
@@ -5705,6 +6548,384 @@ fn carrier_sort_clause(value: Option<String>) -> &'static str {
         "updated_desc" => "updated_at desc",
         _ => "lower(name) asc",
     }
+}
+
+async fn carrier_export_records(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    query: &CarrierListQuery,
+) -> Result<Vec<CarrierExportRecord>, sqlx::Error> {
+    let search = query.q.as_deref().unwrap_or_default().trim();
+    if !search.is_empty() && search.chars().count() < 2 {
+        return Ok(Vec::new());
+    }
+    let limit = query.limit.unwrap_or(1_000).clamp(1, 5_000);
+    let cursor = query.cursor.unwrap_or(0).clamp(0, 10_000);
+    let pattern = format!(
+        "%{}%",
+        search
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    let status_filter = carrier_query_token(query.status.clone());
+    let equipment_filter = carrier_query_text(query.equipment.clone());
+    let lane_filter = carrier_query_text(query.lane.clone());
+    let region_filter = carrier_query_text(query.region.clone());
+    let safety_filter = carrier_query_token(query.safety.clone());
+    let owner_filter = carrier_query_text(query.owner.clone());
+    let flag_filter = carrier_query_token(query.flag.clone());
+    let sort_clause = carrier_sort_clause(query.sort.clone());
+    let sql = format!(
+        r#"
+        select c.id,
+               c.name as legal_name,
+               c.dba_name,
+               c.status,
+               c.status_reason,
+               c.mc_number,
+               c.dot_number,
+               c.scac,
+               c.carrier_type,
+               c.owner,
+               coalesce(c.dispatch_contact, c.email, c.phone) as dispatch_contact,
+               c.remittance_address,
+               c.tax_id,
+               c.banking_profile,
+               coalesce(nullif(array_to_string(c.carrier_equipment_profile, ', '), ''), c.equipment_offered) as equipment_types,
+               c.operating_regions,
+               null::text as risk_flags,
+               null::text as risk_notes,
+               case
+                   when coalesce(rate_counts.rate_count, 0) = 0 then null
+                   else rate_counts.rate_count::text || ' rate agreement(s)'
+               end as rate_summary,
+               case
+                   when coalesce(claim_counts.claim_count, 0) = 0 then null
+                   else claim_counts.claim_count::text || ' claim/incident record(s)'
+               end as claim_summary,
+               c.created_at,
+               c.updated_at
+        from carriers c
+        left join lateral (
+            select count(*)::bigint as rate_count
+            from carrier_rate_agreements rates
+            where rates.company_name = c.company_name
+              and rates.carrier_id = c.id
+        ) rate_counts on true
+        left join lateral (
+            select count(*)::bigint as claim_count
+            from carrier_claims_incidents claims
+            where claims.company_name = c.company_name
+              and claims.carrier_id = c.id
+        ) claim_counts on true
+        where c.company_name = $1
+          and (
+              $2 = '%%'
+              or c.name ilike $2 escape '\'
+              or coalesce(c.mc_number, '') ilike $2 escape '\'
+              or coalesce(c.dot_number, '') ilike $2 escape '\'
+              or coalesce(c.email, '') ilike $2 escape '\'
+              or coalesce(c.recurring_capacity, '') ilike $2 escape '\'
+              or coalesce(c.seasonal_capacity, '') ilike $2 escape '\'
+              or coalesce(c.preferred_regions, '') ilike $2 escape '\'
+              or coalesce(c.capacity_notes, '') ilike $2 escape '\'
+          )
+          and ($3 = '' or lower(c.status) = $3)
+          and ($4 = '' or case when lower(c.status) = 'active' then 'satisfactory' else 'review' end = $4)
+          and (
+              $5 = ''
+              or coalesce(c.equipment_offered, '') ilike '%' || $5 || '%' escape '\'
+              or coalesce(array_to_string(c.carrier_equipment_profile, ' '), '') ilike '%' || $5 || '%' escape '\'
+              or coalesce(c.capacity_notes, '') ilike '%' || $5 || '%' escape '\'
+          )
+          and ($6 = '' or coalesce(c.recurring_capacity, '') ilike '%' || $6 || '%' escape '\' or coalesce(c.seasonal_capacity, '') ilike '%' || $6 || '%' escape '\')
+          and ($7 = '' or coalesce(c.operating_regions, '') ilike '%' || $7 || '%' escape '\' or coalesce(c.preferred_regions, '') ilike '%' || $7 || '%' escape '\')
+          and ($8 = '' or coalesce(c.owner, '') ilike '%' || $8 || '%' escape '\')
+          and (
+              $9 = ''
+              or ($9 = 'do_not_use' and lower(c.status) in ('do_not_use', 'blocked'))
+              or ($9 = 'missing_documents' and lower(c.status) in ('compliance_hold', 'blocked'))
+              or ($9 = 'poor_tracking' and lower(c.status) in ('blocked', 'review'))
+              or ($9 = 'preferred' and lower(c.status) = 'active')
+          )
+        order by {sort_clause}, c.id asc
+        limit $10
+        offset $11
+        "#
+    );
+
+    sqlx::query_as::<_, CarrierExportRecord>(&sql)
+        .bind(company_name)
+        .bind(pattern)
+        .bind(status_filter)
+        .bind(safety_filter)
+        .bind(equipment_filter)
+        .bind(lane_filter)
+        .bind(region_filter)
+        .bind(owner_filter)
+        .bind(flag_filter)
+        .bind(limit)
+        .bind(cursor)
+        .fetch_all(db)
+        .await
+}
+
+fn carriers_export_csv(carriers: &[CarrierExportRecord], user: &AuthUser) -> String {
+    let headers = carrier_export_included_fields();
+    let mut csv = headers
+        .iter()
+        .map(|header| carrier_export_csv_cell(header))
+        .collect::<Vec<_>>()
+        .join(",");
+    csv.push('\n');
+
+    for carrier in carriers {
+        let carrier = redact_carrier_export_record(carrier.clone(), user);
+        let values = [
+            carrier.id.to_string(),
+            carrier.legal_name,
+            carrier.dba_name.unwrap_or_default(),
+            carrier.status,
+            carrier.status_reason.unwrap_or_default(),
+            carrier.mc_number.unwrap_or_default(),
+            carrier.dot_number.unwrap_or_default(),
+            carrier.scac.unwrap_or_default(),
+            carrier.carrier_type.unwrap_or_default(),
+            carrier.owner.unwrap_or_default(),
+            carrier.dispatch_contact.unwrap_or_default(),
+            carrier.remittance_address.unwrap_or_default(),
+            carrier.tax_id.unwrap_or_default(),
+            carrier.banking_profile.unwrap_or_default(),
+            carrier.equipment_types.unwrap_or_default(),
+            carrier.operating_regions.unwrap_or_default(),
+            carrier.risk_flags.unwrap_or_default(),
+            carrier.risk_notes.unwrap_or_default(),
+            carrier.rate_summary.unwrap_or_default(),
+            carrier.claim_summary.unwrap_or_default(),
+            carrier.created_at.to_rfc3339(),
+            carrier.updated_at.to_rfc3339(),
+        ];
+        csv.push_str(
+            &values
+                .iter()
+                .map(|value| carrier_export_csv_cell(value))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        csv.push('\n');
+    }
+
+    csv
+}
+
+fn redact_carrier_export_record(
+    mut carrier: CarrierExportRecord,
+    user: &AuthUser,
+) -> CarrierExportRecord {
+    if !carrier_can_export_sensitive_fields(user) {
+        carrier.dispatch_contact = carrier.dispatch_contact.map(|_| "[redacted]".to_string());
+        carrier.remittance_address = carrier.remittance_address.map(|_| "[redacted]".to_string());
+        carrier.tax_id = carrier.tax_id.map(|_| "[redacted]".to_string());
+        carrier.banking_profile = carrier.banking_profile.map(|_| "[redacted]".to_string());
+        carrier.risk_notes = carrier.risk_notes.map(|_| "[redacted]".to_string());
+        carrier.rate_summary = carrier.rate_summary.map(|_| "[redacted]".to_string());
+        carrier.claim_summary = carrier.claim_summary.map(|_| "[redacted]".to_string());
+    }
+    carrier
+}
+
+fn carrier_can_export_sensitive_fields(user: &AuthUser) -> bool {
+    has_permission(user, "carriers.export.sensitive")
+        || has_permission(user, "carriers.sensitive")
+        || has_permission(user, "carriers.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn carrier_export_redacted_fields(user: &AuthUser) -> Vec<&'static str> {
+    if carrier_can_export_sensitive_fields(user) {
+        Vec::new()
+    } else {
+        vec![
+            "dispatch_contact",
+            "remittance_address",
+            "tax_id",
+            "banking_profile",
+            "rate_restricted",
+            "claim_restricted",
+            "risk_notes_restricted",
+        ]
+    }
+}
+
+fn carrier_export_included_fields() -> Vec<&'static str> {
+    vec![
+        "id",
+        "legal_name",
+        "dba_name",
+        "status",
+        "status_reason",
+        "mc_number",
+        "dot_number",
+        "scac",
+        "carrier_type",
+        "owner",
+        "dispatch_contact",
+        "remittance_address",
+        "tax_id",
+        "banking_profile",
+        "equipment_types",
+        "operating_regions",
+        "risk_flags",
+        "risk_notes",
+        "rate_summary",
+        "claim_summary",
+        "created_at",
+        "updated_at",
+    ]
+}
+
+fn carrier_export_csv_cell(value: &str) -> String {
+    let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
+    if normalized.contains(',') || normalized.contains('"') || normalized.contains('\n') {
+        format!("\"{}\"", normalized.replace('"', "\"\""))
+    } else {
+        normalized
+    }
+}
+
+const CARRIER_EXPORT_CONTENT_DISPOSITION: &str =
+    r#"attachment; filename="saber-carriers-export.csv""#;
+
+fn carrier_export_csv_response(csv: String) -> Response {
+    let mut response = csv.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static(CARRIER_EXPORT_CONTENT_DISPOSITION),
+    );
+    response
+}
+
+fn carrier_export_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    query: &CarrierListQuery,
+    result_count: usize,
+    fields_included: &[&str],
+    redacted_fields: &[&str],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        query.q.as_deref(),
+        "carriers",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "GET /api/carriers/export",
+            "operation": "carrier_export",
+            "q": query.q,
+            "status": query.status,
+            "equipment": query.equipment,
+            "lane": query.lane,
+            "region": query.region,
+            "safety": query.safety,
+            "owner": query.owner,
+            "flag": query.flag,
+            "sort": query.sort,
+            "cursor": query.cursor,
+            "limit": query.limit,
+            "result_count": result_count,
+            "fields_included": fields_included,
+            "redacted_fields": redacted_fields,
+            "active_filters": carrier_export_active_filter_values(query),
+        }),
+        result_count,
+        1,
+    )
+    .for_company(Some(company_name))
+    .with_route("GET /api/carriers/export")
+    .with_operation("carrier_export")
+    .with_record(Some("carrier_export"), None)
+    .with_correlation_id(correlation_id)
+}
+
+fn carrier_export_active_filter_values(query: &CarrierListQuery) -> Vec<&'static str> {
+    let mut filters = Vec::new();
+    if query
+        .q
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        filters.push("q");
+    }
+    if query
+        .status
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        filters.push("status");
+    }
+    if query
+        .equipment
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        filters.push("equipment");
+    }
+    if query
+        .lane
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        filters.push("lane");
+    }
+    if query
+        .region
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        filters.push("region");
+    }
+    if query
+        .safety
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        filters.push("safety");
+    }
+    if query
+        .owner
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        filters.push("owner");
+    }
+    if query
+        .flag
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        filters.push("flag");
+    }
+    if query
+        .sort
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        filters.push("sort");
+    }
+    if query.cursor.is_some() {
+        filters.push("cursor");
+    }
+    if query.limit.is_some() {
+        filters.push("limit");
+    }
+    filters
 }
 
 fn validate_carrier_create_request(request: &CarrierCreateRequest) -> Result<(), &'static str> {
@@ -5743,6 +6964,723 @@ fn validate_carrier_create_request(request: &CarrierCreateRequest) -> Result<(),
     validate_carrier_capacity_counts(request.equipment_count, request.available_capacity)?;
     normalize_carrier_equipment_profile(&request.equipment_profile)?;
     Ok(())
+}
+
+const CARRIER_IMPORT_MAX_ROWS: usize = 1_000;
+const CARRIER_IMPORT_REQUIRED_HEADERS: &[&str] = &[
+    "legal_name",
+    "status",
+    "owner",
+    "carrier_type",
+    "dispatch_contact",
+];
+const CARRIER_IMPORT_ALLOWED_HEADERS: &[&str] = &[
+    "legal_name",
+    "dba_name",
+    "status",
+    "status_reason",
+    "owner",
+    "carrier_type",
+    "dispatch_contact",
+    "mc_number",
+    "dot_number",
+    "scac",
+    "approved_exemption",
+    "contact_email",
+    "contact_phone",
+    "insurance_expiration",
+    "equipment_profile",
+    "preferred_lanes",
+    "operating_regions",
+    "equipment_offered",
+    "notes",
+];
+
+#[derive(Debug)]
+struct CarrierImportRow {
+    request: CarrierCreateRequest,
+}
+
+#[derive(Debug)]
+struct CarrierImportReplay {
+    request_hash: String,
+    response: CarrierImportResponse,
+}
+
+#[derive(Debug)]
+enum CarrierImportExecutionError {
+    Import,
+    Audit,
+}
+
+async fn validate_carrier_import_csv(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    csv: &str,
+) -> Result<CarrierImportValidateResponse, &'static str> {
+    let rows = parse_carrier_import_csv(csv)?;
+    if rows.is_empty() {
+        return Err("carrier_import_csv_required");
+    }
+    if rows.len() == 1 {
+        return Err("carrier_import_rows_required");
+    }
+    if rows.len() - 1 > CARRIER_IMPORT_MAX_ROWS {
+        return Err("carrier_import_row_limit_exceeded");
+    }
+
+    let headers = rows[0]
+        .iter()
+        .map(|header| carrier_import_header_token(header))
+        .collect::<Vec<_>>();
+    let header_map = carrier_import_header_map(&headers);
+    let mut errors = validate_carrier_import_headers(&headers, &header_map);
+    let mut normalized_mc_numbers = Vec::new();
+    let mut normalized_dot_numbers = Vec::new();
+
+    for (index, row) in rows.iter().enumerate().skip(1) {
+        let row_number = index + 1;
+        if row.iter().all(|cell| cell.trim().is_empty()) {
+            continue;
+        }
+        validate_carrier_import_row(
+            row_number,
+            row,
+            &header_map,
+            &mut normalized_mc_numbers,
+            &mut normalized_dot_numbers,
+            &mut errors,
+        );
+    }
+
+    let existing_mc_numbers = carrier_import_existing_duplicate_identifiers(
+        db,
+        company_name,
+        "mc_number",
+        &normalized_mc_numbers,
+    )
+    .await
+    .map_err(|_| "carrier_import_duplicate_lookup_failed")?;
+    let existing_dot_numbers = carrier_import_existing_duplicate_identifiers(
+        db,
+        company_name,
+        "dot_number",
+        &normalized_dot_numbers,
+    )
+    .await
+    .map_err(|_| "carrier_import_duplicate_lookup_failed")?;
+
+    for (row_number, value) in &normalized_mc_numbers {
+        if existing_mc_numbers.contains(value) {
+            errors.push(carrier_import_error(
+                *row_number,
+                "mc_number",
+                "duplicate_carrier_mc_number",
+            ));
+        }
+    }
+    for (row_number, value) in &normalized_dot_numbers {
+        if existing_dot_numbers.contains(value) {
+            errors.push(carrier_import_error(
+                *row_number,
+                "dot_number",
+                "duplicate_carrier_dot_number",
+            ));
+        }
+    }
+
+    let rejected_rows = carrier_import_rejected_rows(&errors);
+    let data_rows = rows
+        .iter()
+        .skip(1)
+        .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+        .count();
+    let accepted_count = data_rows.saturating_sub(rejected_rows);
+    let valid = errors.is_empty();
+
+    Ok(CarrierImportValidateResponse {
+        validation_only: true,
+        valid,
+        validation_token: valid.then(|| carrier_import_validation_token(csv)),
+        accepted_count,
+        rejected_count: rejected_rows,
+        created_count: 0,
+        headers,
+        errors,
+    })
+}
+
+fn validate_carrier_import_headers(
+    headers: &[String],
+    header_map: &HashMap<String, usize>,
+) -> Vec<CarrierImportValidationError> {
+    let mut errors = Vec::new();
+    for required in CARRIER_IMPORT_REQUIRED_HEADERS {
+        if !header_map.contains_key(*required) {
+            errors.push(carrier_import_error(
+                1,
+                required,
+                "carrier_import_missing_required_column",
+            ));
+        }
+    }
+    for header in headers {
+        if header.is_empty() {
+            errors.push(carrier_import_error(
+                1,
+                "header",
+                "carrier_import_blank_column",
+            ));
+        } else if !CARRIER_IMPORT_ALLOWED_HEADERS.contains(&header.as_str()) {
+            errors.push(carrier_import_error(
+                1,
+                header,
+                "carrier_import_unknown_column",
+            ));
+        }
+    }
+    errors
+}
+
+fn validate_carrier_import_row(
+    row_number: usize,
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    normalized_mc_numbers: &mut Vec<(usize, String)>,
+    normalized_dot_numbers: &mut Vec<(usize, String)>,
+    errors: &mut Vec<CarrierImportValidationError>,
+) {
+    let request = carrier_import_create_request(row, header_map);
+
+    if let Err(error) = validate_carrier_create_request(&request) {
+        errors.push(carrier_import_error(
+            row_number,
+            carrier_import_error_field(error),
+            error,
+        ));
+    }
+
+    if let Some(email) = carrier_import_cell(row, header_map, "contact_email") {
+        if normalize_carrier_email(Some(&email)).is_none() {
+            errors.push(carrier_import_error(
+                row_number,
+                "contact_email",
+                "invalid_carrier_contact_email",
+            ));
+        }
+    }
+    if let Some(phone) = carrier_import_cell(row, header_map, "contact_phone") {
+        if normalize_carrier_phone(Some(&phone)).is_none() {
+            errors.push(carrier_import_error(
+                row_number,
+                "contact_phone",
+                "invalid_carrier_contact_phone",
+            ));
+        }
+    }
+    if let Some(date) = carrier_import_cell(row, header_map, "insurance_expiration") {
+        if chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err() {
+            errors.push(carrier_import_error(
+                row_number,
+                "insurance_expiration",
+                "invalid_carrier_insurance_date",
+            ));
+        }
+    }
+    if let Some(lanes) = carrier_import_cell(row, header_map, "preferred_lanes") {
+        if lanes
+            .split(';')
+            .map(str::trim)
+            .filter(|lane| !lane.is_empty())
+            .any(|lane| !lane.contains("->"))
+        {
+            errors.push(carrier_import_error(
+                row_number,
+                "preferred_lanes",
+                "invalid_carrier_lane",
+            ));
+        }
+    }
+
+    if let Some(mc_number) = normalize_carrier_identifier(request.mc_number.as_deref()) {
+        if normalized_mc_numbers
+            .iter()
+            .any(|(_, existing)| existing == &mc_number)
+        {
+            errors.push(carrier_import_error(
+                row_number,
+                "mc_number",
+                "duplicate_import_mc_number",
+            ));
+        }
+        normalized_mc_numbers.push((row_number, mc_number));
+    }
+    if let Some(dot_number) = normalize_carrier_identifier(request.dot_number.as_deref()) {
+        if normalized_dot_numbers
+            .iter()
+            .any(|(_, existing)| existing == &dot_number)
+        {
+            errors.push(carrier_import_error(
+                row_number,
+                "dot_number",
+                "duplicate_import_dot_number",
+            ));
+        }
+        normalized_dot_numbers.push((row_number, dot_number));
+    }
+}
+
+fn carrier_import_rows_from_csv(csv: &str) -> Result<Vec<CarrierImportRow>, &'static str> {
+    let rows = parse_carrier_import_csv(csv)?;
+    if rows.len() < 2 {
+        return Err("carrier_import_rows_required");
+    }
+    let headers = rows[0]
+        .iter()
+        .map(|header| carrier_import_header_token(header))
+        .collect::<Vec<_>>();
+    let header_map = carrier_import_header_map(&headers);
+    Ok(rows
+        .iter()
+        .skip(1)
+        .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+        .map(|row| CarrierImportRow {
+            request: carrier_import_create_request(row, &header_map),
+        })
+        .collect())
+}
+
+fn carrier_import_create_request(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+) -> CarrierCreateRequest {
+    CarrierCreateRequest {
+        legal_name: carrier_import_cell(row, header_map, "legal_name"),
+        dba_name: carrier_import_cell(row, header_map, "dba_name"),
+        status: carrier_import_cell(row, header_map, "status"),
+        status_reason: carrier_import_cell(row, header_map, "status_reason"),
+        owner: carrier_import_cell(row, header_map, "owner"),
+        carrier_type: carrier_import_cell(row, header_map, "carrier_type"),
+        dispatch_contact: carrier_import_cell(row, header_map, "dispatch_contact"),
+        mc_number: carrier_import_cell(row, header_map, "mc_number"),
+        dot_number: carrier_import_cell(row, header_map, "dot_number"),
+        scac: carrier_import_cell(row, header_map, "scac"),
+        approved_exemption: carrier_import_bool_cell(row, header_map, "approved_exemption"),
+        operating_regions: carrier_import_cell(row, header_map, "operating_regions"),
+        equipment_offered: carrier_import_cell(row, header_map, "equipment_offered"),
+        equipment_profile: carrier_import_list_cell(row, header_map, "equipment_profile"),
+        notes: carrier_import_cell(row, header_map, "notes"),
+        ..Default::default()
+    }
+}
+
+async fn execute_carrier_import(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    rows: Vec<CarrierImportRow>,
+    validation: &CarrierImportValidateResponse,
+    validation_token: &str,
+    idempotency_key: &str,
+    request_hash: &str,
+    correlation_id: Option<&str>,
+) -> Result<CarrierImportResponse, CarrierImportExecutionError> {
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|_| CarrierImportExecutionError::Import)?;
+    let mut created_carrier_ids = Vec::new();
+
+    for row in rows {
+        let carrier_id = insert_carrier_import_carrier(&mut tx, company_name, &row.request)
+            .await
+            .map_err(|_| CarrierImportExecutionError::Import)?;
+        created_carrier_ids.push(carrier_id);
+    }
+
+    let response = CarrierImportResponse {
+        validation_only: false,
+        imported: true,
+        replayed: false,
+        validation_token: validation_token.to_string(),
+        idempotency_key: idempotency_key.to_string(),
+        accepted_count: validation.accepted_count,
+        rejected_count: 0,
+        created_count: created_carrier_ids.len(),
+        created_carrier_ids,
+        errors: Vec::new(),
+    };
+    let event =
+        carrier_import_audit_event(actor, company_name, &response, request_hash, correlation_id);
+    write_carrier_import_audit_in_transaction(&mut tx, event)
+        .await
+        .map_err(|_| CarrierImportExecutionError::Audit)?;
+    tx.commit()
+        .await
+        .map_err(|_| CarrierImportExecutionError::Import)?;
+
+    Ok(response)
+}
+
+async fn insert_carrier_import_carrier(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    request: &CarrierCreateRequest,
+) -> Result<Uuid, sqlx::Error> {
+    let carrier_id = Uuid::new_v4();
+    let legal_name = normalize_carrier_text(request.legal_name.as_deref()).unwrap_or_default();
+    let dba_name = normalize_carrier_text(request.dba_name.as_deref());
+    let status = normalize_carrier_status(request.status.as_deref()).unwrap_or_default();
+    let status_reason = normalize_carrier_text(request.status_reason.as_deref());
+    let owner = normalize_carrier_text(request.owner.as_deref());
+    let carrier_type = normalize_carrier_type(request.carrier_type.as_deref());
+    let dispatch_contact = normalize_carrier_text(request.dispatch_contact.as_deref());
+    let mc_number = normalize_carrier_identifier(request.mc_number.as_deref());
+    let dot_number = normalize_carrier_identifier(request.dot_number.as_deref());
+    let scac = normalize_carrier_scac(request.scac.as_deref());
+    let email = dispatch_contact
+        .as_deref()
+        .filter(|value| value.contains('@'))
+        .map(ToOwned::to_owned);
+    let phone = dispatch_contact
+        .as_deref()
+        .filter(|value| !value.contains('@'))
+        .map(ToOwned::to_owned);
+
+    sqlx::query(
+        r#"
+        insert into carriers (
+            id, company_name, name, status, status_reason, mc_number, dot_number, email, phone,
+            dba_name, scac, carrier_type, owner, dispatch_contact,
+            operating_regions, equipment_offered, carrier_equipment_profile, notes, approved_exemption
+        )
+        values ($1, $2, $3, $4, $19, $5, $6, $7, $8, $9, upper($10), $11, $12, $13, $14, $15, $16, $17, $18)
+        "#,
+    )
+    .bind(carrier_id)
+    .bind(company_name)
+    .bind(&legal_name)
+    .bind(&status)
+    .bind(&mc_number)
+    .bind(&dot_number)
+    .bind(&email)
+    .bind(&phone)
+    .bind(&dba_name)
+    .bind(&scac)
+    .bind(&carrier_type)
+    .bind(&owner)
+    .bind(&dispatch_contact)
+    .bind(normalize_carrier_text(request.operating_regions.as_deref()))
+    .bind(normalize_carrier_text(request.equipment_offered.as_deref()))
+    .bind(normalize_carrier_equipment_profile(&request.equipment_profile).unwrap_or_default())
+    .bind(normalize_carrier_text(request.notes.as_deref()))
+    .bind(request.approved_exemption)
+    .bind(&status_reason)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(carrier_id)
+}
+
+fn carrier_import_idempotency_key(
+    headers: &HeaderMap,
+    request: &CarrierImportRequest,
+) -> Option<String> {
+    headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .or(request.idempotency_key.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn carrier_import_idempotency_key_valid(value: &str) -> bool {
+    (8..=128).contains(&value.len())
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
+}
+
+async fn fetch_carrier_import_idempotency_replay(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    idempotency_key: &str,
+) -> Result<Option<CarrierImportReplay>, sqlx::Error> {
+    let filters = sqlx::query_scalar::<_, Value>(
+        r#"
+        select filters
+        from search_audit_log
+        where company_name = $1
+          and scope = 'carriers'
+          and operation = 'carrier_import'
+          and filters->>'idempotency_key' = $2
+        order by created_at desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(idempotency_key)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(filters.and_then(carrier_import_replay_from_audit_filters))
+}
+
+fn carrier_import_replay_from_audit_filters(filters: Value) -> Option<CarrierImportReplay> {
+    let request_hash = filters.get("request_hash")?.as_str()?.to_string();
+    let response = filters.get("response")?.clone();
+    let response = serde_json::from_value::<CarrierImportResponse>(response).ok()?;
+    Some(CarrierImportReplay {
+        request_hash,
+        response,
+    })
+}
+
+fn carrier_import_request_hash(csv: &str, validation_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"carrier-import-request-v1:");
+    hasher.update(validation_token.as_bytes());
+    hasher.update(b":");
+    hasher.update(csv.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn carrier_import_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    response: &CarrierImportResponse,
+    request_hash: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "carriers",
+        json!({
+            "operation": "carrier_import",
+            "validation_token": response.validation_token,
+            "idempotency_key": response.idempotency_key,
+            "request_hash": request_hash,
+            "accepted_count": response.accepted_count,
+            "rejected_count": response.rejected_count,
+            "created_count": response.created_count,
+            "created_carrier_ids": response.created_carrier_ids,
+            "response": response,
+            "changed_fields": ["carrier_import"],
+        }),
+        response.created_count,
+        1,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/carriers/import")
+    .with_operation("carrier_import")
+    .with_record(Some("carrier_import"), None)
+    .with_correlation_id(correlation_id)
+}
+
+async fn write_carrier_import_audit_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: SearchAuditEvent,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(INSERT_SEARCH_AUDIT_SQL)
+        .bind(Uuid::new_v4())
+        .bind(event.user_id)
+        .bind(event.company_name)
+        .bind(event.route)
+        .bind(event.operation)
+        .bind(event.result_type)
+        .bind(event.record_id)
+        .bind(event.source)
+        .bind(event.success)
+        .bind(event.correlation_id)
+        .bind(event.query)
+        .bind(event.scope)
+        .bind(event.filters.to_string())
+        .bind(event.result_count)
+        .bind(event.duration_ms)
+        .execute(&mut **tx)
+        .await
+        .map(|_| ())
+}
+
+async fn carrier_import_existing_duplicate_identifiers(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    field: &str,
+    values: &[(usize, String)],
+) -> Result<Vec<String>, sqlx::Error> {
+    let normalized_column = match field {
+        "mc_number" => "lower(regexp_replace(coalesce(mc_number, ''), '[^[:alnum:]]', '', 'g'))",
+        "dot_number" => "lower(regexp_replace(coalesce(dot_number, ''), '[^[:alnum:]]', '', 'g'))",
+        _ => "''",
+    };
+    let values = values
+        .iter()
+        .map(|(_, value)| value.clone())
+        .collect::<Vec<_>>();
+    if values.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        r#"
+        select distinct {normalized_column}
+        from carriers
+        where company_name = $1
+          and {normalized_column} = any($2)
+        "#
+    );
+    sqlx::query_scalar::<_, String>(&sql)
+        .bind(company_name)
+        .bind(values)
+        .fetch_all(db)
+        .await
+}
+
+fn parse_carrier_import_csv(csv: &str) -> Result<Vec<Vec<String>>, &'static str> {
+    if csv.trim().is_empty() {
+        return Err("carrier_import_csv_required");
+    }
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut cell = String::new();
+    let mut chars = csv.chars().peekable();
+    let mut in_quotes = false;
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if in_quotes && chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => {
+                row.push(cell.trim().to_string());
+                cell.clear();
+            }
+            '\n' if !in_quotes => {
+                row.push(cell.trim_end_matches('\r').trim().to_string());
+                cell.clear();
+                rows.push(row);
+                row = Vec::new();
+            }
+            _ => cell.push(ch),
+        }
+    }
+    if in_quotes {
+        return Err("carrier_import_csv_quote_unclosed");
+    }
+    row.push(cell.trim_end_matches('\r').trim().to_string());
+    if row.iter().any(|cell| !cell.is_empty()) {
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn carrier_import_header_map(headers: &[String]) -> HashMap<String, usize> {
+    headers
+        .iter()
+        .enumerate()
+        .map(|(index, header)| (header.clone(), index))
+        .collect()
+}
+
+fn carrier_import_header_token(value: &str) -> String {
+    value
+        .trim()
+        .trim_start_matches('\u{feff}')
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+}
+
+fn carrier_import_cell(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    field: &str,
+) -> Option<String> {
+    header_map
+        .get(field)
+        .and_then(|index| row.get(*index))
+        .and_then(|value| normalize_carrier_text(Some(value)))
+}
+
+fn carrier_import_bool_cell(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    field: &str,
+) -> bool {
+    carrier_import_cell(row, header_map, field)
+        .as_deref()
+        .is_some_and(|value| {
+            matches!(
+                normalize_carrier_token(Some(value)).as_deref(),
+                Some("true" | "yes" | "y" | "1")
+            )
+        })
+}
+
+fn carrier_import_list_cell(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    field: &str,
+) -> Vec<String> {
+    carrier_import_cell(row, header_map, field)
+        .map(|value| {
+            value
+                .split([';', '|'])
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn carrier_import_error(
+    row_number: usize,
+    field: &str,
+    code: &str,
+) -> CarrierImportValidationError {
+    CarrierImportValidationError {
+        row_number,
+        field: field.to_string(),
+        code: code.to_string(),
+    }
+}
+
+fn carrier_import_error_field(code: &str) -> &'static str {
+    match code {
+        "missing_carrier_legal_name" => "legal_name",
+        "missing_carrier_status" | "invalid_carrier_status" | "carrier_status_reason_required" => {
+            "status"
+        }
+        "missing_carrier_owner" => "owner",
+        "missing_carrier_type" | "invalid_carrier_type" => "carrier_type",
+        "missing_carrier_dispatch_contact" => "dispatch_contact",
+        "missing_carrier_identifier_or_exemption" => "mc_number",
+        "invalid_carrier_equipment_profile" => "equipment_profile",
+        "invalid_carrier_equipment_count" => "equipment_count",
+        "invalid_carrier_available_capacity" => "available_capacity",
+        _ => "row",
+    }
+}
+
+fn carrier_import_rejected_rows(errors: &[CarrierImportValidationError]) -> usize {
+    let mut rows = Vec::new();
+    for error in errors {
+        if error.row_number > 1 && !rows.contains(&error.row_number) {
+            rows.push(error.row_number);
+        }
+    }
+    rows.len()
+}
+
+fn carrier_import_validation_token(csv: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"carrier-import-v1:");
+    hasher.update(csv.as_bytes());
+    let digest = hasher.finalize();
+    hex::encode(digest)[..32].to_string()
 }
 
 fn validate_carrier_update_request(request: &CarrierUpdateRequest) -> Result<(), &'static str> {
@@ -5910,6 +7848,9 @@ fn carrier_assignment_eligibility_decision(
         &["eligible", "clear"],
     ) {
         blockers.push("compliance_not_eligible".to_string());
+    }
+    if carrier.setup_state.as_deref() != Some("complete") {
+        blockers.extend(carrier.setup_blockers.iter().cloned());
     }
     if let Some(required_equipment) = request.required_equipment.as_deref() {
         if !carrier_equipment_profile_matches_requirement(
@@ -6716,6 +8657,337 @@ async fn carrier_duplicate_error(
     Ok(duplicate_name.then_some("duplicate_carrier_name"))
 }
 
+async fn fetch_carrier_duplicate_candidates(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    include_sensitive_matches: bool,
+) -> Result<Vec<CarrierDuplicateCandidateRecord>, sqlx::Error> {
+    sqlx::query_as::<_, CarrierDuplicateCandidateRecord>(
+        r#"
+        with source_carrier as (
+            select id,
+                   name,
+                   dba_name,
+                   mc_number,
+                   dot_number,
+                   scac,
+                   remittance_address,
+                   tax_id
+            from carriers
+            where company_name = $1
+              and id = $2
+        ),
+        scored_candidates as (
+            select c.id as candidate_id,
+                   c.name as candidate_name,
+                   c.status as candidate_status,
+                   '/carriers/' || c.id::text as candidate_route,
+                   c.mc_number,
+                   c.dot_number,
+                   c.scac,
+                   c.dba_name,
+                   case when $3 then c.remittance_address else null::text end as remittance_address,
+                   (not $3) as sensitive_restricted,
+                   array_remove(array[
+                       case
+                           when nullif(lower(regexp_replace(coalesce(s.mc_number, ''), '[^[:alnum:]]', '', 'g')), '') is not null
+                            and lower(regexp_replace(coalesce(s.mc_number, ''), '[^[:alnum:]]', '', 'g')) =
+                                lower(regexp_replace(coalesce(c.mc_number, ''), '[^[:alnum:]]', '', 'g'))
+                           then 'mc_number'
+                       end,
+                       case
+                           when nullif(lower(regexp_replace(coalesce(s.dot_number, ''), '[^[:alnum:]]', '', 'g')), '') is not null
+                            and lower(regexp_replace(coalesce(s.dot_number, ''), '[^[:alnum:]]', '', 'g')) =
+                                lower(regexp_replace(coalesce(c.dot_number, ''), '[^[:alnum:]]', '', 'g'))
+                           then 'dot_number'
+                       end,
+                       case
+                           when nullif(lower(regexp_replace(coalesce(s.scac, ''), '[^[:alnum:]]', '', 'g')), '') is not null
+                            and lower(regexp_replace(coalesce(s.scac, ''), '[^[:alnum:]]', '', 'g')) =
+                                lower(regexp_replace(coalesce(c.scac, ''), '[^[:alnum:]]', '', 'g'))
+                           then 'scac'
+                       end,
+                       case
+                           when nullif(lower(trim(s.name)), '') is not null
+                            and lower(trim(s.name)) = lower(trim(c.name))
+                           then 'legal_name'
+                       end,
+                       case
+                           when nullif(lower(trim(coalesce(s.dba_name, ''))), '') is not null
+                            and lower(trim(coalesce(s.dba_name, ''))) = lower(trim(coalesce(c.dba_name, '')))
+                           then 'dba_name'
+                       end,
+                       case
+                           when $3
+                            and nullif(lower(trim(coalesce(s.remittance_address, ''))), '') is not null
+                            and lower(trim(coalesce(s.remittance_address, ''))) =
+                                lower(trim(coalesce(c.remittance_address, '')))
+                           then 'remittance_address'
+                       end,
+                       case
+                           when $3
+                            and nullif(lower(regexp_replace(coalesce(s.tax_id, ''), '[^[:alnum:]]', '', 'g')), '') is not null
+                            and lower(regexp_replace(coalesce(s.tax_id, ''), '[^[:alnum:]]', '', 'g')) =
+                                lower(regexp_replace(coalesce(c.tax_id, ''), '[^[:alnum:]]', '', 'g'))
+                           then 'tax_id'
+                       end
+                   ]::text[], null) as match_fields
+            from source_carrier s
+            join carriers c
+              on c.company_name = $1
+             and c.id <> s.id
+        )
+        select candidate_id,
+               candidate_name,
+               candidate_status,
+               candidate_route,
+               mc_number,
+               dot_number,
+               scac,
+               dba_name,
+               remittance_address,
+               sensitive_restricted,
+               match_fields,
+               (
+                   case when 'mc_number' = any(match_fields) then 40 else 0 end
+                 + case when 'dot_number' = any(match_fields) then 40 else 0 end
+                 + case when 'scac' = any(match_fields) then 40 else 0 end
+                 + case when 'tax_id' = any(match_fields) then 40 else 0 end
+                 + case when 'legal_name' = any(match_fields) then 20 else 0 end
+                 + case when 'dba_name' = any(match_fields) then 20 else 0 end
+                 + case when 'remittance_address' = any(match_fields) then 15 else 0 end
+               )::int as match_score,
+               '/api/carriers/' || $2::text || '/duplicate-review' as merge_review_route
+        from scored_candidates
+        where cardinality(match_fields) > 0
+        order by match_score desc, candidate_name asc, candidate_id asc
+        limit 25
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .bind(include_sensitive_matches)
+    .fetch_all(db)
+    .await
+}
+
+fn carrier_can_view_sensitive_profile_fields(user: &AuthUser) -> bool {
+    [
+        "carriers.sensitive",
+        "carriers.admin",
+        "search.accounting",
+        "search.admin",
+    ]
+    .iter()
+    .any(|permission| has_permission(user, permission))
+}
+
+fn normalize_carrier_duplicate_review_action(value: Option<&str>) -> Option<String> {
+    let action = normalize_carrier_token(value)?;
+    match action.as_str() {
+        "needs_merge_review" | "mark_duplicate" | "not_duplicate" | "dismiss" => Some(action),
+        _ => None,
+    }
+}
+
+async fn fetch_carrier_merge_preview(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    survivor_carrier_id: Uuid,
+    duplicate_carrier_id: Uuid,
+) -> Result<CarrierMergePreview, sqlx::Error> {
+    sqlx::query_as::<_, CarrierMergePreview>(
+        r#"
+        with merge_pair as (
+            select survivor.id as survivor_carrier_id,
+                   duplicate.id as duplicate_carrier_id,
+                   survivor.name as survivor_name,
+                   duplicate.name as duplicate_name
+            from carriers survivor
+            join carriers duplicate
+              on duplicate.company_name = survivor.company_name
+             and duplicate.id = $3
+            where survivor.company_name = $1
+              and survivor.id = $2
+        )
+        select survivor_carrier_id,
+               duplicate_carrier_id,
+               (
+                   select count(distinct l.id)::bigint
+                   from loads l
+                   left join load_events le on le.load_id = l.id
+                   where l.company_name = $1
+                     and (
+                         lower(coalesce(le.event_data->>'carrier_id', '')) = lower($3::text)
+                         or lower(coalesce(le.event_data->>'carrier', le.event_data->>'carrier_name', '')) = lower(merge_pair.duplicate_name)
+                     )
+               ) as affected_loads,
+               (
+                   select count(distinct ct.id)::bigint
+                   from customer_tenders ct
+                   where ct.company_name = $1
+                     and lower(coalesce(ct.trading_partner, '')) = lower(merge_pair.duplicate_name)
+               ) as affected_tenders,
+               (
+                   select count(*)::bigint
+                   from documents
+                   where company_name = $1
+                     and entity_type = 'carrier'
+                     and entity_id = $3
+               ) as affected_documents,
+               (
+                   select count(*)::bigint
+                   from tasks
+                   where company_name = $1
+                     and entity_type = 'carrier'
+                     and entity_id = $3
+               ) as affected_tasks,
+               (
+                   select count(*)::bigint
+                   from contacts
+                   where company_name = $1
+                     and entity_type = 'carrier'
+                     and entity_id = $3
+               ) as affected_contacts,
+               (
+                   select count(*)::bigint
+                   from carrier_lanes
+                   where company_name = $1
+                     and carrier_id = $3
+               ) as affected_lanes,
+               (
+                   select
+                       (select count(*) from carrier_compliance where company_name = $1 and carrier_id = $3)
+                     + (select count(*) from carrier_insurance_policies where company_name = $1 and carrier_id = $3)
+                     + (select count(*) from carrier_authority_verifications where company_name = $1 and carrier_id = $3)
+                     + (select count(*) from carrier_packets where company_name = $1 and carrier_id = $3)
+                     + (select count(*) from carrier_approval_workflows where company_name = $1 and carrier_id = $3)
+                     + (select count(*) from carrier_block_workflows where company_name = $1 and carrier_id = $3)
+               )::bigint as affected_compliance_records,
+               (
+                   select count(*)::bigint
+                   from load_events le
+                   join loads l on l.id = le.load_id
+                   where l.company_name = $1
+                     and (
+                         lower(coalesce(le.event_data->>'carrier_id', '')) = lower($3::text)
+                         or lower(coalesce(le.event_data->>'carrier', le.event_data->>'carrier_name', '')) = lower(merge_pair.duplicate_name)
+                     )
+               ) as affected_performance_records,
+               (
+                   select count(*)::bigint
+                   from search_audit_log
+                   where company_name = $1
+                     and (
+                         record_id = $3::text
+                         or filters::text ilike '%' || $3::text || '%'
+                     )
+               ) as affected_audit_records,
+               (
+                   select count(*)::bigint
+                   from carrier_rate_agreements
+                   where company_name = $1
+                     and carrier_id = $3
+               ) as affected_rate_agreements,
+               (
+                   select count(*)::bigint
+                   from carrier_claims_incidents
+                   where company_name = $1
+                     and carrier_id = $3
+               ) as affected_claims_incidents
+        from merge_pair
+        "#,
+    )
+    .bind(company_name)
+    .bind(survivor_carrier_id)
+    .bind(duplicate_carrier_id)
+    .fetch_one(db)
+    .await
+}
+
+fn carrier_merge_impact(preview: CarrierMergePreview) -> CarrierMergeImpact {
+    let mut affected_sections = Vec::new();
+    for (count, section) in [
+        (preview.affected_loads, "loads"),
+        (preview.affected_tenders, "tenders"),
+        (preview.affected_documents, "documents"),
+        (preview.affected_tasks, "tasks"),
+        (preview.affected_contacts, "contacts"),
+        (preview.affected_lanes, "lanes"),
+        (preview.affected_compliance_records, "compliance"),
+        (preview.affected_performance_records, "performance"),
+        (preview.affected_audit_records, "audit"),
+        (preview.affected_rate_agreements, "rates"),
+        (preview.affected_claims_incidents, "claims_incidents"),
+    ] {
+        if count > 0 {
+            affected_sections.push(section.to_string());
+        }
+    }
+
+    CarrierMergeImpact {
+        preview,
+        irreversible: true,
+        affected_sections,
+    }
+}
+
+async fn execute_carrier_merge(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    survivor_carrier_id: Uuid,
+    duplicate_carrier_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    for sql in [
+        "update contacts set entity_id = $2, updated_at = now() where company_name = $1 and entity_type = 'carrier' and entity_id = $3",
+        "update documents set entity_id = $2, updated_at = now() where company_name = $1 and entity_type = 'carrier' and entity_id = $3",
+        "update tasks set entity_id = $2, source_record_ref = replace(coalesce(source_record_ref, ''), $3::text, $2::text), updated_at = now() where company_name = $1 and entity_type = 'carrier' and entity_id = $3",
+        "update carrier_lanes set carrier_id = $2, updated_at = now() where company_name = $1 and carrier_id = $3",
+        "update carrier_claims_incidents ci set carrier_id = $2, updated_at = now() where company_name = $1 and carrier_id = $3 and not exists (select 1 from carrier_claims_incidents existing where existing.company_name = $1 and existing.carrier_id = $2 and existing.record_type = ci.record_type and lower(coalesce(existing.claim_number, existing.id::text)) = lower(coalesce(ci.claim_number, ci.id::text)))",
+        "update carrier_rate_agreements ra set carrier_id = $2, updated_at = now() where company_name = $1 and carrier_id = $3 and not exists (select 1 from carrier_rate_agreements existing where existing.company_name = $1 and existing.carrier_id = $2 and existing.agreement_type = ra.agreement_type and lower(coalesce(existing.lane, existing.title)) = lower(coalesce(ra.lane, ra.title)))",
+        "update carrier_compliance cc set carrier_id = $2, updated_at = now() where company_name = $1 and carrier_id = $3 and not exists (select 1 from carrier_compliance existing where existing.company_name = $1 and existing.carrier_id = $2)",
+        "update carrier_packets cp set carrier_id = $2, updated_at = now() where company_name = $1 and carrier_id = $3 and not exists (select 1 from carrier_packets existing where existing.company_name = $1 and existing.carrier_id = $2)",
+        "update carrier_authority_verifications ca set carrier_id = $2, updated_at = now() where company_name = $1 and carrier_id = $3 and not exists (select 1 from carrier_authority_verifications existing where existing.company_name = $1 and existing.carrier_id = $2)",
+        "update carrier_approval_workflows ca set carrier_id = $2, updated_at = now() where company_name = $1 and carrier_id = $3 and not exists (select 1 from carrier_approval_workflows existing where existing.company_name = $1 and existing.carrier_id = $2)",
+        "update carrier_block_workflows cb set carrier_id = $2, updated_at = now() where company_name = $1 and carrier_id = $3 and not exists (select 1 from carrier_block_workflows existing where existing.company_name = $1 and existing.carrier_id = $2)",
+        "update carrier_insurance_policies cip set carrier_id = $2, updated_at = now() where company_name = $1 and carrier_id = $3 and not exists (select 1 from carrier_insurance_policies existing where existing.company_name = $1 and existing.carrier_id = $2 and existing.policy_type = cip.policy_type)",
+    ] {
+        sqlx::query(sql)
+            .bind(company_name)
+            .bind(survivor_carrier_id)
+            .bind(duplicate_carrier_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    sqlx::query(
+        r#"
+        update carriers
+        set status = 'archived',
+            status_reason = 'Merged into carrier ' || $2::text,
+            updated_at = now()
+        where company_name = $1
+          and id = $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(survivor_carrier_id)
+    .bind(duplicate_carrier_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await
+}
+
+fn carrier_can_merge_records(user: &AuthUser) -> bool {
+    ["carriers.merge", "carriers.admin", "search.admin"]
+        .iter()
+        .any(|permission| has_permission(user, permission))
+}
+
 async fn fetch_carrier_record(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -6774,7 +9046,11 @@ async fn fetch_carrier_record(
                cp.onboarding_progress_percent,
                coalesce(ca.approval_state, 'pending') as approval_state,
                coalesce(carrier_tasks.open_task_count, 0)::bigint as open_task_count,
-               '/carriers/' || c.id::text || '/tasks' as tasks_route
+               '/carriers/' || c.id::text || '/tasks' as tasks_route,
+               'incomplete'::text as setup_state,
+               0::int as setup_completion_percent,
+               array[]::text[] as setup_blockers,
+               array[]::text[] as setup_correction_routes
         from carriers c
         left join (
             select carrier_id,
@@ -6823,6 +9099,467 @@ async fn fetch_carrier_record(
     .bind(id)
     .fetch_optional(db)
     .await
+}
+
+async fn enrich_carrier_setup_completeness(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carriers: &mut [CarrierRecord],
+) -> Result<(), sqlx::Error> {
+    let carrier_ids = carriers
+        .iter()
+        .map(|carrier| carrier.id)
+        .collect::<Vec<_>>();
+    let setup_inputs = fetch_carrier_setup_inputs(db, company_name, &carrier_ids).await?;
+    for carrier in carriers {
+        let inputs = setup_inputs.get(&carrier.id).cloned().unwrap_or_else(|| {
+            let mut inputs = CarrierSetupInputs::default();
+            inputs.carrier_id = carrier.id;
+            inputs
+        });
+        apply_carrier_setup_completeness(carrier, inputs);
+    }
+    Ok(())
+}
+
+async fn fetch_carrier_setup_inputs(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_ids: &[Uuid],
+) -> Result<HashMap<Uuid, CarrierSetupInputs>, sqlx::Error> {
+    if carrier_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let carrier_ids = carrier_ids.to_vec();
+
+    let rows = sqlx::query_as::<_, CarrierSetupInputs>(
+        r#"
+        with selected_carriers as (
+            select id
+            from carriers
+            where company_name = $1
+              and id = any($2)
+        ),
+        contact_rollup as (
+            select entity_id as carrier_id, count(*)::bigint as contact_count
+            from contacts
+            where company_name = $1
+              and entity_type = 'carrier'
+              and entity_id = any($2)
+              and coalesce(active, true)
+              and not coalesce(do_not_contact, false)
+            group by entity_id
+        ),
+        lane_rollup as (
+            select carrier_id, count(*)::bigint as active_lane_count
+            from carrier_lanes
+            where company_name = $1
+              and carrier_id = any($2)
+              and active
+            group by carrier_id
+        ),
+        packet_rollup as (
+            select carrier_id,
+                   w9_received,
+                   insurance_verified,
+                   authority_verified,
+                   agreement_signed,
+                   payment_setup_complete,
+                   tracking_setup_complete
+            from carrier_packets
+            where company_name = $1
+              and carrier_id = any($2)
+        )
+        select sc.id as carrier_id,
+               coalesce(cr.contact_count, 0)::bigint as contact_count,
+               coalesce(lr.active_lane_count, 0)::bigint as active_lane_count,
+               coalesce(pr.w9_received, false) as w9_received,
+               coalesce(pr.insurance_verified, false) as insurance_verified,
+               coalesce(pr.authority_verified, false) as authority_verified,
+               coalesce(pr.agreement_signed, false) as agreement_signed,
+               coalesce(pr.payment_setup_complete, false) as payment_setup_complete,
+               coalesce(pr.tracking_setup_complete, false) as tracking_setup_complete
+        from selected_carriers sc
+        left join contact_rollup cr on cr.carrier_id = sc.id
+        left join lane_rollup lr on lr.carrier_id = sc.id
+        left join packet_rollup pr on pr.carrier_id = sc.id
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_ids)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|inputs| (inputs.carrier_id, inputs))
+        .collect())
+}
+
+fn apply_carrier_setup_completeness(carrier: &mut CarrierRecord, inputs: CarrierSetupInputs) {
+    let completeness = carrier_setup_completeness(carrier, &inputs);
+    carrier.setup_state = Some(completeness.setup_state);
+    carrier.setup_completion_percent = completeness.setup_completion_percent;
+    carrier.setup_blockers = completeness.setup_blockers.clone();
+    carrier.setup_correction_routes = completeness.setup_correction_routes;
+
+    if !completeness.setup_complete {
+        carrier.assignment_eligible = false;
+        carrier.assignment_state = Some("blocked".to_string());
+        for blocker in completeness.setup_blockers {
+            if !carrier.assignment_blockers.contains(&blocker) {
+                carrier.assignment_blockers.push(blocker);
+            }
+        }
+    }
+}
+
+fn carrier_setup_completeness(
+    carrier: &CarrierRecord,
+    inputs: &CarrierSetupInputs,
+) -> CarrierSetupCompleteness {
+    let profile_complete = carrier.name.trim().len() >= 2
+        && carrier
+            .carrier_type
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        && carrier
+            .owner
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        && carrier
+            .dispatch_contact
+            .as_deref()
+            .or(carrier.email.as_deref())
+            .or(carrier.phone.as_deref())
+            .is_some_and(|value| !value.trim().is_empty())
+        && (carrier.mc_number.is_some() || carrier.dot_number.is_some() || carrier.scac.is_some());
+    let contact_complete = inputs.contact_count > 0
+        || carrier
+            .dispatch_contact
+            .as_deref()
+            .or(carrier.email.as_deref())
+            .or(carrier.phone.as_deref())
+            .is_some_and(|value| !value.trim().is_empty());
+    let equipment_complete = !carrier.equipment_profile.is_empty()
+        || carrier
+            .equipment_offered
+            .as_deref()
+            .or(carrier.equipment_types.as_deref())
+            .is_some_and(|value| !value.trim().is_empty());
+    let lane_complete = inputs.active_lane_count > 0
+        || carrier
+            .preferred_lanes
+            .as_deref()
+            .or(carrier.operating_regions.as_deref())
+            .or(carrier.preferred_regions.as_deref())
+            .is_some_and(|value| !value.trim().is_empty());
+
+    let requirements = [
+        (
+            profile_complete,
+            "setup_profile_incomplete",
+            format!("/carriers/{}", carrier.id),
+        ),
+        (
+            contact_complete,
+            "setup_contact_missing",
+            format!("/carriers/{}/contacts", carrier.id),
+        ),
+        (
+            inputs.insurance_verified,
+            "setup_insurance_missing",
+            format!("/carriers/{}/insurance", carrier.id),
+        ),
+        (
+            inputs.authority_verified,
+            "setup_authority_missing",
+            format!("/carriers/{}/authority", carrier.id),
+        ),
+        (
+            inputs.agreement_signed,
+            "setup_agreement_missing",
+            format!("/carriers/{}/documents?type=carrier_agreement", carrier.id),
+        ),
+        (
+            inputs.w9_received,
+            "setup_w9_missing",
+            format!("/carriers/{}/documents?type=w_9", carrier.id),
+        ),
+        (
+            equipment_complete,
+            "setup_equipment_missing",
+            format!("/carriers/{}", carrier.id),
+        ),
+        (
+            lane_complete,
+            "setup_lane_missing",
+            format!("/carriers/{}/lanes", carrier.id),
+        ),
+        (
+            inputs.payment_setup_complete,
+            "setup_payment_missing",
+            format!("/carriers/{}/packet#payment", carrier.id),
+        ),
+        (
+            inputs.tracking_setup_complete,
+            "setup_tracking_missing",
+            format!("/carriers/{}/packet#tracking", carrier.id),
+        ),
+    ];
+
+    let completed = requirements
+        .iter()
+        .filter(|(complete, _, _)| *complete)
+        .count();
+    let mut setup_blockers = Vec::new();
+    let mut setup_correction_routes = Vec::new();
+    for (complete, blocker, route) in requirements {
+        if !complete {
+            setup_blockers.push(blocker.to_string());
+            setup_correction_routes.push(route);
+        }
+    }
+
+    let setup_completion_percent = ((completed * 100) / 10) as i32;
+    let setup_complete = setup_blockers.is_empty();
+    let setup_state = if setup_complete {
+        "complete"
+    } else if completed == 0 {
+        "not_started"
+    } else {
+        "incomplete"
+    };
+
+    CarrierSetupCompleteness {
+        setup_state: setup_state.to_string(),
+        setup_completion_percent,
+        setup_complete,
+        setup_blockers,
+        setup_correction_routes,
+    }
+}
+
+async fn enrich_carrier_risk_flags(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carriers: &mut [CarrierRecord],
+) -> Result<(), sqlx::Error> {
+    let carrier_ids = carriers
+        .iter()
+        .map(|carrier| carrier.id)
+        .collect::<Vec<_>>();
+    let risk_inputs = fetch_carrier_risk_inputs(db, company_name, &carrier_ids).await?;
+    for carrier in carriers {
+        let inputs = risk_inputs.get(&carrier.id).cloned().unwrap_or_else(|| {
+            let mut inputs = CarrierRiskInputs::default();
+            inputs.carrier_id = carrier.id;
+            inputs
+        });
+        apply_carrier_risk_flags(carrier, inputs);
+    }
+    Ok(())
+}
+
+async fn fetch_carrier_risk_inputs(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_ids: &[Uuid],
+) -> Result<HashMap<Uuid, CarrierRiskInputs>, sqlx::Error> {
+    if carrier_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let carrier_ids = carrier_ids.to_vec();
+
+    let rows = sqlx::query_as::<_, CarrierRiskInputs>(
+        r#"
+        with selected_carriers as (
+            select id, name
+            from carriers
+            where company_name = $1
+              and id = any($2)
+        ),
+        carrier_load_events as (
+            select sc.id as carrier_id,
+                   l.id as load_id,
+                   lower(coalesce(le.event_type, '')) as event_type,
+                   le.event_data
+            from selected_carriers sc
+            left join loads l on l.company_name = $1
+            left join load_events le
+              on le.load_id = l.id
+             and (
+                 lower(coalesce(le.event_data->>'carrier_id', '')) = lower(sc.id::text)
+                 or lower(coalesce(le.event_data->>'carrier', '')) = lower(sc.name)
+             )
+            where le.id is not null
+        ),
+        carrier_loads as (
+            select carrier_id,
+                   load_id,
+                   bool_or(event_type in ('carrier_fall_off', 'fall_off')
+                       or lower(coalesce(event_data->>'carrier_assignment_state', event_data->>'status', '')) in ('fall_off', 'fell_off')) as fall_off,
+                   bool_or(event_type in ('tracking_update_due', 'check_call_due') or event_data ? 'tracking_due' or event_data ? 'check_call_due') as tracking_due,
+                   bool_or(event_type in ('tracking_update_received', 'check_call_completed', 'gps_update_received')
+                       or lower(coalesce(event_data->>'tracking_state', event_data->>'check_call_state', '')) in ('on_time', 'received', 'complete')) as tracking_on_time,
+                   bool_or(event_type in ('tracking_response_late', 'carrier_response_late')
+                       or lower(coalesce(event_data->>'response_state', '')) in ('late', 'overdue')) as late_response,
+                   bool_or(event_type in ('carrier_contact_failed', 'failed_contact_attempt')
+                       or lower(coalesce(event_data->>'contact_state', '')) in ('failed', 'no_answer', 'no_response', 'voicemail')) as failed_contact_attempt,
+                   bool_or(event_type like '%claim%' or event_data ? 'claim_id') as claim_flag,
+                   bool_or(event_type like '%damage%' or lower(coalesce(event_data->>'incident_type', '')) in ('damage', 'incident')) as incident_flag,
+                   bool_or(event_type like '%paperwork%' and event_type like '%late%') as late_paperwork_flag,
+                   bool_or(event_type like '%billing%' and event_type like '%dispute%') as billing_dispute_flag,
+                   bool_or(event_type like '%complaint%' or event_data ? 'customer_complaint') as customer_complaint_flag
+            from carrier_load_events
+            group by carrier_id, load_id
+        ),
+        load_rollup as (
+            select carrier_id,
+                   coalesce(count(*) filter (where fall_off), 0)::bigint as fall_offs,
+                   coalesce(count(*) filter (where tracking_due), 0)::bigint as tracking_updates_due,
+                   coalesce(count(*) filter (where tracking_on_time), 0)::bigint as tracking_updates_on_time,
+                   coalesce(count(*) filter (where late_response), 0)::bigint as late_responses,
+                   coalesce(count(*) filter (where failed_contact_attempt), 0)::bigint as failed_contact_attempts,
+                   coalesce(count(*) filter (where claim_flag), 0)::bigint as claims_count,
+                   coalesce(count(*) filter (where incident_flag), 0)::bigint as incident_count,
+                   coalesce(count(*) filter (where late_paperwork_flag), 0)::bigint as late_paperwork_count,
+                   coalesce(count(*) filter (where billing_dispute_flag), 0)::bigint as billing_disputes_count,
+                   coalesce(count(*) filter (where customer_complaint_flag), 0)::bigint as customer_complaints_count
+            from carrier_loads
+            group by carrier_id
+        ),
+        claim_rollup as (
+            select carrier_id,
+                   coalesce(count(*) filter (where lower(record_type) = 'claim'), 0)::bigint as claims_count,
+                   coalesce(count(*) filter (where lower(record_type) = 'incident'), 0)::bigint as incident_count
+            from carrier_claims_incidents
+            where company_name = $1
+              and carrier_id = any($2)
+              and lower(coalesce(status, '')) not in ('closed', 'resolved', 'denied', 'cancelled', 'canceled')
+            group by carrier_id
+        ),
+        packet_rollup as (
+            select carrier_id,
+                   (
+                       6 - (
+                           packet_sent::int + packet_completed::int + w9_received::int +
+                           insurance_verified::int + authority_verified::int + agreement_signed::int
+                       )
+                   )::bigint as missing_document_count
+            from carrier_packets
+            where company_name = $1
+              and carrier_id = any($2)
+        )
+        select sc.id as carrier_id,
+               coalesce(lr.fall_offs, 0)::bigint as fall_offs,
+               coalesce(lr.tracking_updates_due, 0)::bigint as tracking_updates_due,
+               coalesce(lr.tracking_updates_on_time, 0)::bigint as tracking_updates_on_time,
+               coalesce(lr.late_responses, 0)::bigint as late_responses,
+               coalesce(lr.failed_contact_attempts, 0)::bigint as failed_contact_attempts,
+               (coalesce(lr.claims_count, 0) + coalesce(cr.claims_count, 0))::bigint as claims_count,
+               (coalesce(lr.incident_count, 0) + coalesce(cr.incident_count, 0))::bigint as incident_count,
+               coalesce(lr.late_paperwork_count, 0)::bigint as late_paperwork_count,
+               coalesce(lr.billing_disputes_count, 0)::bigint as billing_disputes_count,
+               coalesce(lr.customer_complaints_count, 0)::bigint as customer_complaints_count,
+               coalesce(pr.missing_document_count, 10)::bigint as missing_document_count
+        from selected_carriers sc
+        left join load_rollup lr on lr.carrier_id = sc.id
+        left join claim_rollup cr on cr.carrier_id = sc.id
+        left join packet_rollup pr on pr.carrier_id = sc.id
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_ids)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|inputs| (inputs.carrier_id, inputs))
+        .collect())
+}
+
+fn apply_carrier_risk_flags(carrier: &mut CarrierRecord, inputs: CarrierRiskInputs) {
+    let risk_flags = carrier_risk_flags(
+        &carrier.status,
+        carrier.insurance_state.as_deref(),
+        carrier.compliance_state.as_deref(),
+        carrier.packet_state.as_deref(),
+        &inputs,
+    );
+    carrier.risk_flags = risk_flags;
+    if inputs.claims_count > 0 && carrier.claims_flag.is_none() {
+        carrier.claims_flag = Some("Claims open".to_string());
+    }
+}
+
+fn carrier_risk_flags(
+    status: &str,
+    insurance_state: Option<&str>,
+    _compliance_state: Option<&str>,
+    packet_state: Option<&str>,
+    inputs: &CarrierRiskInputs,
+) -> Option<String> {
+    let mut labels = Vec::new();
+    let status = carrier_task_token(status);
+    let insurance_state = insurance_state.map(carrier_task_token).unwrap_or_default();
+    if status == "do_not_use" {
+        push_carrier_risk_label(&mut labels, "Do not use");
+    }
+    if status == "blocked" {
+        push_carrier_risk_label(&mut labels, "Blocked");
+    }
+    if status == "compliance_hold" {
+        push_carrier_risk_label(&mut labels, "Compliance hold");
+    }
+    if status == "insurance_hold" || insurance_state == "expired" {
+        push_carrier_risk_label(&mut labels, "Insurance expired");
+    }
+
+    let tracking_inputs = CarrierTrackingResponsivenessInputs {
+        check_calls_due: inputs.tracking_updates_due,
+        check_calls_on_time: inputs.tracking_updates_on_time,
+        gps_updates_due: 0,
+        gps_updates_on_time: 0,
+        eta_updates_due: 0,
+        eta_updates_on_time: 0,
+        customer_updates_due: 0,
+        customer_updates_ready: 0,
+        late_responses: inputs.late_responses,
+        failed_contact_attempts: inputs.failed_contact_attempts,
+    };
+    if carrier_tracking_responsiveness_score(inputs.carrier_id, &tracking_inputs).state
+        == "poor_tracking"
+    {
+        push_carrier_risk_label(&mut labels, "Poor tracking");
+    }
+    if inputs.claims_count > 0 {
+        push_carrier_risk_label(&mut labels, "Claims");
+    }
+    if inputs.incident_count > 0 || inputs.customer_complaints_count > 0 {
+        push_carrier_risk_label(&mut labels, "Incidents");
+    }
+    if inputs.fall_offs > 0 {
+        push_carrier_risk_label(&mut labels, "Fall-offs");
+    }
+    if inputs.late_paperwork_count > 0 {
+        push_carrier_risk_label(&mut labels, "Late paperwork");
+    }
+    if inputs.billing_disputes_count > 0 {
+        push_carrier_risk_label(&mut labels, "Billing disputes");
+    }
+    if inputs.missing_document_count > 0 || packet_state.map_or(true, |state| state != "complete") {
+        push_carrier_risk_label(&mut labels, "Missing documents");
+    }
+
+    (!labels.is_empty()).then(|| labels.join(", "))
+}
+
+fn push_carrier_risk_label(labels: &mut Vec<&'static str>, label: &'static str) {
+    if !labels.contains(&label) {
+        labels.push(label);
+    }
 }
 
 async fn fetch_carrier_tasks(
@@ -9204,6 +11941,143 @@ async fn write_carrier_create_audit(
         carrier_create_audit_event(actor, company_name, carrier, correlation_id),
     )
     .await
+}
+
+async fn write_carrier_duplicate_review_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    candidate_id: Uuid,
+    action: &str,
+    match_fields: &[String],
+    note: Option<&str>,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        carrier_duplicate_review_audit_event(
+            actor,
+            company_name,
+            carrier_id,
+            candidate_id,
+            action,
+            match_fields,
+            note,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+fn carrier_duplicate_review_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    carrier_id: Uuid,
+    candidate_id: Uuid,
+    action: &str,
+    match_fields: &[String],
+    note: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "carriers",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/carriers/:id/duplicate-review",
+            "operation": "carrier_duplicate_review",
+            "carrier_id": carrier_id,
+            "candidate_id": candidate_id,
+            "action": action,
+            "match_fields": match_fields,
+            "note_present": note.map(str::trim).is_some_and(|value| !value.is_empty()),
+            "auto_merged": false,
+            "merge_route": format!("/api/carriers/{carrier_id}/merge"),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/carriers/:id/duplicate-review")
+    .with_operation("carrier_duplicate_review")
+    .with_record(Some("carrier"), Some(&carrier_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+async fn write_carrier_merge_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    survivor: &CarrierRecord,
+    duplicate: &CarrierRecord,
+    preview: &CarrierMergePreview,
+    reason: &str,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        carrier_merge_audit_event(
+            actor,
+            company_name,
+            survivor,
+            duplicate,
+            preview,
+            reason,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+fn carrier_merge_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    survivor: &CarrierRecord,
+    duplicate: &CarrierRecord,
+    preview: &CarrierMergePreview,
+    reason: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "carriers",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/carriers/:id/merge",
+            "operation": "carrier_merge",
+            "survivor_carrier_id": survivor.id,
+            "survivor_carrier_name": survivor.name,
+            "duplicate_carrier_id": duplicate.id,
+            "duplicate_carrier_name": duplicate.name,
+            "duplicate_previous_status": duplicate.status,
+            "duplicate_archived": true,
+            "reason": reason,
+            "irreversible": true,
+            "affected_loads": preview.affected_loads,
+            "affected_tenders": preview.affected_tenders,
+            "affected_documents": preview.affected_documents,
+            "affected_tasks": preview.affected_tasks,
+            "affected_contacts": preview.affected_contacts,
+            "affected_lanes": preview.affected_lanes,
+            "affected_compliance_records": preview.affected_compliance_records,
+            "affected_performance_records": preview.affected_performance_records,
+            "affected_audit_records": preview.affected_audit_records,
+            "affected_rate_agreements": preview.affected_rate_agreements,
+            "affected_claims_incidents": preview.affected_claims_incidents,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/carriers/:id/merge")
+    .with_operation("carrier_merge")
+    .with_record(Some("carrier"), Some(&survivor.id.to_string()))
+    .with_correlation_id(correlation_id)
 }
 
 fn carrier_create_audit_event(
@@ -13124,6 +15998,10 @@ mod tests {
             approval_state: Some("approved".to_string()),
             open_task_count: 0,
             tasks_route: Some("/carriers/00000000-0000-0000-0000-000000000002/tasks".to_string()),
+            setup_state: Some("complete".to_string()),
+            setup_completion_percent: 100,
+            setup_blockers: Vec::new(),
+            setup_correction_routes: Vec::new(),
         };
 
         assert_eq!(record.mc_number.as_deref(), Some("123"));
@@ -13227,6 +16105,387 @@ mod tests {
         assert!(!permitted.financial_restricted);
         assert_eq!(permitted.revenue_cents, Some(250_000));
         assert_eq!(permitted.cost_cents, Some(190_000));
+    }
+
+    #[test]
+    fn carrier_risk_flags_map_operational_inputs_to_operator_facing_labels() {
+        let inputs = CarrierRiskInputs {
+            carrier_id: Uuid::from_u128(42),
+            fall_offs: 1,
+            tracking_updates_due: 4,
+            tracking_updates_on_time: 0,
+            late_responses: 20,
+            failed_contact_attempts: 20,
+            claims_count: 2,
+            incident_count: 1,
+            late_paperwork_count: 1,
+            billing_disputes_count: 1,
+            customer_complaints_count: 1,
+            missing_document_count: 3,
+        };
+
+        let flags = carrier_risk_flags(
+            "compliance_hold",
+            Some("expired"),
+            Some("failed"),
+            Some("in_progress"),
+            &inputs,
+        )
+        .expect("risk flags");
+
+        for expected in [
+            "Compliance hold",
+            "Insurance expired",
+            "Poor tracking",
+            "Claims",
+            "Incidents",
+            "Fall-offs",
+            "Late paperwork",
+            "Billing disputes",
+            "Missing documents",
+        ] {
+            assert!(flags.contains(expected), "missing risk label {expected}");
+        }
+        assert!(!flags.contains("insurance_hold"));
+        assert!(!flags.contains("billing_dispute"));
+    }
+
+    #[test]
+    fn carrier_risk_flags_route_contract_is_documented_for_directory_and_inspector() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "enrich_carrier_risk_flags",
+            "fetch_carrier_risk_inputs",
+            "carrier_risk_flags",
+            "CarrierRiskInputs",
+            "carrier_risk_flags_query_failed",
+            "carrier_claims_incidents",
+            "carrier_packets",
+            "load_events",
+            "risk_flags",
+            "Claims open",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier risk flags source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Carrier risk flags",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "risk_flags",
+            "Compliance hold",
+            "Insurance expired",
+            "Poor tracking",
+            "Claims",
+            "Incidents",
+            "Fall-offs",
+            "Late paperwork",
+            "Billing disputes",
+            "Missing documents",
+            "carrier_risk_flags_query_failed",
+            "browser `/carriers/:carrier_id`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier risk flags route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_setup_completeness_tracks_required_sections_and_correction_routes() {
+        let carrier = CarrierRecord {
+            carrier_type: Some("motor_carrier".to_string()),
+            owner: Some("Ops".to_string()),
+            dispatch_contact: Some("dispatch@saber.test".to_string()),
+            operating_regions: Some("Southeast".to_string()),
+            ..carrier_test_record()
+        };
+        let inputs = CarrierSetupInputs {
+            carrier_id: carrier.id,
+            contact_count: 1,
+            active_lane_count: 0,
+            w9_received: true,
+            insurance_verified: true,
+            authority_verified: true,
+            agreement_signed: false,
+            payment_setup_complete: false,
+            tracking_setup_complete: true,
+        };
+
+        let completeness = carrier_setup_completeness(&carrier, &inputs);
+
+        assert_eq!(completeness.setup_state, "incomplete");
+        assert_eq!(completeness.setup_completion_percent, 80);
+        assert!(!completeness.setup_complete);
+        assert_eq!(
+            completeness.setup_blockers,
+            vec![
+                "setup_agreement_missing".to_string(),
+                "setup_payment_missing".to_string()
+            ]
+        );
+        assert!(completeness
+            .setup_correction_routes
+            .iter()
+            .any(|route| route.ends_with("/documents?type=carrier_agreement")));
+        assert!(completeness
+            .setup_correction_routes
+            .iter()
+            .any(|route| route.ends_with("/packet#payment")));
+    }
+
+    #[test]
+    fn carrier_setup_incomplete_blocks_assignment_until_required_sections_complete() {
+        let mut carrier = CarrierRecord {
+            setup_state: Some("incomplete".to_string()),
+            setup_completion_percent: 80,
+            setup_blockers: vec!["setup_payment_missing".to_string()],
+            setup_correction_routes: vec!["/carriers/100/packet#payment".to_string()],
+            ..carrier_test_record()
+        };
+
+        let decision = carrier_assignment_eligibility_decision(
+            &carrier,
+            &CarrierAssignmentEligibilityRequest::default(),
+        );
+        assert!(!decision.assignment_eligible);
+        assert!(decision
+            .blockers
+            .contains(&"setup_payment_missing".to_string()));
+
+        carrier.setup_state = Some("complete".to_string());
+        carrier.setup_completion_percent = 100;
+        carrier.setup_blockers.clear();
+        let ready = carrier_assignment_eligibility_decision(
+            &carrier,
+            &CarrierAssignmentEligibilityRequest::default(),
+        );
+        assert!(ready.assignment_eligible);
+    }
+
+    #[test]
+    fn carrier_setup_completeness_route_contract_is_documented_for_reads_and_assignment() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "CarrierSetupInputs",
+            "CarrierSetupCompleteness",
+            "enrich_carrier_setup_completeness",
+            "fetch_carrier_setup_inputs",
+            "carrier_setup_completeness",
+            "setup_completion_percent",
+            "setup_blockers",
+            "setup_correction_routes",
+            "carrier_setup_completeness_query_failed",
+            "setup_payment_missing",
+            "setup_tracking_missing",
+            "setup_lane_missing",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier setup completeness source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Carrier setup completeness",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "setup_state",
+            "setup_completion_percent",
+            "setup_blockers",
+            "setup_correction_routes",
+            "setup_profile_incomplete",
+            "setup_contact_missing",
+            "setup_insurance_missing",
+            "setup_authority_missing",
+            "setup_agreement_missing",
+            "setup_w9_missing",
+            "setup_equipment_missing",
+            "setup_lane_missing",
+            "setup_payment_missing",
+            "setup_tracking_missing",
+            "carrier_setup_completeness_query_failed",
+            "POST /api/loadboard/loads",
+            "browser `/carriers/:carrier_id`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier setup completeness route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_duplicate_detection_route_contract_reviews_without_auto_merge() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/duplicate-candidates\"",
+            "\"/:id/duplicate-review\"",
+            "CarrierDuplicateCandidateRecord",
+            "CarrierDuplicateCandidatesResponse",
+            "CarrierDuplicateReviewRequest",
+            "CarrierDuplicateReviewResponse",
+            "fetch_carrier_duplicate_candidates",
+            "carrier_can_view_sensitive_profile_fields",
+            "write_carrier_duplicate_review_audit",
+            "carrier_duplicate_review_audit_event",
+            "carrier_duplicate_candidates_query_failed",
+            "carrier_duplicate_candidate_not_detected",
+            "carrier_duplicate_review_audit_failed",
+            "carrier_duplicate_candidate_required",
+            "invalid_carrier_duplicate_review_action",
+            "\"auto_merged\": false",
+            "remittance_address",
+            "tax_id",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier duplicate detection source contract {expected}"
+            );
+        }
+
+        for action in [
+            "needs_merge_review",
+            "mark_duplicate",
+            "not_duplicate",
+            "dismiss",
+        ] {
+            assert_eq!(
+                normalize_carrier_duplicate_review_action(Some(action)).as_deref(),
+                Some(action)
+            );
+        }
+        assert_eq!(
+            normalize_carrier_duplicate_review_action(Some("merge")),
+            None
+        );
+
+        for expected in [
+            "Carrier duplicate detection",
+            "GET /api/carriers/:id/duplicate-candidates",
+            "POST /api/carriers/:id/duplicate-review",
+            "MC number",
+            "DOT number",
+            "SCAC",
+            "legal name",
+            "DBA",
+            "remittance address",
+            "tax id",
+            "carrier_duplicate_review",
+            "auto_merge_allowed=false",
+            "auto_merged=false",
+            "carrier_duplicate_candidates_query_failed",
+            "carrier_duplicate_review_audit_failed",
+            "browser `/carriers/:carrier_id`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier duplicate detection route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_merge_workflow_requires_admin_preview_acknowledgement_and_audit() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/merge\"",
+            "CarrierMergeRequest",
+            "CarrierMergePreview",
+            "CarrierMergeImpact",
+            "CarrierMergeResponse",
+            "merge_carrier",
+            "fetch_carrier_merge_preview",
+            "execute_carrier_merge",
+            "carrier_can_merge_records",
+            "write_carrier_merge_audit",
+            "carrier_merge_audit_event",
+            "carrier_merge_preview_acknowledgement_required",
+            "carrier_merge_reason_required",
+            "carrier_merge_duplicate_required",
+            "carrier_merge_duplicate_archived",
+            "carrier_merge_preview_failed",
+            "carrier_merge_failed",
+            "carrier_merge_audit_failed",
+            "\"operation\": \"carrier_merge\"",
+            "\"irreversible\": true",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier merge source contract {expected}"
+            );
+        }
+
+        let impact = carrier_merge_impact(CarrierMergePreview {
+            survivor_carrier_id: Uuid::from_u128(1),
+            duplicate_carrier_id: Uuid::from_u128(2),
+            affected_loads: 1,
+            affected_tenders: 1,
+            affected_documents: 1,
+            affected_tasks: 1,
+            affected_contacts: 1,
+            affected_lanes: 1,
+            affected_compliance_records: 1,
+            affected_performance_records: 1,
+            affected_audit_records: 1,
+            affected_rate_agreements: 1,
+            affected_claims_incidents: 1,
+        });
+        assert!(impact.irreversible);
+        for section in [
+            "loads",
+            "tenders",
+            "documents",
+            "tasks",
+            "contacts",
+            "lanes",
+            "compliance",
+            "performance",
+            "audit",
+            "rates",
+            "claims_incidents",
+        ] {
+            assert!(impact.affected_sections.contains(&section.to_string()));
+        }
+
+        for expected in [
+            "Carrier merge workflow",
+            "POST /api/carriers/:id/merge",
+            "carriers.merge",
+            "preview_acknowledged",
+            "confirm=false",
+            "confirm=true",
+            "affected_loads",
+            "affected_tenders",
+            "affected_documents",
+            "affected_tasks",
+            "affected_contacts",
+            "affected_lanes",
+            "affected_compliance_records",
+            "affected_performance_records",
+            "affected_audit_records",
+            "carrier_merge",
+            "carrier_merge_preview_acknowledgement_required",
+            "carrier_merge_audit_failed",
+            "browser `/carriers/:carrier_id/merge-review`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier merge route doc {expected}"
+            );
+        }
     }
 
     #[test]
@@ -13468,6 +16727,249 @@ mod tests {
     }
 
     #[test]
+    fn carrier_tenant_isolation_contract_covers_all_route_families() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            ".route(\"/\", get(list_carriers).post(create_carrier))",
+            ".route(\"/export\", get(export_carriers))",
+            ".route(\"/import\", post(import_carriers))",
+            ".route(\"/import/validate\", post(validate_carrier_import))",
+            ".route(\"/:id\", get(get_carrier).patch(update_carrier))",
+            "\"/:id/compliance\"",
+            "\"/:id/insurance\"",
+            "\"/:id/authority\"",
+            "\"/:id/performance\"",
+            "\"/:id/packet\"",
+            "\"/:id/onboarding\"",
+            "\"/:id/onboarding/actions\"",
+            "\"/:id/approval\"",
+            "\"/:id/block\"",
+            "\"/:id/block/restore\"",
+            "\"/:id/restore\"",
+            "\"/:id/load-history\"",
+            "\"/:id/tender-history\"",
+            "\"/:id/communication-history\"",
+            "\"/:id/tasks\"",
+            "\"/:id/documents\"",
+            "\"/:id/lanes\"",
+            "\"/:id/lanes/:lane_id\"",
+            "\"/:id/contacts\"",
+            "\"/:id/contacts/:contact_id\"",
+            "\"/:id/duplicate-candidates\"",
+            "\"/:id/duplicate-review\"",
+            "\"/:id/merge\"",
+            "\"/:id/claims-incidents\"",
+            "\"/:id/rates\"",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier tenant route mount {expected}"
+            );
+        }
+
+        for expected in [
+            "company_name = $1",
+            "where id = $1 and company_name = $2",
+            "where carrier_id = $1 and company_name = $2",
+            "where company_name = $1 and carrier_id = $2",
+            "carrier_exists_for_company(db, company_name, id)",
+            "fetch_carrier_record(db, company_name, id)",
+            "carrier_export_records(db, company_name, &query)",
+            "validate_carrier_import_csv(db, company_name, &request.csv)",
+            "carrier_task_assignee_belongs_to_company(db, company_name, assigned_user_id)",
+            "location_exists_for_company(db, company_name, terminal_location_id)",
+            "not_found",
+            "missing_company_scope",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier tenant isolation source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Carrier tenant isolation tests cover",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "POST /api/carriers/import/validate",
+            "POST /api/carriers/import",
+            "GET /api/carriers/:id/contacts",
+            "PATCH /api/carriers/:id/contacts/:contact_id",
+            "GET /api/carriers/:id/documents",
+            "POST /api/carriers/:id/documents",
+            "GET /api/carriers/:id/compliance",
+            "PUT /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "PUT /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/authority",
+            "PUT /api/carriers/:id/authority",
+            "GET /api/carriers/:id/lanes",
+            "PATCH /api/carriers/:id/lanes/:lane_id",
+            "GET /api/carriers/:id/performance",
+            "GET /api/carriers/:id/rates",
+            "PUT /api/carriers/:id/rates",
+            "GET /api/carriers/:id/onboarding",
+            "POST /api/carriers/:id/onboarding/actions",
+            "GET /api/carriers/:id/approval",
+            "POST /api/carriers/:id/approval",
+            "GET /api/carriers/:id/block",
+            "POST /api/carriers/:id/block",
+            "POST /api/carriers/:id/block/restore",
+            "POST /api/carriers/:id/restore",
+            "GET /api/carriers/:id/load-history",
+            "GET /api/carriers/:id/tender-history",
+            "GET /api/carriers/:id/communication-history",
+            "GET /api/carriers/:id/tasks",
+            "POST /api/carriers/:id/tasks",
+            "GET /api/carriers/:id/duplicate-candidates",
+            "POST /api/carriers/:id/duplicate-review",
+            "POST /api/carriers/:id/merge",
+            "GET /api/carriers/:id/claims-incidents",
+            "PUT /api/carriers/:id/claims-incidents",
+            "cross-company",
+            "guessed ids",
+            "not_found",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier tenant isolation route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_database_table_foundation_contract_defines_missing_durable_tables() {
+        let migration = include_str!("../../migrations/0261_carrier_database_table_foundation.sql");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "create table if not exists carrier_equipment",
+            "create table if not exists carrier_performance_snapshots",
+            "create table if not exists carrier_notes",
+            "create table if not exists carrier_audit_events",
+            "company_name text not null",
+            "carrier_id uuid not null references carriers(id) on delete cascade",
+            "created_by uuid",
+            "created_at timestamptz not null default now()",
+            "updated_at timestamptz not null default now()",
+            "alter table carriers add column if not exists company_name text",
+            "alter table contacts add column if not exists company_name text",
+            "alter table documents add column if not exists company_name text",
+            "alter table search_audit_log add column if not exists company_name text",
+            "carriers_company_id_unique",
+            "carrier_equipment_company_carrier_idx",
+            "carrier_performance_snapshots_company_carrier_idx",
+            "carrier_notes_company_carrier_idx",
+            "carrier_audit_events_company_carrier_idx",
+            "carrier_equipment_type_check",
+            "carrier_performance_snapshot_period_check",
+            "carrier_notes_visibility_check",
+            "carrier_audit_events_operation_not_blank",
+            "Rollback:",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing carrier database migration contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Carrier database table foundation",
+            "carrier_equipment",
+            "carrier_performance_snapshots",
+            "carrier_notes",
+            "carrier_audit_events",
+            "carrier contacts",
+            "carrier documents",
+            "carrier rates",
+            "carrier onboarding",
+            "carrier audit events",
+            "GET /api/carriers",
+            "POST /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/:id/documents",
+            "POST /api/carriers/:id/documents",
+            "GET /api/carriers/:id/rates",
+            "PUT /api/carriers/:id/rates",
+            "GET /api/carriers/:id/performance",
+            "GET /api/carriers/:id/onboarding",
+            "GET /api/carriers/:id/tasks",
+            "GET /api/carriers/export",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier database route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_query_indexes_contract_covers_filters_search_sort_and_plans() {
+        let migration = include_str!("../../migrations/0262_carrier_query_indexes.sql");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "create extension if not exists pg_trgm",
+            "carriers_company_status_owner_updated_idx",
+            "carriers_company_name_updated_idx",
+            "carriers_company_mc_number_idx",
+            "carriers_company_dot_number_idx",
+            "carriers_company_scac_idx",
+            "carriers_company_legal_name_trgm_idx",
+            "carriers_company_dba_name_trgm_idx",
+            "carriers_company_equipment_search_trgm_idx",
+            "contacts_carrier_company_search_idx",
+            "carrier_lanes_company_search_idx",
+            "carrier_lanes_company_region_search_idx",
+            "carrier_compliance_company_status_idx",
+            "carrier_compliance_company_insurance_expiration_idx",
+            "carrier_insurance_policies_company_expiration_idx",
+            "carrier_authority_verifications_company_safety_idx",
+            "load_events_carrier_last_load_idx",
+            "Query plan expectations:",
+            "Pagination performance:",
+            "Rollback:",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing carrier index migration contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Carrier query indexes",
+            "backend/migrations/0262_carrier_query_indexes.sql",
+            "company, carrier name, MC number, DOT number, SCAC, status, owner, compliance status, insurance expiration, safety rating, updated date, and last load",
+            "legal name, DBA, contact, lane, region, equipment, MC, DOT, and SCAC",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "GET /api/carriers/export",
+            "POST /api/carriers/import/validate",
+            "POST /api/carriers/import",
+            "GET /api/carriers/:id/contacts",
+            "GET /api/carriers/:id/lanes",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/authority",
+            "GET /api/carriers/:id/performance",
+            "GET /api/carriers/:id/load-history",
+            "GET /api/carriers/:id/tender-history",
+            "Query plan expectations",
+            "Pagination performance",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier index route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn carrier_filter_query_tokens_are_normalized() {
         assert_eq!(
             carrier_query_token(Some(" Do Not Use! ".to_string())),
@@ -13540,6 +17042,396 @@ mod tests {
     }
 
     #[test]
+    fn carrier_import_validation_route_contract_is_validation_only_and_documented() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/import/validate\"",
+            "CarrierImportValidateRequest",
+            "CarrierImportValidateResponse",
+            "CarrierImportValidationError",
+            "validate_carrier_import",
+            "validate_carrier_import_csv",
+            "parse_carrier_import_csv",
+            "carrier_import_existing_duplicate_identifiers",
+            "validation_only: true",
+            "created_count: 0",
+            "carrier_import_duplicate_lookup_failed",
+            "duplicate_import_mc_number",
+            "duplicate_import_dot_number",
+            "invalid_carrier_contact_email",
+            "invalid_carrier_insurance_date",
+            "invalid_carrier_lane",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier import validation source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Carrier import validation",
+            "POST /api/carriers/import/validate",
+            "validation_only=true",
+            "created_count=0",
+            "row-level errors",
+            "duplicate_import_mc_number",
+            "duplicate_import_dot_number",
+            "invalid_carrier_contact_email",
+            "invalid_carrier_insurance_date",
+            "invalid_carrier_lane",
+            "carrier_import_duplicate_lookup_failed",
+            "browser `/carriers`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier import validation route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_import_csv_parser_handles_quotes_and_row_errors_without_creation() {
+        let csv = "legal_name,status,owner,carrier_type,dispatch_contact,mc_number,dot_number,contact_email,insurance_expiration,equipment_profile,preferred_lanes\n\"Blue, Line\",active,Ops,motor carrier,dispatch@saber.test,MC-1,DOT-1,bad-email,2026-13-01,dry van;bad gear,Atlanta to Miami\nRed Line,active,Ops,motor carrier,dispatch@saber.test,MC-1,DOT-2,ops@saber.test,2026-06-01,reefer,Atlanta -> Miami\n";
+        let rows = parse_carrier_import_csv(csv).unwrap();
+        assert_eq!(rows[1][0], "Blue, Line");
+
+        let headers = rows[0]
+            .iter()
+            .map(|header| carrier_import_header_token(header))
+            .collect::<Vec<_>>();
+        let header_map = carrier_import_header_map(&headers);
+        let mut errors = validate_carrier_import_headers(&headers, &header_map);
+        let mut mc_numbers = Vec::new();
+        let mut dot_numbers = Vec::new();
+        for (index, row) in rows.iter().enumerate().skip(1) {
+            validate_carrier_import_row(
+                index + 1,
+                row,
+                &header_map,
+                &mut mc_numbers,
+                &mut dot_numbers,
+                &mut errors,
+            );
+        }
+
+        assert!(errors
+            .iter()
+            .any(|error| error.code == "invalid_carrier_contact_email"));
+        assert!(errors
+            .iter()
+            .any(|error| error.code == "invalid_carrier_insurance_date"));
+        assert!(errors
+            .iter()
+            .any(|error| error.code == "invalid_carrier_equipment_profile"));
+        assert!(errors
+            .iter()
+            .any(|error| error.code == "invalid_carrier_lane"));
+        assert!(errors
+            .iter()
+            .any(|error| error.code == "duplicate_import_mc_number"));
+        assert_eq!(carrier_import_rejected_rows(&errors), 2);
+    }
+
+    #[test]
+    fn carrier_import_execution_route_requires_token_idempotency_replay_and_audit() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/import\", post(import_carriers)",
+            "CarrierImportRequest",
+            "CarrierImportResponse",
+            "carrier_import_idempotency_key_required",
+            "invalid_carrier_import_idempotency_key",
+            "carrier_import_validation_token_required",
+            "carrier_import_validation_token_invalid",
+            "carrier_import_idempotency_conflict",
+            "carrier_import_idempotency_lookup_failed",
+            "carrier_import_validation_failed",
+            "carrier_import_audit_failed",
+            "fetch_carrier_import_idempotency_replay",
+            "carrier_import_request_hash",
+            "execute_carrier_import",
+            "insert_carrier_import_carrier",
+            "write_carrier_import_audit_in_transaction",
+            "operation = 'carrier_import'",
+            "\"operation\": \"carrier_import\"",
+            "\"response\": response",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier import execution source contract {expected}"
+            );
+        }
+
+        let csv = "legal_name,status,owner,carrier_type,dispatch_contact,approved_exemption\nBlue Line,active,Ops,motor carrier,dispatch@saber.test,true\n";
+        let token = carrier_import_validation_token(csv);
+        let first_hash = carrier_import_request_hash(csv, &token);
+        let second_hash = carrier_import_request_hash(
+            "legal_name,status,owner,carrier_type,dispatch_contact,approved_exemption\nRed Line,active,Ops,motor carrier,dispatch@saber.test,true\n",
+            &token,
+        );
+        assert_ne!(first_hash, second_hash);
+        assert!(carrier_import_idempotency_key_valid(
+            "carrier-import-20260605-001"
+        ));
+        assert!(!carrier_import_idempotency_key_valid("short"));
+
+        for expected in [
+            "Carrier import execution",
+            "POST /api/carriers/import",
+            "idempotency-key",
+            "validation_token",
+            "carrier_import",
+            "carrier_import_idempotency_conflict",
+            "carrier_import_audit_failed",
+            "created_carrier_ids",
+            "Route dependencies are `GET /api/auth/session`, `POST /api/carriers/import/validate`, `POST /api/carriers/import`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier import execution route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_export_route_respects_filters_permissions_redaction_and_audit() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/export\", get(export_carriers)",
+            "CarrierExportRecord",
+            "carrier_export_records",
+            "carriers_export_csv",
+            "carrier_export_csv_cell",
+            "carrier_export_csv_response",
+            "carrier_export_audit_event",
+            "carrier_export_audit_failed",
+            "carrier_export_query_failed",
+            "carrier_can_export_sensitive_fields",
+            "remittance_address",
+            "tax_id",
+            "banking_profile",
+            "rate_restricted",
+            "claim_restricted",
+            "risk_notes_restricted",
+            "text/csv; charset=utf-8",
+            "attachment; filename=\"saber-carriers-export.csv\"",
+            "\"operation\": \"carrier_export\"",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier export source contract {expected}"
+            );
+        }
+
+        let record = CarrierExportRecord {
+            id: Uuid::from_u128(77),
+            legal_name: "Blue, Line Transport".to_string(),
+            dba_name: Some("Blue \"Line\"".to_string()),
+            status: "active".to_string(),
+            status_reason: None,
+            mc_number: Some("MC-123".to_string()),
+            dot_number: Some("DOT-456".to_string()),
+            scac: Some("BLUE".to_string()),
+            carrier_type: Some("motor_carrier".to_string()),
+            owner: Some("Ops".to_string()),
+            dispatch_contact: Some("dispatch@saber.test".to_string()),
+            remittance_address: Some("123 Pay St".to_string()),
+            tax_id: Some("12-3456789".to_string()),
+            banking_profile: Some("bank-ref".to_string()),
+            equipment_types: Some("Dry Van".to_string()),
+            operating_regions: Some("Southeast".to_string()),
+            risk_flags: Some("poor_tracking".to_string()),
+            risk_notes: Some("watch margin".to_string()),
+            rate_summary: Some("$2.10/mi".to_string()),
+            claim_summary: Some("1 open".to_string()),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        let restricted = AuthUser {
+            id: Uuid::from_u128(78),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let permitted = AuthUser {
+            permissions: vec![
+                SEARCH_NETWORK.to_string(),
+                "carriers.export.sensitive".to_string(),
+            ],
+            ..restricted.clone()
+        };
+
+        let restricted_csv = carriers_export_csv(std::slice::from_ref(&record), &restricted);
+        assert!(restricted_csv.contains("[redacted]"));
+        assert!(!restricted_csv.contains("12-3456789"));
+        assert!(!restricted_csv.contains("$2.10/mi"));
+        assert!(restricted_csv.contains("\"Blue, Line Transport\""));
+        assert!(restricted_csv.contains("\"Blue \"\"Line\"\"\""));
+
+        let permitted_csv = carriers_export_csv(&[record], &permitted);
+        assert!(permitted_csv.contains("12-3456789"));
+        assert!(permitted_csv.contains("$2.10/mi"));
+        assert_eq!(carrier_export_csv_cell("Line\r\nBreak"), "\"Line\nBreak\"");
+
+        for expected in [
+            "Carrier export workflow",
+            "GET /api/carriers/export",
+            "Respect active filters and permissions",
+            "Redact sensitive contact, remittance, tax, banking, rate, claim, and risk-note fields",
+            "carrier_export",
+            "carrier_export_audit_failed",
+            "text/csv; charset=utf-8",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier export route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_permission_matrix_defines_and_enforces_route_permissions() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "CARRIER_PERMISSION_READ",
+            "CARRIER_PERMISSION_CREATE",
+            "CARRIER_PERMISSION_UPDATE",
+            "CARRIER_PERMISSION_CONTACT",
+            "CARRIER_PERMISSION_COMPLIANCE",
+            "CARRIER_PERMISSION_INSURANCE",
+            "CARRIER_PERMISSION_DOCUMENT",
+            "CARRIER_PERMISSION_LANE",
+            "CARRIER_PERMISSION_RATE",
+            "CARRIER_PERMISSION_PERFORMANCE",
+            "CARRIER_PERMISSION_ONBOARDING",
+            "CARRIER_PERMISSION_APPROVE",
+            "CARRIER_PERMISSION_BLOCK",
+            "CARRIER_PERMISSION_EXPORT",
+            "CARRIER_PERMISSION_MERGE",
+            "CARRIER_PERMISSION_ADMIN",
+            "require_carrier_permission",
+            "carrier_permission_allowed",
+            "carrier_permission_name",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier permission source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "require_carrier_permission(&user, CARRIER_PERMISSION_READ)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_CREATE)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_UPDATE)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_CONTACT)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_COMPLIANCE)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_INSURANCE)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_DOCUMENT)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_LANE)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_RATE)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_PERFORMANCE)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_ONBOARDING)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_APPROVE)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_BLOCK)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_EXPORT)",
+            "require_carrier_permission(&user, CARRIER_PERMISSION_MERGE)",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing route permission enforcement {expected}"
+            );
+        }
+
+        let read_only = AuthUser {
+            id: Uuid::from_u128(810),
+            email: "readonly@saber.test".to_string(),
+            display_name: "Read Only".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        assert!(carrier_permission_allowed(
+            &read_only,
+            CARRIER_PERMISSION_READ
+        ));
+        assert!(!carrier_permission_allowed(
+            &read_only,
+            CARRIER_PERMISSION_CREATE
+        ));
+
+        let creator = AuthUser {
+            permissions: vec![CARRIER_PERMISSION_CREATE.to_string()],
+            ..read_only.clone()
+        };
+        assert!(carrier_permission_allowed(
+            &creator,
+            CARRIER_PERMISSION_CREATE
+        ));
+        assert_eq!(carrier_permission_name(CARRIER_PERMISSION_EXPORT), "export");
+
+        let admin = AuthUser {
+            permissions: vec![CARRIER_PERMISSION_ADMIN.to_string()],
+            ..read_only
+        };
+        for permission in [
+            CARRIER_PERMISSION_READ,
+            CARRIER_PERMISSION_CREATE,
+            CARRIER_PERMISSION_UPDATE,
+            CARRIER_PERMISSION_CONTACT,
+            CARRIER_PERMISSION_COMPLIANCE,
+            CARRIER_PERMISSION_INSURANCE,
+            CARRIER_PERMISSION_DOCUMENT,
+            CARRIER_PERMISSION_LANE,
+            CARRIER_PERMISSION_RATE,
+            CARRIER_PERMISSION_PERFORMANCE,
+            CARRIER_PERMISSION_ONBOARDING,
+            CARRIER_PERMISSION_APPROVE,
+            CARRIER_PERMISSION_BLOCK,
+            CARRIER_PERMISSION_EXPORT,
+            CARRIER_PERMISSION_MERGE,
+        ] {
+            assert!(
+                carrier_permission_allowed(&admin, permission),
+                "admin missing permission {permission}"
+            );
+        }
+
+        for expected in [
+            "Carrier permissions",
+            "carriers.read",
+            "carriers.create",
+            "carriers.update",
+            "carriers.contact",
+            "carriers.compliance",
+            "carriers.insurance",
+            "carriers.document",
+            "carriers.lane",
+            "carriers.rate",
+            "carriers.performance",
+            "carriers.onboarding",
+            "carriers.approve",
+            "carriers.block",
+            "carriers.export",
+            "carriers.merge",
+            "carriers.admin",
+            "Frontend controls",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier permission route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn carrier_create_audit_event_records_route_operation_actor_company_and_fields() {
         let user = crate::api::auth::AuthUser {
             id: Uuid::from_u128(91),
@@ -13605,6 +17497,10 @@ mod tests {
             approval_state: Some("pending".to_string()),
             open_task_count: 0,
             tasks_route: Some("/carriers/00000000-0000-0000-0000-000000000064/tasks".to_string()),
+            setup_state: Some("complete".to_string()),
+            setup_completion_percent: 100,
+            setup_blockers: Vec::new(),
+            setup_correction_routes: Vec::new(),
         };
 
         let event = carrier_create_audit_event(&user, "Saber Logistics", &record, Some("corr-1"));
@@ -14790,7 +18686,7 @@ mod tests {
         let after = carrier_onboarding_packet_after_action(&before, action);
 
         assert!(after.authority_verified);
-        assert_eq!(after.onboarding_progress_percent, 10);
+        assert_eq!(after.onboarding_progress_percent, 20);
 
         let submit_for_approval = CarrierOnboardingActionRequest {
             action: "approve_carrier".to_string(),
@@ -14835,8 +18731,8 @@ mod tests {
         let mut after = carrier_test_packet_summary();
         after.packet_sent = true;
         after.packet_state = "in_progress".to_string();
-        after.onboarding_progress_percent = 10;
-        after.completed_steps = 1;
+        after.onboarding_progress_percent = 20;
+        after.completed_steps = 2;
         after.missing_steps = carrier_packet_missing_steps(&after);
         let changes = carrier_packet_record_changes(&before, &after);
 
@@ -14862,9 +18758,7 @@ mod tests {
             event.filters["changed_fields"],
             json!([
                 "packet_sent",
-                "packet_state",
                 "onboarding_progress_percent",
-                "completed_steps",
                 "missing_steps"
             ])
         );
@@ -15199,7 +19093,7 @@ mod tests {
     fn carrier_restore_workflow_route_contract_migration_and_audit_are_documented() {
         let source = include_str!("carriers.rs");
         let route_docs = include_str!("../../../apiroutes.md");
-        let migration = include_str!("../../migrations/0225_carrier_restore_workflow.sql");
+        let migration = include_str!("../../migrations/0239_carrier_restore_workflow.sql");
 
         for expected in [
             "\"/:id/restore\"",
@@ -16284,6 +20178,10 @@ mod tests {
             approval_state: Some("approved".to_string()),
             open_task_count: 0,
             tasks_route: Some("/carriers/00000000-0000-0000-0000-000000000064/tasks".to_string()),
+            setup_state: Some("complete".to_string()),
+            setup_completion_percent: 100,
+            setup_blockers: Vec::new(),
+            setup_correction_routes: Vec::new(),
         }
     }
 

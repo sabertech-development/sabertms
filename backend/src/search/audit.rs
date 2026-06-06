@@ -193,7 +193,9 @@ fn sanitize_audit_value(value: Value) -> Value {
 fn is_presence_only_audit_value(value: &Value) -> bool {
     match value {
         Value::Null | Value::Bool(_) => true,
-        Value::String(value) => value == "present",
+        Value::String(value) => {
+            value == "present" || value.ends_with("_redacted") || value == REDACTED
+        }
         Value::Object(values) => values.iter().all(|(key, value)| {
             matches!(key.as_str(), "before" | "after") && is_presence_only_audit_value(value)
         }),
@@ -205,6 +207,10 @@ fn sanitize_audit_text(value: &str) -> String {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return String::new();
+    }
+
+    if trimmed == REDACTED || trimmed.ends_with("_redacted") {
+        return trimmed.chars().take(MAX_AUDIT_TEXT_LEN).collect();
     }
 
     if is_sensitive_text(trimmed) {

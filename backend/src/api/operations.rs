@@ -859,7 +859,7 @@ struct OperationsExportRequest {
     reason: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct OperationsExportResponse {
     route: &'static str,
     export_id: String,
@@ -11294,10 +11294,95 @@ mod tests {
             excel.content_type,
             "application/vnd.ms-excel; charset=utf-8"
         );
+
+        let json = operations_export_file_metadata("data_quality", "json", "audit-1");
+        assert_eq!(json.filename, "saber-operations-data-quality-audit-1.json");
+        assert_eq!(json.content_type, "application/json; charset=utf-8");
+
+        let csv = operations_export_file_metadata("command_center", "csv", "unsafe/../name");
+        assert_eq!(
+            csv.filename,
+            "saber-operations-command-center-unsafename.csv"
+        );
+        assert_eq!(csv.content_type, "text/csv; charset=utf-8");
+
+        let excel_response = OperationsExportResponse {
+            format: "xlsx".to_string(),
+            dataset: "exceptions".to_string(),
+            export_id: "excel-download-1".to_string(),
+            filename: "saber-operations-exceptions-excel-download-1.xls".to_string(),
+            content_type: "application/vnd.ms-excel; charset=utf-8".to_string(),
+            ..response.clone()
+        };
+        let excel_download = operations_export_download_response(&excel_response);
+        assert_eq!(
+            excel_download.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/vnd.ms-excel; charset=utf-8"
+        );
+        assert_eq!(
+            excel_download
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap(),
+            "attachment; filename=\"saber-operations-exceptions-excel-download-1.xls\""
+        );
+
+        let json_response = OperationsExportResponse {
+            format: "json".to_string(),
+            dataset: "data_quality".to_string(),
+            export_id: "json-download-1".to_string(),
+            filename: "saber-operations-data-quality-json-download-1.json".to_string(),
+            content_type: "application/json; charset=utf-8".to_string(),
+            ..response
+        };
+        let json_download = operations_export_download_response(&json_response);
+        assert_eq!(
+            json_download.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json; charset=utf-8"
+        );
+        assert_eq!(
+            json_download
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap(),
+            "attachment; filename=\"saber-operations-data-quality-json-download-1.json\""
+        );
     }
 
     #[test]
     fn operations_export_content_is_stable_formatted_and_redacted() {
+        let filters = serde_json::json!({
+            "q": "blocked freight",
+            "module": "loads",
+            "owner": "dispatcher",
+            "customer": "Atlas",
+            "carrier": "Blue Ridge",
+            "severity": "high",
+            "due_window": "today",
+            "responsible_role": "dispatch",
+            "assignment_state": "assigned",
+            "assignment_source": "manual",
+            "blocked_state": "blocked",
+            "unresolved_blockers": true,
+            "sort": "urgency_desc"
+        });
+        let query = operations_export_command_center_query(&filters, 75);
+        assert_eq!(query.limit, Some(75));
+        assert_eq!(query.q.as_deref(), Some("blocked freight"));
+        assert_eq!(query.module.as_deref(), Some("loads"));
+        assert_eq!(query.owner.as_deref(), Some("dispatcher"));
+        assert_eq!(query.customer.as_deref(), Some("Atlas"));
+        assert_eq!(query.carrier.as_deref(), Some("Blue Ridge"));
+        assert_eq!(query.severity.as_deref(), Some("high"));
+        assert_eq!(query.due_window.as_deref(), Some("today"));
+        assert_eq!(query.responsible_role.as_deref(), Some("dispatch"));
+        assert_eq!(query.assignment_state.as_deref(), Some("assigned"));
+        assert_eq!(query.assignment_source.as_deref(), Some("manual"));
+        assert_eq!(query.blocked_state.as_deref(), Some("blocked"));
+        assert_eq!(query.unresolved_blockers, Some(true));
+        assert_eq!(query.sort.as_deref(), Some("urgency_desc"));
+        assert_eq!(query.cursor, None);
+
         let first = serde_json::json!({
             "id": "op-001",
             "module": "Loads",
@@ -11377,12 +11462,110 @@ mod tests {
             "Id,Issue Type,Module,Record Type,Record Id,Source Route,Correction Route,Owner,Severity,Message,Correction Status,Reason,Detected At,Tenant Scope"
         );
         assert_eq!(
+            operations_export_csv("command_center", &[]),
+            "Id,Module,Label,Source Route,Record Id,Title,Status,Urgency,Sla Risk,Customer Priority,Revenue Impact,Assigned Owner,Due Time,Blocking State,Customer,Carrier,Severity,Next Action,Responsible Role,Assignment State,Assignment Source,Blocked State,Escation State,Sla Timer Kind,Sla Timer State,Sla Timer Due Time".replace("Escation", "Escalation")
+        );
+        assert_eq!(
+            operations_export_csv("exceptions", &[]),
+            "Id,Severity,Owner,Reason Code,Reason,Blocking Status,Next Action,Due Time,Source Module,Source Route,Related Records,Responsible Role,Assignment State,Blocked State,Audit Trail,Reassignment History"
+        );
+        assert_eq!(
             operations_export_csv_cell(Some(&serde_json::json!(true))),
             "Yes"
         );
         assert_eq!(
             operations_export_csv_cell(Some(&serde_json::json!(false))),
             "No"
+        );
+        assert_eq!(
+            operations_export_csv_cell(Some(&serde_json::json!(1234.56))),
+            "1234.56"
+        );
+
+        let mut item = command_center_test_item(
+            "op-003",
+            "loads",
+            "high",
+            "overdue",
+            "priority",
+            "9811.00",
+            "Dispatcher Two",
+        );
+        item.due_time = Utc.with_ymd_and_hms(2026, 6, 1, 20, 45, 3).single();
+        let redacted_rows = operations_export_command_center_rows(&[item.clone()], false, 10);
+        let full_rows = operations_export_command_center_rows(&[item], true, 10);
+        assert_eq!(redacted_rows[0]["revenue_impact"], "restricted");
+        assert_eq!(full_rows[0]["revenue_impact"], "9811.00");
+        assert_eq!(full_rows[0]["due_time"], "2026-06-01T20:45:03Z");
+
+        let mut exception = OperationsException {
+            id: "exception-1".to_string(),
+            severity: "critical".to_string(),
+            owner: "manager".to_string(),
+            reason_code: "late_pickup".to_string(),
+            reason: "Pickup missed".to_string(),
+            blocking_status: "blocked".to_string(),
+            next_action: "Call customer".to_string(),
+            due_time: Utc.with_ymd_and_hms(2026, 6, 1, 21, 0, 0).single(),
+            source_module: "tracking".to_string(),
+            source_route: "/tracking".to_string(),
+            related_records: vec![OperationsExceptionRelatedRecord {
+                record_type: "load".to_string(),
+                record_id: "load-1".to_string(),
+                route: "/loads/load-1".to_string(),
+            }],
+            audit_trail: vec![OperationsExceptionAuditEntry {
+                action: "operations_export_create".to_string(),
+                actor: "admin@saber.example".to_string(),
+                route: "POST /api/operations/exports".to_string(),
+                timestamp: Utc.with_ymd_and_hms(2026, 6, 1, 21, 1, 0).single(),
+            }],
+            responsible_role: "tracking".to_string(),
+            assignment_state: "assigned".to_string(),
+            blocked_state: "blocked".to_string(),
+            reassignment_history: vec![OperationsExceptionReassignmentEntry {
+                previous_owner: "dispatcher".to_string(),
+                new_owner: "manager".to_string(),
+                actor: "lead@saber.example".to_string(),
+                reason: "SLA missed".to_string(),
+                source_route: "POST /api/operations/exceptions/exception-1/reassign".to_string(),
+                correlation_id: Some("corr-1".to_string()),
+                timestamp: Utc.with_ymd_and_hms(2026, 6, 1, 21, 2, 0).single(),
+            }],
+            escalation_state: "not_required".to_string(),
+            escalation_owner: None,
+            escalation_reason_code: None,
+            escalation_reason: None,
+            escalation_due_time: None,
+            escalation_threshold_minutes: None,
+            sla_timer_kind: "operations_deadline".to_string(),
+            sla_timer_state: "normal".to_string(),
+            sla_timer_due_time: None,
+            sla_timer_minutes_remaining: None,
+            sla_timer_threshold_minutes: None,
+            sla_timer_business_calendar: "us_operations".to_string(),
+            sla_timer_customer_rule: "standard".to_string(),
+            sla_timer_reason_code: "not_due".to_string(),
+        };
+        let restricted_exception_rows =
+            operations_export_exception_rows(&[exception.clone()], false, 10);
+        assert_eq!(
+            restricted_exception_rows[0]["audit_trail"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            restricted_exception_rows[0]["reassignment_history"],
+            serde_json::json!([])
+        );
+        exception.reason = "Pickup missed, customer notified".to_string();
+        let full_exception_rows = operations_export_exception_rows(&[exception], true, 10);
+        assert_eq!(
+            full_exception_rows[0]["audit_trail"][0]["action"],
+            "operations_export_create"
+        );
+        assert_eq!(
+            full_exception_rows[0]["reassignment_history"][0]["new_owner"],
+            "manager"
         );
     }
 

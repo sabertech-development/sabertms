@@ -14,7 +14,7 @@ function Assert-Contains {
 
 $backend = 'backend/src/api/customers.rs'
 $frontend = 'frontend/src/pages/customers.rs'
-$migration = 'backend/migrations/0212_customer_portal_impersonation_sessions.sql'
+$migration = 'backend/migrations/0234_customer_portal_impersonation_sessions.sql'
 $routeDocs = 'docs/customers-route-documentation.md'
 $featureDoc = 'docs/customers-portal-impersonation.md'
 $apiRoutes = 'apiroutes.md'
@@ -105,7 +105,7 @@ foreach ($path in @($routeDocs, $featureDoc, $apiRoutes)) {
     }
 }
 
-Assert-Contains $rollback '0212_customer_portal_impersonation_sessions.sql' 'rollback classification'
-Assert-Contains $manifest '0212_customer_portal_impersonation_sessions.sql' 'migration manifest'
+Assert-Contains $rollback '0234_customer_portal_impersonation_sessions.sql' 'rollback classification'
+Assert-Contains $manifest '0234_customer_portal_impersonation_sessions.sql' 'migration manifest'
 
 Write-Output 'Customers portal impersonation contract passed.'

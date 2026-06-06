@@ -310,6 +310,16 @@ const CUSTOMER_DETAIL_TABS: &[(&str, &str)] = &[
     ("margin-policy", "Margin Policy"),
     ("lane-profitability", "Lane Profitability"),
     ("lane-history", "Lane History"),
+    ("lane-preferences", "Lane Preferences"),
+    ("carrier-preferences", "Carrier Preferences"),
+    ("blocked-carriers", "Blocked Carriers"),
+    ("commodity-profile", "Commodity Profile"),
+    ("restricted-commodities", "Restricted Commodities"),
+    ("change-approval-matrix", "Approval Matrix"),
+    ("operational-playbook", "Playbook"),
+    ("knowledge-base-attachments", "Knowledge Base"),
+    ("stale-data-reviews", "Stale Reviews"),
+    ("data-ownership-labels", "Ownership"),
     ("claims", "Claims"),
     ("invoice-disputes", "Invoice Disputes"),
     ("service-failures", "Service Failures"),
@@ -535,6 +545,47 @@ struct CustomerRouteDocumentationEntry {
     stable_errors: &'static str,
     audit_requirement: &'static str,
     dependencies: &'static str,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[allow(dead_code)]
+struct CustomerRecordLock {
+    #[serde(default)]
+    expected_updated_at: Option<String>,
+    #[serde(default)]
+    force_overwrite: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[allow(dead_code)]
+struct CustomerRecordLockConflict {
+    #[serde(default)]
+    record_lock: Option<CustomerRecordLock>,
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    conflict_code: String,
+    #[serde(default)]
+    customer_section: String,
+    #[serde(default)]
+    latest_updated_at: Option<String>,
+    #[serde(default)]
+    warning: String,
+    #[serde(default)]
+    preservation: String,
+}
+
+#[allow(dead_code)]
+fn customer_record_lock_operator_warning(conflict: &CustomerRecordLockConflict) -> String {
+    list_or_dash(&[
+        "record locking".to_string(),
+        "concurrent edits".to_string(),
+        "expected_updated_at".to_string(),
+        "newer data".to_string(),
+        "preserve both versions".to_string(),
+        "customer_record_lock_conflict".to_string(),
+        conflict.conflict_code.clone(),
+    ])
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1288,11 +1339,11 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
             route: "GET /api/customers/:id",
             route_kind: "api",
             request_fields: "customer id path parameter",
-            response_fields: "customer, contacts, locations, hierarchy, portal_access, portal_impersonation_sessions, api_subscriptions, communication_preferences, communication_templates, notification_consents, account_health, churn_risk, compliance_records, carrier_insurance_requirements, carrier_compliance_requirements, scorecard, margin_policy, lane_profitability, lane_history, claims, invoice_disputes, service_failures, notification_audit, automation_rules, approval_workflows, master_data_governance, relationship_roles, segments, field_change_history, external_identifiers, privacy_classifications, load_defaults, onboarding_checklist_templates, offboarding_workflow, billing_rules, document_requirements, service_rules, tender_rules, contracts, activity, task_summary, risk_summary, data_quality_issues",
-            permissions: "authenticated session, company scope, search.network, field-level billing, credit, and notification content permissions",
-            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_query_failed, customer_portal_impersonation_query_failed, customer_api_subscriptions_query_failed, customer_carrier_insurance_requirements_query_failed, customer_carrier_compliance_requirements_query_failed, customer_communication_templates_query_failed, customer_notification_consents_query_failed, customer_onboarding_checklist_templates_query_failed, customer_offboarding_workflows_query_failed, customer_scorecard_query_failed, customer_margin_policy_query_failed, customer_lane_profitability_query_failed, customer_lane_history_query_failed, customer_claims_query_failed, customer_invoice_disputes_query_failed, customer_service_failures_query_failed, customer_notifications_query_failed, customer_automation_rules_query_failed, customer_approval_workflows_query_failed, customer_governance_query_failed, customer_relationship_roles_query_failed, customer_segments_query_failed, customer_change_history_query_failed, customer_external_identifiers_query_failed, customer_privacy_classification_query_failed",
+            response_fields: "customer, contacts, locations, hierarchy, portal_access, portal_impersonation_sessions, api_subscriptions, communication_preferences, communication_templates, notification_consents, account_health, churn_risk, compliance_records, carrier_insurance_requirements, carrier_compliance_requirements, scorecard, margin_policy, lane_profitability, lane_history, lane_preferences, carrier_preferences, blocked_carriers, commodity_profile, restricted_commodities, change_approval_matrix, operational_playbook, knowledge_base_attachments, stale_data_reviews, data_ownership_labels, claims, invoice_disputes, service_failures, notification_audit, automation_rules, approval_workflows, master_data_governance, relationship_roles, segments, field_change_history, external_identifiers, privacy_classifications, load_defaults, onboarding_checklist_templates, offboarding_workflow, billing_rules, document_requirements, service_rules, tender_rules, contracts, activity, task_summary, risk_summary, data_quality_issues",
+            permissions: "authenticated session, company scope, search.network, field-level billing, credit, sensitive carrier notes, and notification content permissions",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_query_failed, customer_portal_impersonation_query_failed, customer_api_subscriptions_query_failed, customer_carrier_insurance_requirements_query_failed, customer_carrier_compliance_requirements_query_failed, customer_communication_templates_query_failed, customer_notification_consents_query_failed, customer_onboarding_checklist_templates_query_failed, customer_offboarding_workflows_query_failed, customer_scorecard_query_failed, customer_margin_policy_query_failed, customer_lane_profitability_query_failed, customer_lane_history_query_failed, customer_lane_preferences_query_failed, customer_carrier_preferences_query_failed, customer_blocked_carriers_query_failed, customer_commodity_profile_query_failed, customer_restricted_commodities_query_failed, customer_change_approval_matrix_query_failed, customer_operational_playbook_query_failed, customer_knowledge_base_attachments_query_failed, customer_stale_data_reviews_query_failed, customer_data_ownership_labels_query_failed, customer_claims_query_failed, customer_invoice_disputes_query_failed, customer_service_failures_query_failed, customer_notifications_query_failed, customer_automation_rules_query_failed, customer_approval_workflows_query_failed, customer_governance_query_failed, customer_relationship_roles_query_failed, customer_segments_query_failed, customer_change_history_query_failed, customer_external_identifiers_query_failed, customer_privacy_classification_query_failed",
             audit_requirement: "read-only route; audit not required",
-            dependencies: "customer profile tables, customer portal impersonation sessions, customer API subscriptions, customer communication templates, customer notification consents, customer account health from scorecards, claims, invoice disputes, service failures, notification audit, setup quality, and volume trend, customer churn risk from declining volume, poor service, disputes, claims, failed tenders, account inactivity, and account owner tasks, financial lane profitability from loads, claims, disputes, pricing workflows, and contracts, customer lane history from loads, load events, service failures, Loads links, Contracts links, and active and inactive lanes, customer carrier insurance requirements, customer carrier compliance requirements, customer onboarding checklist templates, customer offboarding workflows, customer scorecards, claims, invoice disputes, service failures, customer notification audit, customer automation rules, customer approval workflows, customer master data governance, customer external identifiers, customer privacy classifications, and related customer-owned sections",
+            dependencies: "customer profile tables, customer portal impersonation sessions, customer API subscriptions, customer communication templates, customer notification consents, customer account health from scorecards, claims, invoice disputes, service failures, notification audit, setup quality, and volume trend, customer churn risk from declining volume, poor service, disputes, claims, failed tenders, account inactivity, and account owner tasks, financial lane profitability from loads, claims, disputes, pricing workflows, and contracts, customer lane history from loads, load events, service failures, Loads links, Contracts links, and active and inactive lanes, customer lane preferences from customer_lane_preferences with New Load conflicts, tender conflicts, preferred lanes, restricted lanes, preferred equipment, service expectations, and special instructions, customer carrier preferences from customer_carrier_preferences with preferred carriers, backup carriers, customer-specific carrier notes, sensitive carrier notes, and carrier assignment conflicts, customer blocked carriers from customer_blocked_carriers with blocked carriers, reason, effective date, expiration date, approver, authorized override, and assignment blockers, customer commodity profile from customer_commodity_profiles with common commodities, handling requirements, temperature requirements, hazmat state, value risk, packaging notes, New Load defaults, carrier compliance links, and document requirements, customer restricted commodities from customer_restricted_commodities with prohibited commodities, restricted commodity handling rules, New Load block or warn decisions, approval requirements, and overrides, customer change approval matrix from customer_change_approval_matrix with change type, customer segment, risk level, field sensitivity, owner routing, approval queues, and unauthorized approval prevention, customer operational playbook from customer_operational_playbooks with dispatch instructions, escalation rules, after-hours process, facility quirks, document process, billing process, exception handling, and permission-gated sensitive instructions, customer knowledge base attachments from customer_knowledge_base_attachments with SOPs, contracts, routing guides, onboarding docs, compliance docs, customer instructions, Documents links, and permission-gated sensitive attachments, customer stale data reviews from customer_stale_data_reviews for profile, contacts, billing rules, service rules, locations, and contracts with account owner routing, review completion, next review date, stale data state, and audit review outcomes, customer data ownership labels from customer_data_ownership_labels with accountable owner group, supporting owner groups, task queue, approval queue, data quality queue, and audit routing, customer carrier insurance requirements, customer carrier compliance requirements, customer onboarding checklist templates, customer offboarding workflows, customer scorecards, claims, invoice disputes, service failures, customer notification audit, customer automation rules, customer approval workflows, customer master data governance, customer external identifiers, customer privacy classifications, and related customer-owned sections",
         },
         CustomerRouteDocumentationEntry {
             route: "POST /api/customers",
@@ -1413,6 +1464,206 @@ fn customer_route_documentation_entries() -> &'static [CustomerRouteDocumentatio
             stable_errors: "not_found, invalid_customer_default_mode, invalid_customer_temperature_range, invalid_customer_load_reference_requirement, customer_permission_denied, customer_load_defaults_update_failed, customer_load_defaults_audit_failed",
             audit_requirement: "customer_load_defaults_update audit with before and after values",
             dependencies: "customer existence check, customer_load_defaults table, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/lane-preferences",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "lane_preferences with preferred lanes, restricted lanes, preferred equipment, service expectations, special instructions, New Load conflict summary, and tender conflict summary",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_lane_preferences_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and customer_lane_preferences",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/lane-preferences",
+            route_kind: "api",
+            request_fields: "preferred lanes, restricted lanes, preferred equipment, service expectations, special instructions, apply-to-New-Load flag, apply-to-tender flag, idempotency-key",
+            response_fields: "lane_preferences and changed_fields",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_lane_preference, too_many_customer_lane_preferences, customer_permission_denied, customer_lane_preferences_update_failed, customer_lane_preferences_audit_failed",
+            audit_requirement: "customer_lane_preferences_update audit with before and after preference snapshots and changed fields",
+            dependencies: "customer existence check, customer_lane_preferences table, New Load conflict checks, tender conflict checks, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/carrier-preferences",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "carrier_preferences with preferred carriers, backup carriers, customer-specific carrier notes, sensitive carrier notes, assignment instructions, and carrier assignment conflict summary",
+            permissions: "authenticated session, company scope, search.network; sensitive carrier notes require customers.carrier_preferences.sensitive, customers.admin, or search.admin",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_carrier_preferences_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and customer_carrier_preferences",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/carrier-preferences",
+            route_kind: "api",
+            request_fields: "preferred carrier ids, backup carrier ids, customer-specific carrier notes, sensitive carrier notes, assignment instructions, apply-to-assignment flag, idempotency-key",
+            response_fields: "carrier_preferences and changed_fields",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1; sensitive carrier notes require customers.carrier_preferences.sensitive, customers.admin, or search.admin",
+            stable_errors: "not_found, invalid_customer_carrier_preference, too_many_customer_carrier_preferences, customer_permission_denied, customer_carrier_preference_sensitive_forbidden, customer_carrier_preferences_update_failed, customer_carrier_preferences_audit_failed",
+            audit_requirement: "customer_carrier_preferences_update audit with preferred carriers, backup carriers, customer-specific carrier notes, changed fields, and sensitive-note presence only",
+            dependencies: "customer existence check, customer_carrier_preferences table, carrier assignment checks, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/blocked-carriers",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "blocked_carriers with carrier id, reason, effective date, expiration date, approver, override policy, override reason, notes, and assignment blocked state",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_blocked_carriers_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and customer_blocked_carriers",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/blocked-carriers",
+            route_kind: "api",
+            request_fields: "blocked carriers with carrier id, reason, effective date, expiration date, approver user id, override allowed flag, override reason, notes, idempotency-key",
+            response_fields: "blocked_carriers",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_blocked_carrier_reason, missing_customer_blocked_carrier_approver, missing_customer_blocked_carrier_override_reason, invalid_customer_blocked_carrier, invalid_customer_blocked_carrier_date_range, duplicate_customer_blocked_carrier, too_many_customer_blocked_carriers, customer_permission_denied, customer_blocked_carriers_update_failed, customer_blocked_carriers_audit_failed",
+            audit_requirement: "customer_blocked_carriers_update audit with before and after blocks, blocker counts, override counts, approvers, and authorized override evidence",
+            dependencies: "customer existence check, customer_blocked_carriers table, carrier assignment blocker checks, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/commodity-profile",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "commodity_profile with common commodities, handling requirements, temperature requirements, hazmat state, value risk, packaging notes, New Load defaults, carrier compliance links, and document requirements",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_commodity_profile_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and customer_commodity_profiles",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/commodity-profile",
+            route_kind: "api",
+            request_fields: "common commodities, handling requirements, temperature range, hazmat flag, high-value risk flag, packaging notes, carrier compliance requirement keys, document requirement types, apply-to-New-Load flag, idempotency-key",
+            response_fields: "commodity_profile",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_commodity_profile, invalid_customer_commodity_temperature_range, too_many_customer_commodity_profile_values, customer_permission_denied, customer_commodity_profile_update_failed, customer_commodity_profile_audit_failed",
+            audit_requirement: "customer_commodity_profile_update audit with before and after profile snapshots, New Load default evidence, carrier compliance links, and document requirement links",
+            dependencies: "customer existence check, customer_commodity_profiles table, New Load default helpers, customer carrier compliance requirements, document requirements, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/restricted-commodities",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "restricted_commodities with prohibited commodities, restricted commodity handling rules, active state, New Load decision, approval requirement, approver, and override controls",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_restricted_commodities_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and customer_restricted_commodities",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/restricted-commodities",
+            route_kind: "api",
+            request_fields: "restricted commodities with commodity name, restriction type, handling rule, effective date, expiration date, approval required, approver role, override allowed, override reason required, notes, idempotency-key",
+            response_fields: "restricted_commodities",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_restricted_commodity_name, missing_customer_restricted_commodity_handling_rule, missing_customer_restricted_commodity_approver, invalid_customer_restricted_commodity_type, invalid_customer_restricted_commodity_date_range, duplicate_customer_restricted_commodity, too_many_customer_restricted_commodities, customer_permission_denied, customer_restricted_commodities_update_failed, customer_restricted_commodities_audit_failed",
+            audit_requirement: "customer_restricted_commodities_update audit with before and after rules, New Load decisions, approval counts, and override evidence",
+            dependencies: "customer existence check, customer_restricted_commodities table, New Load block and warning checks, approval override controls, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/change-approval-matrix",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "change_approval_matrix with change type, customer segment, risk level, field sensitivity, approver, approver user, approval queue, active state, sort order, notes, and unauthorized approval controls",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_change_approval_matrix_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_change_approval_matrix, approval requests, owner routing, and unauthorized approval prevention",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/change-approval-matrix",
+            route_kind: "api",
+            request_fields: "approval matrix rules with change type, customer segment, risk level, field sensitivity, approver role, approver user id, approval queue, active flag, sort order, notes, idempotency-key",
+            response_fields: "change_approval_matrix",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, missing_customer_change_approval_matrix_approver, invalid_customer_change_approval_matrix_risk, invalid_customer_change_approval_matrix_sensitivity, duplicate_customer_change_approval_matrix_rule, too_many_customer_change_approval_matrix_rules, customer_permission_denied, customer_change_approval_matrix_update_failed, customer_change_approval_matrix_audit_failed, customer_change_approval_matrix_unauthorized_approval",
+            audit_requirement: "customer_change_approval_matrix_update audit with before and after rules, approvers, approval queues, owner routing, and unauthorized approval prevention evidence",
+            dependencies: "customer existence check, customer_change_approval_matrix table, approval request routing, unauthorized approval prevention, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/operational-playbook",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "operational_playbook with dispatch instructions, escalation rules, after-hours process, facility quirks, document process, billing process, exception handling, and permission-gated sensitive instructions",
+            permissions: "authenticated session, company scope, search.network; sensitive instructions require customers.operational_playbook.sensitive, customers.admin, or search.admin",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_operational_playbook_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_operational_playbooks, and permission-gated sensitive instructions",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/operational-playbook",
+            route_kind: "api",
+            request_fields: "dispatch instructions, escalation rules, after-hours process, facility quirks, document process, billing process, exception handling, sensitive instructions, idempotency-key",
+            response_fields: "operational_playbook",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1; sensitive instructions require customers.operational_playbook.sensitive, customers.admin, or search.admin",
+            stable_errors: "not_found, missing_customer_operational_playbook_fields, too_many_customer_operational_playbook_chars, customer_permission_denied, customer_operational_playbook_sensitive_forbidden, customer_operational_playbook_update_failed, customer_operational_playbook_audit_failed",
+            audit_requirement: "customer_operational_playbook_update audit with before and after playbook snapshots, process fields, sensitive-instruction presence only, and permission-gate evidence",
+            dependencies: "customer existence check, customer_operational_playbooks table, sensitive instruction permission gate, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/knowledge-base-attachments",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "knowledge_base_attachments with SOPs, contracts, routing guides, onboarding docs, compliance docs, customer instructions, Documents links, labels, notes, and permission-gated sensitive attachments",
+            permissions: "authenticated session, company scope, search.network; sensitive attachments require customers.knowledge_base_attachments.sensitive, customers.admin, or search.admin",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_knowledge_base_attachments_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check, customer_knowledge_base_attachments, Documents, and permission-gated sensitive attachments",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/knowledge-base-attachments",
+            route_kind: "api",
+            request_fields: "knowledge base attachments with document id, attachment type, label, notes, sensitive flag, idempotency-key",
+            response_fields: "knowledge_base_attachments",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1; sensitive attachments require customers.knowledge_base_attachments.sensitive, customers.admin, or search.admin",
+            stable_errors: "not_found, customer_knowledge_base_attachment_document_not_found, invalid_customer_knowledge_base_attachment_type, duplicate_customer_knowledge_base_attachment, too_many_customer_knowledge_base_attachments, customer_permission_denied, customer_knowledge_base_attachment_sensitive_forbidden, customer_knowledge_base_attachments_update_failed, customer_knowledge_base_attachments_audit_failed",
+            audit_requirement: "customer_knowledge_base_attachments_update audit with before and after attachment snapshots, Documents links, attachment type counts, sensitive attachment counts, and permission-gate evidence",
+            dependencies: "customer existence check, customer_knowledge_base_attachments table, Documents scope validation, document_links, sensitive attachment permission gate, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/stale-data-reviews",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "stale_data_reviews for profile, contacts, billing rules, service rules, locations, and contracts with account owner routing, review completion, next review date, policy flags, and stale data state",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_stale_data_reviews_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and customer_stale_data_reviews",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/stale-data-reviews",
+            route_kind: "api",
+            request_fields: "stale_data_reviews with customer section, account owner user or group, review status, last reviewed date, next review date, review completion date, completion notes, source updated date, idempotency-key",
+            response_fields: "stale_data_reviews",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_stale_data_review_section, invalid_customer_stale_data_review_date, missing_customer_stale_data_review_owner, duplicate_customer_stale_data_review, too_many_customer_stale_data_reviews, customer_permission_denied, customer_stale_data_reviews_update_failed, customer_stale_data_reviews_audit_failed",
+            audit_requirement: "customer_stale_data_reviews_update audit with before and after review snapshots, account owner routing, review completion, next review date, stale sections, and policy flags",
+            dependencies: "customer existence check, customer_stale_data_reviews table, customer audit, CSRF, idempotency",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "GET /api/customers/:id/data-ownership-labels",
+            route_kind: "api",
+            request_fields: "customer id path parameter",
+            response_fields: "data_ownership_labels with customer section, accountable owner group, supporting owner groups, task queue, approval queue, data quality queue, escalation owner group, audit owner group, notes, and active state",
+            permissions: "authenticated session, company scope, search.network",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, customer_data_ownership_labels_query_failed",
+            audit_requirement: "read-only route; audit not required",
+            dependencies: "customer existence check and customer_data_ownership_labels",
+        },
+        CustomerRouteDocumentationEntry {
+            route: "PUT /api/customers/:id/data-ownership-labels",
+            route_kind: "api",
+            request_fields: "data_ownership_labels with customer section, accountable owner group, supporting owner groups, task queue, approval queue, data quality queue, escalation owner group, audit owner group, notes, active state, idempotency-key",
+            response_fields: "data_ownership_labels",
+            permissions: "customers.update, customers.admin, or search.admin with CSRF customers.v1",
+            stable_errors: "not_found, invalid_customer_data_ownership_section, missing_customer_data_ownership_owner_group, duplicate_customer_data_ownership_label, too_many_customer_data_ownership_labels, customer_permission_denied, customer_data_ownership_labels_update_failed, customer_data_ownership_labels_audit_failed",
+            audit_requirement: "customer_data_ownership_labels_update audit with before and after ownership labels, accountable owner group, task queue, approval queue, data quality queue, audit owner group, and active label counts",
+            dependencies: "customer existence check, customer_data_ownership_labels table, customer audit, CSRF, idempotency",
         },
         CustomerRouteDocumentationEntry {
             route: "GET /api/customers/:id/onboarding-checklist-templates",
@@ -2702,6 +2953,29 @@ struct CustomerListResponse {
     limit: Option<i64>,
     #[serde(default)]
     sort: Option<String>,
+    #[serde(default)]
+    contract_version: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    contract: Option<CustomerApiContractMetadata>,
+}
+
+const CUSTOMER_API_CONTRACT_VERSION: &str = "customers.v1";
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerApiContractMetadata {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    supported_fields: Vec<String>,
+    #[serde(default)]
+    deprecated_fields: Vec<String>,
+    #[serde(default)]
+    backward_compatibility: Vec<String>,
+}
+
+fn customer_detail_contract_version(version: Option<&str>) -> &str {
+    version.unwrap_or(CUSTOMER_API_CONTRACT_VERSION)
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -2767,6 +3041,10 @@ struct CustomerRow {
     status_reason: Option<String>,
     #[serde(default)]
     load_creation_blocked: bool,
+    #[serde(default)]
+    sandbox_record: bool,
+    #[serde(default)]
+    sandbox_reason: Option<String>,
     #[serde(default)]
     setup_blockers: Vec<CustomerSetupBlocker>,
     #[serde(default)]
@@ -2853,12 +3131,21 @@ struct CustomerDetail {
     status_reason: Option<String>,
     #[serde(default)]
     load_creation_blocked: bool,
+    #[serde(default)]
+    sandbox_record: bool,
+    #[serde(default)]
+    sandbox_reason: Option<String>,
     created_at: String,
     updated_at: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
 struct CustomerDetailResponse {
+    #[serde(default)]
+    contract_version: Option<String>,
+    #[serde(default)]
+    contract: Option<CustomerApiContractMetadata>,
     customer: CustomerDetail,
     #[serde(default)]
     contacts: Vec<CustomerContactRecord>,
@@ -2928,6 +3215,26 @@ struct CustomerDetailResponse {
     privacy_classifications: Vec<CustomerPrivacyClassificationRecord>,
     #[serde(default)]
     load_defaults: CustomerLoadDefaultsRecord,
+    #[serde(default)]
+    lane_preferences: CustomerLanePreferencesRecord,
+    #[serde(default)]
+    carrier_preferences: CustomerCarrierPreferencesRecord,
+    #[serde(default)]
+    blocked_carriers: Vec<CustomerBlockedCarrierRecord>,
+    #[serde(default)]
+    commodity_profile: CustomerCommodityProfileRecord,
+    #[serde(default)]
+    restricted_commodities: Vec<CustomerRestrictedCommodityRecord>,
+    #[serde(default)]
+    change_approval_matrix: Vec<CustomerChangeApprovalMatrixRule>,
+    #[serde(default)]
+    operational_playbook: Option<CustomerOperationalPlaybookRecord>,
+    #[serde(default)]
+    knowledge_base_attachments: Vec<CustomerKnowledgeBaseAttachmentRecord>,
+    #[serde(default)]
+    stale_data_reviews: Vec<CustomerStaleDataReviewRecord>,
+    #[serde(default)]
+    data_ownership_labels: Vec<CustomerDataOwnershipLabelRecord>,
     #[serde(default)]
     sla_calendars: Vec<CustomerSlaCalendarRecord>,
     #[serde(default)]
@@ -3784,6 +4091,329 @@ struct CustomerLoadDefaultsRecord {
 
 fn customer_load_defaults_override_required() -> bool {
     true
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerCarrierPreferencesRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    customer_id: String,
+    #[serde(default)]
+    preferred_carrier_ids: Vec<String>,
+    #[serde(default)]
+    backup_carrier_ids: Vec<String>,
+    #[serde(default)]
+    preferred_carrier_notes: Option<String>,
+    #[serde(default)]
+    backup_carrier_notes: Option<String>,
+    #[serde(default)]
+    sensitive_carrier_notes: Option<String>,
+    #[serde(default)]
+    assignment_instructions: Option<String>,
+    #[serde(default)]
+    apply_to_assignment: bool,
+    #[serde(default)]
+    sensitive_notes_restricted: bool,
+    #[serde(default)]
+    assignment_conflict_summary: Vec<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerBlockedCarrierRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    customer_id: String,
+    #[serde(default)]
+    carrier_id: String,
+    #[serde(default)]
+    block_reason: String,
+    #[serde(default)]
+    effective_date: String,
+    #[serde(default)]
+    expiration_date: Option<String>,
+    #[serde(default)]
+    approver_user_id: String,
+    #[serde(default)]
+    override_allowed: bool,
+    #[serde(default)]
+    override_reason: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    assignment_blocked: bool,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerCommodityProfileRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    customer_id: String,
+    #[serde(default)]
+    common_commodities: Vec<String>,
+    #[serde(default)]
+    handling_requirements: Vec<String>,
+    #[serde(default)]
+    temperature_min_f: Option<String>,
+    #[serde(default)]
+    temperature_max_f: Option<String>,
+    #[serde(default)]
+    hazmat_required: bool,
+    #[serde(default)]
+    high_value_risk: bool,
+    #[serde(default)]
+    packaging_notes: Option<String>,
+    #[serde(default)]
+    carrier_compliance_requirement_keys: Vec<String>,
+    #[serde(default)]
+    document_requirement_types: Vec<String>,
+    #[serde(default)]
+    apply_to_new_load: bool,
+    #[serde(default)]
+    new_load_default_summary: Vec<String>,
+    #[serde(default)]
+    carrier_compliance_links: Vec<String>,
+    #[serde(default)]
+    document_requirement_links: Vec<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerRestrictedCommodityRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    customer_id: String,
+    #[serde(default)]
+    commodity_name: String,
+    #[serde(default)]
+    restriction_type: String,
+    #[serde(default)]
+    handling_rule: String,
+    #[serde(default)]
+    effective_date: Option<String>,
+    #[serde(default)]
+    expiration_date: Option<String>,
+    #[serde(default)]
+    approval_required: bool,
+    #[serde(default)]
+    approver_role: Option<String>,
+    #[serde(default)]
+    override_allowed: bool,
+    #[serde(default)]
+    override_reason_required: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    new_load_decision: String,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerChangeApprovalMatrixRule {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    customer_id: String,
+    #[serde(default)]
+    change_type: String,
+    #[serde(default)]
+    customer_segment: String,
+    #[serde(default)]
+    risk_level: String,
+    #[serde(default)]
+    field_sensitivity: String,
+    #[serde(default)]
+    approver_role: String,
+    #[serde(default)]
+    approver_user_id: Option<String>,
+    #[serde(default)]
+    approval_queue: String,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    sort_order: i32,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerOperationalPlaybookRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    customer_id: String,
+    #[serde(default)]
+    dispatch_instructions: Option<String>,
+    #[serde(default)]
+    escalation_rules: Option<String>,
+    #[serde(default)]
+    after_hours_process: Option<String>,
+    #[serde(default)]
+    facility_quirks: Option<String>,
+    #[serde(default)]
+    document_process: Option<String>,
+    #[serde(default)]
+    billing_process: Option<String>,
+    #[serde(default)]
+    exception_handling: Option<String>,
+    #[serde(default)]
+    sensitive_instructions: Option<String>,
+    #[serde(default)]
+    sensitive_instructions_restricted: bool,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerKnowledgeBaseAttachmentRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    customer_id: String,
+    #[serde(default)]
+    document_id: String,
+    #[serde(default)]
+    file_name: Option<String>,
+    #[serde(default)]
+    document_type: Option<String>,
+    #[serde(default)]
+    attachment_type: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    sensitive: bool,
+    #[serde(default)]
+    sensitive_restricted: bool,
+    #[serde(default)]
+    linked_by_user_id: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerStaleDataReviewRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    customer_id: String,
+    #[serde(default)]
+    customer_section: String,
+    #[serde(default)]
+    owner_user_id: Option<String>,
+    #[serde(default)]
+    owner_group: Option<String>,
+    #[serde(default)]
+    review_status: String,
+    #[serde(default)]
+    last_reviewed_at: Option<String>,
+    #[serde(default)]
+    next_review_at: String,
+    #[serde(default)]
+    completed_at: Option<String>,
+    #[serde(default)]
+    completion_notes: Option<String>,
+    #[serde(default)]
+    source_updated_at: Option<String>,
+    #[serde(default)]
+    stale: bool,
+    #[serde(default)]
+    policy_flags: Vec<String>,
+    #[serde(default)]
+    route_owner: String,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerDataOwnershipLabelRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    customer_id: String,
+    #[serde(default)]
+    customer_section: String,
+    #[serde(default)]
+    accountable_owner_group: String,
+    #[serde(default)]
+    supporting_owner_groups: Vec<String>,
+    #[serde(default)]
+    task_queue: Option<String>,
+    #[serde(default)]
+    approval_queue: Option<String>,
+    #[serde(default)]
+    data_quality_queue: Option<String>,
+    #[serde(default)]
+    escalation_owner_group: Option<String>,
+    #[serde(default)]
+    audit_owner_group: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct CustomerLanePreferencesRecord {
+    #[serde(default)]
+    id: Option<String>,
+    customer_id: String,
+    #[serde(default)]
+    preferred_lanes: Vec<String>,
+    #[serde(default)]
+    restricted_lanes: Vec<String>,
+    #[serde(default)]
+    preferred_equipment: Vec<String>,
+    #[serde(default)]
+    service_expectations: Option<String>,
+    #[serde(default)]
+    special_instructions: Option<String>,
+    #[serde(default)]
+    apply_to_new_load: bool,
+    #[serde(default)]
+    apply_to_tender: bool,
+    #[serde(default)]
+    new_load_conflict_summary: Vec<String>,
+    #[serde(default)]
+    tender_conflict_summary: Vec<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -5602,6 +6232,17 @@ fn customer_new_load_state(blocked: bool) -> String {
     }
 }
 
+fn customer_sandbox_badge_label(sandbox_record: bool, sandbox_reason: Option<&str>) -> String {
+    if sandbox_record {
+        let reason = sandbox_reason
+            .and_then(optional_trimmed_string)
+            .unwrap_or_else(|| "no reason provided".to_string());
+        format!("Sandbox test customer - hidden from default production views - {reason}")
+    } else {
+        "Production customer".to_string()
+    }
+}
+
 fn customer_new_load_label(customer: CustomerDetail) -> String {
     if customer.load_creation_blocked {
         "New Load blocked".to_string()
@@ -5781,6 +6422,21 @@ fn customer_detail_sections_view(
     let margin_policy = customer_margin_policy_table_rows(&detail.margin_policy);
     let lane_profitability = customer_lane_profitability_table_rows(&detail.lane_profitability);
     let lane_history = customer_lane_history_table_rows(&detail.lane_history, lane_history_filter);
+    let lane_preferences = customer_lane_preferences_table_rows(&detail.lane_preferences);
+    let carrier_preferences = customer_carrier_preferences_table_rows(&detail.carrier_preferences);
+    let blocked_carriers = customer_blocked_carrier_table_rows(&detail.blocked_carriers);
+    let commodity_profile = customer_commodity_profile_table_rows(&detail.commodity_profile);
+    let restricted_commodities =
+        customer_restricted_commodity_table_rows(&detail.restricted_commodities);
+    let change_approval_matrix =
+        customer_change_approval_matrix_table_rows(&detail.change_approval_matrix);
+    let operational_playbook =
+        customer_operational_playbook_table_rows(detail.operational_playbook.as_ref());
+    let knowledge_base_attachments =
+        customer_knowledge_base_attachment_table_rows(&detail.knowledge_base_attachments);
+    let stale_data_reviews = customer_stale_data_review_table_rows(&detail.stale_data_reviews);
+    let data_ownership_labels =
+        customer_data_ownership_label_table_rows(&detail.data_ownership_labels);
     let claims = customer_claim_table_rows(&detail.claims);
     let invoice_disputes = customer_invoice_dispute_table_rows(&detail.invoice_disputes);
     let service_failures = customer_service_failure_table_rows(&detail.service_failures);
@@ -5844,6 +6500,16 @@ fn customer_detail_sections_view(
             {customer_detail_records_table("margin-policy", "Margin Policy", &["Policy", "Approval", "Workflow", "Notes"], margin_policy)}
             {customer_detail_records_table("lane-profitability", "Lane Profitability", &["Lane", "Volume", "Financials", "Links"], lane_profitability)}
             {customer_lane_history_section_view(lane_history_filter, lane_history)}
+            {customer_detail_records_table("lane-preferences", "Lane Preferences", &["Preferred", "Restricted", "Workflow", "Conflicts"], lane_preferences)}
+            {customer_detail_records_table("carrier-preferences", "Carrier Preferences", &["Preferred", "Backup", "Notes", "Assignment"], carrier_preferences)}
+            {customer_detail_records_table("blocked-carriers", "Blocked Carriers", &["Carrier", "Policy", "Dates", "Override"], blocked_carriers)}
+            {customer_detail_records_table("commodity-profile", "Commodity Profile", &["Commodities", "Handling", "Risk", "Links"], commodity_profile)}
+            {customer_detail_records_table("restricted-commodities", "Restricted Commodities", &["Commodity", "New Load", "Approval", "Override"], restricted_commodities)}
+            {customer_detail_records_table("change-approval-matrix", "Approval Matrix", &["Change", "Scope", "Owner", "Controls"], change_approval_matrix)}
+            {customer_detail_records_table("operational-playbook", "Playbook", &["Dispatch", "Escalation", "Processes", "Sensitive"], operational_playbook)}
+            {customer_detail_records_table("knowledge-base-attachments", "Knowledge Base", &["Attachment", "Documents", "Access", "Notes"], knowledge_base_attachments)}
+            {customer_detail_records_table("stale-data-reviews", "Stale Reviews", &["Section", "Owner", "Review", "Schedule"], stale_data_reviews)}
+            {customer_detail_records_table("data-ownership-labels", "Ownership", &["Section", "Owner", "Routing", "Audit"], data_ownership_labels)}
             {customer_detail_records_table("claims", "Claims", &["Claim", "Status", "Links", "Financials", "Resolution"], claims)}
             {customer_detail_records_table("invoice-disputes", "Invoice Disputes", &["Dispute", "Status", "Required Docs", "Financials", "Resolution"], invoice_disputes)}
             {customer_detail_records_table("service-failures", "Service Failures", &["Failure", "Status", "Links", "Root Cause", "Resolution"], service_failures)}
@@ -5897,6 +6563,13 @@ fn customer_detail_section_rows(detail: &CustomerDetailResponse) -> Vec<Customer
                 (
                     "Status reason".to_string(),
                     optional_value(detail.customer.status_reason.clone()),
+                ),
+                (
+                    "Sandbox".to_string(),
+                    customer_sandbox_badge_label(
+                        detail.customer.sandbox_record,
+                        detail.customer.sandbox_reason.as_deref(),
+                    ),
                 ),
                 (
                     "External Ref".to_string(),
@@ -8314,6 +8987,876 @@ fn customer_lane_profitability_links_label(lane: &CustomerLaneProfitabilityRecor
     list_or_dash(&links)
 }
 
+fn customer_lane_preferences_table_rows(
+    preferences: &CustomerLanePreferencesRecord,
+) -> Vec<Vec<String>> {
+    vec![vec![
+        customer_lane_preferences_preferred_label(preferences),
+        customer_lane_preferences_restricted_label(preferences),
+        customer_lane_preferences_workflow_label(preferences),
+        customer_lane_preferences_conflict_label(preferences),
+    ]]
+}
+
+fn customer_lane_preferences_preferred_label(
+    preferences: &CustomerLanePreferencesRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if !preferences.preferred_lanes.is_empty() {
+        parts.push(format!(
+            "preferred lanes {}",
+            preferences.preferred_lanes.join(", ")
+        ));
+    }
+    if !preferences.preferred_equipment.is_empty() {
+        parts.push(format!(
+            "preferred equipment {}",
+            preferences.preferred_equipment.join(", ")
+        ));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_lane_preferences_restricted_label(
+    preferences: &CustomerLanePreferencesRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if !preferences.restricted_lanes.is_empty() {
+        parts.push(format!(
+            "restricted lanes {}",
+            preferences.restricted_lanes.join(", ")
+        ));
+    }
+    if let Some(value) = preferences
+        .service_expectations
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("service expectations {value}"));
+    }
+    if let Some(value) = preferences
+        .special_instructions
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("special instructions {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_lane_preferences_workflow_label(preferences: &CustomerLanePreferencesRecord) -> String {
+    let mut parts = Vec::new();
+    if preferences.apply_to_new_load {
+        parts.push("New Load".to_string());
+    }
+    if preferences.apply_to_tender {
+        parts.push("Tender".to_string());
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_lane_preferences_conflict_label(preferences: &CustomerLanePreferencesRecord) -> String {
+    let mut parts = preferences.new_load_conflict_summary.clone();
+    parts.extend(preferences.tender_conflict_summary.clone());
+    list_or_dash(&parts)
+}
+
+fn customer_carrier_preferences_table_rows(
+    preferences: &CustomerCarrierPreferencesRecord,
+) -> Vec<Vec<String>> {
+    vec![vec![
+        customer_carrier_preferences_preferred_label(preferences),
+        customer_carrier_preferences_backup_label(preferences),
+        customer_carrier_preferences_notes_label(preferences),
+        customer_carrier_preferences_assignment_label(preferences),
+    ]]
+}
+
+fn customer_carrier_preferences_preferred_label(
+    preferences: &CustomerCarrierPreferencesRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if !preferences.preferred_carrier_ids.is_empty() {
+        parts.push(format!(
+            "preferred carriers {}",
+            preferences.preferred_carrier_ids.join(", ")
+        ));
+    }
+    if let Some(value) = preferences
+        .preferred_carrier_notes
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("preferred carrier notes {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_carrier_preferences_backup_label(
+    preferences: &CustomerCarrierPreferencesRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if !preferences.backup_carrier_ids.is_empty() {
+        parts.push(format!(
+            "backup carriers {}",
+            preferences.backup_carrier_ids.join(", ")
+        ));
+    }
+    if let Some(value) = preferences
+        .backup_carrier_notes
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("backup carrier notes {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_carrier_preferences_notes_label(
+    preferences: &CustomerCarrierPreferencesRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(value) = preferences
+        .preferred_carrier_notes
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("customer-specific carrier notes {value}"));
+    }
+    if let Some(value) = preferences
+        .backup_carrier_notes
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("customer-specific backup notes {value}"));
+    }
+    if preferences.sensitive_notes_restricted {
+        parts.push("sensitive carrier notes restricted".to_string());
+    } else if let Some(value) = preferences
+        .sensitive_carrier_notes
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("sensitive carrier notes {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_carrier_preferences_assignment_label(
+    preferences: &CustomerCarrierPreferencesRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if preferences.apply_to_assignment {
+        parts.push("assignment enabled".to_string());
+    }
+    if let Some(value) = preferences
+        .assignment_instructions
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("assignment instructions {value}"));
+    }
+    parts.extend(preferences.assignment_conflict_summary.clone());
+    list_or_dash(&parts)
+}
+
+fn customer_blocked_carrier_table_rows(
+    blocked_carriers: &[CustomerBlockedCarrierRecord],
+) -> Vec<Vec<String>> {
+    blocked_carriers
+        .iter()
+        .map(|blocked| {
+            vec![
+                customer_blocked_carrier_identity_label(blocked),
+                customer_blocked_carrier_policy_label(blocked),
+                customer_blocked_carrier_dates_label(blocked),
+                customer_blocked_carrier_override_label(blocked),
+            ]
+        })
+        .collect()
+}
+
+fn customer_blocked_carrier_identity_label(blocked: &CustomerBlockedCarrierRecord) -> String {
+    if blocked.carrier_id.is_empty() {
+        "-".to_string()
+    } else {
+        format!("blocked carriers {}", blocked.carrier_id)
+    }
+}
+
+fn customer_blocked_carrier_policy_label(blocked: &CustomerBlockedCarrierRecord) -> String {
+    let mut parts = Vec::new();
+    if !blocked.block_reason.is_empty() {
+        parts.push(format!("reason {}", blocked.block_reason));
+    }
+    if blocked.assignment_blocked {
+        parts.push("assignment blocked".to_string());
+    }
+    if let Some(value) = blocked.notes.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("notes {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_blocked_carrier_dates_label(blocked: &CustomerBlockedCarrierRecord) -> String {
+    let mut parts = Vec::new();
+    if !blocked.effective_date.is_empty() {
+        parts.push(format!("effective date {}", blocked.effective_date));
+    }
+    if let Some(value) = blocked
+        .expiration_date
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("expiration date {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_blocked_carrier_override_label(blocked: &CustomerBlockedCarrierRecord) -> String {
+    let mut parts = Vec::new();
+    parts.push(format!("approver {}", blocked.approver_user_id));
+    if blocked.override_allowed {
+        parts.push("override allowed".to_string());
+        if let Some(value) = blocked
+            .override_reason
+            .as_ref()
+            .filter(|value| !value.is_empty())
+        {
+            parts.push(format!("override reason {value}"));
+        }
+    } else {
+        parts.push("override not allowed".to_string());
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_commodity_profile_table_rows(
+    profile: &CustomerCommodityProfileRecord,
+) -> Vec<Vec<String>> {
+    vec![vec![
+        customer_commodity_profile_commodities_label(profile),
+        customer_commodity_profile_handling_label(profile),
+        customer_commodity_profile_risk_label(profile),
+        customer_commodity_profile_links_label(profile),
+    ]]
+}
+
+fn customer_commodity_profile_commodities_label(
+    profile: &CustomerCommodityProfileRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if !profile.common_commodities.is_empty() {
+        parts.push(format!(
+            "common commodities {}",
+            profile.common_commodities.join(", ")
+        ));
+    }
+    parts.extend(
+        profile
+            .new_load_default_summary
+            .iter()
+            .map(|default| format!("New Load defaults {default}")),
+    );
+    list_or_dash(&parts)
+}
+
+fn customer_commodity_profile_handling_label(profile: &CustomerCommodityProfileRecord) -> String {
+    let mut parts = Vec::new();
+    if !profile.handling_requirements.is_empty() {
+        parts.push(format!(
+            "handling requirements {}",
+            profile.handling_requirements.join(", ")
+        ));
+    }
+    if profile.temperature_min_f.is_some() || profile.temperature_max_f.is_some() {
+        parts.push(format!(
+            "temperature requirements {} to {}",
+            profile.temperature_min_f.as_deref().unwrap_or("-"),
+            profile.temperature_max_f.as_deref().unwrap_or("-")
+        ));
+    }
+    if let Some(value) = profile
+        .packaging_notes
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("packaging notes {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_commodity_profile_risk_label(profile: &CustomerCommodityProfileRecord) -> String {
+    let mut parts = Vec::new();
+    if profile.hazmat_required {
+        parts.push("hazmat required".to_string());
+    } else {
+        parts.push("hazmat not required".to_string());
+    }
+    if profile.high_value_risk {
+        parts.push("value risk high".to_string());
+    } else {
+        parts.push("value risk standard".to_string());
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_commodity_profile_links_label(profile: &CustomerCommodityProfileRecord) -> String {
+    let mut parts = Vec::new();
+    if !profile.carrier_compliance_links.is_empty() {
+        parts.push(format!(
+            "carrier compliance {}",
+            profile.carrier_compliance_links.join(", ")
+        ));
+    }
+    if !profile.document_requirement_links.is_empty() {
+        parts.push(format!(
+            "document requirements {}",
+            profile.document_requirement_links.join(", ")
+        ));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_restricted_commodity_table_rows(
+    rules: &[CustomerRestrictedCommodityRecord],
+) -> Vec<Vec<String>> {
+    rules
+        .iter()
+        .map(|rule| {
+            vec![
+                customer_restricted_commodity_name_label(rule),
+                customer_restricted_commodity_new_load_label(rule),
+                customer_restricted_commodity_approval_label(rule),
+                customer_restricted_commodity_override_label(rule),
+            ]
+        })
+        .collect()
+}
+
+fn customer_restricted_commodity_name_label(rule: &CustomerRestrictedCommodityRecord) -> String {
+    let mut parts = Vec::new();
+    if !rule.commodity_name.is_empty() {
+        parts.push(format!("prohibited commodities {}", rule.commodity_name));
+    }
+    if !rule.handling_rule.is_empty() {
+        parts.push(format!(
+            "restricted commodity handling rules {}",
+            rule.handling_rule
+        ));
+    }
+    if let Some(value) = rule.notes.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("notes {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_restricted_commodity_new_load_label(
+    rule: &CustomerRestrictedCommodityRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if rule.active {
+        parts.push("active".to_string());
+    }
+    if !rule.new_load_decision.is_empty() {
+        parts.push(format!("New Load {}", rule.new_load_decision));
+    }
+    if let Some(value) = rule
+        .effective_date
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("effective {value}"));
+    }
+    if let Some(value) = rule
+        .expiration_date
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("expires {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_restricted_commodity_approval_label(
+    rule: &CustomerRestrictedCommodityRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if rule.approval_required {
+        parts.push("approval required".to_string());
+    }
+    if let Some(value) = rule
+        .approver_role
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("approver {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_restricted_commodity_override_label(
+    rule: &CustomerRestrictedCommodityRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if rule.override_allowed {
+        parts.push("override allowed".to_string());
+        if rule.override_reason_required {
+            parts.push("override reason required".to_string());
+        }
+    } else {
+        parts.push("override not allowed".to_string());
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_change_approval_matrix_table_rows(
+    rules: &[CustomerChangeApprovalMatrixRule],
+) -> Vec<Vec<String>> {
+    rules
+        .iter()
+        .map(|rule| {
+            vec![
+                customer_change_approval_matrix_change_label(rule),
+                customer_change_approval_matrix_scope_label(rule),
+                customer_change_approval_matrix_owner_label(rule),
+                customer_change_approval_matrix_controls_label(rule),
+            ]
+        })
+        .collect()
+}
+
+fn customer_change_approval_matrix_change_label(rule: &CustomerChangeApprovalMatrixRule) -> String {
+    let mut parts = Vec::new();
+    parts.push(format!("change type {}", rule.change_type));
+    if rule.active {
+        parts.push("active".to_string());
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_change_approval_matrix_scope_label(rule: &CustomerChangeApprovalMatrixRule) -> String {
+    list_or_dash(&[
+        format!("customer segment {}", rule.customer_segment),
+        format!("risk level {}", rule.risk_level),
+        format!("field sensitivity {}", rule.field_sensitivity),
+    ])
+}
+
+fn customer_change_approval_matrix_owner_label(rule: &CustomerChangeApprovalMatrixRule) -> String {
+    let mut parts = Vec::new();
+    parts.push(format!("approver {}", rule.approver_role));
+    if let Some(value) = rule
+        .approver_user_id
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("approver user {value}"));
+    }
+    parts.push(format!("approval queue {}", rule.approval_queue));
+    list_or_dash(&parts)
+}
+
+fn customer_change_approval_matrix_controls_label(
+    rule: &CustomerChangeApprovalMatrixRule,
+) -> String {
+    let mut parts = Vec::new();
+    parts.push("approval requests routed".to_string());
+    parts.push("unauthorized approvals prevented".to_string());
+    if let Some(value) = rule.notes.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("notes {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_operational_playbook_table_rows(
+    playbook: Option<&CustomerOperationalPlaybookRecord>,
+) -> Vec<Vec<String>> {
+    let Some(playbook) = playbook else {
+        return Vec::new();
+    };
+    vec![vec![
+        customer_operational_playbook_dispatch_label(playbook),
+        customer_operational_playbook_escalation_label(playbook),
+        customer_operational_playbook_process_label(playbook),
+        customer_operational_playbook_sensitive_label(playbook),
+    ]]
+}
+
+fn customer_operational_playbook_dispatch_label(
+    playbook: &CustomerOperationalPlaybookRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(value) = playbook
+        .dispatch_instructions
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("dispatch instructions {value}"));
+    }
+    if let Some(value) = playbook
+        .facility_quirks
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("facility quirks {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_operational_playbook_escalation_label(
+    playbook: &CustomerOperationalPlaybookRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(value) = playbook
+        .escalation_rules
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("escalation rules {value}"));
+    }
+    if let Some(value) = playbook
+        .after_hours_process
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("after-hours process {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_operational_playbook_process_label(
+    playbook: &CustomerOperationalPlaybookRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(value) = playbook
+        .document_process
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("document process {value}"));
+    }
+    if let Some(value) = playbook
+        .billing_process
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("billing process {value}"));
+    }
+    if let Some(value) = playbook
+        .exception_handling
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("exception handling {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_operational_playbook_sensitive_label(
+    playbook: &CustomerOperationalPlaybookRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if playbook.sensitive_instructions_restricted {
+        parts.push("sensitive instructions permission-gated".to_string());
+    } else if let Some(value) = playbook
+        .sensitive_instructions
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("sensitive instructions {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_knowledge_base_attachment_table_rows(
+    attachments: &[CustomerKnowledgeBaseAttachmentRecord],
+) -> Vec<Vec<String>> {
+    attachments
+        .iter()
+        .map(|attachment| {
+            vec![
+                customer_knowledge_base_attachment_label(attachment),
+                customer_knowledge_base_attachment_document_label(attachment),
+                customer_knowledge_base_attachment_access_label(attachment),
+                customer_knowledge_base_attachment_notes_label(attachment),
+            ]
+        })
+        .collect()
+}
+
+fn customer_knowledge_base_attachment_label(
+    attachment: &CustomerKnowledgeBaseAttachmentRecord,
+) -> String {
+    let mut parts = Vec::new();
+    let type_label = match attachment.attachment_type.as_str() {
+        "sop" => "SOPs",
+        "contract" => "contracts",
+        "routing_guide" => "routing guides",
+        "onboarding_doc" => "onboarding docs",
+        "compliance_doc" => "compliance docs",
+        "customer_instruction" => "customer instructions",
+        _ => "customer instructions",
+    };
+    parts.push(type_label.to_string());
+    if let Some(value) = attachment.label.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(value.clone());
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_knowledge_base_attachment_document_label(
+    attachment: &CustomerKnowledgeBaseAttachmentRecord,
+) -> String {
+    let mut parts = Vec::new();
+    parts.push(format!("Documents {}", attachment.document_id));
+    if let Some(value) = attachment
+        .file_name
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(value.clone());
+    }
+    if let Some(value) = attachment
+        .document_type
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("type {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_knowledge_base_attachment_access_label(
+    attachment: &CustomerKnowledgeBaseAttachmentRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if attachment.sensitive {
+        parts.push("sensitive attachments".to_string());
+        if attachment.sensitive_restricted {
+            parts.push("permission-gated".to_string());
+        }
+    } else {
+        parts.push("standard access".to_string());
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_knowledge_base_attachment_notes_label(
+    attachment: &CustomerKnowledgeBaseAttachmentRecord,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(value) = attachment.notes.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(value.clone());
+    }
+    if let Some(value) = attachment
+        .linked_by_user_id
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("linked by {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_stale_data_review_table_rows(
+    reviews: &[CustomerStaleDataReviewRecord],
+) -> Vec<Vec<String>> {
+    reviews
+        .iter()
+        .map(|review| {
+            vec![
+                customer_stale_data_review_section_label(review),
+                customer_stale_data_review_owner_label(review),
+                customer_stale_data_review_status_label(review),
+                customer_stale_data_review_schedule_label(review),
+            ]
+        })
+        .collect()
+}
+
+fn customer_stale_data_review_section_label(review: &CustomerStaleDataReviewRecord) -> String {
+    let label = match review.customer_section.as_str() {
+        "profile" => "profile",
+        "contacts" => "contacts",
+        "billing_rules" => "billing rules",
+        "service_rules" => "service rules",
+        "locations" => "locations",
+        "contracts" => "contracts",
+        _ => "profile",
+    };
+    let mut parts = vec![label.to_string()];
+    if review.stale {
+        parts.push("stale data".to_string());
+    }
+    if !review.policy_flags.is_empty() {
+        parts.push(list_or_dash(&review.policy_flags));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_stale_data_review_owner_label(review: &CustomerStaleDataReviewRecord) -> String {
+    let mut parts = Vec::new();
+    if let Some(value) = review
+        .owner_user_id
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("account owner {value}"));
+    }
+    if let Some(value) = review
+        .owner_group
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("account owner group {value}"));
+    }
+    if !review.route_owner.is_empty() {
+        parts.push(review.route_owner.clone());
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_stale_data_review_status_label(review: &CustomerStaleDataReviewRecord) -> String {
+    let mut parts = vec![review.review_status.replace('_', " ")];
+    if let Some(value) = review
+        .completed_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("review completion {value}"));
+    }
+    if let Some(value) = review
+        .completion_notes
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(value.clone());
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_stale_data_review_schedule_label(review: &CustomerStaleDataReviewRecord) -> String {
+    let mut parts = Vec::new();
+    if let Some(value) = review
+        .last_reviewed_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("last reviewed {value}"));
+    }
+    if !review.next_review_at.is_empty() {
+        parts.push(format!("next review date {}", review.next_review_at));
+    }
+    if let Some(value) = review
+        .source_updated_at
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("source updated {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_data_ownership_label_table_rows(
+    labels: &[CustomerDataOwnershipLabelRecord],
+) -> Vec<Vec<String>> {
+    labels
+        .iter()
+        .map(|label| {
+            vec![
+                customer_data_ownership_section_label(label),
+                customer_data_ownership_owner_label(label),
+                customer_data_ownership_routing_label(label),
+                customer_data_ownership_audit_label(label),
+            ]
+        })
+        .collect()
+}
+
+fn customer_data_ownership_section_label(label: &CustomerDataOwnershipLabelRecord) -> String {
+    let section = match label.customer_section.as_str() {
+        "profile" => "profile",
+        "contacts" => "contacts",
+        "billing_rules" => "billing rules",
+        "service_rules" => "service rules",
+        "locations" => "locations",
+        "contracts" => "contracts",
+        "documents" => "documents",
+        "tenders" => "tenders",
+        "claims" => "claims",
+        "invoice_disputes" => "invoice disputes",
+        "data_quality" => "data quality issues",
+        _ => "profile",
+    };
+    let mut parts = vec![section.to_string(), "ownership labels".to_string()];
+    if !label.active {
+        parts.push("inactive".to_string());
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_data_ownership_owner_label(label: &CustomerDataOwnershipLabelRecord) -> String {
+    let mut parts = Vec::new();
+    if !label.accountable_owner_group.is_empty() {
+        parts.push(format!(
+            "accountable owner group {}",
+            label.accountable_owner_group
+        ));
+    }
+    if !label.supporting_owner_groups.is_empty() {
+        parts.push(format!(
+            "supporting owner groups {}",
+            list_or_dash(&label.supporting_owner_groups)
+        ));
+    }
+    if let Some(value) = label
+        .escalation_owner_group
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("escalation {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_data_ownership_routing_label(label: &CustomerDataOwnershipLabelRecord) -> String {
+    let mut parts = Vec::new();
+    if let Some(value) = label.task_queue.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(format!("task queue {value}"));
+    }
+    if let Some(value) = label
+        .approval_queue
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("approval queue {value}"));
+    }
+    if let Some(value) = label
+        .data_quality_queue
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("data quality queue {value}"));
+    }
+    list_or_dash(&parts)
+}
+
+fn customer_data_ownership_audit_label(label: &CustomerDataOwnershipLabelRecord) -> String {
+    let mut parts = Vec::new();
+    if let Some(value) = label
+        .audit_owner_group
+        .as_ref()
+        .filter(|value| !value.is_empty())
+    {
+        parts.push(format!("audit {value}"));
+    }
+    if let Some(value) = label.notes.as_ref().filter(|value| !value.is_empty()) {
+        parts.push(value.clone());
+    }
+    list_or_dash(&parts)
+}
+
 fn customer_lane_history_filter_from_query(query: &str) -> CustomerLaneHistoryFilter {
     match customer_query_value(query, "lane_state").as_str() {
         "active" => CustomerLaneHistoryFilter::Active,
@@ -9144,6 +10687,13 @@ fn customer_profile_rows(customer: &CustomerRow, permissions: &[String]) -> Vec<
             customer_new_load_state(customer.load_creation_blocked),
         ),
         (
+            "Sandbox".to_string(),
+            customer_sandbox_badge_label(
+                customer.sandbox_record,
+                customer.sandbox_reason.as_deref(),
+            ),
+        ),
+        (
             "Owner".to_string(),
             optional_value(customer.account_owner.clone()),
         ),
@@ -9617,6 +11167,12 @@ fn customer_matches_search(customer: &CustomerRow, query: &str) -> bool {
         customer.phone.as_deref(),
         customer.external_ref.as_deref(),
         customer.region.as_deref(),
+        customer.sandbox_reason.as_deref(),
+        Some(if customer.sandbox_record {
+            "sandbox test customer production views"
+        } else {
+            "production customer"
+        }),
     ]
     .into_iter()
     .flatten()
@@ -10265,6 +11821,18 @@ mod tests {
                 "Carrier Compliance",
                 "Scorecard",
                 "Margin Policy",
+                "Lane Profitability",
+                "Lane History",
+                "Lane Preferences",
+                "Carrier Preferences",
+                "Blocked Carriers",
+                "Commodity Profile",
+                "Restricted Commodities",
+                "Approval Matrix",
+                "Playbook",
+                "Knowledge Base",
+                "Stale Reviews",
+                "Ownership",
                 "Claims",
                 "Invoice Disputes",
                 "Service Failures",
@@ -10284,6 +11852,7 @@ mod tests {
                 "SLA Calendars",
                 "Holiday Import",
                 "Data Retention",
+                "Purge Workflow",
                 "Documents",
                 "Service",
                 "Tenders",
@@ -11637,7 +13206,14 @@ mod tests {
             }],
             "next_cursor": "customer-2",
             "limit": 25,
-            "sort": "name_asc"
+            "sort": "name_asc",
+            "contract_version": "customers.v1",
+            "contract": {
+                "name": "customers.v1",
+                "supported_fields": ["customers", "customer", "contract_version", "contract"],
+                "deprecated_fields": ["risk_flags"],
+                "backward_compatibility": ["older supported clients may omit contract_version", "preserve backward compatibility"]
+            }
         }))
         .unwrap();
         assert_eq!(list.customers.len(), 1);
@@ -11645,6 +13221,13 @@ mod tests {
         assert_eq!(list.next_cursor.as_deref(), Some("customer-2"));
         assert_eq!(list.limit, Some(25));
         assert_eq!(list.sort.as_deref(), Some("name_asc"));
+        assert_eq!(list.contract_version.as_deref(), Some("customers.v1"));
+        assert!(list
+            .contract
+            .as_ref()
+            .unwrap()
+            .deprecated_fields
+            .contains(&"risk_flags".to_string()));
 
         let detail: CustomerDetailResponse = serde_json::from_value(serde_json::json!({
             "customer": {
@@ -11712,6 +13295,10 @@ mod tests {
             detail.data_quality_issues[0].code,
             "missing_billing_contact"
         );
+        assert_eq!(
+            customer_detail_contract_version(detail.contract_version.as_deref()),
+            "customers.v1"
+        );
     }
 
     #[test]
@@ -11721,6 +13308,14 @@ mod tests {
         for required in [
             "struct CustomerListResponse",
             "struct CustomerDetailResponse",
+            "CUSTOMER_API_CONTRACT_VERSION",
+            "customers.v1",
+            "CustomerApiContractMetadata",
+            "contract_version",
+            "contract",
+            "customer_detail_contract_version",
+            "older supported clients may omit contract_version",
+            "preserve backward compatibility",
             "struct CustomerContactRecord",
             "struct CustomerLocationRecord",
             "struct CustomerHierarchyResponse",
@@ -12439,6 +14034,8 @@ mod tests {
             phone: None,
             status_reason: Some("Do not ship".to_string()),
             load_creation_blocked: true,
+            sandbox_record: false,
+            sandbox_reason: None,
             created_at: "2026-05-23T01:00:00Z".to_string(),
             updated_at: "2026-05-23T01:00:00Z".to_string(),
         };

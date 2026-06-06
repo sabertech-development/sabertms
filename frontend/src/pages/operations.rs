@@ -893,8 +893,9 @@ fn operations_workflow_control_view(
     workflow_states: RwSignal<Vec<OperationsWorkflowControlState>>,
     operator_feedback: RwSignal<Option<OperatorActionFeedback>>,
 ) -> Option<View> {
-    let allowed = operations_workflow_control_allowed(&control, &permissions.get());
-    if control.admin_only && !allowed {
+    let permission_snapshot = permissions.get();
+    let allowed = operations_workflow_control_allowed(&control, &permission_snapshot);
+    if operations_workflow_control_hidden(&control, &permission_snapshot) {
         return None;
     }
 
@@ -905,13 +906,7 @@ fn operations_workflow_control_view(
     let disabled = matches!(state, OperationsWorkflowState::Pending)
         || (control.mutation_only && allowed)
         || !allowed;
-    let title = if !allowed {
-        "Workflow not available"
-    } else if control.mutation_only {
-        "Select records before bulk review"
-    } else {
-        ""
-    };
+    let title = operations_workflow_unavailable_reason(&control, allowed);
 
     Some(
         view! {
@@ -1069,7 +1064,33 @@ fn operations_workflow_control_allowed(
                 _ => false,
             };
     }
-    true
+    operations_permissions_allow_read(permissions)
+}
+
+fn operations_workflow_control_hidden(
+    control: &OperationsWorkflowControlState,
+    permissions: &[String],
+) -> bool {
+    control.admin_only && !operations_workflow_control_allowed(control, permissions)
+}
+
+fn operations_workflow_unavailable_reason(
+    control: &OperationsWorkflowControlState,
+    allowed: bool,
+) -> &'static str {
+    if !allowed {
+        "Workflow not available"
+    } else if control.mutation_only {
+        "Select records before bulk review"
+    } else {
+        ""
+    }
+}
+
+fn operations_permissions_allow_read(permissions: &[String]) -> bool {
+    operations_permissions_allow_admin(permissions)
+        || operations_permissions_contain(permissions, "search.read")
+        || operations_permissions_contain(permissions, "operations.read")
 }
 
 fn operations_permissions_allow_admin(permissions: &[String]) -> bool {
@@ -1367,9 +1388,12 @@ fn operations_queue_token(value: &str) -> &'static str {
 }
 
 fn operations_permissions_allow_export(permissions: &[String]) -> bool {
-    permissions
-        .iter()
-        .any(|permission| matches!(permission.as_str(), "operations.export" | "search.admin"))
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "operations.export" | "operations.admin" | "search.admin"
+        )
+    })
 }
 
 fn operations_export_permission_denied_message(can_export: bool) -> Option<&'static str> {
@@ -1513,6 +1537,151 @@ fn operations_standard_state(kind: &'static str) -> OperationsStandardState {
             next_step: "Refresh or switch queues.",
         },
     }
+}
+
+fn operations_empty_production_account_state() -> OperationsStandardState {
+    operations_standard_state("empty")
+}
+
+fn operations_empty_module_summary_cards() -> Vec<CommandCenterModule> {
+    [
+        ("loads", "Loads"),
+        ("tasks", "Tasks"),
+        ("edi_tenders", "EDI / Tenders"),
+        ("tracking", "Tracking"),
+        ("documents", "Documents"),
+        ("load_boards", "Load Boards"),
+        ("ltl_orders", "LTL Orders"),
+    ]
+    .into_iter()
+    .map(|(module, label)| CommandCenterModule {
+        module: module.to_string(),
+        label: label.to_string(),
+        count: 0,
+        blockers: 0,
+    })
+    .collect()
+}
+
+fn operations_empty_production_account_is_safe(payload: &CommandCenterResponse) -> bool {
+    payload.queue.is_empty()
+        && payload.next_cursor.is_none()
+        && payload.modules.len() == operations_empty_module_summary_cards().len()
+        && payload
+            .modules
+            .iter()
+            .all(|module| module.count == 0 && module.blockers == 0)
+        && operations_standard_state_copy_is_safe(operations_empty_production_account_state())
+}
+
+fn operations_large_data_contract_payload(row_count: usize) -> CommandCenterResponse {
+    let modules = operations_empty_module_summary_cards()
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut module)| {
+            let base = row_count / 7;
+            let extra = usize::from(index < row_count % 7);
+            module.count = base + extra;
+            module.blockers = module.count / 4;
+            module
+        })
+        .collect::<Vec<_>>();
+    let module_tokens = [
+        ("loads", "Loads"),
+        ("tasks", "Tasks"),
+        ("edi_tenders", "EDI / Tenders"),
+        ("tracking", "Tracking"),
+        ("documents", "Documents"),
+        ("load_boards", "Load Boards"),
+        ("ltl_orders", "LTL Orders"),
+    ];
+    let queue = (0..row_count)
+        .map(|index| {
+            let (module, label) = module_tokens[index % module_tokens.len()];
+            CommandCenterItem {
+                id: format!("ops-{index:03}"),
+                module: module.to_string(),
+                label: label.to_string(),
+                source_route: format!("/{module}"),
+                title: format!("Production work item {index:03}"),
+                status: if index % 4 == 0 { "blocked" } else { "open" }.to_string(),
+                urgency: if index % 5 == 0 { "high" } else { "normal" }.to_string(),
+                sla_risk: if index % 3 == 0 { "due_soon" } else { "watch" }.to_string(),
+                customer_priority: if index % 6 == 0 {
+                    "critical"
+                } else {
+                    "standard"
+                }
+                .to_string(),
+                revenue_impact: "restricted".to_string(),
+                assigned_owner: if index % 8 == 0 {
+                    "Unassigned"
+                } else {
+                    "Operations"
+                }
+                .to_string(),
+                due_time: Some(format!(
+                    "2026-06-{:02}T{:02}:00:00Z",
+                    (index % 28) + 1,
+                    index % 24
+                )),
+                blocking_state: if index % 4 == 0 { "blocked" } else { "clear" }.to_string(),
+                customer: Some("Production Customer".to_string()),
+                carrier: Some("Assigned Carrier".to_string()),
+                severity: if index % 4 == 0 { "high" } else { "normal" }.to_string(),
+                next_action: "Review".to_string(),
+                responsible_role: "dispatcher".to_string(),
+                assignment_state: if index % 8 == 0 {
+                    "manual_assignment_required"
+                } else {
+                    "assigned"
+                }
+                .to_string(),
+                assignment_source: if index % 8 == 0 {
+                    "fallback_queue"
+                } else {
+                    "record_owner"
+                }
+                .to_string(),
+                blocked_state: if index % 4 == 0 {
+                    "ownership_blocked"
+                } else {
+                    "clear"
+                }
+                .to_string(),
+            }
+        })
+        .collect::<Vec<_>>();
+
+    CommandCenterResponse {
+        modules,
+        queue,
+        next_cursor: (row_count >= 75).then_some(row_count as i64),
+    }
+}
+
+fn operations_large_data_contract_is_stable(
+    payload: &CommandCenterResponse,
+    selected_id: &str,
+) -> bool {
+    payload.queue.len() >= 75
+        && payload.modules.iter().all(|module| module.count > 0)
+        && payload
+            .queue
+            .iter()
+            .any(|item| item.id == selected_id && !item.title.trim().is_empty())
+        && payload.next_cursor.is_some()
+        && payload.queue.iter().all(|item| {
+            !item.id.trim().is_empty()
+                && !item.label.trim().is_empty()
+                && !item.next_action.trim().is_empty()
+                && operations_standard_state_copy_is_safe(OperationsStandardState {
+                    kind: "large-data",
+                    label: "Large data",
+                    detail: "Production rows stay in the route-owned scroll container.",
+                    next_step: "Use filters, sort, and next page without losing selection.",
+                })
+        })
 }
 
 fn operations_standard_state_copy_is_safe(state: OperationsStandardState) -> bool {
@@ -2834,6 +3003,9 @@ mod tests {
             "operations_workflow_control_view",
             "get_operations_workflow_summary",
             "operations_workflow_control_allowed",
+            "operations_workflow_control_hidden",
+            "operations_workflow_unavailable_reason",
+            "operations_permissions_allow_read",
             "operations-workflow-surface",
             "operations-workflow-control",
             "data-workflow-route",
@@ -2939,6 +3111,10 @@ mod tests {
             "permission-aware",
             "admin/governance-only",
             "plain-English",
+            "Operations role visibility expectations",
+            "hidden",
+            "Workflow not available",
+            "Select records before bulk review",
         ] {
             assert!(
                 route_docs.contains(required),
@@ -2973,6 +3149,249 @@ mod tests {
             ),
             "Exceptions: 1 item"
         );
+    }
+
+    #[test]
+    fn operations_role_visibility_contract_matches_backend_permissions() {
+        let controls = operations_workflow_initial_states();
+        let control = |id: &str| controls.iter().find(|control| control.id == id).unwrap();
+        let read_only = vec!["search.read".to_string()];
+        let no_access = Vec::<String>::new();
+        let admin = vec!["operations.admin".to_string()];
+        let exporter = vec!["operations.export".to_string()];
+        let legal_hold = vec![
+            "search.read".to_string(),
+            "operations.legal_hold".to_string(),
+        ];
+        let audit = vec!["search.read".to_string(), "operations.audit".to_string()];
+        let bulk = vec![
+            "search.read".to_string(),
+            "operations.bulk_review".to_string(),
+        ];
+
+        assert!(operations_permissions_allow_export(&admin));
+        assert!(operations_permissions_allow_export(&exporter));
+        assert!(!operations_permissions_allow_export(&read_only));
+
+        assert!(operations_workflow_control_allowed(
+            control("exceptions"),
+            &read_only
+        ));
+        assert!(!operations_workflow_control_allowed(
+            control("exceptions"),
+            &no_access
+        ));
+        assert!(operations_workflow_control_hidden(
+            control("legal_holds"),
+            &read_only
+        ));
+        assert!(!operations_workflow_control_hidden(
+            control("legal_holds"),
+            &legal_hold
+        ));
+        assert!(operations_workflow_control_hidden(
+            control("audit"),
+            &read_only
+        ));
+        assert!(!operations_workflow_control_hidden(
+            control("audit"),
+            &audit
+        ));
+        assert!(operations_workflow_control_hidden(
+            control("bulk_review"),
+            &read_only
+        ));
+        assert!(!operations_workflow_control_hidden(
+            control("bulk_review"),
+            &bulk
+        ));
+        assert_eq!(
+            operations_workflow_unavailable_reason(control("exceptions"), false),
+            "Workflow not available"
+        );
+        assert_eq!(
+            operations_workflow_unavailable_reason(control("bulk_review"), true),
+            "Select records before bulk review"
+        );
+    }
+
+    #[test]
+    fn operations_empty_production_account_contract_uses_true_empty_state() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let smoke = include_str!("../../../e2e/operations_smoke.spec.ts");
+        let payload = CommandCenterResponse {
+            modules: operations_empty_module_summary_cards(),
+            queue: Vec::new(),
+            next_cursor: None,
+        };
+
+        assert!(operations_empty_production_account_is_safe(&payload));
+        let empty_state = operations_empty_production_account_state();
+        assert_eq!(empty_state.label, "No records");
+        assert_eq!(empty_state.detail, "No work is waiting in this view.");
+        assert_eq!(empty_state.next_step, "Refresh or switch queues.");
+        assert!(operations_standard_state_copy_is_safe(empty_state));
+
+        for module in payload.modules {
+            assert_eq!(module.count, 0);
+            assert_eq!(module.blockers, 0);
+            assert_eq!(module_severity_label(module.blockers), "Clear");
+            assert_eq!(blocker_label(module.blockers), "No blockers");
+        }
+
+        for forbidden in [
+            "demo row",
+            "sample row",
+            "placeholder row",
+            "fake customer",
+            "fake load",
+            "fake carrier",
+            "/api/",
+            "not_found",
+            "missing_company_scope",
+        ] {
+            assert!(
+                !empty_state
+                    .detail
+                    .to_ascii_lowercase()
+                    .contains(&forbidden.to_ascii_lowercase()),
+                "empty production copy leaked forbidden term {forbidden}"
+            );
+        }
+
+        for required in [
+            "Operations empty production account contract",
+            "GET /api/operations/command-center?limit=75",
+            "zero modules",
+            "zero queue rows",
+            "No records",
+            "No work is waiting in this view.",
+            "no demo data",
+            "no placeholder records",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Operations empty-account route doc {required}"
+            );
+        }
+
+        for required_smoke in [
+            "assertOperationsEmptyProductionAccount",
+            "empty production account",
+            "zero modules",
+            "zero queue rows",
+            "No records",
+            "No work is waiting in this view.",
+        ] {
+            assert!(
+                smoke.contains(required_smoke),
+                "missing Operations empty-account smoke coverage {required_smoke}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_large_data_scroll_interaction_contract_is_stable() {
+        let source = include_str!("operations.rs");
+        let styles = include_str!("../../styles.css");
+        let smoke = include_str!("../../../e2e/operations_smoke.spec.ts");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let payload = operations_large_data_contract_payload(120);
+
+        assert_eq!(payload.queue.len(), 120);
+        assert_eq!(payload.modules.len(), 7);
+        assert_eq!(payload.next_cursor, Some(120));
+        assert!(operations_large_data_contract_is_stable(
+            &payload, "ops-075"
+        ));
+        assert_eq!(
+            command_center_route(
+                DEFAULT_SORT,
+                "blocked",
+                Some("loads"),
+                &OperationsOwnershipFilters {
+                    responsible_role: "dispatcher".to_string(),
+                    assignment_state: "manual_assignment_required".to_string(),
+                    assignment_source: "fallback_queue".to_string(),
+                    blocked_state: "ownership_blocked".to_string(),
+                },
+                Some(120),
+            ),
+            "/api/operations/command-center?limit=75&sort=priority_desc&unresolved_blockers=true&module=loads&responsible_role=dispatcher&assignment_state=manual_assignment_required&assignment_source=fallback_queue&blocked_state=ownership_blocked&cursor=120"
+        );
+
+        for required in [
+            "operations-table-scroll",
+            "command-center-table",
+            "command-center-row-selected",
+            "command-center-cell",
+            "compact_datetime",
+            "operations_queue_tabs",
+            "selected_item",
+            "next_cursor",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing high-volume Operations source contract {required}"
+            );
+        }
+
+        for required_css in [
+            ".operations-table-scroll",
+            "overflow-x: auto",
+            "overflow-y: auto",
+            ".command-center-table",
+            "min-width: 1180px",
+            "table-layout: fixed",
+            "position: sticky",
+            "text-overflow: ellipsis",
+            ".operations-inspector",
+            "overflow-y: auto",
+            "@media (max-width: 900px)",
+            "grid-template-columns: 1fr",
+        ] {
+            assert!(
+                styles.contains(required_css),
+                "missing high-volume Operations CSS contract {required_css}"
+            );
+        }
+
+        for required_smoke in [
+            "assertOperationsLargeDataScrollContract",
+            "large-data Operations scroll",
+            "120",
+            "ops-075",
+            "route-owned horizontal scroll container",
+            "selected row state",
+            "next page",
+        ] {
+            assert!(
+                smoke.contains(required_smoke),
+                "missing high-volume Operations smoke contract {required_smoke}"
+            );
+        }
+
+        for required_doc in [
+            "Operations large-data scroll and interaction contract",
+            "GET /api/operations/command-center?limit=75",
+            "120 row",
+            "route-owned horizontal scroll container",
+            "sticky headers",
+            "cell ellipsis",
+            "selected-row state",
+            "inspector selection",
+            "queue tabs",
+            "sort",
+            "refresh",
+            "next-page",
+            "desktop",
+            "narrow viewport",
+        ] {
+            assert!(
+                route_docs.contains(required_doc),
+                "missing high-volume Operations route doc {required_doc}"
+            );
+        }
     }
 
     #[test]

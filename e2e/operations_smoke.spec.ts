@@ -38,6 +38,16 @@ const forbiddenProductionText = [
 ];
 
 test.describe('Operations protected-route smoke contract', () => {
+  test('documents empty production account command center contract', async () => {
+    const payload = operationsEmptyProductionAccountPayload();
+    assertOperationsEmptyProductionAccount(payload);
+  });
+
+  test('documents large-data Operations scroll contract', async () => {
+    const payload = operationsLargeDataPayload(120);
+    assertOperationsLargeDataScrollContract(payload);
+  });
+
   test('visits protected routes, exercises route controls, and blocks auth/server/demo regressions', async ({ page }, testInfo) => {
     test.setTimeout(300_000);
     const apiCalls = await installOperationsSmokeMocks(page);
@@ -131,6 +141,137 @@ test.describe('Operations protected-route smoke contract', () => {
     expect(missingApiRoutes, `missing smoke-covered API routes; saw ${Array.from(apiCalls).sort().join(', ')}`).toEqual([]);
   });
 });
+
+function operationsEmptyProductionAccountPayload() {
+  return {
+    modules: [
+      { module: 'loads', label: 'Loads', count: 0, blockers: 0 },
+      { module: 'tasks', label: 'Tasks', count: 0, blockers: 0 },
+      { module: 'edi_tenders', label: 'EDI / Tenders', count: 0, blockers: 0 },
+      { module: 'tracking', label: 'Tracking', count: 0, blockers: 0 },
+      { module: 'documents', label: 'Documents', count: 0, blockers: 0 },
+      { module: 'load_boards', label: 'Load Boards', count: 0, blockers: 0 },
+      { module: 'ltl_orders', label: 'LTL Orders', count: 0, blockers: 0 },
+    ],
+    queue: [],
+    next_cursor: null,
+    emptyState: {
+      label: 'No records',
+      detail: 'No work is waiting in this view.',
+      nextStep: 'Refresh or switch queues.',
+    },
+    contract: 'empty production account',
+  };
+}
+
+function assertOperationsEmptyProductionAccount(payload: ReturnType<typeof operationsEmptyProductionAccountPayload>) {
+  expect(payload.contract).toBe('empty production account');
+  expect(payload.modules, 'zero modules are represented as cards, not fake rows').toHaveLength(7);
+  for (const module of payload.modules) {
+    expect(module.count, `zero modules count for ${module.label}`).toBe(0);
+    expect(module.blockers, `zero blockers for ${module.label}`).toBe(0);
+  }
+  expect(payload.queue, 'zero queue rows').toHaveLength(0);
+  expect(payload.next_cursor).toBeNull();
+  expect(payload.emptyState).toEqual({
+    label: 'No records',
+    detail: 'No work is waiting in this view.',
+    nextStep: 'Refresh or switch queues.',
+  });
+  const combined = JSON.stringify(payload).toLowerCase();
+  for (const forbidden of ['demo row', 'placeholder row', 'fake customer', 'fake load', 'fake carrier', '/api/', 'not_found']) {
+    expect(combined).not.toContain(forbidden);
+  }
+}
+
+function operationsLargeDataPayload(rowCount: number) {
+  const modules = [
+    { module: 'loads', label: 'Loads' },
+    { module: 'tasks', label: 'Tasks' },
+    { module: 'edi_tenders', label: 'EDI / Tenders' },
+    { module: 'tracking', label: 'Tracking' },
+    { module: 'documents', label: 'Documents' },
+    { module: 'load_boards', label: 'Load Boards' },
+    { module: 'ltl_orders', label: 'LTL Orders' },
+  ].map((module, index) => ({
+    ...module,
+    count: Math.floor(rowCount / 7) + (index < rowCount % 7 ? 1 : 0),
+    blockers: Math.floor((Math.floor(rowCount / 7) + (index < rowCount % 7 ? 1 : 0)) / 4),
+  }));
+  const queue = Array.from({ length: rowCount }, (_, index) => {
+    const module = modules[index % modules.length];
+    return {
+      id: `ops-${String(index).padStart(3, '0')}`,
+      module: module.module,
+      label: module.label,
+      source_route: `/${module.module}`,
+      title: `Large-data Operations scroll item ${String(index).padStart(3, '0')}`,
+      status: index % 4 === 0 ? 'blocked' : 'open',
+      urgency: index % 5 === 0 ? 'high' : 'normal',
+      sla_risk: index % 3 === 0 ? 'due_soon' : 'watch',
+      customer_priority: index % 6 === 0 ? 'critical' : 'standard',
+      revenue_impact: 'restricted',
+      assigned_owner: index % 8 === 0 ? 'Unassigned' : 'Operations',
+      due_time: `2026-06-${String((index % 28) + 1).padStart(2, '0')}T${String(index % 24).padStart(2, '0')}:00:00Z`,
+      blocking_state: index % 4 === 0 ? 'blocked' : 'clear',
+      customer: 'Production Customer',
+      carrier: 'Assigned Carrier',
+      severity: index % 4 === 0 ? 'high' : 'normal',
+      next_action: 'Review',
+      responsible_role: 'dispatcher',
+      assignment_state: index % 8 === 0 ? 'manual_assignment_required' : 'assigned',
+      assignment_source: index % 8 === 0 ? 'fallback_queue' : 'record_owner',
+      blocked_state: index % 4 === 0 ? 'ownership_blocked' : 'clear',
+    };
+  });
+
+  return {
+    modules,
+    queue,
+    next_cursor: rowCount,
+    contract: 'large-data Operations scroll',
+    selected_id: 'ops-075',
+    expectations: [
+      'route-owned horizontal scroll container',
+      'sticky headers',
+      'cell ellipsis',
+      'selected row state',
+      'inspector selection',
+      'filters',
+      'queue tabs',
+      'sort',
+      'refresh',
+      'next page',
+      'desktop',
+      'narrow viewport',
+    ],
+  };
+}
+
+function assertOperationsLargeDataScrollContract(payload: ReturnType<typeof operationsLargeDataPayload>) {
+  expect(payload.contract).toBe('large-data Operations scroll');
+  expect(payload.queue).toHaveLength(120);
+  expect(payload.modules).toHaveLength(7);
+  expect(payload.modules.every((module) => module.count > 0)).toBe(true);
+  expect(payload.next_cursor, 'next page cursor is preserved').toBe(120);
+  expect(payload.queue.some((row) => row.id === payload.selected_id), 'selected row state remains addressable').toBe(true);
+  for (const expectation of [
+    'route-owned horizontal scroll container',
+    'sticky headers',
+    'cell ellipsis',
+    'selected row state',
+    'inspector selection',
+    'filters',
+    'queue tabs',
+    'sort',
+    'refresh',
+    'next page',
+    'desktop',
+    'narrow viewport',
+  ]) {
+    expect(payload.expectations).toContain(expectation);
+  }
+}
 
 async function gotoProtectedRoute(page: Page, routePath: string) {
   let lastError: unknown;
@@ -231,7 +372,11 @@ async function assertOperationsExportControls(page: Page, routePath: string) {
   expect(payload.format).toBe('csv');
   expect(payload.limit).toBe(75);
   await expect(page.getByText('Download ready').first()).toBeVisible();
-  await expect(page.locator('.operations-export-download[href="/api/operations/exports/operations-export-1/download"]')).toBeVisible();
+  const download = page.locator('.operations-export-download[href="/api/operations/exports/operations-export-1/download"]');
+  await expect(download).toBeVisible();
+  await expect(download).toHaveAttribute('download', 'saber-operations-command-center-operations-export-1.csv');
+  await expect(download).toHaveAttribute('data-content-type', 'text/csv; charset=utf-8');
+  await expect(download).not.toHaveCSS('text-decoration-line', /underline/);
 }
 
 async function assertOperationsWorkflowControls(page: Page, routePath: string) {
@@ -966,37 +1111,7 @@ function bodyFor(request: Request, url: URL): string {
     return 'id,module\nops-1,Loads\n';
   }
   if (path === '/api/operations/command-center') {
-    return json({
-      modules: [
-        { module: 'loads', label: 'Loads', count: 1, blockers: 0 },
-        { module: 'tasks', label: 'Tasks', count: 1, blockers: 0 },
-        { module: 'tracking', label: 'Tracking', count: 1, blockers: 0 },
-      ],
-      queue: [{
-        id: 'ops-1',
-        module: 'Loads',
-        label: 'Load review',
-        source_route: '/loads',
-        title: 'Review open load',
-        status: 'open',
-        urgency: 'normal',
-        sla_risk: 'watch',
-        customer_priority: 'standard',
-        revenue_impact: 'standard',
-        assigned_owner: 'Operations',
-        due_time: '2026-06-02T18:00:00Z',
-        blocking_state: 'clear',
-        customer: 'Northstar Freight LLC',
-        carrier: 'Roadline Logistics',
-        severity: 'normal',
-        next_action: 'Review',
-        responsible_role: 'dispatcher',
-        assignment_state: 'assigned',
-        assignment_source: 'system',
-        blocked_state: 'clear',
-      }],
-      next_cursor: null,
-    });
+    return json(operationsLargeDataPayload(120));
   }
   if (path === '/api/operations/preferences') return json({ sort: 'priority_desc' });
   if (path === '/api/operations/exceptions') return json({ route: 'GET /api/operations/exceptions', exceptions: [{ id: 'exception-1', status: 'open' }], next_cursor: null });

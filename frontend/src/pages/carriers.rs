@@ -125,6 +125,13 @@ struct CarrierDetail {
     banking_profile: Option<String>,
     packet_state: Option<String>,
     onboarding_progress_percent: Option<i32>,
+    setup_state: Option<String>,
+    #[serde(default)]
+    setup_completion_percent: i32,
+    #[serde(default)]
+    setup_blockers: Vec<String>,
+    #[serde(default)]
+    setup_correction_routes: Vec<String>,
 }
 
 #[allow(dead_code)]
@@ -280,9 +287,27 @@ pub fn CarriersPage() -> impl IntoView {
     let loading = create_rw_signal(true);
     let permission_denied = create_rw_signal(false);
     let error = create_rw_signal(None::<String>);
+    let permissions = create_rw_signal(Vec::<String>::new());
     let query_map_for_filters = query_map.clone();
     let filters = create_memo(move |_| {
         carrier_filters_from_query_string(&query_map_for_filters.get().to_query_string())
+    });
+
+    create_effect(move |_| {
+        spawn_local(async move {
+            if let Ok(response) = Request::get(CARRIER_SESSION_ROUTE).send().await {
+                if response.ok() {
+                    if let Ok(session) = response.json::<CarrierSessionResponse>().await {
+                        let _ = permissions.try_set(
+                            session
+                                .user
+                                .map(|user| user.permissions)
+                                .unwrap_or_default(),
+                        );
+                    }
+                }
+            }
+        });
     });
 
     create_effect(move |_| {
@@ -326,21 +351,40 @@ pub fn CarriersPage() -> impl IntoView {
                     <p class="eyebrow">"Network"</p>
                     <h1>"Carriers"</h1>
                 </div>
-                <button class="primary-action" type="button">"New Carrier"</button>
+                <button
+                    class="primary-action"
+                    type="button"
+                    disabled=move || !carrier_can_create(&permissions.get())
+                    aria-disabled=move || (!carrier_can_create(&permissions.get())).to_string()
+                >
+                    "New Carrier"
+                </button>
             </header>
 
             <section class="feature-layout">
                 <section class="work-area">
                     <nav class="queue-tabs" aria-label="Carrier sections">
                         {TABS.iter().enumerate().map(|(index, tab)| view! {
-                            <button type="button" class:active=move || index == 0>{*tab}</button>
+                            <button
+                                type="button"
+                                class:active=move || index == 0
+                                disabled=move || !carrier_tab_allowed(*tab, &permissions.get())
+                            >
+                                {*tab}
+                            </button>
                         }).collect_view()}
                     </nav>
                     <div class="grid-header">
                         <h2>"Carrier Directory"</h2>
                         <div class="grid-tools">
                             <button type="button">"Columns"</button>
-                            <button type="button">"Export"</button>
+                            <button
+                                type="button"
+                                disabled=move || !carrier_can_export(&permissions.get())
+                                aria-disabled=move || (!carrier_can_export(&permissions.get())).to_string()
+                            >
+                                "Export"
+                            </button>
                         </div>
                     </div>
                     <div class="filter-bar carrier-filter-bar" aria-label="Carrier filters">
@@ -652,14 +696,36 @@ pub fn CarrierDetailPage() -> impl IntoView {
                     <p class="eyebrow">"Network"</p>
                     <h1>{move || detail.get().map(|record| record.name).unwrap_or_else(|| "Carrier".to_string())}</h1>
                 </div>
-                <button class="primary-action" type="button">"Assign"</button>
+                <button
+                    class="primary-action"
+                    type="button"
+                    disabled=move || !carrier_can_update(&permissions.get())
+                    aria-disabled=move || (!carrier_can_update(&permissions.get())).to_string()
+                >
+                    "Assign"
+                </button>
             </header>
             <nav class="detail-subnav" aria-label="Carrier sections">
                 <a class="active" href="#">"Overview"</a>
                 <a href="#">"Loads"</a>
-                <a href="#">"Compliance"</a>
-                <a href="#">"Contacts"</a>
-                <a href="#">"Documents"</a>
+                <a
+                    href=move || carrier_permissioned_href("#", carrier_can_compliance(&permissions.get()))
+                    aria-disabled=move || (!carrier_can_compliance(&permissions.get())).to_string()
+                >
+                    "Compliance"
+                </a>
+                <a
+                    href=move || carrier_permissioned_href("#", carrier_can_contact(&permissions.get()))
+                    aria-disabled=move || (!carrier_can_contact(&permissions.get())).to_string()
+                >
+                    "Contacts"
+                </a>
+                <a
+                    href=move || carrier_permissioned_href("#", carrier_can_document(&permissions.get()))
+                    aria-disabled=move || (!carrier_can_document(&permissions.get())).to_string()
+                >
+                    "Documents"
+                </a>
             </nav>
             <section class="work-area detail-shell">
                 <div class="grid-header">
@@ -1408,6 +1474,11 @@ fn carrier_profile_rows(record: &CarrierDetail, permissions: &[String]) -> Vec<(
             "Onboarding".to_string(),
             carrier_onboarding_progress(record),
         ),
+        ("Setup".to_string(), carrier_setup_progress(record)),
+        (
+            "Setup blockers".to_string(),
+            carrier_assignment_blockers_label(&record.setup_blockers),
+        ),
         (
             "Equipment".to_string(),
             carrier_detail_equipment_display(record),
@@ -1688,6 +1759,14 @@ fn carrier_profile_links(record: &CarrierDetail) -> Vec<(String, String)> {
             format!("/carriers/{}/onboarding", record.id),
         ),
         (
+            "Duplicate review".to_string(),
+            format!("/carriers/{}/duplicate-candidates", record.id),
+        ),
+        (
+            "Merge review".to_string(),
+            format!("/carriers/{}/merge-review", record.id),
+        ),
+        (
             "Performance".to_string(),
             format!("/carriers/{}/performance", record.id),
         ),
@@ -1747,6 +1826,17 @@ fn carrier_onboarding_progress(record: &CarrierDetail) -> String {
     }
 }
 
+fn carrier_setup_progress(record: &CarrierDetail) -> String {
+    match record.setup_state.as_deref() {
+        Some(state) => format!(
+            "{} {}%",
+            carrier_label(state),
+            record.setup_completion_percent.clamp(0, 100)
+        ),
+        None => "-".to_string(),
+    }
+}
+
 fn carrier_label(value: &str) -> String {
     value
         .split('_')
@@ -1778,6 +1868,65 @@ fn carrier_can_view_risk_notes(permissions: &[String]) -> bool {
             "carriers.risk" | "carriers.admin" | "search.admin"
         )
     })
+}
+
+fn carrier_has_permission(permissions: &[String], permission: &str) -> bool {
+    permissions.iter().any(|candidate| {
+        candidate == permission || candidate == "carriers.admin" || candidate == "search.admin"
+    })
+}
+
+fn carrier_can_read(permissions: &[String]) -> bool {
+    carrier_has_permission(permissions, "carriers.read")
+        || permissions
+            .iter()
+            .any(|permission| permission == "search.network")
+}
+
+fn carrier_can_create(permissions: &[String]) -> bool {
+    carrier_has_permission(permissions, "carriers.create")
+}
+
+fn carrier_can_update(permissions: &[String]) -> bool {
+    carrier_has_permission(permissions, "carriers.update")
+}
+
+fn carrier_can_contact(permissions: &[String]) -> bool {
+    carrier_has_permission(permissions, "carriers.contact")
+}
+
+fn carrier_can_compliance(permissions: &[String]) -> bool {
+    carrier_has_permission(permissions, "carriers.compliance")
+}
+
+fn carrier_can_document(permissions: &[String]) -> bool {
+    carrier_has_permission(permissions, "carriers.document")
+}
+
+fn carrier_can_export(permissions: &[String]) -> bool {
+    carrier_has_permission(permissions, "carriers.export")
+}
+
+fn carrier_can_onboarding(permissions: &[String]) -> bool {
+    carrier_has_permission(permissions, "carriers.onboarding")
+}
+
+fn carrier_tab_allowed(tab: &str, permissions: &[String]) -> bool {
+    match tab {
+        "Carriers" => carrier_can_read(permissions),
+        "Compliance" => carrier_can_compliance(permissions),
+        "Onboarding" => carrier_can_onboarding(permissions),
+        "Import" => carrier_can_create(permissions),
+        _ => false,
+    }
+}
+
+fn carrier_permissioned_href(href: &str, allowed: bool) -> String {
+    if allowed {
+        href.to_string()
+    } else {
+        "#".to_string()
+    }
 }
 
 #[allow(dead_code)]
@@ -2453,6 +2602,10 @@ mod tests {
             banking_profile: Some("ACH configured".to_string()),
             packet_state: Some("in_progress".to_string()),
             onboarding_progress_percent: Some(60),
+            setup_state: Some("incomplete".to_string()),
+            setup_completion_percent: 80,
+            setup_blockers: vec!["setup_payment_missing".to_string()],
+            setup_correction_routes: vec!["/carriers/carrier-123/packet#payment".to_string()],
         };
 
         let restricted = carrier_profile_rows(&record, &[]);
@@ -2462,6 +2615,11 @@ mod tests {
         assert!(restricted.contains(&("Banking".to_string(), "Restricted".to_string())));
         assert!(restricted.contains(&("Risk notes".to_string(), "Restricted".to_string())));
         assert!(restricted.contains(&("Onboarding".to_string(), "In Progress 60%".to_string())));
+        assert!(restricted.contains(&("Setup".to_string(), "Incomplete 80%".to_string())));
+        assert!(restricted.contains(&(
+            "Setup blockers".to_string(),
+            "Setup Payment Missing".to_string()
+        )));
         assert!(restricted.contains(&(
             "Capacity".to_string(),
             "12 trucks / 8 available".to_string()
@@ -2495,8 +2653,51 @@ mod tests {
             "/tasks?related_type=carrier&related=carrier-123".to_string()
         )));
         assert!(links.contains(&(
+            "Duplicate review".to_string(),
+            "/carriers/carrier-123/duplicate-candidates".to_string()
+        )));
+        assert!(links.contains(&(
+            "Merge review".to_string(),
+            "/carriers/carrier-123/merge-review".to_string()
+        )));
+        assert!(links.contains(&(
             "Audit".to_string(),
             "/carriers/carrier-123/audit".to_string()
         )));
+    }
+
+    #[test]
+    fn carrier_permissions_gate_frontend_controls_by_action() {
+        let read_only = vec!["search.network".to_string()];
+        assert!(carrier_can_read(&read_only));
+        assert!(!carrier_can_create(&read_only));
+        assert!(!carrier_can_export(&read_only));
+        assert!(carrier_tab_allowed("Carriers", &read_only));
+        assert!(!carrier_tab_allowed("Import", &read_only));
+
+        let creator = vec!["carriers.create".to_string()];
+        assert!(carrier_can_create(&creator));
+        assert!(carrier_tab_allowed("Import", &creator));
+
+        let exporter = vec!["carriers.export".to_string()];
+        assert!(carrier_can_export(&exporter));
+
+        let admin = vec!["carriers.admin".to_string()];
+        assert!(carrier_can_create(&admin));
+        assert!(carrier_can_update(&admin));
+        assert!(carrier_can_contact(&admin));
+        assert!(carrier_can_compliance(&admin));
+        assert!(carrier_can_document(&admin));
+        assert!(carrier_can_export(&admin));
+        assert!(carrier_can_onboarding(&admin));
+        assert!(carrier_tab_allowed("Compliance", &admin));
+        assert_eq!(
+            carrier_permissioned_href("/carriers/1/documents", true),
+            "/carriers/1/documents"
+        );
+        assert_eq!(
+            carrier_permissioned_href("/carriers/1/documents", false),
+            "#"
+        );
     }
 }

@@ -1,0 +1,9 @@
+# Customer Change Approval Matrix
+
+Customer change approval matrix support stores tenant-scoped approval routing rules in `customer_change_approval_matrix` from `backend/migrations/0245_customer_change_approval_matrix.sql`. Customer detail returns `change_approval_matrix`, and focused routes expose `GET /api/customers/:id/change-approval-matrix` and `PUT /api/customers/:id/change-approval-matrix`.
+
+Each rule defines `change type`, `customer segment`, `risk level`, and `field sensitivity` plus the required `approver`, optional approver user, `approval queue`, active state, sort order, and notes. Wildcard rules are allowed with `*`, and `customer_change_approval_matrix_route_owner` selects the most specific active owner for approval requests.
+
+Writes require customer update permission, CSRF `customers.v1`, idempotency, duplicate protection, and validation for risk and sensitivity. Stable validation and persistence errors include `missing_customer_change_approval_matrix_approver`, `invalid_customer_change_approval_matrix_risk`, `invalid_customer_change_approval_matrix_sensitivity`, `duplicate_customer_change_approval_matrix_rule`, `too_many_customer_change_approval_matrix_rules`, `customer_change_approval_matrix_query_failed`, `customer_change_approval_matrix_update_failed`, and `customer_change_approval_matrix_audit_failed`.
+
+The unauthorized approvals guard blocks unassigned approvers through `customer_change_approval_matrix_prevents_unauthorized_approval`, returning `customer_change_approval_matrix_unauthorized_approval` unless the actor is the assigned approver or has customer/search admin permission. Successful changes write `customer_change_approval_matrix_update` audit evidence through `write_customer_change_approval_matrix_audit` and `customer_change_approval_matrix_audit_event`, including before and after rules, approval queues, owner routing, and unauthorized approval prevention evidence.
