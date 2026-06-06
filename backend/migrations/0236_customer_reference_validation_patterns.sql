@@ -17,8 +17,6 @@ create table if not exists customer_reference_validation_patterns (
     notes text,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
-    constraint customer_reference_validation_patterns_name_unique
-        unique (company_name, customer_id, lower(reference_name)),
     constraint customer_reference_validation_patterns_name_check
         check (length(trim(reference_name)) > 0),
     constraint customer_reference_validation_patterns_length_check check (
@@ -32,6 +30,9 @@ create table if not exists customer_reference_validation_patterns (
         or effective_end_date >= effective_start_date
     )
 );
+
+create unique index if not exists customer_reference_validation_patterns_name_unique
+    on customer_reference_validation_patterns(company_name, customer_id, lower(reference_name));
 
 create index if not exists idx_customer_reference_validation_patterns_customer
     on customer_reference_validation_patterns(company_name, customer_id, lower(reference_name));
