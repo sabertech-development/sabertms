@@ -1,24 +1,32 @@
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, patch, post, put},
     Json, Router,
 };
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::{
     api::auth::{api_error, require_user, AuthUser},
     api::permissions::{
-        has_permission, require_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_NETWORK,
+        has_permission, ASSETS_ADMIN, ASSETS_ASSIGN, ASSETS_COMPLIANCE, ASSETS_COST, ASSETS_CREATE,
+        ASSETS_DOCUMENT, ASSETS_EXPORT, ASSETS_MAINTENANCE, ASSETS_READ, ASSETS_RETIRE,
+        ASSETS_TELEMATICS, ASSETS_UPDATE, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_NETWORK,
     },
-    search::audit::{correlation_id_from_headers, write_search_audit, SearchAuditEvent},
+    search::audit::{
+        correlation_id_from_headers, write_search_audit, SearchAuditEvent, INSERT_SEARCH_AUDIT_SQL,
+    },
     state::AppState,
 };
 
 pub fn asset_routes() -> Router<AppState> {
+    // Route contract: .route("/:id", get(get_asset_detail).patch(update_asset))
     // Route contract: .route("/:id/assignments", get(list_asset_assignments).post(create_asset_assignment))
     // Route contract: .route("/:id/assignments/:assignment_id", patch(unassign_asset_assignment))
     // Route contract: .route("/:id/duplicate-candidates", get(get_asset_duplicate_candidates))
@@ -35,11 +43,14 @@ pub fn asset_routes() -> Router<AppState> {
     // Route contract: .route("/:id/out-of-service", get(get_asset_out_of_service).put(update_asset_out_of_service))
     Router::new()
         .route("/", get(list_assets).post(create_asset))
+        .route("/export", get(export_assets))
+        .route("/import", post(import_assets))
+        .route("/import/validate", post(validate_asset_import))
         .route(
             "/compliance/alerts/sync",
             post(sync_asset_compliance_expiration_alerts),
         )
-        .route("/:id", patch(update_asset))
+        .route("/:id", get(get_asset_detail).patch(update_asset))
         .route(
             "/:id/maintenance",
             get(get_asset_maintenance_summary).post(create_asset_maintenance_issue),
@@ -124,7 +135,7 @@ pub fn asset_routes() -> Router<AppState> {
         )
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct AssetListQuery {
     pub limit: Option<i64>,
     pub cursor: Option<i64>,
@@ -225,6 +236,130 @@ pub struct AssetRecord {
 #[derive(Debug, Serialize)]
 pub struct AssetListResponse {
     pub assets: Vec<AssetRecord>,
+}
+
+const ASSET_DETAIL_ASSIGNMENT_LIMIT: usize = 25;
+const ASSET_DETAIL_DOCUMENT_LIMIT: usize = 25;
+const ASSET_DETAIL_LOCATION_LIMIT: i64 = 25;
+const ASSET_DETAIL_LOAD_HISTORY_LIMIT: i64 = 25;
+const ASSET_DETAIL_AUDIT_LIMIT: i64 = 10;
+
+#[derive(Debug, Serialize)]
+pub struct AssetDetailAvailability {
+    pub status: Option<String>,
+    pub available_now: Option<bool>,
+    pub available_after: Option<String>,
+    pub current_load: Option<String>,
+    pub next_planned_load: Option<String>,
+    pub maintenance_hold: Option<bool>,
+    pub compliance_hold: Option<bool>,
+    pub dispatch_hold: Option<bool>,
+    pub dispatch_blocked: Option<bool>,
+    pub out_of_service_reason: Option<String>,
+    pub location_confidence: Option<String>,
+    pub current_location: Option<String>,
+    pub last_known_location: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetDetailSectionLimits {
+    pub assignments: usize,
+    pub documents: usize,
+    pub location_history: i64,
+    pub load_history: i64,
+    pub audit_events: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetDetailAuditSummary {
+    pub recent_event_count: i64,
+    pub last_event_at: Option<String>,
+    pub operations: Vec<String>,
+    pub audit_route: String,
+    pub bounded_by: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetDetailResponse {
+    pub profile: AssetRecord,
+    pub availability: AssetDetailAvailability,
+    pub assignments: Vec<AssetAssignmentRecord>,
+    pub maintenance: Option<AssetMaintenanceSummaryRecord>,
+    pub compliance: Option<AssetComplianceSummaryRecord>,
+    pub documents: Vec<AssetDocumentRecord>,
+    pub documents_restricted: bool,
+    pub tracking_provider: Option<AssetTrackingProviderProfileResponse>,
+    pub telematics: Option<AssetTelematicsReadModelResponse>,
+    pub telematics_restricted: bool,
+    pub location_history: AssetLocationHistoryResponse,
+    pub utilization: Option<AssetUtilizationSummaryResponse>,
+    pub load_history: AssetLoadHistoryResponse,
+    pub risk_summary: Option<AssetRiskFlagsResponse>,
+    pub audit_summary: AssetDetailAuditSummary,
+    pub section_limits: AssetDetailSectionLimits,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AssetPermission {
+    Read,
+    Create,
+    Update,
+    Assign,
+    Maintenance,
+    Compliance,
+    Document,
+    Telematics,
+    Cost,
+    Export,
+    Retire,
+}
+
+#[derive(Clone, Debug, sqlx::FromRow)]
+struct AssetExportRecord {
+    id: String,
+    unit_number: String,
+    asset_type: Option<String>,
+    status: Option<String>,
+    status_reason: Option<String>,
+    terminal: Option<String>,
+    home_base: Option<String>,
+    yard: Option<String>,
+    operating_region: Option<String>,
+    assigned_driver: Option<String>,
+    assigned_carrier: Option<String>,
+    current_load: Option<String>,
+    next_planned_load: Option<String>,
+    available_now: Option<bool>,
+    available_after: Option<String>,
+    maintenance_hold: Option<bool>,
+    compliance_hold: Option<bool>,
+    dispatch_hold: Option<bool>,
+    location_confidence: Option<String>,
+    current_location: Option<String>,
+    last_known_location: Option<String>,
+    vin_or_serial: Option<String>,
+    plate: Option<String>,
+    plate_state: Option<String>,
+    equipment_class: Option<String>,
+    equipment_type: Option<String>,
+    capabilities: Option<String>,
+    reefer_capable: Option<bool>,
+    hazmat_capable: Option<bool>,
+    ownership_type: Option<String>,
+    owner: Option<String>,
+    lessor: Option<String>,
+    lease_start: Option<String>,
+    lease_end: Option<String>,
+    ownership_notes: Option<String>,
+    ownership_cost: Option<String>,
+    provider_key: Option<String>,
+    telematics_device_id: Option<String>,
+    compliance_flags: Option<String>,
+    maintenance_due: Option<String>,
+    last_inspection: Option<String>,
+    last_movement: Option<String>,
+    risk_flags: Option<String>,
+    updated_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -336,6 +471,63 @@ pub struct AssetDuplicateReviewResponse {
     pub audited: bool,
     pub auto_merged: bool,
     pub merge_route: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetImportValidateRequest {
+    pub csv: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AssetImportValidationError {
+    pub row_number: usize,
+    pub field: String,
+    pub code: String,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct AssetImportValidateResponse {
+    pub validation_only: bool,
+    pub valid: bool,
+    pub validation_token: Option<String>,
+    pub accepted_count: usize,
+    pub rejected_count: usize,
+    pub created_count: usize,
+    pub headers: Vec<String>,
+    pub errors: Vec<AssetImportValidationError>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetImportRequest {
+    pub csv: String,
+    pub validation_token: Option<String>,
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AssetImportResponse {
+    pub validation_only: bool,
+    pub imported: bool,
+    pub replayed: bool,
+    pub validation_token: String,
+    pub idempotency_key: String,
+    pub accepted_count: usize,
+    pub rejected_count: usize,
+    pub created_count: usize,
+    pub created_asset_ids: Vec<Uuid>,
+    pub errors: Vec<AssetImportValidationError>,
+}
+
+#[derive(Debug)]
+struct AssetImportReplay {
+    request_hash: String,
+    response: AssetImportResponse,
+}
+
+#[derive(Debug)]
+enum AssetImportExecutionError {
+    Import,
+    Audit,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1399,6 +1591,13 @@ struct AssetDocumentRow {
     link_source: String,
 }
 
+#[derive(Debug, Default, sqlx::FromRow)]
+struct AssetDetailAuditSummaryRow {
+    recent_event_count: i64,
+    last_event_at: Option<String>,
+    operations: Vec<String>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct AssetDocumentClassification {
     document_type: &'static str,
@@ -1706,11 +1905,11 @@ async fn list_assets(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
         return response;
     }
 
-    let Some(_company_name) = user
+    let Some(company_name) = user
         .company_name
         .as_deref()
         .map(str::trim)
@@ -1719,9 +1918,120 @@ async fn list_assets(
         return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
-    let _filters = AssetDirectoryFilters::from_query(query);
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
 
-    Json(AssetListResponse { assets: Vec::new() }).into_response()
+    let filters = AssetDirectoryFilters::from_query(query);
+    match asset_list_records(db, company_name, &filters).await {
+        Ok(mut assets) => {
+            redact_asset_list_records(&mut assets, &user);
+            Json(AssetListResponse { assets }).into_response()
+        }
+        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_list_query_failed"),
+    }
+}
+
+async fn get_asset_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match asset_detail_response(db, company_name, id, &user, Utc::now()).await {
+        Ok(Some(response)) => Json(response).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_detail_query_failed",
+        ),
+    }
+}
+
+async fn export_assets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<AssetListQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Export) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let filters = AssetDirectoryFilters::from_query(query.clone());
+    let records = match asset_export_records(db, company_name, &filters).await {
+        Ok(records) => records,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_export_query_failed",
+            );
+        }
+    };
+
+    let included_fields = asset_export_included_fields();
+    let redacted_fields = asset_export_redacted_fields(&user);
+    if write_search_audit(
+        db,
+        asset_export_audit_event(
+            &user,
+            company_name,
+            &query,
+            records.len(),
+            &included_fields,
+            &redacted_fields,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_export_audit_failed",
+        );
+    }
+
+    asset_export_csv_response(assets_export_csv(&records, &user))
 }
 
 async fn get_asset_risk_flags(
@@ -1735,7 +2045,7 @@ async fn get_asset_risk_flags(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
         return response;
     }
 
@@ -1776,7 +2086,7 @@ async fn get_asset_setup_completeness(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
         return response;
     }
 
@@ -1814,7 +2124,7 @@ async fn get_asset_duplicate_candidates(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
         return response;
     }
 
@@ -1865,7 +2175,7 @@ async fn review_asset_duplicate_candidate(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
         return response;
     }
 
@@ -1996,6 +2306,165 @@ async fn review_asset_duplicate_candidate(
     .into_response()
 }
 
+async fn validate_asset_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<AssetImportValidateRequest>,
+) -> Response {
+    // POST /api/assets/import/validate
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Create) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match validate_asset_import_csv(db, company_name, &request.csv).await {
+        Ok(response) => Json(response).into_response(),
+        Err("asset_import_duplicate_lookup_failed") => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_import_duplicate_lookup_failed",
+        ),
+        Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+    }
+}
+
+async fn import_assets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<AssetImportRequest>,
+) -> Response {
+    // POST /api/assets/import
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Create) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let Some(idempotency_key) = asset_import_idempotency_key(&headers, &request) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "asset_import_idempotency_key_required",
+        );
+    };
+    if !asset_import_idempotency_key_valid(&idempotency_key) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_asset_import_idempotency_key",
+        );
+    }
+
+    let Some(validation_token) = request
+        .validation_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "asset_import_validation_token_required",
+        );
+    };
+
+    let expected_token = asset_import_validation_token(&request.csv);
+    if validation_token != expected_token {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "asset_import_validation_token_invalid",
+        );
+    }
+
+    let request_hash = asset_import_request_hash(&request.csv, validation_token);
+    match fetch_asset_import_idempotency_replay(db, company_name, &idempotency_key).await {
+        Ok(Some(replay)) if replay.request_hash == request_hash => {
+            let mut response = replay.response;
+            response.replayed = true;
+            return Json(response).into_response();
+        }
+        Ok(Some(_)) => return api_error(StatusCode::CONFLICT, "asset_import_idempotency_conflict"),
+        Ok(None) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_import_idempotency_lookup_failed",
+            )
+        }
+    }
+
+    let validation = match validate_asset_import_csv(db, company_name, &request.csv).await {
+        Ok(response) => response,
+        Err("asset_import_duplicate_lookup_failed") => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_import_duplicate_lookup_failed",
+            )
+        }
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    if !validation.valid {
+        return api_error(StatusCode::BAD_REQUEST, "asset_import_validation_failed");
+    }
+
+    let rows = match asset_import_rows_from_csv(&request.csv) {
+        Ok(rows) => rows,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    match execute_asset_import(
+        db,
+        &user,
+        company_name,
+        rows,
+        &validation,
+        validation_token,
+        &idempotency_key,
+        &request_hash,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    {
+        Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
+        Err(AssetImportExecutionError::Import) => {
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_import_failed")
+        }
+        Err(AssetImportExecutionError::Audit) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_import_audit_failed",
+        ),
+    }
+}
+
 async fn create_asset(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2006,7 +2475,7 @@ async fn create_asset(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Create) {
         return response;
     }
 
@@ -2288,7 +2757,7 @@ async fn update_asset(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
         return response;
     }
 
@@ -2579,7 +3048,7 @@ async fn list_asset_assignments(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
         return response;
     }
 
@@ -2626,7 +3095,7 @@ async fn create_asset_assignment(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Assign) {
         return response;
     }
 
@@ -2800,7 +3269,7 @@ async fn unassign_asset_assignment(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Assign) {
         return response;
     }
 
@@ -2917,7 +3386,7 @@ async fn get_asset_maintenance_summary(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Maintenance) {
         return response;
     }
 
@@ -2959,7 +3428,7 @@ async fn create_asset_maintenance_issue(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Maintenance) {
         return response;
     }
 
@@ -3103,7 +3572,7 @@ async fn update_asset_maintenance_issue(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Maintenance) {
         return response;
     }
 
@@ -3273,7 +3742,7 @@ async fn get_asset_maintenance_hold(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Maintenance) {
         return response;
     }
 
@@ -3317,7 +3786,7 @@ async fn update_asset_maintenance_hold(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Maintenance) {
         return response;
     }
 
@@ -3417,7 +3886,7 @@ async fn get_asset_compliance_hold(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Compliance) {
         return response;
     }
 
@@ -3461,7 +3930,7 @@ async fn update_asset_compliance_hold(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Compliance) {
         return response;
     }
 
@@ -3561,7 +4030,7 @@ async fn get_asset_dispatch_hold(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
         return response;
     }
 
@@ -3605,7 +4074,7 @@ async fn update_asset_dispatch_hold(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
         return response;
     }
 
@@ -3705,7 +4174,7 @@ async fn get_asset_retirement(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
         return response;
     }
 
@@ -3749,7 +4218,7 @@ async fn retire_asset(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Retire) {
         return response;
     }
 
@@ -3840,7 +4309,7 @@ async fn restore_retired_asset(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Retire) {
         return response;
     }
     if !asset_restore_admin_allowed(&user) {
@@ -3976,7 +4445,7 @@ async fn update_asset_preventive_maintenance_schedule(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Maintenance) {
         return response;
     }
 
@@ -4121,7 +4590,7 @@ async fn list_asset_maintenance_documents(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Maintenance) {
         return response;
     }
     if !asset_document_permission_allowed(&user, false) {
@@ -4170,7 +4639,7 @@ async fn list_asset_documents(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Document) {
         return response;
     }
     if !asset_document_permission_allowed(&user, false) {
@@ -4229,7 +4698,7 @@ async fn upload_asset_document(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Document) {
         return response;
     }
     if !asset_document_permission_allowed(&user, true) {
@@ -4309,7 +4778,7 @@ async fn get_asset_tracking_provider_profile(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Telematics) {
         return response;
     }
 
@@ -4359,7 +4828,7 @@ async fn update_asset_tracking_provider_profile(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Telematics) {
         return response;
     }
 
@@ -4441,7 +4910,7 @@ async fn get_asset_telematics_read_model(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Telematics) {
         return response;
     }
 
@@ -4494,7 +4963,7 @@ async fn list_asset_location_history(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Telematics) {
         return response;
     }
 
@@ -4539,7 +5008,7 @@ async fn create_asset_location_history(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Telematics) {
         return response;
     }
 
@@ -4626,7 +5095,7 @@ async fn get_asset_utilization_summary(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
         return response;
     }
 
@@ -4672,7 +5141,7 @@ async fn get_asset_cost_profile(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Cost) {
         return response;
     }
 
@@ -4717,7 +5186,7 @@ async fn update_asset_cost_profile(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Cost) {
         return response;
     }
     if !asset_can_view_utilization_financials(&user) {
@@ -4803,7 +5272,7 @@ async fn get_asset_load_history(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
         return response;
     }
 
@@ -4850,7 +5319,7 @@ async fn list_asset_inspections(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Maintenance) {
         return response;
     }
 
@@ -4900,7 +5369,7 @@ async fn create_asset_inspection(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Maintenance) {
         return response;
     }
 
@@ -5043,7 +5512,7 @@ async fn get_asset_out_of_service(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
         return response;
     }
 
@@ -5087,7 +5556,7 @@ async fn update_asset_out_of_service(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
         return response;
     }
 
@@ -5188,7 +5657,7 @@ async fn update_asset_maintenance_documents(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Maintenance) {
         return response;
     }
     if !asset_document_permission_allowed(&user, true) {
@@ -5340,7 +5809,7 @@ async fn get_asset_compliance_summary(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Compliance) {
         return response;
     }
 
@@ -5378,7 +5847,7 @@ async fn update_asset_compliance_summary(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Compliance) {
         return response;
     }
 
@@ -5589,7 +6058,7 @@ async fn sync_asset_compliance_expiration_alerts(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Compliance) {
         return response;
     }
 
@@ -7959,6 +8428,121 @@ fn asset_load_history_response(
     }
 }
 
+async fn asset_detail_response(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    user: &AuthUser,
+    now: DateTime<Utc>,
+) -> Result<Option<AssetDetailResponse>, sqlx::Error> {
+    let Some(mut profile) = fetch_asset_record(db, company_name, asset_id).await? else {
+        return Ok(None);
+    };
+    redact_asset_ownership_financials(&mut profile, user);
+
+    let availability = asset_detail_availability(&profile);
+    let mut assignments = fetch_asset_assignments(db, company_name, asset_id).await?;
+    assignments.truncate(ASSET_DETAIL_ASSIGNMENT_LIMIT);
+
+    let maintenance = fetch_asset_maintenance_summary(db, company_name, asset_id).await?;
+    let compliance = fetch_asset_compliance_summary(db, company_name, asset_id).await?;
+
+    let documents_restricted = !asset_document_permission_allowed(user, false);
+    let documents = if documents_restricted {
+        Vec::new()
+    } else {
+        fetch_asset_documents(db, company_name, asset_id)
+            .await?
+            .into_iter()
+            .take(ASSET_DETAIL_DOCUMENT_LIMIT)
+            .filter_map(|row| asset_document_record_from_row(row, user).ok())
+            .collect()
+    };
+
+    let can_view_telematics = asset_has_permission(user, AssetPermission::Telematics);
+    let tracking_provider = if can_view_telematics {
+        fetch_asset_tracking_provider_profile(db, company_name, asset_id)
+            .await?
+            .map(asset_tracking_provider_profile_response)
+    } else {
+        None
+    };
+    let telematics = if can_view_telematics {
+        fetch_asset_telematics_read_model(db, company_name, asset_id)
+            .await?
+            .map(|row| asset_telematics_read_model_response(row, user, now))
+    } else {
+        None
+    };
+
+    let location_history = asset_location_history_response(
+        fetch_asset_location_history(db, company_name, asset_id, ASSET_DETAIL_LOCATION_LIMIT)
+            .await?,
+        user,
+    );
+    let utilization = fetch_asset_utilization_summary(db, company_name, asset_id)
+        .await?
+        .map(|summary| asset_utilization_summary_response(summary, user));
+    let load_history = asset_load_history_response(
+        asset_id,
+        profile.unit_number.clone(),
+        fetch_asset_load_history(db, company_name, asset_id, ASSET_DETAIL_LOAD_HISTORY_LIMIT)
+            .await?,
+    );
+    let risk_summary = fetch_asset_risk_evidence(db, company_name, asset_id)
+        .await?
+        .map(|evidence| {
+            let flags = asset_risk_flags_from_evidence(&evidence);
+            asset_risk_flags_response(evidence, flags)
+        });
+    let audit_summary =
+        fetch_asset_detail_audit_summary(db, company_name, asset_id, ASSET_DETAIL_AUDIT_LIMIT)
+            .await?;
+
+    Ok(Some(AssetDetailResponse {
+        profile,
+        availability,
+        assignments,
+        maintenance,
+        compliance,
+        documents,
+        documents_restricted,
+        tracking_provider,
+        telematics,
+        telematics_restricted: !can_view_telematics,
+        location_history,
+        utilization,
+        load_history,
+        risk_summary,
+        audit_summary,
+        section_limits: AssetDetailSectionLimits {
+            assignments: ASSET_DETAIL_ASSIGNMENT_LIMIT,
+            documents: ASSET_DETAIL_DOCUMENT_LIMIT,
+            location_history: ASSET_DETAIL_LOCATION_LIMIT,
+            load_history: ASSET_DETAIL_LOAD_HISTORY_LIMIT,
+            audit_events: ASSET_DETAIL_AUDIT_LIMIT,
+        },
+    }))
+}
+
+fn asset_detail_availability(asset: &AssetRecord) -> AssetDetailAvailability {
+    AssetDetailAvailability {
+        status: asset.status.clone(),
+        available_now: asset.available_now,
+        available_after: asset.available_after.clone(),
+        current_load: asset.current_load.clone(),
+        next_planned_load: asset.next_planned_load.clone(),
+        maintenance_hold: asset.maintenance_hold,
+        compliance_hold: asset.compliance_hold,
+        dispatch_hold: asset.dispatch_hold,
+        dispatch_blocked: asset.dispatch_blocked,
+        out_of_service_reason: asset.out_of_service_reason.clone(),
+        location_confidence: asset.location_confidence.clone(),
+        current_location: asset.current_location.clone(),
+        last_known_location: asset.last_known_location.clone(),
+    }
+}
+
 fn asset_inspections_response(
     asset_id: Uuid,
     unit_number: String,
@@ -8278,6 +8862,43 @@ fn asset_can_view_utilization_financials(user: &AuthUser) -> bool {
         || has_permission(user, "search.admin")
 }
 
+fn require_asset_permission(user: &AuthUser, permission: AssetPermission) -> Result<(), Response> {
+    asset_has_permission(user, permission)
+        .then_some(())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "forbidden"))
+}
+
+fn asset_has_permission(user: &AuthUser, permission: AssetPermission) -> bool {
+    if has_permission(user, ASSETS_ADMIN) || has_permission(user, "search.admin") {
+        return true;
+    }
+
+    asset_permission_aliases(permission)
+        .iter()
+        .any(|candidate| has_permission(user, candidate))
+}
+
+fn asset_permission_aliases(permission: AssetPermission) -> &'static [&'static str] {
+    match permission {
+        AssetPermission::Read => &[ASSETS_READ, SEARCH_NETWORK],
+        AssetPermission::Create => &[ASSETS_CREATE, SEARCH_NETWORK],
+        AssetPermission::Update => &[ASSETS_UPDATE, SEARCH_NETWORK],
+        AssetPermission::Assign => &[ASSETS_ASSIGN, SEARCH_NETWORK],
+        AssetPermission::Maintenance => &[ASSETS_MAINTENANCE, SEARCH_NETWORK],
+        AssetPermission::Compliance => &[ASSETS_COMPLIANCE, SEARCH_NETWORK],
+        AssetPermission::Document => &[ASSETS_DOCUMENT, SEARCH_DOCUMENTS, SEARCH_NETWORK],
+        AssetPermission::Telematics => &[ASSETS_TELEMATICS, SEARCH_NETWORK],
+        AssetPermission::Cost => &[
+            ASSETS_COST,
+            "assets.utilization.financials",
+            SEARCH_ACCOUNTING,
+            SEARCH_NETWORK,
+        ],
+        AssetPermission::Export => &[ASSETS_EXPORT, SEARCH_NETWORK],
+        AssetPermission::Retire => &[ASSETS_RETIRE, SEARCH_NETWORK],
+    }
+}
+
 fn asset_document_classification(value: &str) -> Result<AssetDocumentClassification, &'static str> {
     let token = value.trim().replace([' ', '-'], "_").to_ascii_lowercase();
     match token.as_str() {
@@ -8496,6 +9117,10 @@ fn normalize_asset_timestamp_text(value: Option<&str>) -> Option<String> {
     (is_valid_asset_date(&value) || is_valid_asset_timestamp(&value)).then_some(value)
 }
 
+fn normalize_asset_datetime_text(value: Option<&str>) -> Option<String> {
+    normalize_asset_timestamp_text(value)
+}
+
 fn is_valid_asset_date(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 10
@@ -8505,6 +9130,7 @@ fn is_valid_asset_date(value: &str) -> bool {
             .iter()
             .enumerate()
             .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+        && NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
 }
 
 fn is_valid_asset_timestamp(value: &str) -> bool {
@@ -9339,6 +9965,1439 @@ fn exceeds_capacity(required: Option<i32>, available: Option<i32>) -> bool {
     matches!((required, available), (Some(required), Some(available)) if required > available)
 }
 
+const ASSET_IMPORT_MAX_ROWS: usize = 1_000;
+const ASSET_IMPORT_REQUIRED_HEADERS: &[&str] = &[
+    "unit_number",
+    "asset_type",
+    "status",
+    "ownership_type",
+    "equipment_class",
+];
+const ASSET_IMPORT_ALLOWED_HEADERS: &[&str] = &[
+    "unit_number",
+    "vin_or_serial",
+    "vin",
+    "serial",
+    "plate",
+    "plate_state",
+    "asset_type",
+    "status",
+    "status_reason",
+    "ownership_type",
+    "owner",
+    "lessor",
+    "lease_start",
+    "lease_end",
+    "terminal",
+    "home_base",
+    "yard",
+    "operating_region",
+    "available_after",
+    "equipment_class",
+    "capabilities",
+    "reefer_capable",
+    "hazmat_capable",
+    "liftgate",
+    "pallet_jack",
+    "straps",
+    "e_track",
+    "team_capable",
+    "temperature_controlled",
+    "high_value_capable",
+    "oversized_capable",
+];
+
+async fn validate_asset_import_csv(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    csv: &str,
+) -> Result<AssetImportValidateResponse, &'static str> {
+    let rows = parse_asset_import_csv(csv)?;
+    if rows.is_empty() {
+        return Err("asset_import_csv_required");
+    }
+    if rows.len() == 1 {
+        return Err("asset_import_rows_required");
+    }
+    if rows.len() - 1 > ASSET_IMPORT_MAX_ROWS {
+        return Err("asset_import_row_limit_exceeded");
+    }
+
+    let headers = rows[0]
+        .iter()
+        .map(|header| asset_import_header_token(header))
+        .collect::<Vec<_>>();
+    let header_map = asset_import_header_map(&headers);
+    let mut errors = validate_asset_import_headers(&headers, &header_map);
+    let mut normalized_unit_numbers = Vec::new();
+
+    for (index, row) in rows.iter().enumerate().skip(1) {
+        let row_number = index + 1;
+        if row.iter().all(|cell| cell.trim().is_empty()) {
+            continue;
+        }
+        validate_asset_import_row(
+            row_number,
+            row,
+            &header_map,
+            &mut normalized_unit_numbers,
+            &mut errors,
+        );
+    }
+
+    let existing_unit_numbers =
+        asset_import_existing_unit_numbers(db, company_name, &normalized_unit_numbers)
+            .await
+            .map_err(|_| "asset_import_duplicate_lookup_failed")?;
+    for (row_number, value) in &normalized_unit_numbers {
+        if existing_unit_numbers.contains(value) {
+            errors.push(asset_import_error(
+                *row_number,
+                "unit_number",
+                "asset_import_duplicate_existing_unit_number",
+            ));
+        }
+    }
+
+    let rejected_rows = asset_import_rejected_rows(&errors);
+    let data_rows = rows
+        .iter()
+        .skip(1)
+        .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+        .count();
+    let accepted_count = data_rows.saturating_sub(rejected_rows);
+    let valid = errors.is_empty();
+
+    Ok(AssetImportValidateResponse {
+        validation_only: true,
+        valid,
+        validation_token: valid.then(|| asset_import_validation_token(csv)),
+        accepted_count,
+        rejected_count: rejected_rows,
+        created_count: 0,
+        headers,
+        errors,
+    })
+}
+
+fn validate_asset_import_headers(
+    headers: &[String],
+    header_map: &HashMap<String, usize>,
+) -> Vec<AssetImportValidationError> {
+    let mut errors = Vec::new();
+    for required in ASSET_IMPORT_REQUIRED_HEADERS {
+        if !header_map.contains_key(*required) {
+            errors.push(asset_import_error(
+                1,
+                required,
+                "asset_import_missing_required_column",
+            ));
+        }
+    }
+    for header in headers {
+        if header.is_empty() {
+            errors.push(asset_import_error(1, "header", "asset_import_blank_column"));
+        } else if !ASSET_IMPORT_ALLOWED_HEADERS.contains(&header.as_str()) {
+            errors.push(asset_import_error(1, header, "asset_import_unknown_column"));
+        }
+    }
+    errors
+}
+
+fn validate_asset_import_row(
+    row_number: usize,
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    normalized_unit_numbers: &mut Vec<(usize, String)>,
+    errors: &mut Vec<AssetImportValidationError>,
+) {
+    let request = asset_import_create_request(row, header_map);
+
+    if let Err(error) = validate_asset_create_request(&request) {
+        errors.push(asset_import_error(
+            row_number,
+            asset_import_error_field(error),
+            error,
+        ));
+    }
+
+    if let Some(unit_number) = normalize_asset_unit_number(request.unit_number.as_deref()) {
+        if normalized_unit_numbers
+            .iter()
+            .any(|(_, existing)| existing == &unit_number)
+        {
+            errors.push(asset_import_error(
+                row_number,
+                "unit_number",
+                "asset_import_duplicate_unit_number",
+            ));
+        }
+        normalized_unit_numbers.push((row_number, unit_number));
+    }
+
+    if let Some(vin_or_serial) = asset_import_vin_or_serial(row, header_map) {
+        validate_asset_import_vin_or_serial(row_number, &vin_or_serial, errors);
+    }
+    if let Some(plate) = asset_import_cell(row, header_map, "plate") {
+        validate_asset_import_plate(row_number, &plate, errors);
+    }
+    for field in ["lease_start", "lease_end"] {
+        if let Some(date) = asset_import_cell(row, header_map, field) {
+            if normalize_asset_date_text(Some(&date)).is_none() {
+                errors.push(asset_import_error(
+                    row_number,
+                    field,
+                    "asset_import_invalid_date",
+                ));
+            }
+        }
+    }
+    if let Some(date) = asset_import_cell(row, header_map, "available_after") {
+        if normalize_asset_datetime_text(Some(&date)).is_none() {
+            errors.push(asset_import_error(
+                row_number,
+                "available_after",
+                "asset_import_invalid_date",
+            ));
+        }
+    }
+    if let Some(capabilities) = asset_import_cell(row, header_map, "capabilities") {
+        validate_asset_import_capabilities(row_number, &capabilities, errors);
+    }
+}
+
+fn asset_import_create_request(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+) -> AssetCreateRequest {
+    AssetCreateRequest {
+        unit_number: asset_import_cell(row, header_map, "unit_number"),
+        asset_type: asset_import_cell(row, header_map, "asset_type"),
+        status: asset_import_cell(row, header_map, "status"),
+        status_reason: asset_import_cell(row, header_map, "status_reason"),
+        ownership_type: asset_import_cell(row, header_map, "ownership_type"),
+        lessor: asset_import_cell(row, header_map, "lessor"),
+        lease_start: asset_import_cell(row, header_map, "lease_start"),
+        lease_end: asset_import_cell(row, header_map, "lease_end"),
+        equipment_class: asset_import_cell(row, header_map, "equipment_class"),
+        terminal: asset_import_cell(row, header_map, "terminal"),
+        home_base: asset_import_cell(row, header_map, "home_base"),
+        yard: asset_import_cell(row, header_map, "yard"),
+        operating_region: asset_import_cell(row, header_map, "operating_region"),
+        available_after: asset_import_cell(row, header_map, "available_after"),
+        owner: asset_import_cell(row, header_map, "owner"),
+        reefer_capable: asset_import_bool_cell(row, header_map, "reefer_capable"),
+        hazmat_capable: asset_import_bool_cell(row, header_map, "hazmat_capable"),
+        liftgate: asset_import_bool_cell(row, header_map, "liftgate"),
+        pallet_jack: asset_import_bool_cell(row, header_map, "pallet_jack"),
+        straps: asset_import_bool_cell(row, header_map, "straps"),
+        e_track: asset_import_bool_cell(row, header_map, "e_track"),
+        team_capable: asset_import_bool_cell(row, header_map, "team_capable"),
+        temperature_controlled: asset_import_bool_cell(row, header_map, "temperature_controlled"),
+        high_value_capable: asset_import_bool_cell(row, header_map, "high_value_capable"),
+        oversized_capable: asset_import_bool_cell(row, header_map, "oversized_capable"),
+        ..Default::default()
+    }
+}
+
+#[derive(Debug)]
+struct AssetImportRow {
+    request: AssetCreateRequest,
+    vin_or_serial: Option<String>,
+    plate: Option<String>,
+    plate_state: Option<String>,
+}
+
+fn asset_import_rows_from_csv(csv: &str) -> Result<Vec<AssetImportRow>, &'static str> {
+    let rows = parse_asset_import_csv(csv)?;
+    if rows.len() < 2 {
+        return Err("asset_import_rows_required");
+    }
+    let headers = rows[0]
+        .iter()
+        .map(|header| asset_import_header_token(header))
+        .collect::<Vec<_>>();
+    let header_map = asset_import_header_map(&headers);
+    Ok(rows
+        .iter()
+        .skip(1)
+        .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+        .map(|row| AssetImportRow {
+            request: asset_import_create_request(row, &header_map),
+            vin_or_serial: asset_import_vin_or_serial(row, &header_map),
+            plate: asset_import_cell(row, &header_map, "plate"),
+            plate_state: asset_import_cell(row, &header_map, "plate_state"),
+        })
+        .collect())
+}
+
+async fn execute_asset_import(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    rows: Vec<AssetImportRow>,
+    validation: &AssetImportValidateResponse,
+    validation_token: &str,
+    idempotency_key: &str,
+    request_hash: &str,
+    correlation_id: Option<&str>,
+) -> Result<AssetImportResponse, AssetImportExecutionError> {
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|_| AssetImportExecutionError::Import)?;
+    let mut created_asset_ids = Vec::new();
+
+    for row in rows {
+        let asset_id = insert_asset_import_asset(&mut tx, company_name, &row)
+            .await
+            .map_err(|_| AssetImportExecutionError::Import)?;
+        created_asset_ids.push(asset_id);
+    }
+
+    let response = AssetImportResponse {
+        validation_only: false,
+        imported: true,
+        replayed: false,
+        validation_token: validation_token.to_string(),
+        idempotency_key: idempotency_key.to_string(),
+        accepted_count: validation.accepted_count,
+        rejected_count: 0,
+        created_count: created_asset_ids.len(),
+        created_asset_ids,
+        errors: Vec::new(),
+    };
+    let event =
+        asset_import_audit_event(actor, company_name, &response, request_hash, correlation_id);
+    write_asset_import_audit_in_transaction(&mut tx, event)
+        .await
+        .map_err(|_| AssetImportExecutionError::Audit)?;
+    tx.commit()
+        .await
+        .map_err(|_| AssetImportExecutionError::Import)?;
+
+    Ok(response)
+}
+
+async fn insert_asset_import_asset(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    row: &AssetImportRow,
+) -> Result<Uuid, sqlx::Error> {
+    let request = &row.request;
+    let asset_id = Uuid::new_v4();
+    let unit_number = normalize_asset_text(request.unit_number.as_deref()).unwrap_or_default();
+    let classification = asset_equipment_classification(
+        normalize_asset_text(request.equipment_class.as_deref())
+            .unwrap_or_default()
+            .as_str(),
+    );
+    let asset_type = classification
+        .as_ref()
+        .map(|classification| classification.asset_type.to_string())
+        .or_else(|| normalize_asset_text(request.asset_type.as_deref()));
+    let status = normalize_asset_status(request.status.as_deref());
+    let status_reason = normalize_asset_text(request.status_reason.as_deref());
+    let dispatch_blocked = status.as_deref().is_some_and(asset_status_blocks_dispatch);
+    let ownership_type = normalize_asset_ownership_type(request.ownership_type.as_deref());
+    let lessor = normalize_asset_text(request.lessor.as_deref());
+    let lease_start = normalize_asset_date_text(request.lease_start.as_deref());
+    let lease_end = normalize_asset_date_text(request.lease_end.as_deref());
+    let equipment_class = classification
+        .as_ref()
+        .map(|classification| classification.token.to_string());
+    let equipment_type = classification
+        .as_ref()
+        .map(|classification| classification.equipment_type.to_string());
+    let operational_capabilities = classification
+        .as_ref()
+        .map(asset_operational_capabilities_text);
+    let terminal = normalize_asset_text(request.terminal.as_deref());
+    let home_base = normalize_asset_text(request.home_base.as_deref());
+    let yard = normalize_asset_text(request.yard.as_deref());
+    let operating_region = normalize_asset_text(request.operating_region.as_deref());
+    let available_after = normalize_asset_timestamp_text(request.available_after.as_deref());
+    let owner = normalize_asset_text(request.owner.as_deref());
+    let dispatch_hold = request.dispatch_hold.unwrap_or(dispatch_blocked);
+    let available_now = request
+        .available_now
+        .unwrap_or(!dispatch_blocked && !dispatch_hold);
+    let dimension_profile = AssetDimensionProfile::from_create_request(request);
+    let dimension_summary = asset_dimension_summary(&dimension_profile);
+    let dimensions = (!dimension_summary.is_empty()).then_some(dimension_summary);
+    let weight_capacity = request
+        .weight_capacity_lbs
+        .map(|value| format!("{value} lb"));
+    let capability_flags = AssetCapabilityFlags::from_create_request(request);
+    let capabilities = asset_capability_badges(&capability_flags);
+    let capabilities = (!capabilities.is_empty()).then_some(capabilities);
+
+    sqlx::query_scalar::<_, Uuid>(
+        r#"
+        insert into assets (
+            id, company_name, unit_number, asset_type, status, status_reason,
+            ownership_type, owner, lessor, lease_start, lease_end,
+            equipment_class, equipment_type, capabilities, operational_capabilities,
+            terminal, home_base, yard, operating_region, available_now, available_after,
+            dispatch_hold, dispatch_blocked, vin_or_serial, plate, plate_state,
+            dimensions, weight_capacity, length_inches, width_inches, height_inches,
+            door_width_inches, door_height_inches, weight_capacity_lbs, pallet_capacity,
+            volume_capacity_cuft, temperature_min_f, temperature_max_f, reefer_capable,
+            hazmat_capable, liftgate, pallet_jack, straps, e_track, team_capable,
+            temperature_controlled, high_value_capable, oversized_capable
+        )
+        values (
+            $1, $2, $3, $4, $5, $6,
+            $7, $8, $9, $10::date, $11::date,
+            $12, $13, $14, $15,
+            $16, $17, $18, $19, $20, $21::timestamptz,
+            $22, $23, $24, $25, $26,
+            $27, $28, $29, $30, $31,
+            $32, $33, $34, $35,
+            $36, $37, $38, $39,
+            $40, $41, $42, $43, $44, $45,
+            $46, $47, $48
+        )
+        returning id
+        "#,
+    )
+    .bind(asset_id)
+    .bind(company_name)
+    .bind(&unit_number)
+    .bind(&asset_type)
+    .bind(&status)
+    .bind(&status_reason)
+    .bind(&ownership_type)
+    .bind(&owner)
+    .bind(&lessor)
+    .bind(&lease_start)
+    .bind(&lease_end)
+    .bind(&equipment_class)
+    .bind(&equipment_type)
+    .bind(&capabilities)
+    .bind(&operational_capabilities)
+    .bind(&terminal)
+    .bind(&home_base)
+    .bind(&yard)
+    .bind(&operating_region)
+    .bind(available_now)
+    .bind(&available_after)
+    .bind(dispatch_hold)
+    .bind(dispatch_blocked)
+    .bind(normalize_asset_text(row.vin_or_serial.as_deref()))
+    .bind(normalize_asset_text(row.plate.as_deref()))
+    .bind(normalize_asset_text(row.plate_state.as_deref()))
+    .bind(&dimensions)
+    .bind(&weight_capacity)
+    .bind(dimension_profile.length_inches)
+    .bind(dimension_profile.width_inches)
+    .bind(dimension_profile.height_inches)
+    .bind(dimension_profile.door_width_inches)
+    .bind(dimension_profile.door_height_inches)
+    .bind(dimension_profile.weight_capacity_lbs)
+    .bind(dimension_profile.pallet_capacity)
+    .bind(dimension_profile.volume_capacity_cuft)
+    .bind(dimension_profile.temperature_min_f)
+    .bind(dimension_profile.temperature_max_f)
+    .bind(capability_flags.reefer)
+    .bind(capability_flags.hazmat)
+    .bind(capability_flags.liftgate)
+    .bind(capability_flags.pallet_jack)
+    .bind(capability_flags.straps)
+    .bind(capability_flags.e_track)
+    .bind(capability_flags.team_capable)
+    .bind(capability_flags.temperature_controlled)
+    .bind(capability_flags.high_value_capable)
+    .bind(capability_flags.oversized_capable)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+async fn asset_import_existing_unit_numbers(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    values: &[(usize, String)],
+) -> Result<Vec<String>, sqlx::Error> {
+    let values = values
+        .iter()
+        .map(|(_, value)| value.clone())
+        .collect::<Vec<_>>();
+    if values.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar::<_, String>(
+        r#"
+        select distinct lower(trim(unit_number))
+        from assets
+        where company_name = $1
+          and lower(trim(unit_number)) = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(values)
+    .fetch_all(db)
+    .await
+}
+
+fn parse_asset_import_csv(csv: &str) -> Result<Vec<Vec<String>>, &'static str> {
+    if csv.trim().is_empty() {
+        return Err("asset_import_csv_required");
+    }
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut cell = String::new();
+    let mut chars = csv.chars().peekable();
+    let mut in_quotes = false;
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if in_quotes && chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => {
+                row.push(cell.trim().to_string());
+                cell.clear();
+            }
+            '\n' if !in_quotes => {
+                row.push(cell.trim_end_matches('\r').trim().to_string());
+                cell.clear();
+                rows.push(row);
+                row = Vec::new();
+            }
+            _ => cell.push(ch),
+        }
+    }
+    if in_quotes {
+        return Err("asset_import_csv_quote_unclosed");
+    }
+    row.push(cell.trim_end_matches('\r').trim().to_string());
+    if row.iter().any(|cell| !cell.is_empty()) {
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn asset_import_header_map(headers: &[String]) -> HashMap<String, usize> {
+    headers
+        .iter()
+        .enumerate()
+        .map(|(index, header)| (header.clone(), index))
+        .collect()
+}
+
+fn asset_import_header_token(value: &str) -> String {
+    value
+        .trim()
+        .trim_start_matches('\u{feff}')
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+}
+
+fn asset_import_cell(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    field: &str,
+) -> Option<String> {
+    header_map
+        .get(field)
+        .and_then(|index| row.get(*index))
+        .and_then(|value| normalize_asset_text(Some(value)))
+}
+
+fn asset_import_bool_cell(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    field: &str,
+) -> Option<bool> {
+    asset_import_cell(row, header_map, field)
+        .as_deref()
+        .map(|value| {
+            matches!(
+                asset_import_token(Some(value)).as_deref(),
+                Some("true" | "yes" | "y" | "1")
+            )
+        })
+}
+
+fn asset_import_vin_or_serial(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+) -> Option<String> {
+    asset_import_cell(row, header_map, "vin_or_serial")
+        .or_else(|| asset_import_cell(row, header_map, "vin"))
+        .or_else(|| asset_import_cell(row, header_map, "serial"))
+}
+
+fn validate_asset_import_vin_or_serial(
+    row_number: usize,
+    value: &str,
+    errors: &mut Vec<AssetImportValidationError>,
+) {
+    let normalized = value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if normalized.len() == 17
+        && !normalized.chars().all(|ch| {
+            ch.is_ascii_digit() || matches!(ch, 'A'..='Z') && !matches!(ch, 'I' | 'O' | 'Q')
+        })
+    {
+        errors.push(asset_import_error(
+            row_number,
+            "vin_or_serial",
+            "asset_import_invalid_vin",
+        ));
+    } else if !(3..=40).contains(&normalized.len()) {
+        errors.push(asset_import_error(
+            row_number,
+            "vin_or_serial",
+            "asset_import_invalid_serial",
+        ));
+    }
+}
+
+fn validate_asset_import_plate(
+    row_number: usize,
+    value: &str,
+    errors: &mut Vec<AssetImportValidationError>,
+) {
+    let normalized = value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect::<String>();
+    if !(2..=12).contains(&normalized.len()) {
+        errors.push(asset_import_error(
+            row_number,
+            "plate",
+            "asset_import_invalid_plate",
+        ));
+    }
+}
+
+fn validate_asset_import_capabilities(
+    row_number: usize,
+    value: &str,
+    errors: &mut Vec<AssetImportValidationError>,
+) {
+    for capability in value
+        .split([';', '|', ','])
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if normalize_asset_import_capability(Some(capability)).is_none() {
+            errors.push(asset_import_error(
+                row_number,
+                "capabilities",
+                "asset_import_invalid_capability",
+            ));
+        }
+    }
+}
+
+fn normalize_asset_import_capability(value: Option<&str>) -> Option<&'static str> {
+    match asset_import_token(value)?.as_str() {
+        "reefer" | "reefer_capable" | "refrigerated" => Some("reefer_capable"),
+        "hazmat" | "hazmat_capable" => Some("hazmat_capable"),
+        "liftgate" => Some("liftgate"),
+        "pallet_jack" => Some("pallet_jack"),
+        "straps" => Some("straps"),
+        "e_track" | "etrack" => Some("e_track"),
+        "team" | "team_capable" => Some("team_capable"),
+        "temperature_controlled" | "temp_controlled" => Some("temperature_controlled"),
+        "high_value" | "high_value_capable" => Some("high_value_capable"),
+        "oversized" | "oversized_capable" => Some("oversized_capable"),
+        _ => None,
+    }
+}
+
+fn asset_import_token(value: Option<&str>) -> Option<String> {
+    normalize_asset_text(value).map(|value| value.replace([' ', '-'], "_").to_ascii_lowercase())
+}
+
+fn normalize_asset_unit_number(value: Option<&str>) -> Option<String> {
+    normalize_asset_text(value).map(|value| value.to_ascii_lowercase())
+}
+
+fn asset_import_error(row_number: usize, field: &str, code: &str) -> AssetImportValidationError {
+    AssetImportValidationError {
+        row_number,
+        field: field.to_string(),
+        code: code.to_string(),
+    }
+}
+
+fn asset_import_error_field(code: &str) -> &'static str {
+    match code {
+        "asset_unit_number_required" | "asset_unit_number_duplicate" => "unit_number",
+        "asset_type_required" | "invalid_asset_equipment_class" => "asset_type",
+        "asset_status_required" | "invalid_asset_status" | "asset_status_reason_required" => {
+            "status"
+        }
+        "asset_ownership_type_required" | "invalid_asset_ownership_type" => "ownership_type",
+        "asset_lease_date_invalid" | "asset_lease_end_before_start" => "lease_end",
+        "asset_available_after_invalid" => "available_after",
+        "asset_equipment_class_required" => "equipment_class",
+        "asset_terminal_or_owner_required" => "terminal",
+        "asset_dimension_value_invalid" => "dimensions",
+        _ => "row",
+    }
+}
+
+fn asset_import_rejected_rows(errors: &[AssetImportValidationError]) -> usize {
+    let mut rows = Vec::new();
+    for error in errors {
+        if error.row_number > 1 && !rows.contains(&error.row_number) {
+            rows.push(error.row_number);
+        }
+    }
+    rows.len()
+}
+
+fn asset_import_validation_token(csv: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"asset-import-validate-v1:");
+    hasher.update(csv.as_bytes());
+    let digest = hasher.finalize();
+    hex::encode(digest)[..32].to_string()
+}
+
+fn asset_import_idempotency_key(
+    headers: &HeaderMap,
+    request: &AssetImportRequest,
+) -> Option<String> {
+    headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .or(request.idempotency_key.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn asset_import_idempotency_key_valid(value: &str) -> bool {
+    (8..=128).contains(&value.len())
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
+}
+
+async fn fetch_asset_import_idempotency_replay(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    idempotency_key: &str,
+) -> Result<Option<AssetImportReplay>, sqlx::Error> {
+    let filters = sqlx::query_scalar::<_, Value>(
+        r#"
+        select filters
+        from search_audit_log
+        where company_name = $1
+          and scope = 'assets'
+          and operation = 'asset_import'
+          and filters->>'idempotency_key' = $2
+        order by created_at desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(idempotency_key)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(filters.and_then(asset_import_replay_from_audit_filters))
+}
+
+fn asset_import_replay_from_audit_filters(filters: Value) -> Option<AssetImportReplay> {
+    let request_hash = filters.get("request_hash")?.as_str()?.to_string();
+    let response = filters.get("response")?.clone();
+    let response = serde_json::from_value::<AssetImportResponse>(response).ok()?;
+    Some(AssetImportReplay {
+        request_hash,
+        response,
+    })
+}
+
+fn asset_import_request_hash(csv: &str, validation_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"asset-import-request-v1:");
+    hasher.update(validation_token.as_bytes());
+    hasher.update(b":");
+    hasher.update(csv.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn asset_import_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    response: &AssetImportResponse,
+    request_hash: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "operation": "asset_import",
+            "validation_token": response.validation_token,
+            "idempotency_key": response.idempotency_key,
+            "request_hash": request_hash,
+            "accepted_count": response.accepted_count,
+            "rejected_count": response.rejected_count,
+            "created_count": response.created_count,
+            "created_asset_ids": response.created_asset_ids,
+            "response": response,
+            "changed_fields": ["asset_import"],
+        }),
+        response.created_count,
+        1,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/assets/import")
+    .with_operation("asset_import")
+    .with_record(Some("asset_import"), None)
+    .with_correlation_id(correlation_id)
+}
+
+async fn write_asset_import_audit_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: SearchAuditEvent,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(INSERT_SEARCH_AUDIT_SQL)
+        .bind(Uuid::new_v4())
+        .bind(event.user_id)
+        .bind(event.company_name)
+        .bind(event.route)
+        .bind(event.operation)
+        .bind(event.result_type)
+        .bind(event.record_id)
+        .bind(event.source)
+        .bind(event.success)
+        .bind(event.correlation_id)
+        .bind(event.query)
+        .bind(event.scope)
+        .bind(event.filters.to_string())
+        .bind(event.result_count)
+        .bind(event.duration_ms)
+        .execute(&mut **tx)
+        .await
+        .map(|_| ())
+}
+
+async fn asset_list_records(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    filters: &AssetDirectoryFilters,
+) -> Result<Vec<AssetRecord>, sqlx::Error> {
+    let order_by = asset_export_order_by(&filters.sort);
+    let sql = format!(
+        r#"
+        select
+            a.id::text as id,
+            a.unit_number,
+            a.asset_type,
+            a.status,
+            a.status_reason,
+            a.current_location,
+            a.assigned_driver,
+            a.assigned_carrier,
+            a.terminal,
+            a.home_base,
+            a.yard,
+            a.operating_region,
+            a.current_load,
+            a.next_planned_load,
+            a.available_now,
+            a.available_after::text as available_after,
+            a.out_of_service_reason,
+            a.maintenance_hold,
+            a.compliance_hold,
+            a.dispatch_hold,
+            a.location_confidence,
+            a.last_known_location,
+            a.equipment_type,
+            a.vin_or_serial,
+            a.plate,
+            a.compliance_flags,
+            a.maintenance_due,
+            a.last_inspection,
+            a.last_movement,
+            a.owner,
+            a.risk_flags,
+            null::text as setup_blockers,
+            a.updated_at::text as updated_at,
+            a.plate_state,
+            a.make,
+            a.model,
+            a.year,
+            a.equipment_class,
+            a.dimensions,
+            a.weight_capacity,
+            a.length_inches,
+            a.width_inches,
+            a.height_inches,
+            a.door_width_inches,
+            a.door_height_inches,
+            a.weight_capacity_lbs,
+            a.pallet_capacity,
+            a.volume_capacity_cuft,
+            a.temperature_min_f,
+            a.temperature_max_f,
+            a.capabilities,
+            a.operational_capabilities,
+            a.reefer_capable,
+            a.hazmat_capable,
+            a.liftgate,
+            a.pallet_jack,
+            a.straps,
+            a.e_track,
+            a.team_capable,
+            a.temperature_controlled,
+            a.high_value_capable,
+            a.oversized_capable,
+            a.ownership_type,
+            a.lease_start::text as lease_start,
+            a.lease_end::text as lease_end,
+            a.lessor,
+            a.ownership_notes,
+            a.ownership_cost,
+            a.dispatch_blocked
+        from assets a
+        where a.company_name = $1
+            and ($2::text is null or lower(a.asset_type) = lower($2))
+            and ($3::text is null or lower(a.status) = lower($3))
+            and ($4::text is null or lower(coalesce(a.equipment_type, a.equipment_class)) = lower($4))
+            and ($5::text is null or lower(coalesce(a.terminal, '')) = lower($5))
+            and ($6::text is null or lower(coalesce(a.operating_region, '')) = lower($6))
+            and ($7::text is null or lower(coalesce(a.ownership_type, '')) = lower($7))
+            and (
+                $8::text is null
+                or (
+                    $8 = 'assigned'
+                    and (
+                        nullif(trim(coalesce(a.assigned_driver, '')), '') is not null
+                        or nullif(trim(coalesce(a.assigned_carrier, '')), '') is not null
+                        or nullif(trim(coalesce(a.current_load, '')), '') is not null
+                    )
+                )
+                or (
+                    $8 = 'unassigned'
+                    and nullif(trim(coalesce(a.assigned_driver, '')), '') is null
+                    and nullif(trim(coalesce(a.assigned_carrier, '')), '') is null
+                    and nullif(trim(coalesce(a.current_load, '')), '') is null
+                )
+            )
+            and (
+                $9::text is null
+                or ($9 = 'due' and nullif(trim(coalesce(a.maintenance_due, '')), '') is not null)
+                or ($9 = 'overdue' and lower(coalesce(a.maintenance_due, '')) like '%overdue%')
+                or ($9 = 'clear' and nullif(trim(coalesce(a.maintenance_due, '')), '') is null)
+            )
+            and (not $10::boolean or lower(coalesce(a.compliance_flags, '')) like '%expired%')
+            and (not $11::boolean or coalesce(a.reefer_capable, false))
+            and (not $12::boolean or coalesce(a.hazmat_capable, false))
+            and (not $13::boolean or coalesce(a.available_now, false))
+            and (not $14::boolean or coalesce(a.maintenance_hold, false))
+            and (not $15::boolean or coalesce(a.compliance_hold, false))
+            and (not $16::boolean or coalesce(a.dispatch_hold, false))
+            and ($17::text is null or lower(coalesce(a.location_confidence, '')) = lower($17))
+            and (
+                not $18::boolean
+                or lower(coalesce(a.status, '')) = 'out_of_service'
+                or nullif(trim(coalesce(a.out_of_service_reason, '')), '') is not null
+            )
+            and (not $19::boolean or lower(coalesce(a.status, '')) = 'retired')
+        {order_by}
+        limit $20 offset $21
+        "#
+    );
+
+    sqlx::query_as::<_, AssetRecord>(&sql)
+        .bind(company_name)
+        .bind(filters.asset_type.as_deref())
+        .bind(filters.status.as_deref())
+        .bind(filters.equipment_type.as_deref())
+        .bind(filters.terminal.as_deref())
+        .bind(filters.operating_region.as_deref())
+        .bind(filters.ownership_type.as_deref())
+        .bind(filters.assigned_state.as_deref())
+        .bind(filters.maintenance_due.as_deref())
+        .bind(filters.expired_compliance)
+        .bind(filters.reefer_capable)
+        .bind(filters.hazmat_capable)
+        .bind(filters.available_now)
+        .bind(filters.maintenance_hold)
+        .bind(filters.compliance_hold)
+        .bind(filters.dispatch_hold)
+        .bind(filters.location_confidence.as_deref())
+        .bind(filters.out_of_service)
+        .bind(filters.retired)
+        .bind(filters.limit)
+        .bind(filters.cursor)
+        .fetch_all(db)
+        .await
+}
+
+fn redact_asset_list_records(assets: &mut [AssetRecord], user: &AuthUser) {
+    for asset in assets {
+        redact_asset_ownership_financials(asset, user);
+    }
+}
+
+async fn asset_export_records(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    filters: &AssetDirectoryFilters,
+) -> Result<Vec<AssetExportRecord>, sqlx::Error> {
+    let order_by = asset_export_order_by(&filters.sort);
+    let sql = format!(
+        r#"
+        select
+            a.id::text as id,
+            a.unit_number,
+            a.asset_type,
+            a.status,
+            a.status_reason,
+            a.terminal,
+            a.home_base,
+            a.yard,
+            a.operating_region,
+            a.assigned_driver,
+            a.assigned_carrier,
+            a.current_load,
+            a.next_planned_load,
+            a.available_now,
+            a.available_after::text as available_after,
+            a.maintenance_hold,
+            a.compliance_hold,
+            a.dispatch_hold,
+            a.location_confidence,
+            a.current_location,
+            a.last_known_location,
+            a.vin_or_serial,
+            a.plate,
+            a.plate_state,
+            a.equipment_class,
+            a.equipment_type,
+            a.capabilities,
+            a.reefer_capable,
+            a.hazmat_capable,
+            a.ownership_type,
+            a.owner,
+            a.lessor,
+            a.lease_start::text as lease_start,
+            a.lease_end::text as lease_end,
+            a.ownership_notes,
+            a.ownership_cost,
+            atp.provider_key,
+            atp.device_id as telematics_device_id,
+            a.compliance_flags,
+            a.maintenance_due,
+            a.last_inspection,
+            a.last_movement,
+            a.risk_flags,
+            a.updated_at::text as updated_at
+        from assets a
+        left join asset_tracking_provider_profiles atp
+            on atp.company_name = a.company_name and atp.asset_id = a.id
+        where a.company_name = $1
+            and ($2::text is null or lower(a.asset_type) = lower($2))
+            and ($3::text is null or lower(a.status) = lower($3))
+            and ($4::text is null or lower(coalesce(a.equipment_type, a.equipment_class)) = lower($4))
+            and ($5::text is null or lower(coalesce(a.terminal, '')) = lower($5))
+            and ($6::text is null or lower(coalesce(a.operating_region, '')) = lower($6))
+            and ($7::text is null or lower(coalesce(a.ownership_type, '')) = lower($7))
+            and (
+                $8::text is null
+                or (
+                    $8 = 'assigned'
+                    and (
+                        nullif(trim(coalesce(a.assigned_driver, '')), '') is not null
+                        or nullif(trim(coalesce(a.assigned_carrier, '')), '') is not null
+                        or nullif(trim(coalesce(a.current_load, '')), '') is not null
+                    )
+                )
+                or (
+                    $8 = 'unassigned'
+                    and nullif(trim(coalesce(a.assigned_driver, '')), '') is null
+                    and nullif(trim(coalesce(a.assigned_carrier, '')), '') is null
+                    and nullif(trim(coalesce(a.current_load, '')), '') is null
+                )
+            )
+            and (
+                $9::text is null
+                or ($9 = 'due' and nullif(trim(coalesce(a.maintenance_due, '')), '') is not null)
+                or ($9 = 'overdue' and lower(coalesce(a.maintenance_due, '')) like '%overdue%')
+                or ($9 = 'clear' and nullif(trim(coalesce(a.maintenance_due, '')), '') is null)
+            )
+            and (not $10::boolean or lower(coalesce(a.compliance_flags, '')) like '%expired%')
+            and (not $11::boolean or coalesce(a.reefer_capable, false))
+            and (not $12::boolean or coalesce(a.hazmat_capable, false))
+            and (not $13::boolean or coalesce(a.available_now, false))
+            and (not $14::boolean or coalesce(a.maintenance_hold, false))
+            and (not $15::boolean or coalesce(a.compliance_hold, false))
+            and (not $16::boolean or coalesce(a.dispatch_hold, false))
+            and ($17::text is null or lower(coalesce(a.location_confidence, '')) = lower($17))
+            and (
+                not $18::boolean
+                or lower(coalesce(a.status, '')) = 'out_of_service'
+                or nullif(trim(coalesce(a.out_of_service_reason, '')), '') is not null
+            )
+            and (not $19::boolean or lower(coalesce(a.status, '')) = 'retired')
+        {order_by}
+        limit $20 offset $21
+        "#
+    );
+
+    sqlx::query_as::<_, AssetExportRecord>(&sql)
+        .bind(company_name)
+        .bind(filters.asset_type.as_deref())
+        .bind(filters.status.as_deref())
+        .bind(filters.equipment_type.as_deref())
+        .bind(filters.terminal.as_deref())
+        .bind(filters.operating_region.as_deref())
+        .bind(filters.ownership_type.as_deref())
+        .bind(filters.assigned_state.as_deref())
+        .bind(filters.maintenance_due.as_deref())
+        .bind(filters.expired_compliance)
+        .bind(filters.reefer_capable)
+        .bind(filters.hazmat_capable)
+        .bind(filters.available_now)
+        .bind(filters.maintenance_hold)
+        .bind(filters.compliance_hold)
+        .bind(filters.dispatch_hold)
+        .bind(filters.location_confidence.as_deref())
+        .bind(filters.out_of_service)
+        .bind(filters.retired)
+        .bind(filters.limit)
+        .bind(filters.cursor)
+        .fetch_all(db)
+        .await
+}
+
+fn asset_export_order_by(sort: &str) -> &'static str {
+    match sort {
+        "unit_number_desc" => "order by lower(a.unit_number) desc, a.id desc",
+        "status_asc" => "order by lower(coalesce(a.status, '')) asc, lower(a.unit_number) asc",
+        "status_desc" => "order by lower(coalesce(a.status, '')) desc, lower(a.unit_number) asc",
+        "asset_type_asc" => {
+            "order by lower(coalesce(a.asset_type, '')) asc, lower(a.unit_number) asc"
+        }
+        "asset_type_desc" => {
+            "order by lower(coalesce(a.asset_type, '')) desc, lower(a.unit_number) asc"
+        }
+        "terminal_asc" => "order by lower(coalesce(a.terminal, '')) asc, lower(a.unit_number) asc",
+        "terminal_desc" => {
+            "order by lower(coalesce(a.terminal, '')) desc, lower(a.unit_number) asc"
+        }
+        "maintenance_due_asc" => {
+            "order by lower(coalesce(a.maintenance_due, '')) asc, lower(a.unit_number) asc"
+        }
+        "maintenance_due_desc" => {
+            "order by lower(coalesce(a.maintenance_due, '')) desc, lower(a.unit_number) asc"
+        }
+        "inspection_date_asc" => {
+            "order by lower(coalesce(a.last_inspection, '')) asc, lower(a.unit_number) asc"
+        }
+        "inspection_date_desc" => {
+            "order by lower(coalesce(a.last_inspection, '')) desc, lower(a.unit_number) asc"
+        }
+        "last_movement_asc" => {
+            "order by lower(coalesce(a.last_movement, '')) asc, lower(a.unit_number) asc"
+        }
+        "last_movement_desc" => {
+            "order by lower(coalesce(a.last_movement, '')) desc, lower(a.unit_number) asc"
+        }
+        "owner_asc" => "order by lower(coalesce(a.owner, '')) asc, lower(a.unit_number) asc",
+        "owner_desc" => "order by lower(coalesce(a.owner, '')) desc, lower(a.unit_number) asc",
+        "updated_asc" => "order by a.updated_at asc, lower(a.unit_number) asc",
+        "updated_desc" => "order by a.updated_at desc, lower(a.unit_number) asc",
+        _ => "order by lower(a.unit_number) asc, a.id asc",
+    }
+}
+
+fn assets_export_csv(assets: &[AssetExportRecord], user: &AuthUser) -> String {
+    let headers = asset_export_included_fields();
+    let mut csv = headers
+        .iter()
+        .map(|header| asset_export_csv_cell(header))
+        .collect::<Vec<_>>()
+        .join(",");
+    csv.push('\n');
+
+    for asset in assets {
+        let asset = redact_asset_export_record(asset.clone(), user);
+        let values = [
+            asset.id,
+            asset.unit_number,
+            asset.asset_type.unwrap_or_default(),
+            asset.status.unwrap_or_default(),
+            asset.status_reason.unwrap_or_default(),
+            asset.terminal.unwrap_or_default(),
+            asset.home_base.unwrap_or_default(),
+            asset.yard.unwrap_or_default(),
+            asset.operating_region.unwrap_or_default(),
+            asset.assigned_driver.unwrap_or_default(),
+            asset.assigned_carrier.unwrap_or_default(),
+            asset.current_load.unwrap_or_default(),
+            asset.next_planned_load.unwrap_or_default(),
+            asset
+                .available_now
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            asset.available_after.unwrap_or_default(),
+            asset
+                .maintenance_hold
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            asset
+                .compliance_hold
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            asset
+                .dispatch_hold
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            asset.location_confidence.unwrap_or_default(),
+            asset.current_location.unwrap_or_default(),
+            asset.last_known_location.unwrap_or_default(),
+            asset.vin_or_serial.unwrap_or_default(),
+            asset.plate.unwrap_or_default(),
+            asset.plate_state.unwrap_or_default(),
+            asset.equipment_class.unwrap_or_default(),
+            asset.equipment_type.unwrap_or_default(),
+            asset.capabilities.unwrap_or_default(),
+            asset
+                .reefer_capable
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            asset
+                .hazmat_capable
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            asset.ownership_type.unwrap_or_default(),
+            asset.owner.unwrap_or_default(),
+            asset.lessor.unwrap_or_default(),
+            asset.lease_start.unwrap_or_default(),
+            asset.lease_end.unwrap_or_default(),
+            asset.ownership_notes.unwrap_or_default(),
+            asset.ownership_cost.unwrap_or_default(),
+            asset.provider_key.unwrap_or_default(),
+            asset.telematics_device_id.unwrap_or_default(),
+            asset.compliance_flags.unwrap_or_default(),
+            asset.maintenance_due.unwrap_or_default(),
+            asset.last_inspection.unwrap_or_default(),
+            asset.last_movement.unwrap_or_default(),
+            asset.risk_flags.unwrap_or_default(),
+            asset.updated_at.unwrap_or_default(),
+        ];
+        csv.push_str(
+            &values
+                .iter()
+                .map(|value| asset_export_csv_cell(value))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        csv.push('\n');
+    }
+
+    csv
+}
+
+fn redact_asset_export_record(mut asset: AssetExportRecord, user: &AuthUser) -> AssetExportRecord {
+    if !asset_can_export_precise_location(user) {
+        asset.current_location = asset.current_location.map(|_| "[redacted]".to_string());
+        asset.last_known_location = asset.last_known_location.map(|_| "[redacted]".to_string());
+    }
+    if !asset_can_export_provider_fields(user) {
+        asset.provider_key = asset.provider_key.map(|_| "[redacted]".to_string());
+        asset.telematics_device_id = asset.telematics_device_id.map(|_| "[redacted]".to_string());
+    }
+    if !asset_can_export_sensitive_ownership_fields(user) {
+        asset.lessor = asset.lessor.map(|_| "[redacted]".to_string());
+        asset.lease_start = asset.lease_start.map(|_| "[redacted]".to_string());
+        asset.lease_end = asset.lease_end.map(|_| "[redacted]".to_string());
+        asset.ownership_notes = asset.ownership_notes.map(|_| "[redacted]".to_string());
+    }
+    if !asset_can_export_cost_fields(user) {
+        asset.ownership_cost = asset.ownership_cost.map(|_| "[redacted]".to_string());
+    }
+    asset
+}
+
+fn asset_can_export_cost_fields(user: &AuthUser) -> bool {
+    asset_can_view_utilization_financials(user) || has_permission(user, "assets.export.sensitive")
+}
+
+fn asset_can_export_precise_location(user: &AuthUser) -> bool {
+    asset_can_view_precise_asset_location(user) || has_permission(user, "assets.export.sensitive")
+}
+
+fn asset_can_export_provider_fields(user: &AuthUser) -> bool {
+    has_permission(user, "assets.telematics.precise")
+        || has_permission(user, "assets.export.sensitive")
+        || has_permission(user, "assets.sensitive")
+        || has_permission(user, "assets.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn asset_can_export_sensitive_ownership_fields(user: &AuthUser) -> bool {
+    has_permission(user, "assets.export.sensitive")
+        || has_permission(user, "assets.sensitive")
+        || has_permission(user, "assets.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn asset_export_redacted_fields(user: &AuthUser) -> Vec<&'static str> {
+    let mut fields = Vec::new();
+    if !asset_can_export_precise_location(user) {
+        fields.extend(["current_location", "last_known_location"]);
+    }
+    if !asset_can_export_provider_fields(user) {
+        fields.extend(["provider_key", "telematics_device_id"]);
+    }
+    if !asset_can_export_sensitive_ownership_fields(user) {
+        fields.extend(["lessor", "lease_start", "lease_end", "ownership_notes"]);
+    }
+    if !asset_can_export_cost_fields(user) {
+        fields.push("ownership_cost");
+    }
+    fields
+}
+
+fn asset_export_included_fields() -> Vec<&'static str> {
+    vec![
+        "id",
+        "unit_number",
+        "asset_type",
+        "status",
+        "status_reason",
+        "terminal",
+        "home_base",
+        "yard",
+        "operating_region",
+        "assigned_driver",
+        "assigned_carrier",
+        "current_load",
+        "next_planned_load",
+        "available_now",
+        "available_after",
+        "maintenance_hold",
+        "compliance_hold",
+        "dispatch_hold",
+        "location_confidence",
+        "current_location",
+        "last_known_location",
+        "vin_or_serial",
+        "plate",
+        "plate_state",
+        "equipment_class",
+        "equipment_type",
+        "capabilities",
+        "reefer_capable",
+        "hazmat_capable",
+        "ownership_type",
+        "owner",
+        "lessor",
+        "lease_start",
+        "lease_end",
+        "ownership_notes",
+        "ownership_cost",
+        "provider_key",
+        "telematics_device_id",
+        "compliance_flags",
+        "maintenance_due",
+        "last_inspection",
+        "last_movement",
+        "risk_flags",
+        "updated_at",
+    ]
+}
+
+fn asset_export_csv_cell(value: &str) -> String {
+    let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
+    let formula_safe = match normalized.chars().next() {
+        Some('=') | Some('+') | Some('-') | Some('@') => format!("'{normalized}"),
+        _ => normalized,
+    };
+    if formula_safe.contains(',') || formula_safe.contains('"') || formula_safe.contains('\n') {
+        format!("\"{}\"", formula_safe.replace('"', "\"\""))
+    } else {
+        formula_safe
+    }
+}
+
+const ASSET_EXPORT_CONTENT_DISPOSITION: &str = r#"attachment; filename="saber-assets-export.csv""#;
+
+fn asset_export_csv_response(csv: String) -> Response {
+    let mut response = csv.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static(ASSET_EXPORT_CONTENT_DISPOSITION),
+    );
+    response
+}
+
+fn asset_export_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    query: &AssetListQuery,
+    result_count: usize,
+    fields_included: &[&str],
+    fields_redacted: &[&str],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "route": "GET /api/assets/export",
+            "operation": "asset_export",
+            "limit": query.limit,
+            "cursor": query.cursor,
+            "sort": query.sort.as_deref(),
+            "active_filters": {
+                "asset_type": query.asset_type.as_deref(),
+                "status": query.status.as_deref(),
+                "equipment_type": query.equipment_type.as_deref(),
+                "terminal": query.terminal.as_deref(),
+                "operating_region": query.operating_region.as_deref(),
+                "ownership_type": query.ownership_type.as_deref(),
+                "assigned_state": query.assigned_state.as_deref(),
+                "maintenance_due": query.maintenance_due.as_deref(),
+                "expired_compliance": query.expired_compliance,
+                "reefer_capable": query.reefer_capable,
+                "hazmat_capable": query.hazmat_capable,
+                "available_now": query.available_now,
+                "maintenance_hold": query.maintenance_hold,
+                "compliance_hold": query.compliance_hold,
+                "dispatch_hold": query.dispatch_hold,
+                "location_confidence": query.location_confidence.as_deref(),
+                "out_of_service": query.out_of_service,
+                "retired": query.retired,
+            },
+            "fields_included": fields_included,
+            "fields_redacted": fields_redacted,
+            "changed_fields": ["asset_export"],
+        }),
+        result_count,
+        1,
+    )
+    .for_company(Some(company_name))
+    .with_route("GET /api/assets/export")
+    .with_operation("asset_export")
+    .with_record(Some("asset_export"), None)
+    .with_correlation_id(correlation_id)
+}
+
 const ASSET_DUPLICATE_UNIT_SQL: &str = r#"
 select exists (
     select 1
@@ -9619,6 +11678,50 @@ async fn fetch_asset_risk_evidence(
     .bind(asset_id)
     .fetch_optional(db)
     .await
+}
+
+async fn fetch_asset_detail_audit_summary(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    limit: i64,
+) -> Result<AssetDetailAuditSummary, sqlx::Error> {
+    let row = sqlx::query_as::<_, AssetDetailAuditSummaryRow>(
+        r#"
+        with recent_asset_audit as (
+            select operation, created_at
+            from search_audit_log
+            where company_name = $1
+              and scope = 'assets'
+              and record_type = 'asset'
+              and record_id = $2
+              and route like '%/api/assets%'
+            order by created_at desc, id desc
+            limit $3
+        )
+        select count(*)::bigint as recent_event_count,
+               max(created_at)::text as last_event_at,
+               coalesce(
+                   array_agg(distinct operation order by operation)
+                       filter (where operation is not null),
+                   array[]::text[]
+               ) as operations
+        from recent_asset_audit
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id.to_string())
+    .bind(limit)
+    .fetch_one(db)
+    .await?;
+
+    Ok(AssetDetailAuditSummary {
+        recent_event_count: row.recent_event_count,
+        last_event_at: row.last_event_at,
+        operations: row.operations,
+        audit_route: format!("/assets/{asset_id}/audit"),
+        bounded_by: limit,
+    })
 }
 
 async fn fetch_asset_setup_completeness_evidence(
@@ -15533,6 +17636,10 @@ fn asset_maintenance_filter(value: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::api::permissions::{
+        ASSETS_ADMIN, ASSETS_COST, ASSETS_EXPORT, ASSETS_READ, SEARCH_NETWORK,
+    };
+
     #[test]
     fn asset_shell_route_is_auth_scoped_and_empty_until_storage_exists() {
         let source = include_str!("assets.rs");
@@ -15684,6 +17791,740 @@ mod tests {
     }
 
     #[test]
+    fn asset_import_validation_route_contract_is_validation_only() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/import/validate\"",
+            "post(validate_asset_import)",
+            "AssetImportValidateRequest",
+            "AssetImportValidateResponse",
+            "AssetImportValidationError",
+            "validate_asset_import_csv",
+            "asset_import_existing_unit_numbers",
+            "created_count: 0",
+            "validation_only: true",
+            "asset_import_duplicate_lookup_failed",
+            "asset_import_duplicate_unit_number",
+            "asset_import_duplicate_existing_unit_number",
+            "asset_import_invalid_vin",
+            "asset_import_invalid_plate",
+            "asset_import_invalid_date",
+            "asset_import_invalid_capability",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing asset import contract {expected}"
+            );
+        }
+
+        let handler = source
+            .split("async fn validate_asset_import")
+            .nth(1)
+            .expect("validate handler exists")
+            .split("async fn create_asset")
+            .next()
+            .expect("handler block");
+        assert!(!handler.contains("write_search_audit"));
+        assert!(!handler.contains("insert into assets"));
+
+        for expected in [
+            "POST /api/assets/import/validate",
+            "row-level",
+            "created_count: 0",
+            "validation_token",
+            "asset_import_duplicate_existing_unit_number",
+            "without creating assets",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_import_validation_reports_row_level_errors_without_created_count() {
+        let csv = "unit_number,asset_type,status,ownership_type,equipment_class,terminal,vin_or_serial,plate,lease_start,lease_end,capabilities\nTRK-1,tractor,available,owned,tractor,DFW,1M8GDM9AXKP042788,AB123,2026-01-01,2026-12-31,reefer;hazmat\nTRK-1,tractor,available,borrowed,tractor,,1M8GDM9AXKP04278I,A,2026-99-99,2026-01-01,warp_drive";
+        let rows = super::parse_asset_import_csv(csv).unwrap();
+        let headers = rows[0]
+            .iter()
+            .map(|header| super::asset_import_header_token(header))
+            .collect::<Vec<_>>();
+        let header_map = super::asset_import_header_map(&headers);
+        let mut errors = super::validate_asset_import_headers(&headers, &header_map);
+        let mut units = Vec::new();
+
+        for (index, row) in rows.iter().enumerate().skip(1) {
+            super::validate_asset_import_row(index + 1, row, &header_map, &mut units, &mut errors);
+        }
+
+        assert!(errors.iter().any(|error| {
+            error.row_number == 3
+                && error.field == "unit_number"
+                && error.code == "asset_import_duplicate_unit_number"
+        }));
+        assert!(errors.iter().any(|error| {
+            error.row_number == 3
+                && error.field == "ownership_type"
+                && error.code == "invalid_asset_ownership_type"
+        }));
+        assert!(errors.iter().any(|error| {
+            error.row_number == 3
+                && error.field == "vin_or_serial"
+                && error.code == "asset_import_invalid_vin"
+        }));
+        assert!(errors.iter().any(|error| {
+            error.row_number == 3
+                && error.field == "plate"
+                && error.code == "asset_import_invalid_plate"
+        }));
+        assert!(errors.iter().any(|error| {
+            error.row_number == 3
+                && error.field == "lease_start"
+                && error.code == "asset_import_invalid_date"
+        }));
+        assert!(errors.iter().any(|error| {
+            error.row_number == 3
+                && error.field == "capabilities"
+                && error.code == "asset_import_invalid_capability"
+        }));
+        assert_eq!(super::asset_import_rejected_rows(&errors), 1);
+        assert_eq!(units.len(), 2);
+        assert_eq!(super::asset_import_validation_token(csv).len(), 32);
+    }
+
+    #[test]
+    fn asset_import_execution_route_requires_token_idempotency_and_audit() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/import\", post(import_assets)",
+            "AssetImportRequest",
+            "AssetImportResponse",
+            "asset_import_validation_token_required",
+            "asset_import_validation_token_invalid",
+            "asset_import_idempotency_key_required",
+            "invalid_asset_import_idempotency_key",
+            "asset_import_idempotency_conflict",
+            "asset_import_idempotency_lookup_failed",
+            "asset_import_validation_failed",
+            "execute_asset_import",
+            "insert_asset_import_asset",
+            "write_asset_import_audit_in_transaction",
+            "INSERT_SEARCH_AUDIT_SQL",
+            "fetch_asset_import_idempotency_replay",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing asset import execution contract {expected}"
+            );
+        }
+
+        for expected in [
+            "POST /api/assets/import",
+            "validation token",
+            "idempotency key",
+            "replayed: true",
+            "asset_import_audit_failed",
+            "created_asset_ids",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_import_idempotency_hash_and_audit_replay_are_stable() {
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(45),
+            email: "assets@saber.test".to_string(),
+            display_name: "Asset Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let csv = "unit_number,asset_type,status,ownership_type,equipment_class,terminal\nTRK-45,tractor,available,owned,tractor,DFW";
+        let token = super::asset_import_validation_token(csv);
+        let request_hash = super::asset_import_request_hash(csv, &token);
+        let response = super::AssetImportResponse {
+            validation_only: false,
+            imported: true,
+            replayed: false,
+            validation_token: token.clone(),
+            idempotency_key: "asset-import-45".to_string(),
+            accepted_count: 1,
+            rejected_count: 0,
+            created_count: 1,
+            created_asset_ids: vec![uuid::Uuid::from_u128(450)],
+            errors: Vec::new(),
+        };
+
+        assert!(super::asset_import_idempotency_key_valid("asset-import-45"));
+        assert!(!super::asset_import_idempotency_key_valid("short"));
+        assert_ne!(
+            request_hash,
+            super::asset_import_request_hash(csv, "wrong-token")
+        );
+
+        let event = super::asset_import_audit_event(
+            &actor,
+            "Saber Logistics",
+            &response,
+            &request_hash,
+            Some("corr-asset-import"),
+        );
+        assert_eq!(event.route.as_str(), "POST /api/assets/import");
+        assert_eq!(event.operation.as_str(), "asset_import");
+        assert_eq!(event.result_count, 1);
+        assert_eq!(event.filters["idempotency_key"], "asset-import-45");
+        assert_eq!(event.filters["request_hash"], request_hash);
+        assert_eq!(event.filters["created_count"], 1);
+
+        let replay = super::asset_import_replay_from_audit_filters(event.filters)
+            .expect("audit replay can be reconstructed");
+        assert_eq!(replay.request_hash, request_hash);
+        assert_eq!(replay.response, response);
+    }
+
+    #[test]
+    fn asset_export_route_respects_filters_permissions_redaction_and_audit() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/export\", get(export_assets)",
+            "AssetExportRecord",
+            "asset_export_records",
+            "assets_export_csv",
+            "asset_export_csv_cell",
+            "asset_export_csv_response",
+            "asset_export_audit_event",
+            "asset_export_audit_failed",
+            "asset_export_query_failed",
+            "asset_can_export_cost_fields",
+            "asset_can_export_precise_location",
+            "asset_can_export_provider_fields",
+            "asset_can_export_sensitive_ownership_fields",
+            "asset_tracking_provider_profiles",
+            "provider_key",
+            "telematics_device_id",
+            "current_location",
+            "last_known_location",
+            "ownership_cost",
+            "text/csv; charset=utf-8",
+            "attachment; filename=\"saber-assets-export.csv\"",
+            "\"operation\": \"asset_export\"",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing asset export source contract {expected}"
+            );
+        }
+
+        let record = super::AssetExportRecord {
+            id: uuid::Uuid::from_u128(451).to_string(),
+            unit_number: "TRK-451".to_string(),
+            asset_type: Some("tractor".to_string()),
+            status: Some("available".to_string()),
+            status_reason: None,
+            terminal: Some("DFW".to_string()),
+            home_base: Some("Dallas".to_string()),
+            yard: Some("Yard A".to_string()),
+            operating_region: Some("South".to_string()),
+            assigned_driver: None,
+            assigned_carrier: None,
+            current_load: None,
+            next_planned_load: Some("LD-900".to_string()),
+            available_now: Some(true),
+            available_after: None,
+            maintenance_hold: Some(false),
+            compliance_hold: Some(false),
+            dispatch_hold: Some(false),
+            location_confidence: Some("gps".to_string()),
+            current_location: Some("32.7767,-96.7970".to_string()),
+            last_known_location: Some("Dallas, TX".to_string()),
+            vin_or_serial: Some("1M8GDM9AXKP042788".to_string()),
+            plate: Some("ABC123".to_string()),
+            plate_state: Some("TX".to_string()),
+            equipment_class: Some("tractor".to_string()),
+            equipment_type: Some("sleeper".to_string()),
+            capabilities: Some("reefer, hazmat".to_string()),
+            reefer_capable: Some(true),
+            hazmat_capable: Some(true),
+            ownership_type: Some("leased".to_string()),
+            owner: Some("Fleet Ops".to_string()),
+            lessor: Some("LeaseCo".to_string()),
+            lease_start: Some("2026-01-01".to_string()),
+            lease_end: Some("2026-12-31".to_string()),
+            ownership_notes: Some("Lease reviewed".to_string()),
+            ownership_cost: Some("$950/mo".to_string()),
+            provider_key: Some("samsara".to_string()),
+            telematics_device_id: Some("dev-451".to_string()),
+            compliance_flags: Some("clear".to_string()),
+            maintenance_due: Some("clear".to_string()),
+            last_inspection: Some("2026-05-01".to_string()),
+            last_movement: Some("2026-06-05T12:00:00Z".to_string()),
+            risk_flags: Some("none".to_string()),
+            updated_at: Some("2026-06-06T10:00:00Z".to_string()),
+        };
+        let restricted = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(452),
+            email: "asset-export@saber.test".to_string(),
+            display_name: "Asset Export".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let permitted = crate::api::auth::AuthUser {
+            permissions: vec![
+                SEARCH_NETWORK.to_string(),
+                "assets.export.sensitive".to_string(),
+            ],
+            ..restricted.clone()
+        };
+
+        let restricted_csv = super::assets_export_csv(std::slice::from_ref(&record), &restricted);
+        assert!(restricted_csv.contains("[redacted]"));
+        assert!(!restricted_csv.contains("32.7767,-96.7970"));
+        assert!(!restricted_csv.contains("LeaseCo"));
+        assert!(!restricted_csv.contains("$950/mo"));
+        assert!(!restricted_csv.contains("samsara"));
+
+        let permitted_csv = super::assets_export_csv(&[record], &permitted);
+        assert!(permitted_csv.contains("32.7767,-96.7970"));
+        assert!(permitted_csv.contains("LeaseCo"));
+        assert!(permitted_csv.contains("$950/mo"));
+        assert!(permitted_csv.contains("samsara"));
+        assert_eq!(
+            super::asset_export_csv_cell("Line\r\nBreak"),
+            "\"Line\nBreak\""
+        );
+        assert_eq!(super::asset_export_csv_cell("=1+1"), "'=1+1");
+        assert_eq!(
+            super::asset_export_order_by("updated_desc"),
+            "order by a.updated_at desc, lower(a.unit_number) asc"
+        );
+
+        let query = super::AssetListQuery {
+            status: Some("available".to_string()),
+            terminal: Some("DFW".to_string()),
+            ..Default::default()
+        };
+        let event = super::asset_export_audit_event(
+            &permitted,
+            "Saber Logistics",
+            &query,
+            1,
+            &super::asset_export_included_fields(),
+            &super::asset_export_redacted_fields(&restricted),
+            Some("corr-asset-export"),
+        );
+        assert_eq!(event.route, "GET /api/assets/export");
+        assert_eq!(event.operation, "asset_export");
+        assert_eq!(event.result_count, 1);
+        assert_eq!(event.filters["active_filters"]["terminal"], "DFW");
+        assert_eq!(
+            event.filters["changed_fields"][0],
+            serde_json::json!("asset_export")
+        );
+
+        for expected in [
+            "GET  /api/assets/export",
+            "Asset export workflow",
+            "GET /api/assets/export",
+            "text/csv; charset=utf-8",
+            "saber-assets-export.csv",
+            "redacted",
+            "asset_export",
+            "asset_export_audit_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing asset export route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_permission_matrix_defines_and_enforces_route_categories() {
+        let source = include_str!("assets.rs");
+        let docs = include_str!("../../../apiroutes.md");
+        let base = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(453),
+            email: "asset-permissions@saber.test".to_string(),
+            display_name: "Asset Permissions".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: Vec::new(),
+        };
+        let legacy = crate::api::auth::AuthUser {
+            permissions: vec![SEARCH_NETWORK.to_string()],
+            ..base.clone()
+        };
+        let admin = crate::api::auth::AuthUser {
+            permissions: vec![ASSETS_ADMIN.to_string()],
+            ..base.clone()
+        };
+        let export = crate::api::auth::AuthUser {
+            permissions: vec![ASSETS_EXPORT.to_string()],
+            ..base.clone()
+        };
+
+        assert!(!super::asset_has_permission(
+            &base,
+            super::AssetPermission::Read
+        ));
+        assert!(super::asset_has_permission(
+            &legacy,
+            super::AssetPermission::Create
+        ));
+        assert!(super::asset_has_permission(
+            &admin,
+            super::AssetPermission::Retire
+        ));
+        assert!(super::asset_has_permission(
+            &export,
+            super::AssetPermission::Export
+        ));
+        assert!(!super::asset_has_permission(
+            &export,
+            super::AssetPermission::Maintenance
+        ));
+
+        for expected in [
+            "ASSETS_READ",
+            "ASSETS_CREATE",
+            "ASSETS_UPDATE",
+            "ASSETS_ASSIGN",
+            "ASSETS_MAINTENANCE",
+            "ASSETS_COMPLIANCE",
+            "ASSETS_DOCUMENT",
+            "ASSETS_TELEMATICS",
+            "ASSETS_COST",
+            "ASSETS_EXPORT",
+            "ASSETS_RETIRE",
+            "ASSETS_ADMIN",
+            "require_asset_permission(&user, AssetPermission::Read)",
+            "require_asset_permission(&user, AssetPermission::Create)",
+            "require_asset_permission(&user, AssetPermission::Update)",
+            "require_asset_permission(&user, AssetPermission::Assign)",
+            "require_asset_permission(&user, AssetPermission::Maintenance)",
+            "require_asset_permission(&user, AssetPermission::Compliance)",
+            "require_asset_permission(&user, AssetPermission::Document)",
+            "require_asset_permission(&user, AssetPermission::Telematics)",
+            "require_asset_permission(&user, AssetPermission::Cost)",
+            "require_asset_permission(&user, AssetPermission::Export)",
+            "require_asset_permission(&user, AssetPermission::Retire)",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing asset permission source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Asset permission policy",
+            "assets.read",
+            "assets.create",
+            "assets.update",
+            "assets.assign",
+            "assets.maintenance",
+            "assets.compliance",
+            "assets.document",
+            "assets.telematics",
+            "assets.cost",
+            "assets.export",
+            "assets.retire",
+            "assets.admin",
+        ] {
+            assert!(
+                docs.contains(expected),
+                "missing asset permission route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_tenant_isolation_contract_scopes_all_route_families() {
+        let source = include_str!("assets.rs");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "where id = $1 and company_name = $2",
+            "where a.company_name = $1 and a.id = $2",
+            "where company_name = $1 and asset_id = $2",
+            "where company_name = $1 and asset_id = $2 and id = $3",
+            "where company_name = $1 and id = $2",
+            "where documents.company_name = $1",
+            "document_links.company_name = documents.company_name",
+            "where atp.company_name = $1 and atp.asset_id = $2",
+            "where alh.company_name = $1 and alh.asset_id = $2",
+            "where aus.company_name = $1 and aus.asset_id = $2",
+            "where acp.company_name = $1 and acp.asset_id = $2",
+            "where aa.company_name = $1",
+            "where ai.company_name = $1",
+            "where a.company_name = $1",
+            "search_audit_log",
+            "record_id = $2",
+            "on atp.company_name = a.company_name and atp.asset_id = a.id",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing tenant-scoped SQL contract {expected}"
+            );
+        }
+
+        for expected in [
+            "fetch_asset_record(db, company_name, id)",
+            "asset_detail_response(db, company_name, id, &user",
+            "fetch_asset_record(db, company_name, candidate_id)",
+            "Ok(None) => return api_error(StatusCode::NOT_FOUND, \"not_found\")",
+            "Ok(None) => api_error(StatusCode::NOT_FOUND, \"not_found\")",
+            "asset_lookup_failed",
+            "missing_company_scope",
+            "asset_export_records(db, company_name, &filters)",
+            "company_name = $1 and lower(trim(unit_number))",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing tenant isolation source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Asset tenant isolation regression coverage",
+            "cross-company",
+            "guessed ids",
+            "not_found",
+            "GET /api/assets/export",
+            "GET /api/assets/:id",
+            "GET /api/assets/:id/documents",
+            "GET /api/assets/:id/telematics",
+            "GET /api/assets/:id/maintenance",
+            "GET /api/assets/:id/compliance",
+            "GET /api/assets/:id/assignments",
+        ] {
+            assert!(
+                docs.contains(expected),
+                "missing tenant isolation route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_detail_route_contract_hydrates_bounded_sections() {
+        let source = include_str!("assets.rs");
+        let docs = include_str!("../../../apiroutes.md");
+        let route_inventory = include_str!("mod.rs");
+
+        for expected in [
+            ".route(\"/:id\", get(get_asset_detail).patch(update_asset))",
+            "async fn get_asset_detail",
+            "AssetDetailResponse",
+            "asset_detail_response(db, company_name, id, &user",
+            "fetch_asset_record(db, company_name, asset_id)",
+            "redact_asset_ownership_financials(&mut profile, user)",
+            "fetch_asset_assignments(db, company_name, asset_id)",
+            "assignments.truncate(ASSET_DETAIL_ASSIGNMENT_LIMIT)",
+            "fetch_asset_maintenance_summary(db, company_name, asset_id)",
+            "fetch_asset_compliance_summary(db, company_name, asset_id)",
+            "fetch_asset_documents(db, company_name, asset_id)",
+            "take(ASSET_DETAIL_DOCUMENT_LIMIT)",
+            "fetch_asset_tracking_provider_profile(db, company_name, asset_id)",
+            "fetch_asset_telematics_read_model(db, company_name, asset_id)",
+            "fetch_asset_location_history(db, company_name, asset_id, ASSET_DETAIL_LOCATION_LIMIT)",
+            "fetch_asset_utilization_summary(db, company_name, asset_id)",
+            "fetch_asset_load_history(db, company_name, asset_id, ASSET_DETAIL_LOAD_HISTORY_LIMIT)",
+            "fetch_asset_risk_evidence(db, company_name, asset_id)",
+            "fetch_asset_detail_audit_summary(db, company_name, asset_id, ASSET_DETAIL_AUDIT_LIMIT)",
+            "asset_detail_query_failed",
+            "StatusCode::NOT_FOUND, \"not_found\"",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing asset detail route source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "const ASSET_DETAIL_ASSIGNMENT_LIMIT: usize = 25",
+            "const ASSET_DETAIL_DOCUMENT_LIMIT: usize = 25",
+            "const ASSET_DETAIL_LOCATION_LIMIT: i64 = 25",
+            "const ASSET_DETAIL_LOAD_HISTORY_LIMIT: i64 = 25",
+            "const ASSET_DETAIL_AUDIT_LIMIT: i64 = 10",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing bounded asset detail limit {expected}"
+            );
+        }
+
+        for expected in [
+            "Asset detail uses `GET /api/assets/:id`",
+            "profile",
+            "availability",
+            "assignments",
+            "maintenance",
+            "compliance",
+            "documents",
+            "tracking-provider profile",
+            "telematics latest state",
+            "location_history",
+            "utilization",
+            "load_history",
+            "risk_summary",
+            "audit_summary",
+            "cross-company ids return `not_found`",
+            "asset_detail_query_failed",
+        ] {
+            assert!(
+                docs.contains(expected),
+                "missing asset detail route doc {expected}"
+            );
+        }
+
+        assert!(route_inventory.contains("(Method::GET, format!(\"/api/assets/{id}\"), None)"));
+        assert!(docs.contains("GET  /api/assets/:id"));
+    }
+
+    #[test]
+    fn asset_database_table_foundation_migration_covers_imports_and_audit_events() {
+        let migration = include_str!("../../migrations/0278_asset_database_table_foundation.sql");
+        let rollback = include_str!("../../../docs/migration-rollback-classification.md");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "create table if not exists asset_import_batches",
+            "company_name text not null",
+            "validation_token text not null",
+            "idempotency_key text not null",
+            "request_hash text not null",
+            "created_asset_ids uuid[] not null default '{}'",
+            "constraint asset_import_batches_company_not_blank",
+            "create unique index if not exists asset_import_batches_company_idempotency_uidx",
+            "create table if not exists asset_audit_events",
+            "asset_id uuid references assets(id) on delete set null",
+            "route text not null",
+            "operation text not null",
+            "event_type text not null",
+            "search_audit_log_id uuid",
+            "before_snapshot jsonb",
+            "after_snapshot jsonb",
+            "changed_fields jsonb not null default '[]'::jsonb",
+            "metadata jsonb not null default '{}'::jsonb",
+            "constraint asset_audit_events_company_not_blank",
+            "create index if not exists asset_audit_events_company_asset_idx",
+            "Rollback: export asset_import_batches and asset_audit_events",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing asset database foundation migration token {expected}"
+            );
+        }
+
+        for expected in [
+            "backend/migrations/0278_asset_database_table_foundation.sql",
+            "asset import batches",
+            "asset audit event snapshots",
+            "linked search audit evidence",
+        ] {
+            assert!(
+                rollback.contains(expected),
+                "missing asset database foundation rollback token {expected}"
+            );
+        }
+
+        for expected in [
+            "Asset database table foundation",
+            "asset_import_batches",
+            "asset_audit_events",
+            "GET /api/assets/export",
+            "POST /api/assets/import",
+            "assignment routes",
+            "maintenance routes",
+            "compliance routes",
+            "document routes",
+            "telematics routes",
+            "location-history routes",
+            "no IBM deployment route",
+        ] {
+            assert!(
+                docs.contains(expected),
+                "missing asset database foundation route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_query_indexes_cover_directory_export_search_and_pagination() {
+        let migration = include_str!("../../migrations/0279_asset_query_indexes.sql");
+        let rollback = include_str!("../../../docs/migration-rollback-classification.md");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "create extension if not exists pg_trgm",
+            "assets_company_unit_number_updated_idx",
+            "assets_company_status_type_terminal_owner_idx",
+            "assets_company_equipment_status_idx",
+            "assets_company_vin_serial_idx",
+            "assets_company_plate_idx",
+            "assets_company_updated_id_idx",
+            "assets_company_current_load_idx2",
+            "assets_company_assignment_search_idx",
+            "assets_company_location_search_idx",
+            "assets_company_unit_search_idx",
+            "assets_company_vin_plate_search_idx",
+            "assets_company_terminal_owner_search_idx",
+            "assets_company_maintenance_due_text_idx",
+            "asset_maintenance_summary_company_due_plan_idx",
+            "asset_compliance_summary_company_due_plan_idx",
+            "asset_compliance_summary_company_expiration_plan_idx",
+            "asset_location_history_company_search_idx",
+            "asset_location_history_company_latest_idx2",
+            "asset_assignments_company_target_search_idx",
+            "GET /api/assets and GET /api/assets/export",
+            "Pagination performance:",
+            "Rollback: drop only the indexes in this migration",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing asset query index migration token {expected}"
+            );
+        }
+
+        for expected in [
+            "backend/migrations/0279_asset_query_indexes.sql",
+            "reversible",
+            "asset list/export",
+            "query plans remain tenant scoped",
+        ] {
+            assert!(
+                rollback.contains(expected),
+                "missing asset query index rollback token {expected}"
+            );
+        }
+
+        for expected in [
+            "Asset query indexes",
+            "backend/migrations/0279_asset_query_indexes.sql",
+            "GET /api/assets",
+            "GET /api/assets/export",
+            "VIN or serial",
+            "maintenance due",
+            "compliance due",
+            "Pagination performance",
+            "no IBM deployment route",
+        ] {
+            assert!(
+                docs.contains(expected),
+                "missing asset query index route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn asset_list_query_bounds_page_size() {
         let filters = super::AssetDirectoryFilters::from_query(super::AssetListQuery {
             limit: Some(500),
@@ -15703,6 +18544,23 @@ mod tests {
     #[test]
     fn asset_list_contract_exposes_directory_table_fields() {
         let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "asset_list_records(db, company_name, &filters)",
+            "redact_asset_list_records(&mut assets, &user)",
+            "asset_list_query_failed",
+            "database_unconfigured",
+            "where a.company_name = $1",
+            "limit $20 offset $21",
+            "AssetListResponse { assets }",
+            "sqlx::query_as::<_, AssetRecord>",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing asset list route source contract {expected}"
+            );
+        }
 
         for field in [
             "unit_number",
@@ -15753,6 +18611,52 @@ mod tests {
         ] {
             assert!(source.contains(field), "missing asset field {field}");
         }
+
+        for expected in [
+            "GET /api/assets?limit={limit}",
+            "stable `{ assets }` response envelope",
+            "same-company durable `assets` rows",
+            "asset_list_query_failed",
+            "bounded cursor pagination",
+            "whitelisted sort order",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing asset list route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_list_redacts_ownership_cost_without_financial_permission() {
+        let restricted = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(902),
+            email: "asset-list@saber.test".to_string(),
+            display_name: "Asset List".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![ASSETS_READ.to_string()],
+        };
+        let permitted = crate::api::auth::AuthUser {
+            permissions: vec![ASSETS_READ.to_string(), ASSETS_COST.to_string()],
+            ..restricted.clone()
+        };
+        let record = super::AssetRecord {
+            id: "asset-list-1".to_string(),
+            unit_number: "TRK-902".to_string(),
+            ownership_cost: Some("$1,250/mo".to_string()),
+            ..Default::default()
+        };
+
+        let mut restricted_rows = vec![record.clone()];
+        super::redact_asset_list_records(&mut restricted_rows, &restricted);
+        assert_eq!(restricted_rows[0].ownership_cost, None);
+
+        let mut permitted_rows = vec![record];
+        super::redact_asset_list_records(&mut permitted_rows, &permitted);
+        assert_eq!(
+            permitted_rows[0].ownership_cost.as_deref(),
+            Some("$1,250/mo")
+        );
     }
 
     #[test]
@@ -16150,7 +19054,7 @@ mod tests {
     fn asset_edit_route_contract_supports_controlled_updates_scope_and_audit() {
         let source = include_str!("assets.rs");
 
-        assert!(source.contains(".route(\"/:id\", patch(update_asset))"));
+        assert!(source.contains(".route(\"/:id\", get(get_asset_detail).patch(update_asset))"));
         assert!(source.contains("AssetUpdateRequest"));
         assert!(source.contains("fetch_asset_record"));
         assert!(source.contains("asset_update_changes"));

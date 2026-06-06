@@ -1289,6 +1289,8 @@ struct NewLoadDraft {
     carrier_assignment_state: String,
     required_documents: String,
     document_upload_required: bool,
+    #[serde(default)]
+    document_previews: Vec<NewLoadDocumentPreviewMetadata>,
     internal_notes: String,
 }
 
@@ -1592,6 +1594,125 @@ struct NewLoadRequirementActionRule {
 struct NewLoadDocumentRequirementsPlan {
     route: String,
     contract: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadGeneratedDocumentRow {
+    kind: String,
+    label: String,
+    source: &'static str,
+    state: &'static str,
+    last_updated: &'static str,
+    action: &'static str,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct NewLoadDocumentPreviewField {
+    label: String,
+    value: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct NewLoadDocumentPreviewMetadata {
+    document_kind: String,
+    label: String,
+    preview_route: String,
+    state: String,
+    source_signature: String,
+    financial_values_redacted: bool,
+    restricted_values_redacted: bool,
+    final_document_created: bool,
+    fields: Vec<NewLoadDocumentPreviewField>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct NewLoadGeneratedDocumentLibraryRecord {
+    load_id: String,
+    customer_id: Option<String>,
+    carrier_id: Option<String>,
+    document_kind: String,
+    label: String,
+    template_id: String,
+    version: u32,
+    state: String,
+    source_signature: String,
+    generation_route: String,
+    documents_tab_route: String,
+    duplicate_policy: String,
+    audit_reference: String,
+    created_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadGeneratedDocumentDuplicateDecision {
+    document_kind: String,
+    next_version: u32,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct NewLoadGeneratedDocumentExportAction {
+    document_kind: String,
+    label: String,
+    format: String,
+    method: &'static str,
+    route: String,
+    filename: String,
+    content_type: String,
+    content_disposition: String,
+    redacted: bool,
+    enabled: bool,
+    state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct NewLoadGeneratedDocumentPacketExportAction {
+    format: String,
+    method: &'static str,
+    route: String,
+    filename: String,
+    content_type: String,
+    content_disposition: String,
+    redacted: bool,
+    enabled: bool,
+    state: String,
+    document_count: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct NewLoadGeneratedDocumentAuditEvent {
+    action: String,
+    actor: String,
+    company: String,
+    route: String,
+    load_draft_id: Option<String>,
+    load_id: Option<String>,
+    document_kind: String,
+    label: String,
+    template_id: Option<String>,
+    version: Option<u32>,
+    changed_source_fields: Vec<String>,
+    reason: Option<String>,
+    timestamp: String,
+    correlation_id: String,
+    audit_reference: Option<String>,
+    redaction_policy: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct NewLoadGeneratedDocumentHistoryItem {
+    action: String,
+    label: String,
+    route: String,
+    load_draft_id: Option<String>,
+    load_id: Option<String>,
+    document_kind: String,
+    template_id: Option<String>,
+    version: Option<u32>,
+    reason: Option<String>,
+    timestamp: String,
+    correlation_id: String,
+    audit_reference: Option<String>,
 }
 
 impl Default for NewLoadLocationLookupState {
@@ -2160,7 +2281,6 @@ fn new_load_entered_field_count(draft: &NewLoadDraft) -> usize {
         + usize::from(draft.reefer_required)
         + usize::from(draft.team_required)
         + usize::from(draft.hazmat_required)
-        + usize::from(draft.document_upload_required)
         + draft
             .additional_stops
             .iter()
@@ -2989,6 +3109,8 @@ fn new_load_document_label(kind: &str) -> String {
         Some("bol") => "BOL".to_string(),
         Some("pod") => "POD".to_string(),
         Some("rate_confirmation") => "Rate confirmation".to_string(),
+        Some("customer_confirmation") => "Customer confirmation".to_string(),
+        Some("invoice_packet") => "Invoice packet".to_string(),
         Some("lumper_receipt") => "Lumper receipt".to_string(),
         Some("hazmat_certification") => "Hazmat certification".to_string(),
         Some(value) => value
@@ -3004,30 +3126,6 @@ fn new_load_document_label(kind: &str) -> String {
             .collect::<Vec<_>>()
             .join(" "),
         None => "Document".to_string(),
-    }
-}
-
-fn new_load_document_token_label(token: &str) -> String {
-    let words = token
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { ' ' })
-        .collect::<String>();
-    let label = words
-        .split_whitespace()
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    if label.is_empty() {
-        "Document".to_string()
-    } else {
-        label
     }
 }
 
@@ -3091,53 +3189,884 @@ fn new_load_document_requirements(
     required
 }
 
-fn new_load_optional_document_kinds(required: &[String], blocked: &[String]) -> Vec<String> {
-    ["rate_confirmation", "invoice"]
-        .into_iter()
-        .filter(|kind| {
-            let kind = kind.to_string();
-            !required.contains(&kind) && !blocked.contains(&kind)
-        })
-        .map(str::to_string)
-        .collect()
+fn new_load_generated_document_base_kinds() -> Vec<String> {
+    [
+        "bol",
+        "rate_confirmation",
+        "customer_confirmation",
+        "pod",
+        "invoice_packet",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect()
 }
 
 fn new_load_document_readiness_items(
     draft: &NewLoadDraft,
     config: Option<&NewLoadRequirementConfig>,
 ) -> Vec<(String, String)> {
-    let required = new_load_document_requirements(draft, config);
-    let blocked = new_load_invalid_document_tokens(draft)
+    new_load_generated_document_rows(draft, config)
         .into_iter()
-        .map(|token| {
-            new_load_document_kind(&token)
-                .unwrap_or_else(|| new_load_document_token_label(&token).to_ascii_lowercase())
+        .map(|row| (row.label, row.state.to_string()))
+        .collect()
+}
+
+fn new_load_generated_document_source(kind: &str, required: &[String]) -> &'static str {
+    match kind {
+        "bol" => "Load draft",
+        "rate_confirmation" => "Carrier assignment",
+        "customer_confirmation" => "Customer rules",
+        "pod" => "Delivery lifecycle",
+        "invoice_packet" => "Billing readiness",
+        _ if required.iter().any(|required_kind| required_kind == kind) => "Customer requirement",
+        _ => "Template",
+    }
+}
+
+fn new_load_generated_document_state(
+    draft: &NewLoadDraft,
+    kind: &str,
+    required: &[String],
+) -> &'static str {
+    if !required.contains(&kind.to_string())
+        && !new_load_generated_document_base_kinds()
+            .iter()
+            .any(|base| base == kind)
+    {
+        return "Needs review";
+    }
+
+    match kind {
+        "pod" => "Available after delivery",
+        "invoice_packet" => {
+            if new_load_trimmed_value(&draft.customer_rate).is_some()
+                && new_load_trimmed_value(&draft.carrier_cost).is_some()
+                && new_load_financial_errors(draft).is_empty()
+            {
+                "Ready"
+            } else {
+                "Available after billing review"
+            }
+        }
+        "rate_confirmation" => {
+            if new_load_trimmed_value(&draft.carrier).is_some()
+                || new_load_carrier_assignment_state(&draft.carrier_assignment_state)
+                    == "dispatch_ready"
+            {
+                "Ready"
+            } else {
+                "Waiting on carrier"
+            }
+        }
+        "bol" | "customer_confirmation" => {
+            if new_load_trimmed_value(&draft.customer).is_none() {
+                "Waiting on customer"
+            } else if new_load_lane_errors(draft)
+                .into_iter()
+                .any(|error| matches!(error, "origin_required" | "destination_required"))
+            {
+                "Waiting on stops"
+            } else {
+                "Ready"
+            }
+        }
+        _ => {
+            if new_load_trimmed_value(&draft.customer).is_none() {
+                "Waiting on customer"
+            } else {
+                "Needs review"
+            }
+        }
+    }
+}
+
+fn new_load_generated_document_action(state: &str) -> &'static str {
+    match state {
+        "Ready" | "Generated" | "Needs review" => "Preview",
+        "Available after delivery" => "After delivery",
+        "Available after billing review" => "After billing review",
+        "Waiting on customer" => "Finish customer",
+        "Waiting on carrier" => "Assign carrier",
+        "Waiting on stops" => "Finish stops",
+        _ => "Review",
+    }
+}
+
+fn new_load_generated_document_rows(
+    draft: &NewLoadDraft,
+    config: Option<&NewLoadRequirementConfig>,
+) -> Vec<NewLoadGeneratedDocumentRow> {
+    let mut kinds = new_load_generated_document_base_kinds();
+    let required = new_load_document_requirements(draft, config);
+    for kind in &required {
+        new_load_push_document_kind(&mut kinds, kind.clone());
+    }
+    kinds
+        .into_iter()
+        .map(|kind| {
+            let state = new_load_generated_document_state(draft, &kind, &required);
+            NewLoadGeneratedDocumentRow {
+                label: new_load_document_label(&kind),
+                source: new_load_generated_document_source(&kind, &required),
+                last_updated: "Draft",
+                action: new_load_generated_document_action(state),
+                state,
+                kind,
+            }
         })
-        .collect::<Vec<_>>();
-    let mut items = required
+        .collect::<Vec<_>>()
+}
+
+fn new_load_document_preview_template_available(kind: &str) -> bool {
+    matches!(
+        kind,
+        "bol"
+            | "rate_confirmation"
+            | "customer_confirmation"
+            | "pod"
+            | "invoice_packet"
+            | "lumper_receipt"
+            | "hazmat_certification"
+    )
+}
+
+fn new_load_preview_checksum(values: &[&str]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for value in values {
+        for byte in value.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn new_load_document_preview_source_signature(draft: &NewLoadDraft, kind: &str) -> String {
+    let checksum = new_load_preview_checksum(&[
+        kind,
+        draft.load_number.as_str(),
+        draft.customer.as_str(),
+        draft.origin.as_str(),
+        draft.destination.as_str(),
+        draft.pickup_window.as_str(),
+        draft.delivery_window.as_str(),
+        draft.equipment_type.as_str(),
+        draft.carrier.as_str(),
+        draft.carrier_assignment_state.as_str(),
+        draft.customer_rate.as_str(),
+        draft.carrier_cost.as_str(),
+        draft.fuel_surcharge.as_str(),
+        draft.internal_notes.as_str(),
+        draft.customer_contact.as_str(),
+        draft.carrier_contact.as_str(),
+        draft.driver_contact.as_str(),
+    ]);
+    format!("new-load-preview-v1:{kind}:{checksum:016x}")
+}
+
+fn new_load_document_preview_route(kind: &str) -> String {
+    format!("/loads/new#document-preview-{kind}")
+}
+
+fn new_load_document_preview_status(draft: &NewLoadDraft, kind: &str) -> &'static str {
+    let Some(kind) = new_load_document_kind(kind) else {
+        return "Preview unavailable";
+    };
+    let Some(preview) = draft
+        .document_previews
         .iter()
-        .map(|kind| (new_load_document_label(kind), "Required".to_string()))
+        .find(|preview| preview.document_kind == kind)
+    else {
+        return "Not previewed";
+    };
+    if preview.source_signature == new_load_document_preview_source_signature(draft, &kind) {
+        "Preview current"
+    } else {
+        "Preview stale"
+    }
+}
+
+fn new_load_preview_field(label: &str, value: impl Into<String>) -> NewLoadDocumentPreviewField {
+    NewLoadDocumentPreviewField {
+        label: label.to_string(),
+        value: value.into(),
+    }
+}
+
+fn new_load_document_preview_fields(
+    draft: &NewLoadDraft,
+    kind: &str,
+    permissions: &[String],
+) -> Vec<NewLoadDocumentPreviewField> {
+    let mut fields = vec![
+        new_load_preview_field(
+            "Load",
+            new_load_trimmed_value(&draft.load_number).unwrap_or("-"),
+        ),
+        new_load_preview_field(
+            "Customer",
+            new_load_trimmed_value(&draft.customer).unwrap_or("-"),
+        ),
+        new_load_preview_field(
+            "Lane",
+            match (
+                new_load_trimmed_value(&draft.origin),
+                new_load_trimmed_value(&draft.destination),
+            ) {
+                (Some(origin), Some(destination)) => format!("{origin} to {destination}"),
+                _ => "-".to_string(),
+            },
+        ),
+        new_load_preview_field(
+            "Carrier",
+            new_load_trimmed_value(&draft.carrier).unwrap_or("Unassigned"),
+        ),
+    ];
+
+    if kind == "rate_confirmation" || kind == "invoice_packet" {
+        if new_load_can_view_financials(permissions) {
+            fields.push(new_load_preview_field(
+                "Customer rate",
+                new_load_trimmed_value(&draft.customer_rate).unwrap_or("-"),
+            ));
+            fields.push(new_load_preview_field(
+                "Carrier cost",
+                new_load_trimmed_value(&draft.carrier_cost).unwrap_or("-"),
+            ));
+        } else {
+            fields.push(new_load_preview_field("Financials", "[redacted]"));
+        }
+    }
+
+    if new_load_trimmed_value(&draft.customer_contact).is_some()
+        || new_load_trimmed_value(&draft.carrier_contact).is_some()
+        || new_load_trimmed_value(&draft.driver_contact).is_some()
+        || new_load_trimmed_value(&draft.internal_notes).is_some()
+    {
+        fields.push(new_load_preview_field("Restricted fields", "[redacted]"));
+    }
+
+    fields
+}
+
+fn new_load_generate_document_preview(
+    draft: &mut NewLoadDraft,
+    kind: &str,
+    permissions: &[String],
+    config: Option<&NewLoadRequirementConfig>,
+) -> Result<NewLoadDocumentPreviewMetadata, &'static str> {
+    if !new_load_can_manage_documents(permissions) {
+        return Err("document_preview_not_permitted");
+    }
+    let kind = new_load_document_kind(kind).ok_or("document_type_invalid")?;
+    let document_known = new_load_generated_document_rows(draft, config)
+        .into_iter()
+        .any(|row| row.kind == kind);
+    if !document_known {
+        return Err("document_not_available");
+    }
+    if !new_load_document_preview_template_available(&kind) {
+        return Err("document_template_missing");
+    }
+
+    let financial_values_redacted = matches!(kind.as_str(), "rate_confirmation" | "invoice_packet")
+        && !new_load_can_view_financials(permissions);
+    let restricted_values_redacted = new_load_trimmed_value(&draft.customer_contact).is_some()
+        || new_load_trimmed_value(&draft.carrier_contact).is_some()
+        || new_load_trimmed_value(&draft.driver_contact).is_some()
+        || new_load_trimmed_value(&draft.internal_notes).is_some();
+    let preview = NewLoadDocumentPreviewMetadata {
+        document_kind: kind.clone(),
+        label: new_load_document_label(&kind),
+        preview_route: new_load_document_preview_route(&kind),
+        state: "Draft preview".to_string(),
+        source_signature: new_load_document_preview_source_signature(draft, &kind),
+        financial_values_redacted,
+        restricted_values_redacted,
+        final_document_created: false,
+        fields: new_load_document_preview_fields(draft, &kind, permissions),
+    };
+    draft
+        .document_previews
+        .retain(|existing| existing.document_kind != kind);
+    draft.document_previews.push(preview.clone());
+    Ok(preview)
+}
+
+fn new_load_generated_document_template_id(kind: &str) -> Option<String> {
+    let kind = new_load_document_kind(kind)?;
+    new_load_document_preview_template_available(&kind)
+        .then(|| format!("new-load-{kind}-v1").replace('_', "-"))
+}
+
+fn new_load_generated_document_source_signature(draft: &NewLoadDraft, kind: &str) -> String {
+    new_load_document_preview_source_signature(draft, kind)
+        .replace("new-load-preview", "new-load-generated")
+}
+
+fn new_load_generated_document_metadata_value(
+    draft: &NewLoadDraft,
+    kind: &str,
+    permissions: &[String],
+    config: Option<&NewLoadRequirementConfig>,
+) -> Option<serde_json::Value> {
+    if !new_load_can_manage_documents(permissions) {
+        return None;
+    }
+    let kind = new_load_document_kind(kind)?;
+    let row = new_load_generated_document_rows(draft, config)
+        .into_iter()
+        .find(|row| row.kind == kind && row.state == "Ready")?;
+    let template_id = new_load_generated_document_template_id(&kind)?;
+    let mut document = serde_json::Map::new();
+    document.insert(
+        "document_kind".to_string(),
+        serde_json::Value::String(kind.clone()),
+    );
+    document.insert("label".to_string(), serde_json::Value::String(row.label));
+    document.insert(
+        "template_id".to_string(),
+        serde_json::Value::String(template_id),
+    );
+    document.insert(
+        "version".to_string(),
+        serde_json::Value::Number(serde_json::Number::from(1)),
+    );
+    document.insert(
+        "state".to_string(),
+        serde_json::Value::String("ready_to_generate".to_string()),
+    );
+    document.insert(
+        "source_signature".to_string(),
+        serde_json::Value::String(new_load_generated_document_source_signature(draft, &kind)),
+    );
+    document.insert(
+        "generation_route".to_string(),
+        serde_json::Value::String(NEW_LOAD_DOCUMENTS_ATTACH_CONTRACT.to_string()),
+    );
+    document.insert(
+        "visibility_route".to_string(),
+        serde_json::Value::String("/documents?entity_type=load&entity_id=:load_id".to_string()),
+    );
+    document.insert(
+        "duplicate_policy".to_string(),
+        serde_json::Value::String("new_version_requires_reason".to_string()),
+    );
+    if let Some(customer_id) = new_load_trimmed_value(&draft.customer_id) {
+        document.insert(
+            "customer_id".to_string(),
+            serde_json::Value::String(customer_id.to_string()),
+        );
+    }
+    if let Some(carrier_id) = new_load_trimmed_value(&draft.carrier_id) {
+        document.insert(
+            "carrier_id".to_string(),
+            serde_json::Value::String(carrier_id.to_string()),
+        );
+    }
+    Some(serde_json::Value::Object(document))
+}
+
+fn new_load_generated_document_metadata_values(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+    config: Option<&NewLoadRequirementConfig>,
+) -> Vec<serde_json::Value> {
+    new_load_generated_document_rows(draft, config)
+        .into_iter()
+        .filter_map(|row| {
+            new_load_generated_document_metadata_value(draft, &row.kind, permissions, config)
+        })
+        .collect()
+}
+
+fn new_load_generated_document_library_records(
+    load_id: &str,
+    audit_reference: &str,
+    draft: &NewLoadDraft,
+    permissions: &[String],
+    config: Option<&NewLoadRequirementConfig>,
+) -> Result<Vec<NewLoadGeneratedDocumentLibraryRecord>, &'static str> {
+    if !new_load_can_manage_documents(permissions) {
+        return Err("document_generation_not_permitted");
+    }
+    let load_id = new_load_trimmed_value(load_id).ok_or("load_id_required")?;
+    let audit_reference =
+        new_load_trimmed_value(audit_reference).ok_or("audit_reference_required")?;
+    Ok(new_load_generated_document_rows(draft, config)
+        .into_iter()
+        .filter(|row| row.state == "Ready")
+        .filter_map(|row| {
+            let template_id = new_load_generated_document_template_id(&row.kind)?;
+            Some(NewLoadGeneratedDocumentLibraryRecord {
+                load_id: load_id.to_string(),
+                customer_id: new_load_trimmed_value(&draft.customer_id).map(str::to_string),
+                carrier_id: new_load_trimmed_value(&draft.carrier_id).map(str::to_string),
+                document_kind: row.kind.clone(),
+                label: row.label,
+                template_id,
+                version: 1,
+                state: "generated".to_string(),
+                source_signature: new_load_generated_document_source_signature(draft, &row.kind),
+                generation_route: NEW_LOAD_DOCUMENTS_ATTACH_CONTRACT.to_string(),
+                documents_tab_route: format!("/documents?entity_type=load&entity_id={load_id}"),
+                duplicate_policy: "new_version_requires_reason".to_string(),
+                audit_reference: audit_reference.to_string(),
+                created_at: browser_utc_now_rfc3339(),
+            })
+        })
+        .collect())
+}
+
+fn new_load_generated_document_duplicate_decision(
+    existing: &[NewLoadGeneratedDocumentLibraryRecord],
+    kind: &str,
+    reason: Option<&str>,
+    permissions: &[String],
+) -> Result<NewLoadGeneratedDocumentDuplicateDecision, &'static str> {
+    if !new_load_can_manage_documents(permissions) {
+        return Err("document_generation_not_permitted");
+    }
+    let kind = new_load_document_kind(kind).ok_or("document_type_invalid")?;
+    let existing_versions = existing
+        .iter()
+        .filter(|record| record.document_kind == kind)
+        .map(|record| record.version)
         .collect::<Vec<_>>();
-    items.extend(
-        new_load_invalid_document_tokens(draft)
-            .into_iter()
-            .map(|token| (new_load_document_token_label(&token), "Blocked".to_string())),
-    );
-    items.extend(
-        new_load_optional_document_kinds(&required, &blocked)
-            .into_iter()
-            .map(|kind| (new_load_document_label(&kind), "Optional".to_string())),
-    );
-    items
+    if existing_versions.is_empty() {
+        return Ok(NewLoadGeneratedDocumentDuplicateDecision {
+            document_kind: kind,
+            next_version: 1,
+            reason: String::new(),
+        });
+    }
+    let reason = reason
+        .and_then(new_load_trimmed_value)
+        .ok_or("document_generation_reason_required")?;
+    Ok(NewLoadGeneratedDocumentDuplicateDecision {
+        document_kind: kind,
+        next_version: existing_versions.into_iter().max().unwrap_or(0) + 1,
+        reason: reason.to_string(),
+    })
+}
+
+fn new_load_generated_documents_visible_for_load(
+    records: &[NewLoadGeneratedDocumentLibraryRecord],
+    load_id: &str,
+) -> bool {
+    let Some(load_id) = new_load_trimmed_value(load_id) else {
+        return false;
+    };
+    records.iter().any(|record| record.load_id == load_id)
+}
+
+fn new_load_safe_filename_slug(value: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in value.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+            last_dash = false;
+        } else if !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        "document".to_string()
+    } else {
+        slug
+    }
+}
+
+fn new_load_export_timestamp_slug(value: &str) -> String {
+    let slug = new_load_safe_filename_slug(value);
+    if slug == "document" {
+        "timestamp-pending".to_string()
+    } else {
+        slug
+    }
+}
+
+fn new_load_generated_document_export_formats(kind: &str) -> Vec<&'static str> {
+    match new_load_document_kind(kind).as_deref() {
+        Some("bol" | "rate_confirmation" | "customer_confirmation" | "pod") => vec!["pdf", "docx"],
+        Some("invoice_packet") => vec!["pdf", "xlsx"],
+        Some(_) => vec!["pdf"],
+        None => Vec::new(),
+    }
+}
+
+fn new_load_generated_document_export_content_type(format: &str) -> Option<&'static str> {
+    match format.trim().to_ascii_lowercase().as_str() {
+        "pdf" => Some("application/pdf"),
+        "docx" => Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        "xlsx" => Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        _ => None,
+    }
+}
+
+fn new_load_generated_document_export_extension(format: &str) -> Option<&'static str> {
+    match format.trim().to_ascii_lowercase().as_str() {
+        "pdf" => Some("pdf"),
+        "docx" => Some("docx"),
+        "xlsx" => Some("xlsx"),
+        _ => None,
+    }
+}
+
+fn new_load_can_export_generated_documents(permissions: &[String]) -> bool {
+    new_load_can_manage_documents(permissions) && has_load_permission(permissions, "loads.export")
+}
+
+fn new_load_generated_document_export_is_redacted(
+    record: &NewLoadGeneratedDocumentLibraryRecord,
+    permissions: &[String],
+) -> bool {
+    matches!(
+        record.document_kind.as_str(),
+        "rate_confirmation" | "invoice_packet"
+    ) && !new_load_can_view_financials(permissions)
+}
+
+fn new_load_generated_document_export_filename(
+    draft: &NewLoadDraft,
+    record: &NewLoadGeneratedDocumentLibraryRecord,
+    format: &str,
+) -> Result<String, &'static str> {
+    let extension = new_load_generated_document_export_extension(format)
+        .ok_or("document_export_format_unsupported")?;
+    let load = new_load_trimmed_value(&draft.load_number)
+        .map(new_load_safe_filename_slug)
+        .unwrap_or_else(|| new_load_safe_filename_slug(&record.load_id));
+    let customer = new_load_trimmed_value(&draft.customer)
+        .map(new_load_safe_filename_slug)
+        .unwrap_or_else(|| "customer".to_string());
+    let kind = new_load_safe_filename_slug(&record.document_kind);
+    let timestamp = new_load_export_timestamp_slug(&record.created_at);
+    Ok(format!(
+        "{load}_{customer}_{kind}_v{}_{timestamp}.{extension}",
+        record.version
+    ))
+}
+
+fn new_load_generated_document_packet_export_filename(
+    draft: &NewLoadDraft,
+    record: &NewLoadGeneratedDocumentLibraryRecord,
+    format: &str,
+) -> Result<String, &'static str> {
+    let extension = new_load_generated_document_export_extension(format)
+        .ok_or("document_export_format_unsupported")?;
+    let load = new_load_trimmed_value(&draft.load_number)
+        .map(new_load_safe_filename_slug)
+        .unwrap_or_else(|| new_load_safe_filename_slug(&record.load_id));
+    let customer = new_load_trimmed_value(&draft.customer)
+        .map(new_load_safe_filename_slug)
+        .unwrap_or_else(|| "customer".to_string());
+    let timestamp = new_load_export_timestamp_slug(&record.created_at);
+    Ok(format!(
+        "{load}_{customer}_generated-documents_packet_{timestamp}.{extension}"
+    ))
+}
+
+fn new_load_generated_document_export_action(
+    records: &[NewLoadGeneratedDocumentLibraryRecord],
+    kind: &str,
+    format: &str,
+    draft: &NewLoadDraft,
+    permissions: &[String],
+) -> Result<NewLoadGeneratedDocumentExportAction, &'static str> {
+    if !new_load_can_export_generated_documents(permissions) {
+        return Err("document_export_not_permitted");
+    }
+    let kind = new_load_document_kind(kind).ok_or("document_type_invalid")?;
+    let format = format.trim().to_ascii_lowercase();
+    if !new_load_generated_document_export_formats(&kind).contains(&format.as_str()) {
+        return Err("document_export_format_unsupported");
+    }
+    let content_type = new_load_generated_document_export_content_type(&format)
+        .ok_or("document_export_format_unsupported")?;
+    let record = records
+        .iter()
+        .find(|record| record.document_kind == kind)
+        .ok_or("document_export_not_ready")?;
+    let filename = new_load_generated_document_export_filename(draft, record, &format)?;
+    Ok(NewLoadGeneratedDocumentExportAction {
+        document_kind: kind,
+        label: record.label.clone(),
+        format: format.clone(),
+        method: "POST",
+        route: format!(
+            "/api/loadboard/loads/{}/documents/{}/export?format={}",
+            record.load_id, record.document_kind, format
+        ),
+        content_disposition: format!("attachment; filename=\"{filename}\""),
+        filename,
+        content_type: content_type.to_string(),
+        redacted: new_load_generated_document_export_is_redacted(record, permissions),
+        enabled: true,
+        state: "Ready".to_string(),
+    })
+}
+
+fn new_load_generated_document_packet_export_action(
+    records: &[NewLoadGeneratedDocumentLibraryRecord],
+    format: &str,
+    draft: &NewLoadDraft,
+    permissions: &[String],
+) -> Result<NewLoadGeneratedDocumentPacketExportAction, &'static str> {
+    if !new_load_can_export_generated_documents(permissions) {
+        return Err("document_export_not_permitted");
+    }
+    let format = format.trim().to_ascii_lowercase();
+    if format != "pdf" {
+        return Err("document_export_format_unsupported");
+    }
+    let content_type = new_load_generated_document_export_content_type(&format)
+        .ok_or("document_export_format_unsupported")?;
+    let Some(first) = records.first() else {
+        return Err("document_export_not_ready");
+    };
+    let filename = new_load_generated_document_packet_export_filename(draft, first, &format)?;
+    Ok(NewLoadGeneratedDocumentPacketExportAction {
+        format: format.clone(),
+        method: "POST",
+        route: format!(
+            "/api/loadboard/loads/{}/documents/export-packet?format={}",
+            first.load_id, format
+        ),
+        content_disposition: format!("attachment; filename=\"{filename}\""),
+        filename,
+        content_type: content_type.to_string(),
+        redacted: records
+            .iter()
+            .any(|record| new_load_generated_document_export_is_redacted(record, permissions)),
+        enabled: true,
+        state: "Ready".to_string(),
+        document_count: records.len(),
+    })
+}
+
+fn new_load_generated_document_packet_export_empty_state(
+    records: &[NewLoadGeneratedDocumentLibraryRecord],
+    format: &str,
+    draft: &NewLoadDraft,
+    permissions: &[String],
+) -> NewLoadGeneratedDocumentPacketExportAction {
+    match new_load_generated_document_packet_export_action(records, format, draft, permissions) {
+        Ok(action) => action,
+        Err("document_export_not_ready") => NewLoadGeneratedDocumentPacketExportAction {
+            format: format.trim().to_ascii_lowercase(),
+            method: "POST",
+            state: "No generated documents ready".to_string(),
+            enabled: false,
+            ..Default::default()
+        },
+        Err("document_export_not_permitted") => NewLoadGeneratedDocumentPacketExportAction {
+            format: format.trim().to_ascii_lowercase(),
+            method: "POST",
+            state: "Not permitted".to_string(),
+            enabled: false,
+            ..Default::default()
+        },
+        Err(_) => NewLoadGeneratedDocumentPacketExportAction {
+            format: format.trim().to_ascii_lowercase(),
+            method: "POST",
+            state: "Format not available".to_string(),
+            enabled: false,
+            ..Default::default()
+        },
+    }
+}
+
+fn new_load_generated_document_audit_actions() -> Vec<&'static str> {
+    vec![
+        "preview",
+        "generate",
+        "regenerate",
+        "export",
+        "send",
+        "discard",
+        "template_missing",
+    ]
+}
+
+fn new_load_generated_document_audit_action(action: &str) -> Option<&'static str> {
+    let action = action.trim();
+    new_load_generated_document_audit_actions()
+        .into_iter()
+        .find(|candidate| *candidate == action)
+}
+
+fn new_load_generated_document_audit_route(
+    action: &str,
+    record: Option<&NewLoadGeneratedDocumentLibraryRecord>,
+    kind: &str,
+) -> String {
+    match (action, record) {
+        ("generate", Some(record)) => format!("/api/loadboard/loads/{}/documents", record.load_id),
+        ("regenerate", Some(record)) => {
+            format!(
+                "/api/loadboard/loads/{}/documents/{}",
+                record.load_id, record.document_kind
+            )
+        }
+        ("export", Some(record)) => {
+            format!(
+                "/api/loadboard/loads/{}/documents/{}/export",
+                record.load_id, record.document_kind
+            )
+        }
+        ("send", Some(record)) => {
+            format!(
+                "/api/loadboard/loads/{}/documents/{}/send",
+                record.load_id, record.document_kind
+            )
+        }
+        _ => {
+            let _ = kind;
+            "/loads/new#generated-documents".to_string()
+        }
+    }
+}
+
+fn new_load_generated_document_changed_source_fields(
+    draft: &NewLoadDraft,
+    kind: &str,
+) -> Vec<String> {
+    let mut fields = Vec::new();
+    if new_load_trimmed_value(&draft.load_number).is_some() {
+        fields.push("load_number");
+    }
+    if new_load_trimmed_value(&draft.customer).is_some()
+        || new_load_trimmed_value(&draft.customer_id).is_some()
+    {
+        fields.push("customer");
+    }
+    if new_load_trimmed_value(&draft.po_number).is_some()
+        || new_load_trimmed_value(&draft.bol_number).is_some()
+        || new_load_trimmed_value(&draft.pro_number).is_some()
+        || new_load_trimmed_value(&draft.pickup_number).is_some()
+        || new_load_trimmed_value(&draft.delivery_number).is_some()
+        || new_load_trimmed_value(&draft.custom_references).is_some()
+    {
+        fields.push("references");
+    }
+    if new_load_trimmed_value(&draft.origin).is_some()
+        || new_load_trimmed_value(&draft.destination).is_some()
+        || new_load_trimmed_value(&draft.pickup_window).is_some()
+        || new_load_trimmed_value(&draft.delivery_window).is_some()
+    {
+        fields.push("lane");
+    }
+    if new_load_trimmed_value(&draft.equipment_type).is_some() {
+        fields.push("equipment");
+    }
+    if new_load_trimmed_value(&draft.carrier).is_some()
+        || new_load_trimmed_value(&draft.carrier_id).is_some()
+        || new_load_trimmed_value(&draft.carrier_assignment_state).is_some()
+    {
+        fields.push("carrier_assignment");
+    }
+    if new_load_trimmed_value(&draft.required_documents).is_some() {
+        fields.push("required_documents");
+    }
+    if matches!(kind, "rate_confirmation" | "invoice_packet")
+        && (new_load_trimmed_value(&draft.customer_rate).is_some()
+            || new_load_trimmed_value(&draft.carrier_cost).is_some())
+    {
+        fields.push("financial_fields");
+    }
+    fields.sort_unstable();
+    fields.dedup();
+    fields.into_iter().map(str::to_string).collect()
+}
+
+fn new_load_generated_document_audit_event(
+    action: &str,
+    draft: &NewLoadDraft,
+    record: Option<&NewLoadGeneratedDocumentLibraryRecord>,
+    kind: &str,
+    actor: &str,
+    company: &str,
+    reason: Option<&str>,
+    correlation_id: &str,
+    permissions: &[String],
+) -> Result<NewLoadGeneratedDocumentAuditEvent, &'static str> {
+    let action =
+        new_load_generated_document_audit_action(action).ok_or("document_audit_action_invalid")?;
+    let kind = new_load_document_kind(kind).ok_or("document_type_invalid")?;
+    let actor = new_load_trimmed_value(actor).ok_or("document_audit_actor_required")?;
+    let company = new_load_trimmed_value(company).ok_or("document_audit_company_required")?;
+    let correlation_id =
+        new_load_trimmed_value(correlation_id).ok_or("document_audit_correlation_required")?;
+    if matches!(action, "export") {
+        if !new_load_can_export_generated_documents(permissions) {
+            return Err("document_audit_not_permitted");
+        }
+    } else if !new_load_can_manage_documents(permissions) {
+        return Err("document_audit_not_permitted");
+    }
+    let record = record.filter(|record| record.document_kind == kind);
+    let template_id = record
+        .map(|record| record.template_id.clone())
+        .or_else(|| new_load_generated_document_template_id(&kind));
+    Ok(NewLoadGeneratedDocumentAuditEvent {
+        action: action.to_string(),
+        actor: actor.to_string(),
+        company: company.to_string(),
+        route: new_load_generated_document_audit_route(action, record, &kind),
+        load_draft_id: new_load_trimmed_value(&draft.load_number)
+            .map(new_load_safe_filename_slug)
+            .map(|slug| format!("draft-{slug}")),
+        load_id: record.map(|record| record.load_id.clone()),
+        document_kind: kind.clone(),
+        label: new_load_document_label(&kind),
+        template_id,
+        version: record.map(|record| record.version),
+        changed_source_fields: new_load_generated_document_changed_source_fields(draft, &kind),
+        reason: reason.and_then(new_load_trimmed_value).map(str::to_string),
+        timestamp: browser_utc_now_rfc3339(),
+        correlation_id: correlation_id.to_string(),
+        audit_reference: record.map(|record| record.audit_reference.clone()),
+        redaction_policy: "metadata_only_no_document_body_no_sensitive_values".to_string(),
+    })
+}
+
+fn new_load_generated_document_history(
+    events: &[NewLoadGeneratedDocumentAuditEvent],
+    permissions: &[String],
+) -> Result<Vec<NewLoadGeneratedDocumentHistoryItem>, &'static str> {
+    if !new_load_can_manage_documents(permissions) {
+        return Err("document_history_not_permitted");
+    }
+    Ok(events
+        .iter()
+        .map(|event| NewLoadGeneratedDocumentHistoryItem {
+            action: event.action.clone(),
+            label: event.label.clone(),
+            route: event.route.clone(),
+            load_draft_id: event.load_draft_id.clone(),
+            load_id: event.load_id.clone(),
+            document_kind: event.document_kind.clone(),
+            template_id: event.template_id.clone(),
+            version: event.version,
+            reason: event.reason.clone(),
+            timestamp: event.timestamp.clone(),
+            correlation_id: event.correlation_id.clone(),
+            audit_reference: event.audit_reference.clone(),
+        })
+        .collect())
 }
 
 fn new_load_document_errors(draft: &NewLoadDraft) -> Vec<&'static str> {
     let mut errors = Vec::new();
     if !new_load_invalid_document_tokens(draft).is_empty() {
         errors.push("invalid_required_document_type");
-    }
-    if draft.document_upload_required {
-        errors.push("required_document_upload_required");
     }
     errors
 }
@@ -3146,7 +4075,6 @@ fn new_load_document_dispatch_blockers(draft: &NewLoadDraft) -> Vec<String> {
     new_load_document_errors(draft)
         .into_iter()
         .map(|error| match error {
-            "required_document_upload_required" => "Document upload required",
             _ => "Document readiness blocked",
         })
         .map(str::to_string)
@@ -3247,7 +4175,6 @@ fn new_load_map_error(
         "carrier_required" => "carrier",
         "carrier_equipment_mismatch" => "carrier_equipment",
         "carrier_compliance_failed" | "carrier_compliance_missing" => "carrier_compliance_state",
-        "required_document_upload_required" => "document_upload_required",
         _ => "form",
     };
     let section = match code {
@@ -3443,7 +4370,6 @@ fn new_load_review_issue_label(code: &str) -> &'static str {
         "carrier_equipment_mismatch" => "Carrier equipment does not match this load.",
         "carrier_compliance_failed" => "Carrier compliance must be cleared.",
         "carrier_compliance_missing" => "Carrier compliance is missing.",
-        "required_document_upload_required" => "Upload required documents before creating.",
         "invalid_required_document_type" => "Remove unsupported document types.",
         "loads_permission_forbidden" => "Your account cannot create loads.",
         "pickup_window_missing" => "Pickup time can be added before create.",
@@ -3489,7 +4415,6 @@ fn new_load_review_issue_area(item: &NewLoadReviewItem) -> String {
         "carrier" => "Carrier",
         "carrier_equipment" => "Carrier equipment",
         "carrier_compliance_state" => "Carrier compliance",
-        "document_upload_required" => "Documents",
         "required_documents" => "Documents",
         "create" => "Permission",
         _ => "Form",
@@ -3707,7 +4632,6 @@ fn new_load_required_field_order() -> Vec<&'static str> {
         "customer_rate",
         "carrier_cost",
         "additional_stops",
-        "document_upload_required",
     ]
 }
 
@@ -4021,12 +4945,6 @@ fn new_load_create_payload(
     if draft.hazmat_required {
         payload.insert("hazmat_required".to_string(), serde_json::Value::Bool(true));
     }
-    if new_load_can_manage_documents(permissions) && draft.document_upload_required {
-        payload.insert(
-            "document_upload_required".to_string(),
-            serde_json::Value::Bool(true),
-        );
-    }
     if draft.source_already_created {
         payload.insert(
             "source_already_created".to_string(),
@@ -4058,6 +4976,14 @@ fn new_load_create_payload(
                     .collect(),
             ),
         );
+        let generated_documents =
+            new_load_generated_document_metadata_values(draft, permissions, document_config);
+        if !generated_documents.is_empty() {
+            payload.insert(
+                "generated_documents".to_string(),
+                serde_json::Value::Array(generated_documents),
+            );
+        }
     }
 
     for (key, value) in new_load_financial_payload(draft, permissions) {
@@ -13055,7 +13981,6 @@ pub fn NewLoadPage() -> impl IntoView {
 
         primary_count
             + usize::from(draft.source_already_created)
-            + usize::from(draft.document_upload_required)
             + draft
                 .additional_stops
                 .iter()
@@ -14143,16 +15068,45 @@ pub fn NewLoadPage() -> impl IntoView {
                         </summary>
                         {move || if new_load_can_manage_documents(&user_permissions.get()) {
                             view! {
-                                <label>"Required documents"<textarea prop:value=move || draft.get().required_documents on:input=move |event| draft.update(|next| next.required_documents = event_target_value(&event))></textarea></label>
-                                <label>"Upload before create"<input id="new-load-field-document-upload-required" type="checkbox" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "document_upload_required") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "document_upload_required").unwrap_or_default() prop:checked=move || draft.get().document_upload_required on:change=move |event| draft.update(|next| next.document_upload_required = event_target_checked(&event))/>
-                                    <span id="new-load-error-document-upload-required" class="new-load-field-error">{move || new_load_field_error_code(&draft.get(), &user_permissions.get(), "document_upload_required").unwrap_or("")}</span>
-                                </label>
-                                <div class="new-load-mini-table" role="table" aria-label="Document readiness">
-                                    <div role="row"><span role="columnheader">"Document"</span><span role="columnheader">"State"</span></div>
+                                <div class="new-load-mini-table new-load-generated-documents" role="table" aria-label="Generated documents">
+                                    <div role="row"><span role="columnheader">"Document"</span><span role="columnheader">"Source"</span><span role="columnheader">"Status"</span><span role="columnheader">"Last updated"</span><span role="columnheader">"Actions"</span></div>
                                     {move || {
                                         let config = document_requirement_config.get();
-                                        new_load_document_readiness_items(&draft.get(), config.as_ref()).into_iter().map(|(label, state)| view! {
-                                        <div role="row"><span role="cell">{label}</span><span role="cell">{state}</span></div>
+                                        new_load_generated_document_rows(&draft.get(), config.as_ref()).into_iter().map(|row| view! {
+                                        {
+                                            let preview_kind = row.kind.clone();
+                                            let preview_kind_for_status = row.kind.clone();
+                                            let preview_action = row.action;
+                                            let preview_disabled = row.action != "Preview";
+                                            view! {
+                                                <div role="row" data-document-kind=row.kind>
+                                                    <span role="cell">{row.label}</span>
+                                                    <span role="cell">{row.source}</span>
+                                                    <span role="cell">{row.state}</span>
+                                                    <span role="cell">{move || new_load_document_preview_status(&draft.get(), &preview_kind_for_status)}</span>
+                                                    <span role="cell">
+                                                        <button
+                                                            type="button"
+                                                            disabled=preview_disabled
+                                                            on:click=move |_| {
+                                                                let permissions = user_permissions.get_untracked();
+                                                                let config = document_requirement_config.get_untracked();
+                                                                draft.update(|next| {
+                                                                    let _ = new_load_generate_document_preview(
+                                                                        next,
+                                                                        &preview_kind,
+                                                                        &permissions,
+                                                                        config.as_ref(),
+                                                                    );
+                                                                });
+                                                            }
+                                                        >
+                                                            {preview_action}
+                                                        </button>
+                                                    </span>
+                                                </div>
+                                            }
+                                        }
                                     }).collect_view()
                                     }}
                                 </div>
@@ -14495,7 +15449,6 @@ mod tests {
                 "customer_rate",
                 "carrier_cost",
                 "additional_stops",
-                "document_upload_required",
             ]
         );
 
@@ -15252,13 +16205,32 @@ mod tests {
         assert_eq!(
             new_load_document_readiness_items(&draft, Some(&company_config)),
             vec![
-                ("BOL".to_string(), "Required".to_string()),
-                ("POD".to_string(), "Required".to_string()),
-                ("Rate confirmation".to_string(), "Required".to_string()),
-                ("Lumper receipt".to_string(), "Required".to_string()),
-                ("Customer Packet".to_string(), "Required".to_string()),
-                ("Hazmat certification".to_string(), "Required".to_string()),
-                ("Invoice".to_string(), "Optional".to_string()),
+                ("BOL".to_string(), "Waiting on customer".to_string()),
+                (
+                    "Rate confirmation".to_string(),
+                    "Waiting on carrier".to_string()
+                ),
+                (
+                    "Customer confirmation".to_string(),
+                    "Waiting on customer".to_string()
+                ),
+                ("POD".to_string(), "Available after delivery".to_string()),
+                (
+                    "Invoice packet".to_string(),
+                    "Available after billing review".to_string()
+                ),
+                (
+                    "Lumper receipt".to_string(),
+                    "Waiting on customer".to_string()
+                ),
+                (
+                    "Customer Packet".to_string(),
+                    "Waiting on customer".to_string()
+                ),
+                (
+                    "Hazmat certification".to_string(),
+                    "Waiting on customer".to_string()
+                ),
             ]
         );
         assert!(new_load_document_errors(&draft).is_empty());
@@ -15293,14 +16265,8 @@ mod tests {
         );
 
         draft.document_upload_required = true;
-        assert_eq!(
-            new_load_document_errors(&draft),
-            vec!["required_document_upload_required"]
-        );
-        assert_eq!(
-            new_load_document_dispatch_blockers(&draft),
-            vec!["Document upload required".to_string()]
-        );
+        assert!(new_load_document_errors(&draft).is_empty());
+        assert!(new_load_document_dispatch_blockers(&draft).is_empty());
 
         let blank = NewLoadDraft::default();
         assert_eq!(
@@ -15315,11 +16281,20 @@ mod tests {
         assert_eq!(
             new_load_document_readiness_items(&blocked, Some(&company_config)),
             vec![
-                ("BOL".to_string(), "Required".to_string()),
-                ("POD".to_string(), "Required".to_string()),
-                ("Secret".to_string(), "Blocked".to_string()),
-                ("Rate confirmation".to_string(), "Optional".to_string()),
-                ("Invoice".to_string(), "Optional".to_string()),
+                ("BOL".to_string(), "Waiting on customer".to_string()),
+                (
+                    "Rate confirmation".to_string(),
+                    "Waiting on carrier".to_string()
+                ),
+                (
+                    "Customer confirmation".to_string(),
+                    "Waiting on customer".to_string()
+                ),
+                ("POD".to_string(), "Available after delivery".to_string()),
+                (
+                    "Invoice packet".to_string(),
+                    "Available after billing review".to_string()
+                ),
             ]
         );
         assert_eq!(
@@ -15331,6 +16306,629 @@ mod tests {
         assert_eq!(
             new_load_document_requirements(&default_blank, None),
             vec!["bol", "pod", "rate_confirmation"]
+        );
+    }
+
+    #[test]
+    fn new_load_documents_use_generated_workflow_without_upload_only_copy() {
+        let mut draft = NewLoadDraft {
+            load_number: "SBR-1001".to_string(),
+            customer: "Atlas Foods".to_string(),
+            customer_contact: "Ops Desk".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Atlanta, GA".to_string(),
+            pickup_window: "2026-06-08T08:00:00-05:00".to_string(),
+            delivery_window: "2026-06-09T13:00:00-04:00".to_string(),
+            equipment_type: "53 Reefer".to_string(),
+            required_documents: "BOL, customer confirmation".to_string(),
+            customer_rate: "2400.00".to_string(),
+            carrier_cost: "1900.00".to_string(),
+            ..Default::default()
+        };
+
+        let company_config = NewLoadRequirementConfig {
+            required_documents: vec![
+                "bol".to_string(),
+                "pod".to_string(),
+                "rate_confirmation".to_string(),
+            ],
+            action_rules: Vec::new(),
+        };
+        let items = new_load_generated_document_rows(&draft, Some(&company_config));
+        let pairs = items
+            .iter()
+            .map(|item| (item.label.as_str(), item.state))
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            pairs,
+            vec![
+                ("BOL", "Ready"),
+                ("Rate confirmation", "Waiting on carrier"),
+                ("Customer confirmation", "Ready"),
+                ("POD", "Available after delivery"),
+                ("Invoice packet", "Ready"),
+            ]
+        );
+        assert!(items.iter().all(|item| {
+            matches!(
+                item.state,
+                "Waiting on customer"
+                    | "Waiting on carrier"
+                    | "Waiting on stops"
+                    | "Ready"
+                    | "Generated"
+                    | "Needs review"
+                    | "Available after delivery"
+                    | "Available after billing review"
+            )
+        }));
+        assert!(items
+            .iter()
+            .all(|item| !matches!(item.state, "Required" | "Optional" | "Blocked")));
+
+        draft.carrier = "Blue Line Logistics".to_string();
+        draft.carrier_assignment_state = "dispatch_ready".to_string();
+        let assigned = new_load_generated_document_rows(&draft, Some(&company_config));
+        assert!(assigned
+            .iter()
+            .any(|item| item.label == "Rate confirmation" && item.state == "Ready"));
+
+        let source = include_str!("loads.rs");
+        let panel_start = source
+            .find("id=\"new-load-documents\"")
+            .expect("documents panel source exists");
+        let panel_end = source[panel_start..]
+            .find("id=\"new-load-notes\"")
+            .map(|offset| panel_start + offset)
+            .expect("documents panel boundary exists");
+        let panel = &source[panel_start..panel_end];
+        assert!(!panel.contains("Upload before create"));
+        assert!(!panel.contains("Required documents"));
+        assert!(!panel.contains("type=\"checkbox\""));
+        assert!(!panel.contains("document_upload_required"));
+        assert!(panel.contains("Generated documents"));
+        assert!(panel.contains("Document"));
+        assert!(panel.contains("Source"));
+        assert!(panel.contains("Status"));
+        assert!(panel.contains("Last updated"));
+        assert!(panel.contains("Actions"));
+    }
+
+    #[test]
+    fn new_load_document_preview_generation_is_draft_scoped_redacted_and_stale_aware() {
+        let mut draft = NewLoadDraft {
+            load_number: "SBR-1001".to_string(),
+            customer: "Atlas Foods".to_string(),
+            customer_contact: "jane.customer@example.com 555-111-2222".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Atlanta, GA".to_string(),
+            pickup_window: "2026-06-08T08:00:00-05:00".to_string(),
+            delivery_window: "2026-06-09T13:00:00-04:00".to_string(),
+            equipment_type: "53 Reefer".to_string(),
+            carrier: "Blue Line Logistics".to_string(),
+            carrier_assignment_state: "dispatch_ready".to_string(),
+            customer_rate: "2400.00".to_string(),
+            carrier_cost: "1900.00".to_string(),
+            internal_notes: "Do not expose margin or private note.".to_string(),
+            required_documents: "BOL, rate confirmation, customer packet".to_string(),
+            ..Default::default()
+        };
+
+        let company_config = NewLoadRequirementConfig {
+            required_documents: vec![
+                "bol".to_string(),
+                "pod".to_string(),
+                "rate_confirmation".to_string(),
+            ],
+            action_rules: Vec::new(),
+        };
+
+        let preview = new_load_generate_document_preview(
+            &mut draft,
+            "rate_confirmation",
+            &["loads.create".to_string(), "loads.documents".to_string()],
+            Some(&company_config),
+        )
+        .expect("operator can preview rate confirmation without accounting permission");
+
+        assert_eq!(preview.document_kind, "rate_confirmation");
+        assert_eq!(preview.label, "Rate confirmation");
+        assert_eq!(
+            preview.preview_route,
+            "/loads/new#document-preview-rate_confirmation"
+        );
+        assert_eq!(preview.state, "Draft preview");
+        assert!(preview.financial_values_redacted);
+        assert!(preview.restricted_values_redacted);
+        assert!(!preview.final_document_created);
+        assert_eq!(draft.document_previews.len(), 1);
+        assert_eq!(
+            new_load_document_preview_status(&draft, "rate_confirmation"),
+            "Preview current"
+        );
+        let encoded = encode_new_load_draft(&draft);
+        assert!(encoded.contains("\"document_previews\""));
+        let preview_json = serde_json::to_string(&draft.document_previews).unwrap();
+        assert!(!preview_json.contains("2400.00"));
+        assert!(!preview_json.contains("1900.00"));
+        assert!(!preview_json.contains("Do not expose margin"));
+        assert!(!preview_json.contains("jane.customer@example.com"));
+        assert!(!preview_json.contains("555-111-2222"));
+
+        draft.customer = "Atlas Foods Updated".to_string();
+        assert_eq!(
+            new_load_document_preview_status(&draft, "rate_confirmation"),
+            "Preview stale"
+        );
+
+        let accounting_preview = new_load_generate_document_preview(
+            &mut draft,
+            "rate_confirmation",
+            &[
+                "loads.create".to_string(),
+                "loads.documents".to_string(),
+                "loads.accounting".to_string(),
+            ],
+            Some(&company_config),
+        )
+        .expect("accounting user can preview permitted financial summary");
+        assert!(!accounting_preview.financial_values_redacted);
+        assert!(accounting_preview.restricted_values_redacted);
+
+        assert_eq!(
+            new_load_generate_document_preview(
+                &mut draft,
+                "customer_packet",
+                &["loads.create".to_string(), "loads.documents".to_string()],
+                Some(&company_config),
+            )
+            .unwrap_err(),
+            "document_template_missing"
+        );
+    }
+
+    #[test]
+    fn new_load_generated_documents_are_saved_versioned_and_visible_after_create() {
+        let draft = NewLoadDraft {
+            load_number: "SBR-1001".to_string(),
+            customer_id: "customer-1".to_string(),
+            customer: "Atlas Foods".to_string(),
+            customer_contact: "ops@atlas.test".to_string(),
+            po_number: "PO-1001".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Atlanta, GA".to_string(),
+            pickup_window: "2026-06-08T08:00:00-05:00".to_string(),
+            delivery_window: "2026-06-09T13:00:00-04:00".to_string(),
+            equipment_type: "53 Reefer".to_string(),
+            carrier_id: "carrier-1".to_string(),
+            carrier: "Blue Line Logistics".to_string(),
+            carrier_assignment_state: "dispatch_ready".to_string(),
+            carrier_equipment: "53 Reefer".to_string(),
+            carrier_compliance_state: "eligible".to_string(),
+            required_documents: "BOL, rate confirmation".to_string(),
+            customer_rate: "2400.00".to_string(),
+            carrier_cost: "1900.00".to_string(),
+            internal_notes: "private margin note".to_string(),
+            ..Default::default()
+        };
+        let permissions = vec![
+            "loads.create".to_string(),
+            "loads.documents".to_string(),
+            "loads.accounting".to_string(),
+        ];
+        let config = NewLoadRequirementConfig {
+            required_documents: vec!["bol".to_string(), "pod".to_string()],
+            action_rules: Vec::new(),
+        };
+
+        let plan = new_load_create_submission_plan_with_documents(
+            &draft,
+            &permissions,
+            "idem-1".to_string(),
+            Some(&config),
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "ready draft can include generated document persistence: {error}; blockers: {:?}",
+                new_load_validation_blockers(&draft, &permissions)
+            )
+        });
+        let generated = plan
+            .body
+            .get("generated_documents")
+            .and_then(|value| value.as_array())
+            .expect("create payload includes generated document records");
+
+        assert!(generated.iter().any(|document| {
+            document["document_kind"] == "bol"
+                && document["template_id"] == "new-load-bol-v1"
+                && document["version"] == 1
+                && document["state"] == "ready_to_generate"
+                && document["visibility_route"] == "/documents?entity_type=load&entity_id=:load_id"
+        }));
+        assert!(generated.iter().any(|document| {
+            document["document_kind"] == "rate_confirmation"
+                && document["customer_id"] == "customer-1"
+                && document["carrier_id"] == "carrier-1"
+                && document["duplicate_policy"] == "new_version_requires_reason"
+        }));
+
+        let generated_json = serde_json::to_string(generated).unwrap();
+        assert!(!generated_json.contains("private margin note"));
+        assert!(!generated_json.contains("1900.00"));
+        assert!(!generated_json.contains("ops@atlas.test"));
+
+        let records = new_load_generated_document_library_records(
+            "load-1",
+            "audit-1",
+            &draft,
+            &permissions,
+            Some(&config),
+        )
+        .expect("generated records can be materialized after load create");
+        assert!(records.iter().all(|record| record.load_id == "load-1"));
+        assert!(records
+            .iter()
+            .all(|record| record.audit_reference == "audit-1"));
+        assert!(records.iter().all(|record| record.version == 1));
+        assert!(records
+            .iter()
+            .all(|record| record.documents_tab_route
+                == "/documents?entity_type=load&entity_id=load-1"));
+
+        let duplicate =
+            new_load_generated_document_duplicate_decision(&records, "bol", None, &permissions);
+        assert_eq!(
+            duplicate.unwrap_err(),
+            "document_generation_reason_required"
+        );
+        let versioned = new_load_generated_document_duplicate_decision(
+            &records,
+            "bol",
+            Some("customer revised pickup window"),
+            &permissions,
+        )
+        .expect("reasoned regeneration creates a new version");
+        assert_eq!(versioned.next_version, 2);
+        assert_eq!(versioned.reason, "customer revised pickup window");
+
+        let other_company_records = new_load_generated_document_library_records(
+            "other-load",
+            "audit-2",
+            &draft,
+            &permissions,
+            Some(&config),
+        )
+        .expect("other tenant records can be modeled separately");
+        assert!(new_load_generated_documents_visible_for_load(
+            &records, "load-1"
+        ));
+        assert!(!new_load_generated_documents_visible_for_load(
+            &other_company_records,
+            "load-1"
+        ));
+    }
+
+    #[test]
+    fn new_load_generated_document_exports_are_permissioned_formatted_and_redacted() {
+        let draft = NewLoadDraft {
+            load_number: "SBR 1001".to_string(),
+            customer_id: "customer-1".to_string(),
+            customer: "Atlas Foods LLC".to_string(),
+            customer_contact: "ops@atlas.test 555-111-2222".to_string(),
+            po_number: "PO-1001".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Atlanta, GA".to_string(),
+            pickup_window: "2026-06-08T08:00:00-05:00".to_string(),
+            delivery_window: "2026-06-09T13:00:00-04:00".to_string(),
+            equipment_type: "53 Reefer".to_string(),
+            carrier_id: "carrier-1".to_string(),
+            carrier: "Blue Line Logistics".to_string(),
+            carrier_assignment_state: "dispatch_ready".to_string(),
+            carrier_equipment: "53 Reefer".to_string(),
+            carrier_compliance_state: "eligible".to_string(),
+            required_documents: "BOL, rate confirmation".to_string(),
+            customer_rate: "2400.00".to_string(),
+            carrier_cost: "1900.00".to_string(),
+            internal_notes: "private margin note".to_string(),
+            ..Default::default()
+        };
+        let document_permissions = vec![
+            "loads.create".to_string(),
+            "loads.documents".to_string(),
+            "loads.accounting".to_string(),
+            "loads.export".to_string(),
+        ];
+        let config = NewLoadRequirementConfig {
+            required_documents: vec!["bol".to_string(), "pod".to_string()],
+            action_rules: Vec::new(),
+        };
+        let records = new_load_generated_document_library_records(
+            "load-1",
+            "audit-1",
+            &draft,
+            &document_permissions,
+            Some(&config),
+        )
+        .expect("generated documents can be exported after create");
+
+        let bol_pdf = new_load_generated_document_export_action(
+            &records,
+            "bol",
+            "pdf",
+            &draft,
+            &document_permissions,
+        )
+        .expect("BOL PDF export is available");
+        assert_eq!(bol_pdf.method, "POST");
+        assert_eq!(
+            bol_pdf.route,
+            "/api/loadboard/loads/load-1/documents/bol/export?format=pdf"
+        );
+        let bol_timestamp = new_load_export_timestamp_slug(
+            &records
+                .iter()
+                .find(|record| record.document_kind == "bol")
+                .expect("BOL record exists")
+                .created_at,
+        );
+        assert_eq!(
+            bol_pdf.filename,
+            format!("sbr-1001_atlas-foods-llc_bol_v1_{bol_timestamp}.pdf")
+        );
+        assert_eq!(bol_pdf.content_type, "application/pdf");
+        assert_eq!(
+            bol_pdf.content_disposition,
+            format!("attachment; filename=\"{}\"", bol_pdf.filename)
+        );
+        assert!(bol_pdf.enabled);
+        assert!(!bol_pdf.redacted);
+
+        let rate_docx = new_load_generated_document_export_action(
+            &records,
+            "rate_confirmation",
+            "docx",
+            &draft,
+            &document_permissions,
+        )
+        .expect("rate confirmation DOCX export is available");
+        assert_eq!(
+            rate_docx.content_type,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
+        assert_eq!(
+            rate_docx.filename,
+            format!(
+                "sbr-1001_atlas-foods-llc_rate-confirmation_v1_{}.docx",
+                new_load_export_timestamp_slug(
+                    &records
+                        .iter()
+                        .find(|record| record.document_kind == "rate_confirmation")
+                        .expect("rate confirmation record exists")
+                        .created_at
+                )
+            )
+        );
+
+        let redacted = new_load_generated_document_export_action(
+            &records,
+            "rate_confirmation",
+            "pdf",
+            &draft,
+            &["loads.documents".to_string(), "loads.export".to_string()],
+        )
+        .expect("non-accounting operator can export with financial redaction");
+        assert!(redacted.redacted);
+        let redacted_json = serde_json::to_string(&redacted).unwrap();
+        assert!(!redacted_json.contains("2400.00"));
+        assert!(!redacted_json.contains("1900.00"));
+        assert!(!redacted_json.contains("ops@atlas.test"));
+        assert!(!redacted_json.contains("private margin note"));
+
+        assert_eq!(
+            new_load_generated_document_export_action(
+                &records,
+                "bol",
+                "xlsx",
+                &draft,
+                &document_permissions,
+            )
+            .unwrap_err(),
+            "document_export_format_unsupported"
+        );
+        assert_eq!(
+            new_load_generated_document_export_action(
+                &records,
+                "bol",
+                "pdf",
+                &draft,
+                &["loads.documents".to_string()],
+            )
+            .unwrap_err(),
+            "document_export_not_permitted"
+        );
+
+        let packet = new_load_generated_document_packet_export_action(
+            &records,
+            "pdf",
+            &draft,
+            &document_permissions,
+        )
+        .expect("ready generated documents can export as a packet");
+        assert_eq!(
+            packet.route,
+            "/api/loadboard/loads/load-1/documents/export-packet?format=pdf"
+        );
+        assert_eq!(
+            packet.filename,
+            format!(
+                "sbr-1001_atlas-foods-llc_generated-documents_packet_{}.pdf",
+                new_load_export_timestamp_slug(&records[0].created_at)
+            )
+        );
+        assert_eq!(packet.content_type, "application/pdf");
+        assert_eq!(packet.document_count, records.len());
+
+        let empty_packet = new_load_generated_document_packet_export_empty_state(
+            &[],
+            "pdf",
+            &draft,
+            &document_permissions,
+        );
+        assert_eq!(empty_packet.state, "No generated documents ready");
+        assert!(!empty_packet.enabled);
+    }
+
+    #[test]
+    fn new_load_generated_document_audit_trail_is_redacted_permissioned_and_history_safe() {
+        let draft = NewLoadDraft {
+            load_number: "SBR 1001".to_string(),
+            customer_id: "customer-1".to_string(),
+            customer: "Atlas Foods LLC".to_string(),
+            customer_contact: "ops@atlas.test 555-111-2222".to_string(),
+            po_number: "PO-1001".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Atlanta, GA".to_string(),
+            pickup_window: "2026-06-08T08:00:00-05:00".to_string(),
+            delivery_window: "2026-06-09T13:00:00-04:00".to_string(),
+            equipment_type: "53 Reefer".to_string(),
+            carrier_id: "carrier-1".to_string(),
+            carrier: "Blue Line Logistics".to_string(),
+            carrier_assignment_state: "dispatch_ready".to_string(),
+            carrier_equipment: "53 Reefer".to_string(),
+            carrier_compliance_state: "eligible".to_string(),
+            carrier_contact: "dispatch@blueline.test".to_string(),
+            driver_contact: "Driver 555-333-4444".to_string(),
+            required_documents: "BOL, rate confirmation".to_string(),
+            customer_rate: "2400.00".to_string(),
+            carrier_cost: "1900.00".to_string(),
+            internal_notes: "private margin note".to_string(),
+            ..Default::default()
+        };
+        let document_permissions = vec![
+            "loads.create".to_string(),
+            "loads.documents".to_string(),
+            "loads.accounting".to_string(),
+            "loads.export".to_string(),
+        ];
+        let records = new_load_generated_document_library_records(
+            "load-1",
+            "audit-1",
+            &draft,
+            &document_permissions,
+            None,
+        )
+        .expect("generated documents have audit references");
+        let bol_record = records
+            .iter()
+            .find(|record| record.document_kind == "bol")
+            .expect("BOL record exists");
+
+        for action in new_load_generated_document_audit_actions() {
+            let event = new_load_generated_document_audit_event(
+                action,
+                &draft,
+                Some(bol_record),
+                "bol",
+                "operator-1",
+                "company-1",
+                Some("operator requested document action"),
+                "corr-1",
+                &document_permissions,
+            )
+            .expect("permitted operators can create generated document audit events");
+            assert_eq!(event.actor, "operator-1");
+            assert_eq!(event.company, "company-1");
+            assert_eq!(event.document_kind, "bol");
+            assert_eq!(event.template_id.as_deref(), Some("new-load-bol-v1"));
+            assert_eq!(event.version, Some(1));
+            assert_eq!(event.load_id.as_deref(), Some("load-1"));
+            assert_eq!(event.correlation_id, "corr-1");
+            assert!(event
+                .changed_source_fields
+                .contains(&"load_number".to_string()));
+            assert!(event.changed_source_fields.contains(&"lane".to_string()));
+
+            let payload = serde_json::to_string(&event).unwrap();
+            for restricted in [
+                "ops@atlas.test",
+                "555-111-2222",
+                "dispatch@blueline.test",
+                "555-333-4444",
+                "2400.00",
+                "1900.00",
+                "private margin note",
+                "margin",
+                "cookie",
+                "credential",
+            ] {
+                assert!(
+                    !payload.contains(restricted),
+                    "audit event leaked restricted value {restricted}"
+                );
+            }
+        }
+
+        assert_eq!(
+            new_load_generated_document_audit_event(
+                "export",
+                &draft,
+                Some(bol_record),
+                "bol",
+                "operator-1",
+                "company-1",
+                Some("operator requested document action"),
+                "corr-1",
+                &["loads.documents".to_string()],
+            )
+            .unwrap_err(),
+            "document_audit_not_permitted"
+        );
+
+        let history_events = vec![
+            new_load_generated_document_audit_event(
+                "preview",
+                &draft,
+                None,
+                "bol",
+                "operator-1",
+                "company-1",
+                Some("previewed before create"),
+                "corr-preview",
+                &document_permissions,
+            )
+            .expect("preview audit can be created before load id exists"),
+            new_load_generated_document_audit_event(
+                "export",
+                &draft,
+                Some(bol_record),
+                "bol",
+                "operator-1",
+                "company-1",
+                Some("exported for dispatch"),
+                "corr-export",
+                &document_permissions,
+            )
+            .expect("export audit can be created after load exists"),
+        ];
+        let history = new_load_generated_document_history(&history_events, &document_permissions)
+            .expect("permitted operators can see safe generated document history");
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].action, "preview");
+        assert_eq!(history[0].route, "/loads/new#generated-documents");
+        assert_eq!(
+            history[1].route,
+            "/api/loadboard/loads/load-1/documents/bol/export"
+        );
+        let history_payload = serde_json::to_string(&history).unwrap();
+        assert!(!history_payload.contains("ops@atlas.test"));
+        assert!(!history_payload.contains("2400.00"));
+        assert!(!history_payload.contains("private margin note"));
+        assert_eq!(
+            new_load_generated_document_history(&history_events, &["loads.create".to_string()])
+                .unwrap_err(),
+            "document_history_not_permitted"
         );
     }
 
@@ -16741,6 +18339,9 @@ mod tests {
             "new_load_equipment_requirements_capture_validate_and_block_dispatch",
             "new_load_financial_entry_is_permissioned_and_uses_explicit_values_only",
             "new_load_document_readiness_captures_checklist_without_requiring_uploads",
+            "new_load_generated_documents_are_saved_versioned_and_visible_after_create",
+            "new_load_generated_document_exports_are_permissioned_formatted_and_redacted",
+            "new_load_generated_document_audit_trail_is_redacted_permissioned_and_history_safe",
             "new_load_customer_lookup_uses_real_customer_route_and_preserves_selected_id",
             "new_load_location_lookup_preserves_origin_destination_and_stop_ids",
             "new_load_carrier_lookup_surfaces_compliance_and_blocks_failed_dispatch_ready",
@@ -16861,6 +18462,16 @@ mod tests {
             "No-route UI behavior:",
             "STLoads separation: no STLoads publication",
             "STLoads route: POST /api/loadboard/stloads/push?load_id={load_id}",
+            "New Load generated document persistence:",
+            "POST /api/loadboard/loads/:id/documents",
+            "/documents?entity_type=load&entity_id=:load_id",
+            "New Load generated document exports:",
+            "POST /api/loadboard/loads/:id/documents/:document_kind/export?format=pdf",
+            "POST /api/loadboard/loads/:id/documents/export-packet?format=pdf",
+            "New Load generated document audit trail:",
+            "POST /api/loadboard/loads/:id/documents/:document_kind/send",
+            "document_audit_not_permitted",
+            "document_history_not_permitted",
         ] {
             assert!(
                 route_docs.contains(required_doc),

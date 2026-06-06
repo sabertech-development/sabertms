@@ -9,6 +9,14 @@ $requiredFiles = @(
     "docs/operations-production-evidence-index.md",
     "apiroutes.md",
     "scripts/operations-production-evidence-check.ps1",
+    "docs/operations-code-engine-log-review.md",
+    "scripts/operations-code-engine-log-review-check.ps1",
+    "docs/operations-live-browser-console-check.md",
+    "scripts/operations-live-browser-console-check.ps1",
+    "docs/operations-migration-dry-run-evidence.md",
+    "scripts/operations-migration-dry-run-check.ps1",
+    "scripts/operations-route-documentation-drift-check.ps1",
+    "scripts/operations-error-copy-check.ps1",
     "scripts/check-migration-manifest.ps1",
     "scripts/check-migration-rollback-classification.ps1",
     "docs/migration-rollback-classification.md",
@@ -76,6 +84,19 @@ $requiredRouteDocs = @(
     "DELETE /api/operations/saved-views/:view_id",
     "GET /api/operations/sla-rules",
     "POST /api/operations/sla-rules",
+    "GET /api/operations/reason-codes",
+    "POST /api/operations/reason-codes",
+    "GET /api/operations/handoffs",
+    "POST /api/operations/handoffs",
+    "GET /api/operations/supervisor-reviews",
+    "POST /api/operations/supervisor-reviews",
+    "POST /api/operations/supervisor-reviews/:review_id/decision",
+    "GET /api/operations/data-quality",
+    "POST /api/operations/data-quality/:issue_id/correction",
+    "POST /api/operations/exports",
+    "GET /api/operations/exports/:export_id/download",
+    "GET /api/operations/retention-policy",
+    "POST /api/operations/legal-holds",
     "GET /api/operations/activity",
     "GET /api/operations/visibility-contract",
     "GET /api/operations/observability",
@@ -106,11 +127,15 @@ $requiredReviewTerms = @(
     "database signoff",
     "security signoff",
     "business signoff",
+    "accepted operations release gaps",
+    "owner, reason, user impact, risk level, mitigation, follow-up target, and approval",
+    "release is blocked when an accepted gap lacks owner, mitigation, or approval",
     "release blocked",
     "cargo test --workspace",
     "powershell -executionpolicy bypass -file scripts/check-migration-manifest.ps1",
     "powershell -executionpolicy bypass -file scripts/check-migration-rollback-classification.ps1",
     "powershell -executionpolicy bypass -file scripts/operations-production-evidence-check.ps1",
+    "powershell -executionpolicy bypass -file scripts/operations-error-copy-check.ps1",
     "stloads remains the loadboard of record"
 )
 
@@ -120,9 +145,48 @@ foreach ($term in $requiredReviewTerms) {
     }
 }
 
+$index = Get-Content -LiteralPath "docs/operations-production-evidence-index.md" -Raw
+$requiredAcceptedGapTerms = @(
+    "Accepted Operations Release Gaps",
+    "owner, reason, user impact, risk level, mitigation, follow-up target, and approval",
+    "release is blocked when any accepted gap lacks owner, mitigation, or approval",
+    "none accepted for current evidence package"
+)
+
+foreach ($term in $requiredAcceptedGapTerms) {
+    if (-not $index.Contains($term)) {
+        throw "Operations production readiness failed. Missing accepted gap evidence term: $term"
+    }
+}
+
 powershell -ExecutionPolicy Bypass -File scripts/operations-production-evidence-check.ps1
 if ($LASTEXITCODE -ne 0) {
     throw "Operations production readiness evidence index check failed."
+}
+
+powershell -ExecutionPolicy Bypass -File scripts/operations-code-engine-log-review-check.ps1
+if ($LASTEXITCODE -ne 0) {
+    throw "Operations production readiness Code Engine log review check failed."
+}
+
+powershell -ExecutionPolicy Bypass -File scripts/operations-live-browser-console-check.ps1
+if ($LASTEXITCODE -ne 0) {
+    throw "Operations production readiness live browser console check failed."
+}
+
+powershell -ExecutionPolicy Bypass -File scripts/operations-migration-dry-run-check.ps1
+if ($LASTEXITCODE -ne 0) {
+    throw "Operations production readiness migration dry-run evidence check failed."
+}
+
+powershell -ExecutionPolicy Bypass -File scripts/operations-route-documentation-drift-check.ps1
+if ($LASTEXITCODE -ne 0) {
+    throw "Operations production readiness route documentation drift check failed."
+}
+
+powershell -ExecutionPolicy Bypass -File scripts/operations-error-copy-check.ps1
+if ($LASTEXITCODE -ne 0) {
+    throw "Operations production readiness error-copy check failed."
 }
 
 powershell -ExecutionPolicy Bypass -File scripts/check-migration-manifest.ps1

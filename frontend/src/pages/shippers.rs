@@ -1,7 +1,7 @@
 use gloo_net::http::Request;
 use leptos::*;
 use leptos_router::{use_navigate, use_query_map};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use wasm_bindgen_futures::spawn_local;
 
 const SHIPPER_LIST_ROUTE: &str = "/api/shippers?limit=25";
@@ -72,13 +72,21 @@ const COLUMNS: &[&str] = &[
     "Updated",
 ];
 
-#[derive(Clone, Debug, Deserialize)]
+fn empty_vec_on_null<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<Vec<T>>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 struct ShipperListResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
     shippers: Vec<ShipperRow>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 struct ShipperRow {
     id: String,
     name: String,
@@ -90,7 +98,13 @@ struct ShipperRow {
     #[serde(default)]
     linked_customer: Option<String>,
     #[serde(default)]
+    linked_customer_rule_profiles: Option<String>,
+    #[serde(default)]
     open_pickup_loads: Option<i64>,
+    #[serde(default)]
+    open_task_count: Option<i64>,
+    #[serde(default)]
+    tasks_route: Option<String>,
     #[serde(default)]
     appointment_required: Option<bool>,
     #[serde(default)]
@@ -135,6 +149,489 @@ struct ShipperRow {
     audit_summary: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct ShipperDetailResponse {
+    shipper: ShipperRow,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    contacts: Vec<ShipperContactRecord>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    locations: Vec<ShipperPickupLocationRecord>,
+    #[serde(default)]
+    pickup_rules: Option<ShipperPickupRulesRecord>,
+    #[serde(default)]
+    access_rules: Option<ShipperAccessRulesRecord>,
+    #[serde(default)]
+    commodity_rules: Option<ShipperCommodityRulesRecord>,
+    #[serde(default)]
+    document_requirements: Option<ShipperDocumentRequirementsRecord>,
+    #[serde(default)]
+    load_defaults: Option<ShipperLoadDefaultsRecord>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    pickup_history: Vec<ShipperPickupHistoryRecord>,
+    #[serde(default)]
+    performance: Option<ShipperPerformanceSummary>,
+    #[serde(default)]
+    risk_summary: ShipperRiskFlagsResponse,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    audit_summary: Vec<ShipperAuditSummaryRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct ShipperContactRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    shipper_id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    phone: Option<String>,
+    #[serde(default)]
+    role: String,
+    #[serde(default)]
+    preferred_communication_method: Option<String>,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    do_not_contact: bool,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct ShipperPickupLocationRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    shipper_id: String,
+    #[serde(default)]
+    location_id: Option<String>,
+    #[serde(default)]
+    facility_name: String,
+    #[serde(default)]
+    location_role: String,
+    #[serde(default)]
+    default_pickup: bool,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    address: Option<String>,
+    #[serde(default)]
+    yard_spot_instructions: Option<String>,
+    #[serde(default)]
+    appointment_required: bool,
+    #[serde(default)]
+    appointment_state: String,
+    #[serde(default)]
+    geofence_state: String,
+    #[serde(default)]
+    data_quality_state: String,
+    #[serde(default)]
+    pickup_instructions: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct ShipperPickupRulesRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    shipper_id: String,
+    #[serde(default)]
+    appointment_required: bool,
+    #[serde(default)]
+    fcfs_allowed: bool,
+    #[serde(default)]
+    pickup_window_start: Option<String>,
+    #[serde(default)]
+    pickup_window_end: Option<String>,
+    #[serde(default)]
+    early_pickup_allowed: bool,
+    #[serde(default)]
+    late_pickup_handling: Option<String>,
+    #[serde(default)]
+    reschedule_rule: Option<String>,
+    #[serde(default)]
+    cutoff_time: Option<String>,
+    #[serde(default)]
+    check_in_requirements: Option<String>,
+    #[serde(default)]
+    pickup_number_required: bool,
+    #[serde(default)]
+    po_reference_required: bool,
+    #[serde(default)]
+    driver_id_required: bool,
+    #[serde(default)]
+    seal_required: bool,
+    #[serde(default)]
+    seal_requirements: Option<String>,
+    #[serde(default)]
+    scale_required: bool,
+    #[serde(default)]
+    scale_requirements: Option<String>,
+    #[serde(default)]
+    lumper_required: bool,
+    #[serde(default)]
+    lumper_rules: Option<String>,
+    #[serde(default)]
+    pallet_exchange_required: bool,
+    #[serde(default)]
+    pallet_rules: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct ShipperAccessRulesRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    shipper_id: String,
+    #[serde(default)]
+    dock_count: Option<i64>,
+    #[serde(default)]
+    dock_hours: Option<String>,
+    #[serde(default)]
+    trailer_drop_allowed: bool,
+    #[serde(default)]
+    overnight_parking_allowed: bool,
+    #[serde(default)]
+    ppe_required: bool,
+    #[serde(default)]
+    ppe_requirements: Option<String>,
+    #[serde(default)]
+    gate_security_instructions: Option<String>,
+    #[serde(default)]
+    truck_entrance: Option<String>,
+    #[serde(default)]
+    no_idling_rules: Option<String>,
+    #[serde(default)]
+    hazmat_restrictions: Option<String>,
+    #[serde(default)]
+    reefer_plugin_available: bool,
+    #[serde(default)]
+    reefer_plugin_instructions: Option<String>,
+    #[serde(default)]
+    load_securement_requirements: Option<String>,
+    #[serde(default)]
+    driver_amenities: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct ShipperCommodityRulesRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    shipper_id: String,
+    #[serde(default)]
+    common_commodities: Option<String>,
+    #[serde(default)]
+    restricted_commodities: Option<String>,
+    #[serde(default)]
+    hazmat_state: Option<String>,
+    #[serde(default)]
+    temperature_control_required: bool,
+    #[serde(default)]
+    temperature_min_f: Option<i64>,
+    #[serde(default)]
+    temperature_max_f: Option<i64>,
+    #[serde(default)]
+    packaging_type: Option<String>,
+    #[serde(default)]
+    equipment_requirements: Option<String>,
+    #[serde(default)]
+    document_requirements: Option<String>,
+    #[serde(default)]
+    new_load_conflict_rules: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct ShipperDocumentRequirementsRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    shipper_id: String,
+    #[serde(default)]
+    pickup_bol_required: bool,
+    #[serde(default)]
+    packing_list_required: bool,
+    #[serde(default)]
+    po_required: bool,
+    #[serde(default)]
+    pickup_confirmation_required: bool,
+    #[serde(default)]
+    scale_ticket_required: bool,
+    #[serde(default)]
+    temperature_log_required: bool,
+    #[serde(default)]
+    seal_record_required: bool,
+    #[serde(default)]
+    hazmat_papers_required: bool,
+    #[serde(default)]
+    custom_shipper_documents: Option<String>,
+    #[serde(default)]
+    load_link_rules: Option<String>,
+    #[serde(default)]
+    document_link_rules: Option<String>,
+    #[serde(default)]
+    closeout_blocking: bool,
+    #[serde(default)]
+    billing_blocking: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct ShipperLoadDefaultsRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    shipper_id: String,
+    #[serde(default)]
+    default_origin: Option<String>,
+    #[serde(default)]
+    default_customer: Option<String>,
+    #[serde(default)]
+    default_customer_id: Option<String>,
+    #[serde(default)]
+    default_commodity: Option<String>,
+    #[serde(default)]
+    default_equipment: Option<String>,
+    #[serde(default)]
+    default_mode: Option<String>,
+    #[serde(default)]
+    pickup_contact: Option<String>,
+    #[serde(default)]
+    pickup_contact_id: Option<String>,
+    #[serde(default)]
+    pickup_instructions: Option<String>,
+    #[serde(default)]
+    required_references: Option<String>,
+    #[serde(default)]
+    required_documents: Option<String>,
+    #[serde(default)]
+    service_rules: Option<String>,
+    #[serde(default)]
+    customer_update_rules: Option<String>,
+    #[serde(default)]
+    apply_to_new_load: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct ShipperPerformanceSummary {
+    #[serde(default)]
+    shipper_id: String,
+    #[serde(default)]
+    shipper_name: String,
+    #[serde(default)]
+    pickups_completed: i64,
+    #[serde(default)]
+    on_time_pickup_rate: Option<f64>,
+    #[serde(default)]
+    missed_pickup_rate: Option<f64>,
+    #[serde(default)]
+    average_dwell_minutes: Option<f64>,
+    #[serde(default)]
+    detention_frequency_rate: Option<f64>,
+    #[serde(default)]
+    reschedule_frequency_rate: Option<f64>,
+    #[serde(default)]
+    document_readiness_rate: Option<f64>,
+    #[serde(default)]
+    appointment_reliability_rate: Option<f64>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    load_count_trend: Vec<ShipperLoadCountTrendPoint>,
+    #[serde(default)]
+    issue_count: i64,
+    #[serde(default)]
+    financial_restricted: bool,
+    #[serde(default)]
+    detention_cost_cents: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct ShipperLoadCountTrendPoint {
+    #[serde(default)]
+    period: String,
+    #[serde(default)]
+    load_count: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct ShipperPickupHistoryRecord {
+    #[serde(default)]
+    load_id: String,
+    #[serde(default)]
+    load_number: String,
+    #[serde(default)]
+    load_route: String,
+    #[serde(default)]
+    customer_id: Option<String>,
+    #[serde(default)]
+    customer: Option<String>,
+    #[serde(default)]
+    carrier_id: Option<String>,
+    #[serde(default)]
+    carrier: Option<String>,
+    #[serde(default)]
+    pickup_location_id: Option<String>,
+    #[serde(default)]
+    pickup_location_name: Option<String>,
+    #[serde(default)]
+    appointment_id: Option<String>,
+    #[serde(default)]
+    appointment_state: Option<String>,
+    #[serde(default)]
+    pickup_appointment_start_at: Option<String>,
+    #[serde(default)]
+    pickup_appointment_end_at: Option<String>,
+    #[serde(default)]
+    arrival_at: Option<String>,
+    #[serde(default)]
+    departure_at: Option<String>,
+    #[serde(default)]
+    dwell_minutes: Option<i64>,
+    #[serde(default)]
+    detention_state: Option<String>,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct ShipperRiskFlagsResponse {
+    #[serde(default)]
+    shipper_id: String,
+    #[serde(default)]
+    shipper_name: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    risk_flags: Vec<ShipperRiskFlagRecord>,
+    #[serde(default)]
+    risk_score: i64,
+    #[serde(default)]
+    detention_risk: Option<String>,
+    #[serde(default)]
+    table_route: String,
+    #[serde(default)]
+    inspector_route: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct ShipperRiskFlagRecord {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    severity: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    route: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct ShipperAuditSummaryRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    operation: String,
+    #[serde(default)]
+    route: Option<String>,
+    #[serde(default)]
+    actor_email: Option<String>,
+    #[serde(default)]
+    correlation_id: Option<String>,
+    #[serde(default)]
+    changed_fields: serde_json::Value,
+    #[serde(default)]
+    created_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct ShipperActivityRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    shipper_id: String,
+    #[serde(default)]
+    activity_type: String,
+    #[serde(default)]
+    actor_email: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    route: Option<String>,
+    #[serde(default)]
+    metadata: serde_json::Value,
+    #[serde(default)]
+    created_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct ShipperApiError {
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    correlation_id: Option<String>,
+    #[serde(default)]
+    request_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct ShipperSessionResponse {
     user: Option<ShipperSessionUser>,
@@ -157,6 +654,7 @@ enum ShipperShellState {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct ShipperFilters {
+    q: String,
     status: String,
     linked_customer: String,
     pickup_location: String,
@@ -165,21 +663,31 @@ struct ShipperFilters {
     commodity_profile: String,
     detention_risk: String,
     owner: String,
+    risk: String,
     sort: String,
     limit: usize,
     cursor: usize,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct ShipperInspectorSection {
+    title: String,
+    rows: Vec<(String, String)>,
+}
+
 #[component]
 pub fn ShippersPage() -> impl IntoView {
     let shippers = create_rw_signal(Vec::<ShipperRow>::new());
+    let shipper_detail = create_rw_signal(None::<ShipperDetailResponse>);
     let state = create_rw_signal(ShipperShellState::Loading);
     let permissions = create_rw_signal(Vec::<String>::new());
+    let shipper_refresh_tick = create_rw_signal(0_u64);
     let query = use_query_map();
     let navigate = use_navigate();
     let filters = create_memo(move |_| shipper_filters_from_query(&query.get().to_query_string()));
 
     create_effect(move |_| {
+        let _refresh = shipper_refresh_tick.get();
         let route = shipper_list_route(&filters.get());
         state.set(ShipperShellState::Loading);
         shippers.set(Vec::new());
@@ -242,6 +750,27 @@ pub fn ShippersPage() -> impl IntoView {
             .or_else(|| rows.first().cloned())
     };
 
+    create_effect(move |_| {
+        let _refresh = shipper_refresh_tick.get();
+        let selected_id = selected().map(|shipper| shipper.id);
+        shipper_detail.set(None);
+
+        let Some(selected_id) = selected_id else {
+            return;
+        };
+
+        spawn_local(async move {
+            let route = format!("/api/shippers/{selected_id}");
+            if let Ok(response) = Request::get(&route).send().await {
+                if response.ok() {
+                    if let Ok(detail) = response.json::<ShipperDetailResponse>().await {
+                        shipper_detail.try_set(Some(detail));
+                    }
+                }
+            }
+        });
+    });
+
     view! {
         <section class="feature-page">
             <div class="feature-heading">
@@ -255,14 +784,24 @@ pub fn ShippersPage() -> impl IntoView {
                         type="button"
                         disabled=move || !shipper_can_read(&permissions.get())
                         aria-disabled=move || (!shipper_can_read(&permissions.get())).to_string()
+                        on:click=move |_| {
+                            shipper_refresh_tick.update(|tick| *tick += 1);
+                        }
                     >
                         "Refresh"
                     </button>
                     <button
-                        class="secondary-action"
-                        type="button"
-                        disabled=move || !shipper_can_export(&permissions.get())
                         aria-disabled=move || (!shipper_can_export(&permissions.get())).to_string()
+                        class="secondary-action"
+                        disabled=move || !shipper_can_export(&permissions.get())
+                        type="button"
+                        on:click=move |_| {
+                            if shipper_can_export(&permissions.get_untracked()) {
+                                if let Some(window) = web_sys::window() {
+                                    let _ = window.location().assign(&shipper_export_route(&filters.get_untracked()));
+                                }
+                            }
+                        }
                     >
                         "Export"
                     </button>
@@ -271,6 +810,16 @@ pub fn ShippersPage() -> impl IntoView {
                         type="button"
                         disabled=move || !shipper_can_create(&permissions.get())
                         aria-disabled=move || (!shipper_can_create(&permissions.get())).to_string()
+                        on:click={
+                            let navigate = navigate.clone();
+                            let query = query.clone();
+                            move |_| {
+                                if shipper_can_create(&permissions.get_untracked()) {
+                                    let url = shipper_new_shipper_url(&query.get_untracked().to_query_string());
+                                    navigate(&url, Default::default());
+                                }
+                            }
+                        }
                     >
                         "New Shipper"
                     </button>
@@ -301,7 +850,24 @@ pub fn ShippersPage() -> impl IntoView {
                         <div class="panel-toolbar">
                             <h2>"Directory"</h2>
                         </div>
-                        <div class="filter-bar" aria-label="Shipper filters">
+                        <div class="filter-bar" aria-label="Shipper command bar">
+                            <label>
+                                <span>"Search"</span>
+                                <input
+                                    type="search"
+                                    placeholder="Search shippers"
+                                    prop:value=move || filters.get().q
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        let query = query.clone();
+                                        move |event| {
+                                            let value = event_target_value(&event);
+                                            let url = shipper_filter_url_with(&query.get_untracked().to_query_string(), "q", &value);
+                                            navigate(&url, Default::default());
+                                        }
+                                    }
+                                />
+                            </label>
                             <label>
                                 <span>"Status"</span>
                                 <select
@@ -438,6 +1004,23 @@ pub fn ShippersPage() -> impl IntoView {
                                     }
                                 />
                             </label>
+                            <label>
+                                <span>"Risk"</span>
+                                <input
+                                    type="search"
+                                    placeholder="Risk"
+                                    prop:value=move || filters.get().risk
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        let query = query.clone();
+                                        move |event| {
+                                            let value = event_target_value(&event);
+                                            let url = shipper_filter_url_with(&query.get_untracked().to_query_string(), "risk", &value);
+                                            navigate(&url, Default::default());
+                                        }
+                                    }
+                                />
+                            </label>
                             <button
                                 type="button"
                                 on:click={
@@ -550,16 +1133,12 @@ pub fn ShippersPage() -> impl IntoView {
                     <p class="eyebrow">"Inspector"</p>
                     {move || match selected() {
                         Some(shipper) => view! {
-                            <div class="shipper-profile-inspector">
+                            <div class="shipper-profile-inspector" data-preserve-scroll="shipper-inspector">
                                 <h2>{shipper.name.clone()}</h2>
-                                <dl class="detail-list">
-                                    {shipper_profile_rows(&shipper, &permissions.get()).into_iter().map(|(label, value)| view! {
-                                        <>
-                                            <dt>{label}</dt>
-                                            <dd>{value}</dd>
-                                        </>
-                                    }).collect_view()}
-                                </dl>
+                                {shipper_inspector_sections(shipper_detail.get().as_ref(), &shipper, &permissions.get())
+                                    .into_iter()
+                                    .map(shipper_inspector_section_view)
+                                    .collect_view()}
                                 <nav class="carrier-profile-links" aria-label="Shipper profile links">
                                     {shipper_profile_links(&shipper).into_iter().map(|(label, href)| view! {
                                         <a href=href>{label}</a>
@@ -701,7 +1280,8 @@ fn shipper_sort_optional(value: &Option<String>) -> String {
 }
 
 fn shipper_matches_filters(shipper: &ShipperRow, filters: &ShipperFilters) -> bool {
-    shipper_contains(Some(&shipper.status), &filters.status)
+    shipper_matches_search(shipper, &filters.q)
+        && shipper_contains(Some(&shipper.status), &filters.status)
         && shipper_contains(shipper.linked_customer.as_deref(), &filters.linked_customer)
         && shipper_contains(
             shipper.primary_pickup_location.as_deref(),
@@ -715,6 +1295,41 @@ fn shipper_matches_filters(shipper: &ShipperRow, filters: &ShipperFilters) -> bo
         )
         && shipper_contains(shipper.detention_risk.as_deref(), &filters.detention_risk)
         && shipper_contains(shipper.owner.as_deref(), &filters.owner)
+        && shipper_matches_risk(shipper, &filters.risk)
+}
+
+fn shipper_matches_search(shipper: &ShipperRow, query: &str) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return true;
+    }
+
+    [
+        Some(shipper.name.as_str()),
+        Some(shipper.status.as_str()),
+        shipper.primary_pickup_location.as_deref(),
+        shipper.primary_contact.as_deref(),
+        shipper.linked_customer.as_deref(),
+        shipper.linked_customers.as_deref(),
+        shipper.legal_name.as_deref(),
+        shipper.dba_name.as_deref(),
+        shipper.shipper_type.as_deref(),
+        shipper.commodity_profile.as_deref(),
+        shipper.risk_flags.as_deref(),
+        shipper.owner.as_deref(),
+    ]
+    .into_iter()
+    .any(|value| shipper_contains(value, query))
+}
+
+fn shipper_matches_risk(shipper: &ShipperRow, risk: &str) -> bool {
+    let risk = risk.trim();
+    if risk.is_empty() {
+        return true;
+    }
+
+    shipper_contains(shipper.risk_flags.as_deref(), risk)
+        || shipper_contains(shipper.detention_risk.as_deref(), risk)
 }
 
 fn shipper_matches_appointment(value: Option<bool>, filter: &str) -> bool {
@@ -770,6 +1385,7 @@ fn shipper_contains(value: Option<&str>, filter: &str) -> bool {
 
 fn shipper_filters_from_query(query: &str) -> ShipperFilters {
     ShipperFilters {
+        q: shipper_query_value(query, "q"),
         status: shipper_query_value(query, "status"),
         linked_customer: shipper_query_value(query, "linked_customer"),
         pickup_location: shipper_query_value(query, "pickup_location"),
@@ -778,6 +1394,7 @@ fn shipper_filters_from_query(query: &str) -> ShipperFilters {
         commodity_profile: shipper_query_value(query, "commodity_profile"),
         detention_risk: shipper_query_value(query, "detention_risk"),
         owner: shipper_query_value(query, "owner"),
+        risk: shipper_query_value(query, "risk"),
         sort: shipper_sort_token(&shipper_query_value(query, "sort")),
         limit: shipper_page_limit(&shipper_query_value(query, "limit")),
         cursor: shipper_cursor(&shipper_query_value(query, "cursor")),
@@ -831,6 +1448,7 @@ fn shipper_filter_url_with(query: &str, key: &str, value: &str) -> String {
 
 fn shipper_filters_clear_url(query: &str) -> String {
     let filter_keys = [
+        "q",
         "status",
         "linked_customer",
         "pickup_location",
@@ -839,6 +1457,7 @@ fn shipper_filters_clear_url(query: &str) -> String {
         "commodity_profile",
         "detention_risk",
         "owner",
+        "risk",
         "sort",
         "limit",
         "cursor",
@@ -903,6 +1522,43 @@ fn shipper_list_route(filters: &ShipperFilters) -> String {
     )
 }
 
+fn shipper_export_route(filters: &ShipperFilters) -> String {
+    let mut pairs = vec![("limit".to_string(), filters.limit.to_string())];
+    if filters.cursor > 0 {
+        pairs.push(("cursor".to_string(), filters.cursor.to_string()));
+    }
+    if filters.sort != "name_asc" {
+        pairs.push(("sort".to_string(), filters.sort.clone()));
+    }
+
+    for (key, value) in [
+        ("status", filters.status.as_str()),
+        ("linked_customer", filters.linked_customer.as_str()),
+        ("pickup_location", filters.pickup_location.as_str()),
+        (
+            "appointment_required",
+            filters.appointment_required.as_str(),
+        ),
+        ("flag", filters.flag.as_str()),
+        ("commodity_profile", filters.commodity_profile.as_str()),
+        ("detention_risk", filters.detention_risk.as_str()),
+        ("owner", filters.owner.as_str()),
+    ] {
+        if !value.trim().is_empty() {
+            pairs.push((key.to_string(), shipper_url_component(value)));
+        }
+    }
+
+    format!(
+        "/api/shippers/export?{}",
+        pairs
+            .into_iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join("&")
+    )
+}
+
 fn shipper_next_cursor(filters: &ShipperFilters) -> usize {
     (filters.cursor + filters.limit).min(10_000)
 }
@@ -913,6 +1569,10 @@ fn shipper_previous_cursor(filters: &ShipperFilters) -> usize {
 
 fn shipper_pagination_url(query: &str, cursor: usize) -> String {
     shipper_filter_url_with(query, "cursor", &cursor.to_string())
+}
+
+fn shipper_new_shipper_url(query: &str) -> String {
+    shipper_filter_url_with(query, "tab", "onboarding")
 }
 
 fn shipper_profile_rows(shipper: &ShipperRow, permissions: &[String]) -> Vec<(String, String)> {
@@ -974,6 +1634,488 @@ fn shipper_profile_rows(shipper: &ShipperRow, permissions: &[String]) -> Vec<(St
             ),
         ),
     ]
+}
+
+fn shipper_inspector_sections(
+    detail: Option<&ShipperDetailResponse>,
+    shipper: &ShipperRow,
+    permissions: &[String],
+) -> Vec<ShipperInspectorSection> {
+    vec![
+        ShipperInspectorSection {
+            title: "Profile".to_string(),
+            rows: shipper_profile_rows(
+                detail.map(|detail| &detail.shipper).unwrap_or(shipper),
+                permissions,
+            ),
+        },
+        ShipperInspectorSection {
+            title: "Customers".to_string(),
+            rows: vec![
+                (
+                    "Linked customers".to_string(),
+                    optional_value(
+                        shipper
+                            .linked_customers
+                            .clone()
+                            .or(shipper.linked_customer.clone()),
+                    ),
+                ),
+                (
+                    "Rule profiles".to_string(),
+                    optional_value(shipper.linked_customer_rule_profiles.clone()),
+                ),
+            ],
+        },
+        ShipperInspectorSection {
+            title: "Pickup Locations".to_string(),
+            rows: shipper_location_section_rows(detail, shipper),
+        },
+        ShipperInspectorSection {
+            title: "Contacts".to_string(),
+            rows: shipper_contact_section_rows(detail, shipper),
+        },
+        ShipperInspectorSection {
+            title: "Pickup Rules".to_string(),
+            rows: shipper_pickup_rule_section_rows(detail),
+        },
+        ShipperInspectorSection {
+            title: "Appointments".to_string(),
+            rows: shipper_appointment_section_rows(detail, shipper),
+        },
+        ShipperInspectorSection {
+            title: "Access".to_string(),
+            rows: shipper_access_section_rows(detail, shipper),
+        },
+        ShipperInspectorSection {
+            title: "Commodities".to_string(),
+            rows: shipper_commodity_section_rows(detail, shipper),
+        },
+        ShipperInspectorSection {
+            title: "Documents".to_string(),
+            rows: shipper_document_section_rows(detail, shipper),
+        },
+        ShipperInspectorSection {
+            title: "Load Defaults".to_string(),
+            rows: shipper_load_defaults_section_rows(detail),
+        },
+        ShipperInspectorSection {
+            title: "Pickup History".to_string(),
+            rows: shipper_pickup_history_section_rows(detail),
+        },
+        ShipperInspectorSection {
+            title: "Performance".to_string(),
+            rows: shipper_performance_section_rows(detail, shipper),
+        },
+        ShipperInspectorSection {
+            title: "Tasks".to_string(),
+            rows: vec![
+                (
+                    "Open tasks".to_string(),
+                    shipper
+                        .open_task_count
+                        .map(|count| count.to_string())
+                        .unwrap_or_else(|| "-".to_string()),
+                ),
+                (
+                    "Task route".to_string(),
+                    optional_value(shipper.tasks_route.clone()),
+                ),
+            ],
+        },
+        ShipperInspectorSection {
+            title: "Activity".to_string(),
+            rows: shipper_activity_section_rows(detail),
+        },
+        ShipperInspectorSection {
+            title: "Audit".to_string(),
+            rows: shipper_audit_section_rows(detail, shipper),
+        },
+    ]
+}
+
+fn shipper_inspector_section_view(section: ShipperInspectorSection) -> View {
+    view! {
+        <section class="inspector-section">
+            <h3>{section.title}</h3>
+            <dl class="detail-list">
+                {section.rows.into_iter().map(|(label, value)| view! {
+                    <>
+                        <dt>{label}</dt>
+                        <dd>{value}</dd>
+                    </>
+                }).collect_view()}
+            </dl>
+        </section>
+    }
+    .into_view()
+}
+
+fn shipper_location_section_rows(
+    detail: Option<&ShipperDetailResponse>,
+    shipper: &ShipperRow,
+) -> Vec<(String, String)> {
+    if let Some(location) = detail.and_then(|detail| detail.locations.first()) {
+        vec![
+            ("Default".to_string(), location.facility_name.clone()),
+            (
+                "Role".to_string(),
+                optional_value(Some(location.location_role.clone())),
+            ),
+            (
+                "Appointment".to_string(),
+                if location.appointment_required {
+                    "Required"
+                } else {
+                    "Not required"
+                }
+                .to_string(),
+            ),
+            (
+                "Data quality".to_string(),
+                optional_value(Some(location.data_quality_state.clone())),
+            ),
+        ]
+    } else {
+        vec![
+            (
+                "Default".to_string(),
+                optional_value(
+                    shipper
+                        .default_pickup_locations
+                        .clone()
+                        .or(shipper.primary_pickup_location.clone()),
+                ),
+            ),
+            ("Configured".to_string(), "Pending detail".to_string()),
+        ]
+    }
+}
+
+fn shipper_contact_section_rows(
+    detail: Option<&ShipperDetailResponse>,
+    shipper: &ShipperRow,
+) -> Vec<(String, String)> {
+    if let Some(contact) = detail.and_then(|detail| detail.contacts.first()) {
+        vec![
+            ("Primary".to_string(), contact.name.clone()),
+            (
+                "Role".to_string(),
+                optional_value(Some(contact.role.clone())),
+            ),
+            ("Email".to_string(), optional_value(contact.email.clone())),
+            ("Phone".to_string(), optional_value(contact.phone.clone())),
+        ]
+    } else {
+        vec![(
+            "Primary".to_string(),
+            optional_value(shipper.primary_contact.clone()),
+        )]
+    }
+}
+
+fn shipper_pickup_rule_section_rows(
+    detail: Option<&ShipperDetailResponse>,
+) -> Vec<(String, String)> {
+    if let Some(rules) = detail.and_then(|detail| detail.pickup_rules.as_ref()) {
+        vec![
+            (
+                "Appointment".to_string(),
+                if rules.appointment_required {
+                    "Required"
+                } else {
+                    "Not required"
+                }
+                .to_string(),
+            ),
+            (
+                "FCFS".to_string(),
+                if rules.fcfs_allowed { "Allowed" } else { "No" }.to_string(),
+            ),
+            (
+                "Window start".to_string(),
+                optional_value(rules.pickup_window_start.clone()),
+            ),
+            (
+                "Window end".to_string(),
+                optional_value(rules.pickup_window_end.clone()),
+            ),
+        ]
+    } else {
+        vec![("Setup".to_string(), "Pending detail".to_string())]
+    }
+}
+
+fn shipper_appointment_section_rows(
+    detail: Option<&ShipperDetailResponse>,
+    shipper: &ShipperRow,
+) -> Vec<(String, String)> {
+    let required = detail
+        .and_then(|detail| detail.pickup_rules.as_ref())
+        .map(|rules| rules.appointment_required)
+        .or(shipper.appointment_required);
+    vec![
+        (
+            "Required".to_string(),
+            match required {
+                Some(true) => "Yes",
+                Some(false) => "No",
+                None => "-",
+            }
+            .to_string(),
+        ),
+        (
+            "Status".to_string(),
+            optional_value(shipper.pickup_hours_status.clone()),
+        ),
+    ]
+}
+
+fn shipper_access_section_rows(
+    detail: Option<&ShipperDetailResponse>,
+    shipper: &ShipperRow,
+) -> Vec<(String, String)> {
+    if let Some(access) = detail.and_then(|detail| detail.access_rules.as_ref()) {
+        vec![
+            (
+                "Dock count".to_string(),
+                access
+                    .dock_count
+                    .map(|count| count.to_string())
+                    .unwrap_or_else(|| "-".to_string()),
+            ),
+            (
+                "Dock hours".to_string(),
+                optional_value(access.dock_hours.clone()),
+            ),
+            (
+                "PPE".to_string(),
+                if access.ppe_required {
+                    "Required"
+                } else {
+                    "Not required"
+                }
+                .to_string(),
+            ),
+            (
+                "Restrictions".to_string(),
+                optional_value(
+                    access
+                        .hazmat_restrictions
+                        .clone()
+                        .or(shipper.dock_restrictions.clone()),
+                ),
+            ),
+        ]
+    } else {
+        vec![(
+            "Restrictions".to_string(),
+            optional_value(shipper.dock_restrictions.clone()),
+        )]
+    }
+}
+
+fn shipper_commodity_section_rows(
+    detail: Option<&ShipperDetailResponse>,
+    shipper: &ShipperRow,
+) -> Vec<(String, String)> {
+    if let Some(rules) = detail.and_then(|detail| detail.commodity_rules.as_ref()) {
+        vec![
+            (
+                "Common".to_string(),
+                optional_value(rules.common_commodities.clone()),
+            ),
+            (
+                "Restricted".to_string(),
+                optional_value(rules.restricted_commodities.clone()),
+            ),
+            (
+                "Hazmat".to_string(),
+                optional_value(rules.hazmat_state.clone()),
+            ),
+            (
+                "Temperature".to_string(),
+                if rules.temperature_control_required {
+                    "Required"
+                } else {
+                    "Not required"
+                }
+                .to_string(),
+            ),
+        ]
+    } else {
+        vec![(
+            "Profile".to_string(),
+            optional_value(shipper.commodity_profile.clone()),
+        )]
+    }
+}
+
+fn shipper_document_section_rows(
+    detail: Option<&ShipperDetailResponse>,
+    shipper: &ShipperRow,
+) -> Vec<(String, String)> {
+    if let Some(requirements) = detail.and_then(|detail| detail.document_requirements.as_ref()) {
+        vec![
+            (
+                "Pickup BOL".to_string(),
+                yes_no(requirements.pickup_bol_required),
+            ),
+            (
+                "Packing list".to_string(),
+                yes_no(requirements.packing_list_required),
+            ),
+            ("PO".to_string(), yes_no(requirements.po_required)),
+            (
+                "Custom".to_string(),
+                optional_value(requirements.custom_shipper_documents.clone()),
+            ),
+        ]
+    } else {
+        vec![(
+            "Requirements".to_string(),
+            optional_value(shipper.document_requirements.clone()),
+        )]
+    }
+}
+
+fn shipper_load_defaults_section_rows(
+    detail: Option<&ShipperDetailResponse>,
+) -> Vec<(String, String)> {
+    if let Some(defaults) = detail.and_then(|detail| detail.load_defaults.as_ref()) {
+        vec![
+            (
+                "Origin".to_string(),
+                optional_value(defaults.default_origin.clone()),
+            ),
+            (
+                "Customer".to_string(),
+                optional_value(defaults.default_customer.clone()),
+            ),
+            (
+                "Mode".to_string(),
+                optional_value(defaults.default_mode.clone()),
+            ),
+            ("Apply".to_string(), yes_no(defaults.apply_to_new_load)),
+        ]
+    } else {
+        vec![("Defaults".to_string(), "Not configured".to_string())]
+    }
+}
+
+fn shipper_pickup_history_section_rows(
+    detail: Option<&ShipperDetailResponse>,
+) -> Vec<(String, String)> {
+    if let Some(load) = detail.and_then(|detail| detail.pickup_history.first()) {
+        vec![
+            ("Last load".to_string(), load.load_number.clone()),
+            ("Status".to_string(), load.status.clone()),
+            (
+                "Customer".to_string(),
+                optional_value(load.customer.clone()),
+            ),
+            (
+                "Dwell".to_string(),
+                load.dwell_minutes
+                    .map(|minutes| format!("{minutes} min"))
+                    .unwrap_or_else(|| "-".to_string()),
+            ),
+        ]
+    } else {
+        vec![("History".to_string(), "No recent pickups".to_string())]
+    }
+}
+
+fn shipper_performance_section_rows(
+    detail: Option<&ShipperDetailResponse>,
+    shipper: &ShipperRow,
+) -> Vec<(String, String)> {
+    if let Some(performance) = detail.and_then(|detail| detail.performance.as_ref()) {
+        vec![
+            (
+                "Completed pickups".to_string(),
+                performance.pickups_completed.to_string(),
+            ),
+            (
+                "On-time".to_string(),
+                optional_percent(performance.on_time_pickup_rate),
+            ),
+            (
+                "Missed".to_string(),
+                optional_percent(performance.missed_pickup_rate),
+            ),
+            (
+                "Dwell".to_string(),
+                performance
+                    .average_dwell_minutes
+                    .map(|minutes| format!("{minutes:.1} min"))
+                    .unwrap_or_else(|| "-".to_string()),
+            ),
+        ]
+    } else {
+        vec![
+            (
+                "Missed".to_string(),
+                optional_value(shipper.missed_pickup_rate.clone()),
+            ),
+            (
+                "Detention".to_string(),
+                optional_value(shipper.detention_risk.clone()),
+            ),
+        ]
+    }
+}
+
+fn shipper_activity_section_rows(detail: Option<&ShipperDetailResponse>) -> Vec<(String, String)> {
+    detail
+        .map(|detail| {
+            detail
+                .audit_summary
+                .first()
+                .map(|audit| {
+                    vec![
+                        ("Latest".to_string(), audit.operation.clone()),
+                        (
+                            "Actor".to_string(),
+                            optional_value(audit.actor_email.clone()),
+                        ),
+                    ]
+                })
+                .unwrap_or_else(|| vec![("Activity".to_string(), "No recent activity".to_string())])
+        })
+        .unwrap_or_else(|| vec![("Activity".to_string(), "Pending detail".to_string())])
+}
+
+fn shipper_audit_section_rows(
+    detail: Option<&ShipperDetailResponse>,
+    shipper: &ShipperRow,
+) -> Vec<(String, String)> {
+    if let Some(audit) = detail.and_then(|detail| detail.audit_summary.first()) {
+        vec![
+            ("Operation".to_string(), audit.operation.clone()),
+            ("Route".to_string(), optional_value(audit.route.clone())),
+            (
+                "Actor".to_string(),
+                optional_value(audit.actor_email.clone()),
+            ),
+            ("Created".to_string(), audit.created_at.clone()),
+        ]
+    } else {
+        vec![(
+            "Summary".to_string(),
+            optional_value(shipper.audit_summary.clone()),
+        )]
+    }
+}
+
+fn yes_no(value: bool) -> String {
+    if value { "Yes" } else { "No" }.to_string()
+}
+
+fn optional_percent(value: Option<f64>) -> String {
+    value
+        .map(|value| format!("{value:.1}%"))
+        .unwrap_or_else(|| "-".to_string())
 }
 
 fn shipper_profile_links(shipper: &ShipperRow) -> Vec<(String, String)> {
@@ -1186,7 +2328,10 @@ mod tests {
             primary_pickup_location: Some("Dallas Dock".to_string()),
             primary_contact: Some("Maria Ops".to_string()),
             linked_customer: Some("Acme".to_string()),
+            linked_customer_rule_profiles: None,
             open_pickup_loads: Some(3),
+            open_task_count: None,
+            tasks_route: None,
             appointment_required: Some(true),
             pickup_hours_status: Some("Current".to_string()),
             dock_restrictions: Some("53 ft only".to_string()),
@@ -1249,7 +2394,10 @@ mod tests {
             primary_pickup_location: Some("Dallas Dock".to_string()),
             primary_contact: Some("Maria Ops".to_string()),
             linked_customer: Some("Acme".to_string()),
+            linked_customer_rule_profiles: None,
             open_pickup_loads: Some(3),
+            open_task_count: None,
+            tasks_route: None,
             appointment_required: Some(true),
             pickup_hours_status: Some("Missing".to_string()),
             dock_restrictions: Some("53 ft only".to_string()),
@@ -1274,13 +2422,21 @@ mod tests {
         };
 
         let filters = shipper_filters_from_query(
-            "status=blocked&linked_customer=Acme&pickup_location=Dallas&appointment_required=required&flag=missing_documents&commodity_profile=Frozen&detention_risk=High&owner=ops",
+            "q=acme&status=blocked&linked_customer=Acme&pickup_location=Dallas&appointment_required=required&flag=missing_documents&commodity_profile=Frozen&detention_risk=High&owner=ops&risk=review",
         );
 
         assert!(shipper_matches_filters(&shipper, &filters));
         assert!(!shipper_matches_filters(
             &shipper,
             &shipper_filters_from_query("owner=risk")
+        ));
+        assert!(!shipper_matches_filters(
+            &shipper,
+            &shipper_filters_from_query("q=bravo")
+        ));
+        assert!(!shipper_matches_filters(
+            &shipper,
+            &shipper_filters_from_query("risk=blocked")
         ));
     }
 
@@ -1301,6 +2457,74 @@ mod tests {
         assert!(route.contains("commodity_profile=Frozen"));
         assert!(route.contains("detention_risk=Low"));
         assert!(route.contains("owner=ops"));
+        assert!(!route.contains("q="));
+        assert!(!route.contains("?risk="));
+        assert!(!route.contains("&risk="));
+    }
+
+    #[test]
+    fn shipper_command_bar_exposes_required_controls_and_url_state() {
+        let source = include_str!("shippers.rs");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "aria-label=\"Shipper command bar\"",
+            "placeholder=\"Search shippers\"",
+            "\"q\"",
+            "placeholder=\"Risk\"",
+            "\"risk\"",
+            "shipper_refresh_tick",
+            "shipper_export_route",
+            "shipper_new_shipper_url",
+            "shipper_can_read",
+            "shipper_can_export",
+            "shipper_can_create",
+            "disabled=move || !shipper_can_read(&permissions.get())",
+            "disabled=move || !shipper_can_export(&permissions.get())",
+            "disabled=move || !shipper_can_create(&permissions.get())",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing shipper command bar source contract {required}"
+            );
+        }
+
+        for required in [
+            "Shipper command bar uses",
+            "/shippers?q={query}",
+            "GET /api/shippers",
+            "GET /api/shippers/export",
+            "q",
+            "risk",
+            "Refresh",
+            "Export",
+            "New Shipper",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing shipper command bar route doc {required}"
+            );
+        }
+
+        let filters = shipper_filters_from_query("q=acme&risk=review&limit=50");
+        assert_eq!(filters.q, "acme");
+        assert_eq!(filters.risk, "review");
+        assert_eq!(
+            shipper_filter_url_with("q=acme&risk=review&cursor=50", "q", "bravo"),
+            "/shippers?risk=review&q=bravo"
+        );
+        assert_eq!(
+            shipper_filters_clear_url("q=acme&risk=review&selected_id=s1"),
+            "/shippers?selected_id=s1"
+        );
+        assert_eq!(
+            shipper_export_route(&filters),
+            "/api/shippers/export?limit=50"
+        );
+        assert_eq!(
+            shipper_new_shipper_url("q=acme&selected_id=s1"),
+            "/shippers?q=acme&selected_id=s1&tab=onboarding"
+        );
     }
 
     #[test]
@@ -1313,7 +2537,10 @@ mod tests {
                 primary_pickup_location: None,
                 primary_contact: None,
                 linked_customer: Some("Beta".to_string()),
+                linked_customer_rule_profiles: None,
                 open_pickup_loads: Some(1),
+                open_task_count: None,
+                tasks_route: None,
                 appointment_required: Some(false),
                 pickup_hours_status: None,
                 dock_restrictions: None,
@@ -1343,7 +2570,10 @@ mod tests {
                 primary_pickup_location: None,
                 primary_contact: None,
                 linked_customer: Some("Acme".to_string()),
+                linked_customer_rule_profiles: None,
                 open_pickup_loads: Some(9),
+                open_task_count: None,
+                tasks_route: None,
                 appointment_required: Some(true),
                 pickup_hours_status: None,
                 dock_restrictions: None,
@@ -1399,7 +2629,10 @@ mod tests {
             primary_pickup_location: Some("Dallas Dock".to_string()),
             primary_contact: Some("Maria Ops".to_string()),
             linked_customer: Some("Acme".to_string()),
+            linked_customer_rule_profiles: None,
             open_pickup_loads: Some(3),
+            open_task_count: None,
+            tasks_route: None,
             appointment_required: Some(true),
             pickup_hours_status: Some("Current".to_string()),
             dock_restrictions: Some("53 ft only".to_string()),
@@ -1447,6 +2680,99 @@ mod tests {
     }
 
     #[test]
+    fn shipper_inspector_sections_cover_required_detail_workflows() {
+        let source = include_str!("shippers.rs");
+        let docs = include_str!("../../../apiroutes.md");
+        let shipper = ShipperRow {
+            id: "shipper-1".to_string(),
+            name: "Acme Foods".to_string(),
+            status: "active".to_string(),
+            primary_pickup_location: Some("Dallas Dock".to_string()),
+            primary_contact: Some("Maria Ops".to_string()),
+            linked_customer: Some("Acme".to_string()),
+            linked_customer_rule_profiles: Some("standard".to_string()),
+            open_pickup_loads: Some(3),
+            open_task_count: Some(2),
+            tasks_route: Some("/shippers/shipper-1/tasks".to_string()),
+            appointment_required: Some(true),
+            pickup_hours_status: Some("Configured".to_string()),
+            dock_restrictions: Some("53 ft only".to_string()),
+            commodity_profile: Some("Frozen".to_string()),
+            document_requirements: Some("BOL".to_string()),
+            last_pickup: Some("2026-05-27".to_string()),
+            missed_pickup_rate: Some("1.2%".to_string()),
+            detention_risk: Some("Low".to_string()),
+            risk_flags: Some("needs review".to_string()),
+            owner: Some("ops@saber.test".to_string()),
+            updated_at: Some("2026-05-28T12:00:00Z".to_string()),
+            legal_name: None,
+            dba_name: None,
+            shipper_type: None,
+            linked_customers: Some("Acme".to_string()),
+            default_pickup_locations: Some("Dallas Dock".to_string()),
+            after_hours_contact: None,
+            pickup_instructions: None,
+            driver_facing_instructions: None,
+            internal_notes: None,
+            audit_summary: Some("Updated".to_string()),
+        };
+
+        let sections = shipper_inspector_sections(None, &shipper, &[]);
+        let titles = sections
+            .iter()
+            .map(|section| section.title.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            titles,
+            vec![
+                "Profile",
+                "Customers",
+                "Pickup Locations",
+                "Contacts",
+                "Pickup Rules",
+                "Appointments",
+                "Access",
+                "Commodities",
+                "Documents",
+                "Load Defaults",
+                "Pickup History",
+                "Performance",
+                "Tasks",
+                "Activity",
+                "Audit",
+            ]
+        );
+        assert!(sections.iter().all(|section| !section.rows.is_empty()));
+
+        for required in [
+            "Request::get(&route)",
+            "/api/shippers/{selected_id}",
+            "shipper_inspector_sections",
+            "shipper_inspector_section_view",
+            "data-preserve-scroll=\"shipper-inspector\"",
+            "class=\"inspector-section\"",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing shipper inspector source contract {required}"
+            );
+        }
+        assert!(source.contains("<section class=\"inspector-section\">"));
+
+        for required in [
+            "Shipper inspector sections use",
+            "GET /api/shippers/:id",
+            "Profile, Customers, Pickup Locations, Contacts, Pickup Rules, Appointments, Access, Commodities, Documents, Load Defaults, Pickup History, Performance, Tasks, Activity, and Audit",
+            "preserves selected_id",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing shipper inspector route doc {required}"
+            );
+        }
+    }
+
+    #[test]
     fn shipper_profile_links_cover_related_workflows() {
         let shipper = ShipperRow {
             id: "shipper-123".to_string(),
@@ -1455,7 +2781,10 @@ mod tests {
             primary_pickup_location: None,
             primary_contact: None,
             linked_customer: None,
+            linked_customer_rule_profiles: None,
             open_pickup_loads: None,
+            open_task_count: None,
+            tasks_route: None,
             appointment_required: None,
             pickup_hours_status: None,
             dock_restrictions: None,
@@ -1508,6 +2837,89 @@ mod tests {
             "Audit".to_string(),
             "/shippers/shipper-123/audit".to_string()
         )));
+    }
+
+    #[test]
+    fn shipper_frontend_api_types_deserialize_backend_envelopes_with_default_arrays() {
+        let list: ShipperListResponse = serde_json::from_value(serde_json::json!({
+            "shippers": [{
+                "id": "shipper-1",
+                "name": "Acme Foods",
+                "status": "active",
+                "primary_pickup_location": null,
+                "primary_contact": null
+            }]
+        }))
+        .unwrap();
+        assert_eq!(list.shippers.len(), 1);
+        assert_eq!(list.shippers[0].primary_pickup_location, None);
+
+        let detail: ShipperDetailResponse = serde_json::from_value(serde_json::json!({
+            "shipper": {
+                "id": "shipper-1",
+                "name": "Acme Foods",
+                "status": "active",
+                "primary_pickup_location": null,
+                "primary_contact": null,
+                "internal_notes": null
+            },
+            "pickup_rules": {
+                "shipper_id": "shipper-1",
+                "appointment_required": true,
+                "pickup_window_start": null
+            },
+            "access_rules": null,
+            "commodity_rules": null,
+            "document_requirements": null,
+            "load_defaults": null,
+            "performance": {
+                "shipper_id": "shipper-1",
+                "shipper_name": "Acme Foods",
+                "pickups_completed": 4,
+                "load_count_trend": null,
+                "detention_cost_cents": null
+            },
+            "risk_summary": {
+                "shipper_id": "shipper-1",
+                "shipper_name": "Acme Foods",
+                "risk_flags": null,
+                "risk_score": 0,
+                "detention_risk": null,
+                "table_route": "/shippers",
+                "inspector_route": "/shippers/shipper-1"
+            }
+        }))
+        .unwrap();
+        assert_eq!(detail.shipper.id, "shipper-1");
+        assert!(detail.contacts.is_empty());
+        assert!(detail.locations.is_empty());
+        assert!(detail.pickup_history.is_empty());
+        assert!(detail.audit_summary.is_empty());
+        assert!(detail.performance.unwrap().load_count_trend.is_empty());
+        assert!(detail.risk_summary.risk_flags.is_empty());
+        assert_eq!(detail.pickup_rules.unwrap().pickup_window_start, None);
+        assert_eq!(detail.access_rules, None);
+
+        let error: ShipperApiError = serde_json::from_value(serde_json::json!({
+            "error": "shipper_detail_query_failed",
+            "message": null,
+            "correlation_id": "corr-1"
+        }))
+        .unwrap();
+        assert_eq!(error.error, "shipper_detail_query_failed");
+        assert_eq!(error.message, None);
+        assert_eq!(error.correlation_id.as_deref(), Some("corr-1"));
+
+        let activity: ShipperActivityRecord = serde_json::from_value(serde_json::json!({
+            "id": "activity-1",
+            "shipper_id": "shipper-1",
+            "activity_type": "comment",
+            "created_at": "2026-06-06T12:00:00Z",
+            "metadata": {"source": "test"}
+        }))
+        .unwrap();
+        assert_eq!(activity.actor_email, None);
+        assert_eq!(activity.metadata["source"], "test");
     }
 
     #[test]

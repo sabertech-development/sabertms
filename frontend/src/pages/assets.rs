@@ -462,12 +462,36 @@ pub fn AssetsPage() -> impl IntoView {
                 </div>
                 <div class="header-actions">
                     <button class="secondary-action" type="button">"Refresh"</button>
+                    {move || {
+                        if asset_can_export(&permissions.get()) {
+                            view! {
+                                <a
+                                    class="secondary-action"
+                                    href=asset_export_route(&filters.get())
+                                >
+                                    "Export"
+                                </a>
+                            }.into_view()
+                        } else {
+                            view! {
+                                <button class="secondary-action" type="button" disabled=true>
+                                    "Export"
+                                </button>
+                            }.into_view()
+                        }
+                    }}
                     <button
                         class="primary-action"
                         type="button"
+                        disabled=move || !asset_can_create(&permissions.get())
                         on:click={
                             let navigate = navigate.clone();
-                            move |_| navigate(asset_create_mode_url(), Default::default())
+                            let permissions = permissions;
+                            move |_| {
+                                if asset_can_create(&permissions.get_untracked()) {
+                                    navigate(asset_create_mode_url(), Default::default());
+                                }
+                            }
                         }
                     >
                         "New Asset"
@@ -756,6 +780,13 @@ pub fn AssetsPage() -> impl IntoView {
                     <p class="eyebrow">"Inspector"</p>
                     {move || {
                         if create_mode.get() {
+                            if !asset_can_create(&permissions.get()) {
+                                return view! {
+                                    <div class="asset-profile-inspector">
+                                        <h2>"Permission denied"</h2>
+                                    </div>
+                                }.into_view();
+                            }
                             return view! {
                                 <div class="asset-profile-inspector">
                                     <h2>"New asset"</h2>
@@ -1083,7 +1114,7 @@ pub fn AssetsPage() -> impl IntoView {
                                         }).collect_view()}
                                     </dl>
                                     <nav class="carrier-profile-links" aria-label="Asset profile links">
-                                        {asset_profile_links(&asset).into_iter().map(|(label, href)| view! {
+                                        {asset_profile_links(&asset, &permissions.get()).into_iter().map(|(label, href)| view! {
                                             <a href=href>{label}</a>
                                         }).collect_view()}
                                     </nav>
@@ -1711,33 +1742,91 @@ fn asset_profile_rows(asset: &AssetRow, permissions: &[String]) -> Vec<(String, 
     ]
 }
 
-fn asset_profile_links(asset: &AssetRow) -> Vec<(String, String)> {
+fn asset_profile_links(asset: &AssetRow, permissions: &[String]) -> Vec<(String, String)> {
     let id = urlencoding::encode(asset.id.as_str()).to_string();
-    vec![
+    let mut links = vec![
         ("Loads".to_string(), format!("/loads?asset={id}")),
         (
             "Setup".to_string(),
             format!("/assets/{id}/setup-completeness"),
         ),
-        ("Documents".to_string(), format!("/documents?asset={id}")),
-        (
+    ];
+    if asset_can_document(permissions) {
+        links.push(("Documents".to_string(), format!("/documents?asset={id}")));
+    }
+    if asset_can_maintenance(permissions) {
+        links.push((
             "Maintenance".to_string(),
             format!("/assets/{id}/maintenance"),
-        ),
-        ("Compliance".to_string(), format!("/assets/{id}/compliance")),
-        ("Tracking".to_string(), format!("/tracking?asset={id}")),
-        (
+        ));
+    }
+    if asset_can_compliance(permissions) {
+        links.push(("Compliance".to_string(), format!("/assets/{id}/compliance")));
+    }
+    if asset_can_telematics(permissions) {
+        links.push(("Tracking".to_string(), format!("/tracking?asset={id}")));
+    }
+    if asset_can_assign(permissions) {
+        links.push((
             "Assignments".to_string(),
             format!("/assets/{id}/assignments"),
-        ),
-        ("Audit".to_string(), format!("/assets/{id}/audit")),
-    ]
+        ));
+    }
+    if asset_can_admin(permissions) {
+        links.push(("Audit".to_string(), format!("/assets/{id}/audit")));
+    }
+    links
 }
 
 fn asset_has_permission(permissions: &[String], permission: &str) -> bool {
     permissions
         .iter()
         .any(|candidate| candidate.trim().eq_ignore_ascii_case(permission))
+}
+
+fn asset_has_any_permission(permissions: &[String], permission: &str, aliases: &[&str]) -> bool {
+    asset_can_admin(permissions)
+        || asset_has_permission(permissions, permission)
+        || aliases
+            .iter()
+            .any(|alias| asset_has_permission(permissions, alias))
+}
+
+fn asset_can_admin(permissions: &[String]) -> bool {
+    asset_has_permission(permissions, "assets.admin")
+        || asset_has_permission(permissions, "search.admin")
+}
+
+fn asset_can_create(permissions: &[String]) -> bool {
+    asset_has_any_permission(permissions, "assets.create", &["search.network"])
+}
+
+fn asset_can_export(permissions: &[String]) -> bool {
+    asset_has_any_permission(permissions, "assets.export", &["search.network"])
+}
+
+fn asset_can_assign(permissions: &[String]) -> bool {
+    asset_has_any_permission(permissions, "assets.assign", &["search.network"])
+}
+
+fn asset_can_maintenance(permissions: &[String]) -> bool {
+    asset_has_any_permission(permissions, "assets.maintenance", &["search.network"])
+}
+
+fn asset_can_compliance(permissions: &[String]) -> bool {
+    asset_has_any_permission(permissions, "assets.compliance", &["search.network"])
+}
+
+fn asset_can_document(permissions: &[String]) -> bool {
+    asset_has_any_permission(
+        permissions,
+        "assets.document",
+        &["search.documents", "search.network"],
+    )
+}
+
+fn asset_can_telematics(permissions: &[String]) -> bool {
+    asset_has_any_permission(permissions, "assets.telematics", &["search.network"])
 }
 
 fn asset_list_route() -> &'static str {
@@ -1759,6 +1848,14 @@ fn asset_create_success_url(asset_id: &str) -> String {
     } else {
         format!("/assets?selected_id={}", urlencoding::encode(asset_id))
     }
+}
+
+fn asset_export_route(filters: &AssetFilters) -> String {
+    let mut export_filters = filters.clone();
+    if export_filters.limit == 0 {
+        export_filters.limit = 25;
+    }
+    asset_filtered_list_route(&export_filters).replacen("/api/assets?", "/api/assets/export?", 1)
 }
 
 fn asset_create_validation_error(draft: &AssetCreateDraft) -> Option<String> {
@@ -2493,9 +2590,11 @@ mod tests {
     #[test]
     fn asset_profile_links_cover_related_workflows() {
         let asset = asset_profile_test_row();
+        let admin = vec!["assets.admin".to_string()];
+        let read_only = vec!["assets.read".to_string()];
 
         assert_eq!(
-            asset_profile_links(&asset),
+            asset_profile_links(&asset, &admin),
             vec![
                 ("Loads".to_string(), "/loads?asset=asset-100".to_string()),
                 (
@@ -2524,6 +2623,40 @@ mod tests {
                 ),
                 ("Audit".to_string(), "/assets/asset-100/audit".to_string()),
             ]
+        );
+        assert_eq!(
+            asset_profile_links(&asset, &read_only),
+            vec![
+                ("Loads".to_string(), "/loads?asset=asset-100".to_string()),
+                (
+                    "Setup".to_string(),
+                    "/assets/asset-100/setup-completeness".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn asset_frontend_controls_follow_session_permissions() {
+        let create = vec!["assets.create".to_string()];
+        let export = vec!["assets.export".to_string()];
+        let legacy = vec!["search.network".to_string()];
+        let none = Vec::<String>::new();
+        let filters = AssetFilters {
+            status: "available".to_string(),
+            terminal: "DFW".to_string(),
+            ..AssetFilters::default()
+        };
+
+        assert!(asset_can_create(&create));
+        assert!(!asset_can_create(&export));
+        assert!(asset_can_export(&export));
+        assert!(!asset_can_export(&none));
+        assert!(asset_can_create(&legacy));
+        assert!(asset_can_export(&legacy));
+        assert_eq!(
+            asset_export_route(&filters),
+            "/api/assets/export?limit=25&status=available&terminal=DFW"
         );
     }
 

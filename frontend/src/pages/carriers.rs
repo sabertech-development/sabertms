@@ -1,4 +1,4 @@
-use gloo_net::http::Request;
+use gloo_net::http::{Request, Response};
 use leptos::*;
 use leptos_router::{use_navigate, use_params_map, use_query_map};
 use serde::Deserialize;
@@ -54,6 +54,30 @@ const CARRIER_SAFETY_FILTERS: &[(&str, &str)] = &[
     ("conditional", "Conditional"),
     ("unsatisfactory", "Unsatisfactory"),
 ];
+const CARRIER_COMPLIANCE_FILTERS: &[(&str, &str)] = &[
+    ("", "All compliance"),
+    ("eligible", "Eligible"),
+    ("clear", "Clear"),
+    ("failed", "Failed"),
+    ("review", "Review"),
+    ("hold", "Hold"),
+];
+const CARRIER_INSURANCE_FILTERS: &[(&str, &str)] = &[
+    ("", "All insurance"),
+    ("clear", "Clear"),
+    ("valid", "Valid"),
+    ("review", "Review"),
+    ("expired", "Expired"),
+    ("hold", "Hold"),
+];
+const CARRIER_RISK_FILTERS: &[(&str, &str)] = &[
+    ("", "All risk"),
+    ("preferred", "Preferred"),
+    ("poor_tracking", "Poor tracking"),
+    ("claims", "Claims"),
+    ("missing_documents", "Missing documents"),
+    ("do_not_use", "Do not use"),
+];
 const CARRIER_SORT_OPTIONS: &[(&str, &str)] = &[
     ("name_asc", "Carrier A-Z"),
     ("name_desc", "Carrier Z-A"),
@@ -81,7 +105,7 @@ const CARRIER_SORT_OPTIONS: &[(&str, &str)] = &[
 const CARRIER_PAGE_LIMITS: &[usize] = &[25, 50, 75, 100];
 
 #[allow(dead_code)]
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 struct CarrierDetail {
     id: String,
     name: String,
@@ -148,20 +172,549 @@ struct CarrierSessionUser {
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Debug, Deserialize)]
-struct CarrierListResponse {
-    #[serde(default)]
-    carriers: Vec<CarrierRow>,
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierApiError {
+    error: Option<String>,
+    code: Option<String>,
+    message: Option<String>,
+    correlation_id: Option<String>,
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CarrierListResponse {
+    #[serde(default)]
+    carriers: Vec<CarrierRow>,
+    #[serde(default = "carrier_default_page_limit")]
+    limit: usize,
+    #[serde(default)]
+    cursor: usize,
+    next_cursor: Option<usize>,
+    #[serde(default)]
+    sort: String,
+    #[serde(default)]
+    filters: Vec<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CarrierDetailResponse {
+    #[serde(flatten)]
+    profile: CarrierDetail,
+    carrier: Option<CarrierDetail>,
+    #[serde(default)]
+    sections: CarrierDetailSections,
+    #[serde(default)]
+    section_limits: CarrierDetailSectionLimits,
+}
+
+impl CarrierDetailResponse {
+    fn into_profile(self) -> CarrierDetail {
+        self.carrier.unwrap_or(self.profile)
+    }
+
+    fn profile_ref(&self) -> &CarrierDetail {
+        self.carrier.as_ref().unwrap_or(&self.profile)
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CarrierDetailSections {
+    #[serde(default)]
+    contacts: Vec<CarrierContact>,
+    #[serde(default)]
+    documents: Vec<CarrierDocument>,
+    compliance: Option<CarrierComplianceSummary>,
+    insurance: Option<CarrierInsuranceSummary>,
+    authority: Option<CarrierAuthoritySummary>,
+    #[serde(default)]
+    lanes: Vec<CarrierLane>,
+    #[serde(default)]
+    equipment_profile: Vec<String>,
+    onboarding: Option<CarrierOnboardingSummary>,
+    performance: Option<CarrierPerformanceSummary>,
+    #[serde(default)]
+    rates: Vec<CarrierRateAgreement>,
+    #[serde(default)]
+    tasks: Vec<CarrierTask>,
+    #[serde(default)]
+    claims_incidents: Vec<CarrierClaimIncident>,
+    approval: Option<CarrierApprovalSummary>,
+    block: Option<CarrierBlockSummary>,
+    #[serde(default)]
+    load_history: Vec<CarrierLoadHistory>,
+    #[serde(default)]
+    tender_history: Vec<CarrierTenderHistory>,
+    #[serde(default)]
+    communication_history: Vec<CarrierActivityRecord>,
+    audit_summary: Option<String>,
+    risk_summary: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CarrierDetailSectionLimits {
+    contacts: usize,
+    documents: usize,
+    lanes: usize,
+    rates: usize,
+    tasks: usize,
+    claims_incidents: usize,
+    load_history: usize,
+    tender_history: usize,
+    communication_history: usize,
+}
+
+impl Default for CarrierDetailSectionLimits {
+    fn default() -> Self {
+        Self {
+            contacts: 25,
+            documents: 25,
+            lanes: 25,
+            rates: 25,
+            tasks: 25,
+            claims_incidents: 25,
+            load_history: 10,
+            tender_history: 10,
+            communication_history: 10,
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierContact {
+    id: String,
+    carrier_id: Option<String>,
+    name: String,
+    email: Option<String>,
+    phone: Option<String>,
+    role: Option<String>,
+    preferred_communication_method: Option<String>,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    do_not_contact: bool,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierComplianceSummary {
+    carrier_id: String,
+    authority_status: Option<String>,
+    safety_rating: Option<String>,
+    fmcsa_snapshot_date: Option<String>,
+    insurance_expiration: Option<String>,
+    cargo_insurance: Option<String>,
+    auto_liability: Option<String>,
+    general_liability: Option<String>,
+    #[serde(default)]
+    w9_on_file: bool,
+    #[serde(default)]
+    carrier_agreement_on_file: bool,
+    hazmat_certification: Option<String>,
+    customer_specific_requirements: Option<String>,
+    compliance_hold_reason: Option<String>,
+    authority_document_id: Option<String>,
+    insurance_certificate_document_id: Option<String>,
+    w9_document_id: Option<String>,
+    carrier_agreement_document_id: Option<String>,
+    hazmat_certification_document_id: Option<String>,
+    compliance_state: String,
+    #[serde(default)]
+    assignment_eligible: bool,
+    #[serde(default)]
+    blockers: Vec<String>,
+    #[serde(default)]
+    missing: Vec<String>,
+    #[serde(default)]
+    expired: Vec<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierInsurancePolicy {
+    policy_type: String,
+    insurer: Option<String>,
+    policy_number: Option<String>,
+    effective_date: Option<String>,
+    expiration_date: Option<String>,
+    coverage_amount_cents: Option<i64>,
+    certificate_document_id: Option<String>,
+    verification_state: String,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    expired: bool,
+    #[serde(default)]
+    expiring: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierInsuranceSummary {
+    carrier_id: String,
+    insurance_state: String,
+    #[serde(default)]
+    assignment_eligible: bool,
+    #[serde(default)]
+    hold_required: bool,
+    hold_reason: Option<String>,
+    #[serde(default)]
+    policies: Vec<CarrierInsurancePolicy>,
+    #[serde(default)]
+    missing: Vec<String>,
+    #[serde(default)]
+    expired: Vec<String>,
+    #[serde(default)]
+    expiring: Vec<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierAuthoritySummary {
+    carrier_id: String,
+    authority_status: Option<String>,
+    operating_status: Option<String>,
+    safety_rating: Option<String>,
+    #[serde(default)]
+    out_of_service: bool,
+    out_of_service_reason: Option<String>,
+    verification_source: Option<String>,
+    snapshot_date: Option<String>,
+    #[serde(default)]
+    manual_override: bool,
+    manual_override_reason: Option<String>,
+    authority_state: String,
+    #[serde(default)]
+    assignment_eligible: bool,
+    #[serde(default)]
+    failures: Vec<String>,
+    #[serde(default)]
+    missing: Vec<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierDocument {
+    id: Option<String>,
+    carrier_id: String,
+    file_name: Option<String>,
+    document_type: String,
+    document_label: String,
+    status: String,
+    virus_scan_status: String,
+    uploaded_at: String,
+    updated_at: String,
+    document_url: Option<String>,
+    #[serde(default)]
+    sensitive: bool,
+    #[serde(default)]
+    restricted: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierLane {
+    id: String,
+    carrier_id: String,
+    lane_type: String,
+    lane_label: String,
+    origin: Option<String>,
+    destination: Option<String>,
+    lane: Option<String>,
+    region: Option<String>,
+    terminal_location_id: Option<String>,
+    pricing_notes: Option<String>,
+    service_restrictions: Option<String>,
+    seasonal_notes: Option<String>,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    linked_load_count: i64,
+    load_search_url: String,
+    #[serde(default)]
+    assignment_eligible: bool,
+    #[serde(default)]
+    assignment_override: bool,
+    assignment_override_reason: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierRateAgreement {
+    id: String,
+    carrier_id: String,
+    agreement_type: String,
+    title: String,
+    lane: Option<String>,
+    effective_date: Option<String>,
+    expiration_date: Option<String>,
+    rate_cents: Option<i64>,
+    accessorial_terms: Option<String>,
+    fuel_expectation: Option<String>,
+    detention_terms: Option<String>,
+    layover_terms: Option<String>,
+    minimum_charge_cents: Option<i64>,
+    document_id: Option<String>,
+    last_quote_load_id: Option<String>,
+    notes: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+    document_route: Option<String>,
+    last_quote_load_route: Option<String>,
+    #[serde(default)]
+    rate_restricted: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierOnboardingSummary {
+    carrier_id: String,
+    carrier_name: String,
+    owner: Option<String>,
+    readiness_state: String,
+    #[serde(default)]
+    onboarding_progress_percent: i32,
+    #[serde(default)]
+    checklist: Vec<CarrierOnboardingChecklistItem>,
+    #[serde(default)]
+    blockers: Vec<CarrierOnboardingBlocker>,
+    #[serde(default)]
+    documents: Vec<CarrierOnboardingDocument>,
+    #[serde(default)]
+    approvals: Vec<CarrierOnboardingApproval>,
+    #[serde(default)]
+    tasks: Vec<CarrierOnboardingTaskLink>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierOnboardingChecklistItem {
+    key: String,
+    label: String,
+    state: String,
+    owner: Option<String>,
+    due_at: Option<String>,
+    #[serde(default)]
+    blocker_keys: Vec<String>,
+    #[serde(default)]
+    document_routes: Vec<String>,
+    #[serde(default)]
+    task_routes: Vec<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierOnboardingBlocker {
+    key: String,
+    label: String,
+    owner: Option<String>,
+    due_at: Option<String>,
+    #[serde(default)]
+    document_routes: Vec<String>,
+    #[serde(default)]
+    task_routes: Vec<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierOnboardingDocument {
+    document_type: String,
+    document_id: String,
+    route: String,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierOnboardingApproval {
+    key: String,
+    label: String,
+    state: String,
+    owner: Option<String>,
+    due_at: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierOnboardingTaskLink {
+    task_id: String,
+    title: String,
+    status: String,
+    queue: Option<String>,
+    due_at: Option<String>,
+    route: String,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierTask {
+    task_id: String,
+    title: String,
+    status: String,
+    task_type: Option<String>,
+    priority: Option<String>,
+    queue: Option<String>,
+    assigned_user_id: Option<String>,
+    assigned_user_email: Option<String>,
+    due_at: Option<String>,
+    condition: String,
+    route: String,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierClaimIncident {
+    id: String,
+    carrier_id: String,
+    record_type: String,
+    claim_number: Option<String>,
+    title: String,
+    severity: String,
+    status: String,
+    owner: Option<String>,
+    load_id: Option<String>,
+    document_id: Option<String>,
+    task_id: Option<String>,
+    amount_cents: Option<i64>,
+    description: Option<String>,
+    resolution: Option<String>,
+    occurred_on: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+    load_route: Option<String>,
+    document_route: Option<String>,
+    task_route: Option<String>,
+    #[serde(default)]
+    sensitive_restricted: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierApprovalSummary {
+    carrier_id: String,
+    approval_state: String,
+    approver_user_id: Option<String>,
+    approver_email: Option<String>,
+    approval_reason: Option<String>,
+    rejection_reason: Option<String>,
+    approved_at: Option<String>,
+    rejected_at: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierBlockSummary {
+    carrier_id: String,
+    block_state: String,
+    reason: String,
+    owner: Option<String>,
+    effective_at: String,
+    expires_at: Option<String>,
+    created_by_user_id: Option<String>,
+    created_by_email: Option<String>,
+    restored_at: Option<String>,
+    restored_by_user_id: Option<String>,
+    restored_by_email: Option<String>,
+    restore_reason: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierLoadHistory {
+    load_id: String,
+    load_number: String,
+    load_route: String,
+    customer_id: Option<String>,
+    customer_name: Option<String>,
+    lane: Option<String>,
+    origin: Option<String>,
+    destination: Option<String>,
+    pickup_at: Option<String>,
+    delivery_at: Option<String>,
+    status: String,
+    rate_cents: Option<i64>,
+    revenue_cents: Option<i64>,
+    cost_cents: Option<i64>,
+    #[serde(default)]
+    rate_restricted: bool,
+    assigned_at: Option<String>,
+    unassigned_at: Option<String>,
+    updated_at: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierTenderHistory {
+    tender_id: Option<String>,
+    tender_route: Option<String>,
+    tender_events_route: Option<String>,
+    browser_edi_route: String,
+    load_id: String,
+    load_number: Option<String>,
+    load_route: Option<String>,
+    customer_name: Option<String>,
+    trading_partner: Option<String>,
+    source: Option<String>,
+    lane: Option<String>,
+    origin: Option<String>,
+    destination: Option<String>,
+    pickup_at: Option<String>,
+    delivery_at: Option<String>,
+    state: String,
+    response_deadline_at: Option<String>,
+    sent_at: Option<String>,
+    responded_at: Option<String>,
+    #[serde(default)]
+    tender_sla_missed: bool,
+    failure_reason: Option<String>,
+    updated_at: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct CarrierActivityRecord {
+    communication_id: String,
+    source: String,
+    communication_type: String,
+    channel: String,
+    status: String,
+    direction: String,
+    subject: Option<String>,
+    body_snippet: Option<String>,
+    #[serde(default)]
+    content_redacted: bool,
+    linked_load_id: Option<String>,
+    linked_load_number: Option<String>,
+    linked_load_route: Option<String>,
+    linked_task_id: Option<String>,
+    linked_task_route: Option<String>,
+    #[serde(default)]
+    task_routes: Vec<String>,
+    audit_route: Option<String>,
+    occurred_at: Option<String>,
+    updated_at: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize)]
 struct CarrierPerformanceResponse {
     performance: CarrierPerformanceSummary,
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 struct CarrierPerformanceSummary {
     carrier_id: String,
     carrier_name: String,
@@ -192,20 +745,30 @@ struct CarrierPerformanceSummary {
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 struct CarrierTrackingResponsivenessInputs {
+    #[serde(default)]
     check_calls_due: i64,
+    #[serde(default)]
     check_calls_on_time: i64,
+    #[serde(default)]
     gps_updates_due: i64,
+    #[serde(default)]
     gps_updates_on_time: i64,
+    #[serde(default)]
     eta_updates_due: i64,
+    #[serde(default)]
     eta_updates_on_time: i64,
+    #[serde(default)]
     customer_updates_due: i64,
+    #[serde(default)]
     customer_updates_ready: i64,
+    #[serde(default)]
     late_responses: i64,
+    #[serde(default)]
     failed_contact_attempts: i64,
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 struct CarrierLanePerformanceSummary {
     lane: String,
     loads_completed: i64,
@@ -213,7 +776,7 @@ struct CarrierLanePerformanceSummary {
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 struct CarrierRow {
     id: String,
     name: String,
@@ -262,8 +825,11 @@ struct CarrierFilters {
     lane: String,
     region: String,
     safety: String,
+    compliance: String,
+    insurance: String,
     owner: String,
     flag: String,
+    risk: String,
     sort: String,
     limit: usize,
     cursor: usize,
@@ -284,6 +850,8 @@ pub fn CarriersPage() -> impl IntoView {
     let navigate = use_navigate();
     let query_map = use_query_map();
     let carriers = create_rw_signal(Vec::<CarrierRow>::new());
+    let next_cursor = create_rw_signal(None::<usize>);
+    let refresh_tick = create_rw_signal(0usize);
     let loading = create_rw_signal(true);
     let permission_denied = create_rw_signal(false);
     let error = create_rw_signal(None::<String>);
@@ -311,10 +879,12 @@ pub fn CarriersPage() -> impl IntoView {
     });
 
     create_effect(move |_| {
+        let _ = refresh_tick.get();
         let _ = loading.try_set(true);
         let _ = permission_denied.try_set(false);
         let _ = error.try_set(None);
         let _ = carriers.try_set(Vec::new());
+        let _ = next_cursor.try_set(None);
 
         let route = carrier_list_route_for_filters(&filters.get());
 
@@ -323,6 +893,7 @@ pub fn CarriersPage() -> impl IntoView {
                 Ok(response) if response.ok() => match response.json::<CarrierListResponse>().await
                 {
                     Ok(body) => {
+                        let _ = next_cursor.try_set(body.next_cursor);
                         let _ = carriers.try_set(body.carriers);
                     }
                     Err(_) => {
@@ -330,10 +901,15 @@ pub fn CarriersPage() -> impl IntoView {
                     }
                 },
                 Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    let _ = error.try_set(Some(
+                        carrier_response_error_message(response, "Carriers").await,
+                    ));
                     let _ = permission_denied.try_set(true);
                 }
-                Ok(_) => {
-                    let _ = error.try_set(Some("Carriers unavailable".to_string()));
+                Ok(response) => {
+                    let _ = error.try_set(Some(
+                        carrier_response_error_message(response, "Carriers").await,
+                    ));
                 }
                 Err(_) => {
                     let _ = error.try_set(Some("Carriers unavailable".to_string()));
@@ -377,11 +953,33 @@ pub fn CarriersPage() -> impl IntoView {
                     <div class="grid-header">
                         <h2>"Carrier Directory"</h2>
                         <div class="grid-tools">
-                            <button type="button">"Columns"</button>
+                            <button
+                                type="button"
+                                disabled=move || !carrier_can_read(&permissions.get())
+                                aria-disabled=move || (!carrier_can_read(&permissions.get())).to_string()
+                            >
+                                "Columns"
+                            </button>
+                            <button
+                                type="button"
+                                disabled=move || !carrier_can_read(&permissions.get())
+                                aria-disabled=move || (!carrier_can_read(&permissions.get())).to_string()
+                                on:click=move |_| {
+                                    refresh_tick.update(|value| *value = value.saturating_add(1));
+                                }
+                            >
+                                "Refresh"
+                            </button>
                             <button
                                 type="button"
                                 disabled=move || !carrier_can_export(&permissions.get())
                                 aria-disabled=move || (!carrier_can_export(&permissions.get())).to_string()
+                                on:click=move |_| {
+                                    if let Some(window) = web_sys::window() {
+                                        let route = carrier_export_route_for_filters(&filters.get_untracked());
+                                        let _ = window.location().set_href(&route);
+                                    }
+                                }
                             >
                                 "Export"
                             </button>
@@ -389,9 +987,28 @@ pub fn CarriersPage() -> impl IntoView {
                     </div>
                     <div class="filter-bar carrier-filter-bar" aria-label="Carrier filters">
                         <label>
+                            <span>"Search"</span>
+                            <input
+                                type="search"
+                                placeholder="Carrier, MC, DOT"
+                                prop:value=move || filters.get().q
+                                disabled=move || !carrier_can_read(&permissions.get())
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query_map = query_map.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        let url = carrier_filter_url_with(&query_map.get_untracked().to_query_string(), "q", &value);
+                                        navigate(&url, Default::default());
+                                    }
+                                }
+                            />
+                        </label>
+                        <label>
                             <span>"Status"</span>
                             <select
                                 prop:value=move || filters.get().status
+                                disabled=move || !carrier_can_read(&permissions.get())
                                 on:change={
                                     let navigate = navigate.clone();
                                     let query_map = query_map.clone();
@@ -409,6 +1026,7 @@ pub fn CarriersPage() -> impl IntoView {
                             <span>"Safety"</span>
                             <select
                                 prop:value=move || filters.get().safety
+                                disabled=move || !carrier_can_read(&permissions.get())
                                 on:change={
                                     let navigate = navigate.clone();
                                     let query_map = query_map.clone();
@@ -423,9 +1041,46 @@ pub fn CarriersPage() -> impl IntoView {
                             </select>
                         </label>
                         <label>
+                            <span>"Compliance"</span>
+                            <select
+                                prop:value=move || filters.get().compliance
+                                disabled=move || !carrier_can_read(&permissions.get())
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query_map = query_map.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        let url = carrier_filter_url_with(&query_map.get_untracked().to_query_string(), "compliance", &value);
+                                        navigate(&url, Default::default());
+                                    }
+                                }
+                            >
+                                {CARRIER_COMPLIANCE_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
+                            <span>"Insurance"</span>
+                            <select
+                                prop:value=move || filters.get().insurance
+                                disabled=move || !carrier_can_read(&permissions.get())
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query_map = query_map.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        let url = carrier_filter_url_with(&query_map.get_untracked().to_query_string(), "insurance", &value);
+                                        navigate(&url, Default::default());
+                                    }
+                                }
+                            >
+                                {CARRIER_INSURANCE_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
                             <span>"Flag"</span>
                             <select
                                 prop:value=move || filters.get().flag
+                                disabled=move || !carrier_can_read(&permissions.get())
                                 on:change={
                                     let navigate = navigate.clone();
                                     let query_map = query_map.clone();
@@ -440,11 +1095,30 @@ pub fn CarriersPage() -> impl IntoView {
                             </select>
                         </label>
                         <label>
+                            <span>"Risk"</span>
+                            <select
+                                prop:value=move || filters.get().risk
+                                disabled=move || !carrier_can_read(&permissions.get())
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query_map = query_map.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        let url = carrier_filter_url_with(&query_map.get_untracked().to_query_string(), "risk", &value);
+                                        navigate(&url, Default::default());
+                                    }
+                                }
+                            >
+                                {CARRIER_RISK_FILTERS.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
                             <span>"Equipment"</span>
                             <input
                                 type="search"
                                 placeholder="Equipment"
                                 prop:value=move || filters.get().equipment
+                                disabled=move || !carrier_can_read(&permissions.get())
                                 on:change={
                                     let navigate = navigate.clone();
                                     let query_map = query_map.clone();
@@ -462,6 +1136,7 @@ pub fn CarriersPage() -> impl IntoView {
                                 type="search"
                                 placeholder="Lane"
                                 prop:value=move || filters.get().lane
+                                disabled=move || !carrier_can_read(&permissions.get())
                                 on:change={
                                     let navigate = navigate.clone();
                                     let query_map = query_map.clone();
@@ -479,6 +1154,7 @@ pub fn CarriersPage() -> impl IntoView {
                                 type="search"
                                 placeholder="Region"
                                 prop:value=move || filters.get().region
+                                disabled=move || !carrier_can_read(&permissions.get())
                                 on:change={
                                     let navigate = navigate.clone();
                                     let query_map = query_map.clone();
@@ -496,6 +1172,7 @@ pub fn CarriersPage() -> impl IntoView {
                                 type="search"
                                 placeholder="Owner"
                                 prop:value=move || filters.get().owner
+                                disabled=move || !carrier_can_read(&permissions.get())
                                 on:change={
                                     let navigate = navigate.clone();
                                     let query_map = query_map.clone();
@@ -509,6 +1186,7 @@ pub fn CarriersPage() -> impl IntoView {
                         </label>
                         <button
                             type="button"
+                            disabled=move || !carrier_can_read(&permissions.get())
                             on:click={
                                 let navigate = navigate.clone();
                                 let query_map = query_map.clone();
@@ -526,6 +1204,7 @@ pub fn CarriersPage() -> impl IntoView {
                             <span>"Sort"</span>
                             <select
                                 prop:value=move || filters.get().sort
+                                disabled=move || !carrier_can_read(&permissions.get())
                                 on:change={
                                     let navigate = navigate.clone();
                                     let query_map = query_map.clone();
@@ -543,6 +1222,7 @@ pub fn CarriersPage() -> impl IntoView {
                             <span>"Rows"</span>
                             <select
                                 prop:value=move || filters.get().limit.to_string()
+                                disabled=move || !carrier_can_read(&permissions.get())
                                 on:change={
                                     let navigate = navigate.clone();
                                     let query_map = query_map.clone();
@@ -559,7 +1239,7 @@ pub fn CarriersPage() -> impl IntoView {
                         <div class="carrier-page-actions">
                             <button
                                 type="button"
-                                disabled=move || filters.get().cursor == 0
+                                disabled=move || filters.get().cursor == 0 || !carrier_can_read(&permissions.get())
                                 on:click={
                                     let navigate = navigate.clone();
                                     move |_| {
@@ -573,12 +1253,15 @@ pub fn CarriersPage() -> impl IntoView {
                             <span>{move || format!("{}-{}", filters.get().cursor + 1, filters.get().cursor + filters.get().limit)}</span>
                             <button
                                 type="button"
-                                disabled=move || carriers.get().len() < filters.get().limit
+                                disabled=move || next_cursor.get().is_none() || !carrier_can_read(&permissions.get())
                                 on:click={
                                     let navigate = navigate.clone();
                                     move |_| {
                                         let current = filters.get_untracked();
-                                        navigate(&carrier_pagination_url(&current, carrier_next_cursor(&current)), Default::default());
+                                        let cursor = next_cursor
+                                            .get_untracked()
+                                            .unwrap_or_else(|| carrier_next_cursor(&current));
+                                        navigate(&carrier_pagination_url(&current, cursor), Default::default());
                                     }
                                 }
                             >
@@ -638,7 +1321,7 @@ pub fn CarrierDetailPage() -> impl IntoView {
             .cloned()
             .unwrap_or_else(|| "Unknown".to_string())
     });
-    let detail = create_rw_signal(None::<CarrierDetail>);
+    let detail = create_rw_signal(None::<CarrierDetailResponse>);
     let loading = create_rw_signal(true);
     let error = create_rw_signal(None::<String>);
     let permissions = create_rw_signal(Vec::<String>::new());
@@ -670,16 +1353,20 @@ pub fn CarrierDetailPage() -> impl IntoView {
 
         spawn_local(async move {
             match Request::get(&format!("/api/carriers/{id}")).send().await {
-                Ok(response) if response.ok() => match response.json::<CarrierDetail>().await {
-                    Ok(record) => detail.set(Some(record)),
-                    Err(_) => error.set(Some("Carrier unavailable".to_string())),
-                },
+                Ok(response) if response.ok() => {
+                    match response.json::<CarrierDetailResponse>().await {
+                        Ok(record) => detail.set(Some(record)),
+                        Err(_) => error.set(Some("Carrier unavailable".to_string())),
+                    }
+                }
                 Ok(response) => {
                     let status = response.status();
                     if status == 401 || status == 403 {
                         auth_navigate("/login", Default::default());
                     } else {
-                        error.set(Some(detail_error_message(status, "Carrier")));
+                        error.set(Some(
+                            carrier_response_error_message(response, "Carrier").await,
+                        ));
                     }
                 }
                 Err(_) => error.set(Some("Carrier unavailable".to_string())),
@@ -694,7 +1381,12 @@ pub fn CarrierDetailPage() -> impl IntoView {
             <header class="feature-header">
                 <div>
                     <p class="eyebrow">"Network"</p>
-                    <h1>{move || detail.get().map(|record| record.name).unwrap_or_else(|| "Carrier".to_string())}</h1>
+                    <h1>{move || {
+                        detail
+                            .get()
+                            .map(|record| record.profile_ref().name.clone())
+                            .unwrap_or_else(|| "Carrier".to_string())
+                    }}</h1>
                 </div>
                 <button
                     class="primary-action"
@@ -707,21 +1399,30 @@ pub fn CarrierDetailPage() -> impl IntoView {
             </header>
             <nav class="detail-subnav" aria-label="Carrier sections">
                 <a class="active" href="#">"Overview"</a>
-                <a href="#">"Loads"</a>
+                <a href=move || format!("/loads?carrier={}", carrier_id.get())>"Loads"</a>
                 <a
-                    href=move || carrier_permissioned_href("#", carrier_can_compliance(&permissions.get()))
+                    href=move || carrier_permissioned_href(
+                        &format!("/carriers/{}/compliance", carrier_id.get()),
+                        carrier_can_compliance(&permissions.get()),
+                    )
                     aria-disabled=move || (!carrier_can_compliance(&permissions.get())).to_string()
                 >
                     "Compliance"
                 </a>
                 <a
-                    href=move || carrier_permissioned_href("#", carrier_can_contact(&permissions.get()))
+                    href=move || carrier_permissioned_href(
+                        &format!("/carriers/{}/contacts", carrier_id.get()),
+                        carrier_can_contact(&permissions.get()),
+                    )
                     aria-disabled=move || (!carrier_can_contact(&permissions.get())).to_string()
                 >
                     "Contacts"
                 </a>
                 <a
-                    href=move || carrier_permissioned_href("#", carrier_can_document(&permissions.get()))
+                    href=move || carrier_permissioned_href(
+                        &format!("/carriers/{}/documents", carrier_id.get()),
+                        carrier_can_document(&permissions.get()),
+                    )
                     aria-disabled=move || (!carrier_can_document(&permissions.get())).to_string()
                 >
                     "Documents"
@@ -729,12 +1430,12 @@ pub fn CarrierDetailPage() -> impl IntoView {
             </nav>
             <section class="work-area detail-shell">
                 <div class="grid-header">
-                    <h2>"Carrier Overview"</h2>
+                    <h2>"Carrier Inspector"</h2>
                     <div class="grid-tools">
                         <button type="button">"Refresh"</button>
                     </div>
                 </div>
-                {move || carrier_profile_panel(
+                {move || carrier_inspector_panel(
                     loading.get(),
                     error.get(),
                     detail.get(),
@@ -781,7 +1482,9 @@ pub fn CarrierPerformancePage() -> impl IntoView {
                     if status == 401 || status == 403 {
                         auth_navigate("/login", Default::default());
                     } else {
-                        error.set(Some(detail_error_message(status, "Carrier performance")));
+                        error.set(Some(
+                            carrier_response_error_message(response, "Carrier performance").await,
+                        ));
                     }
                 }
                 Err(_) => error.set(Some("Carrier performance unavailable".to_string())),
@@ -827,6 +1530,67 @@ fn detail_error_message(status: u16, label: &str) -> String {
     }
 }
 
+async fn carrier_response_error_message(response: Response, label: &str) -> String {
+    let status = response.status();
+    match response.json::<CarrierApiError>().await {
+        Ok(error) => carrier_api_error_message(status, label, Some(error)),
+        Err(_) => detail_error_message(status, label),
+    }
+}
+
+fn carrier_api_error_message(status: u16, label: &str, error: Option<CarrierApiError>) -> String {
+    let Some(error) = error else {
+        return detail_error_message(status, label);
+    };
+
+    let code = error
+        .code
+        .as_deref()
+        .or(error.error.as_deref())
+        .unwrap_or_default();
+    let mut message = match code {
+        "not_found" => format!("{label} not found"),
+        "forbidden" | "missing_company_scope" => "Not permitted".to_string(),
+        "authentication_required" | "invalid_session" => "Sign in again".to_string(),
+        "database_unconfigured" => "Service unavailable".to_string(),
+        _ => error
+            .message
+            .filter(|message| carrier_error_message_is_safe(message))
+            .unwrap_or_else(|| detail_error_message(status, label)),
+    };
+
+    if let Some(correlation_id) = error
+        .correlation_id
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        message = format!("{}. Ref: {correlation_id}", message.trim_end_matches('.'));
+    }
+
+    message
+}
+
+fn carrier_error_message_is_safe(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    ![
+        "select ",
+        "insert ",
+        "update ",
+        "delete ",
+        "panic",
+        "stack",
+        "trace",
+        "password",
+        "secret",
+        "token",
+        "bearer",
+        "database_url",
+        "authorization",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 fn carrier_shell_state(
     loading: bool,
     permission_denied: bool,
@@ -852,6 +1616,10 @@ fn carrier_empty_message() -> &'static str {
 
 fn carrier_list_route() -> &'static str {
     CARRIER_LIST_ROUTE
+}
+
+fn carrier_default_page_limit() -> usize {
+    25
 }
 
 fn carrier_table_body(state: CarrierShellState, rows: Vec<CarrierRow>) -> impl IntoView {
@@ -1083,8 +1851,11 @@ fn carrier_filters_from_query_string(query: &str) -> CarrierFilters {
         lane: carrier_query_value(query, "lane"),
         region: carrier_query_value(query, "region"),
         safety: carrier_query_value(query, "safety"),
+        compliance: carrier_filter_token(&carrier_query_value(query, "compliance")),
+        insurance: carrier_filter_token(&carrier_query_value(query, "insurance")),
         owner: carrier_query_value(query, "owner"),
         flag: carrier_query_value(query, "flag"),
+        risk: carrier_filter_token(&carrier_query_value(query, "risk")),
         sort: carrier_sort_token(&carrier_query_value(query, "sort")),
         limit: carrier_page_limit(&carrier_query_value(query, "limit")),
         cursor: carrier_cursor(&carrier_query_value(query, "cursor")),
@@ -1095,13 +1866,17 @@ fn carrier_filters_from_query_string(query: &str) -> CarrierFilters {
 fn carrier_filter_url_with(query: &str, key: &str, value: &str) -> String {
     let mut filters = carrier_filters_from_query_string(query);
     match key {
+        "q" => filters.q = carrier_filter_text(value),
         "status" => filters.status = carrier_filter_token(value),
         "equipment" => filters.equipment = carrier_filter_text(value),
         "lane" => filters.lane = carrier_filter_text(value),
         "region" => filters.region = carrier_filter_text(value),
         "safety" => filters.safety = carrier_filter_token(value),
+        "compliance" => filters.compliance = carrier_filter_token(value),
+        "insurance" => filters.insurance = carrier_filter_token(value),
         "owner" => filters.owner = carrier_filter_text(value),
         "flag" => filters.flag = carrier_filter_token(value),
+        "risk" => filters.risk = carrier_filter_token(value),
         "sort" => filters.sort = carrier_sort_token(value),
         "limit" => {
             filters.limit = carrier_page_limit(value);
@@ -1113,7 +1888,17 @@ fn carrier_filter_url_with(query: &str, key: &str, value: &str) -> String {
     }
     if matches!(
         key,
-        "status" | "equipment" | "lane" | "region" | "safety" | "owner" | "flag" | "sort"
+        "q" | "status"
+            | "equipment"
+            | "lane"
+            | "region"
+            | "safety"
+            | "compliance"
+            | "insurance"
+            | "owner"
+            | "flag"
+            | "risk"
+            | "sort"
     ) {
         filters.cursor = 0;
     }
@@ -1122,13 +1907,21 @@ fn carrier_filter_url_with(query: &str, key: &str, value: &str) -> String {
 
 fn carrier_filters_clear_url(query: &str) -> String {
     let mut filters = carrier_filters_from_query_string(query);
+    filters.q.clear();
     filters.status.clear();
     filters.equipment.clear();
     filters.lane.clear();
     filters.region.clear();
     filters.safety.clear();
+    filters.compliance.clear();
+    filters.insurance.clear();
     filters.owner.clear();
     filters.flag.clear();
+    filters.risk.clear();
+    filters.sort = carrier_default_sort().to_string();
+    filters.limit = 25;
+    filters.cursor = 0;
+    filters.selected_id.clear();
     carrier_filters_url(&filters)
 }
 
@@ -1140,8 +1933,11 @@ fn carrier_filters_url(filters: &CarrierFilters) -> String {
     carrier_push_query_param(&mut params, "lane", &filters.lane);
     carrier_push_query_param(&mut params, "region", &filters.region);
     carrier_push_query_param(&mut params, "safety", &filters.safety);
+    carrier_push_query_param(&mut params, "compliance", &filters.compliance);
+    carrier_push_query_param(&mut params, "insurance", &filters.insurance);
     carrier_push_query_param(&mut params, "owner", &filters.owner);
     carrier_push_query_param(&mut params, "flag", &filters.flag);
+    carrier_push_query_param(&mut params, "risk", &filters.risk);
     if filters.sort != carrier_default_sort() {
         carrier_push_query_param(&mut params, "sort", &filters.sort);
     }
@@ -1268,6 +2064,10 @@ fn carrier_list_route_for_filters(filters: &CarrierFilters) -> String {
     format!("/api/carriers?{}", params.join("&"))
 }
 
+fn carrier_export_route_for_filters(filters: &CarrierFilters) -> String {
+    carrier_list_route_for_filters(filters).replacen("/api/carriers?", "/api/carriers/export?", 1)
+}
+
 fn carrier_visible_rows(rows: &[CarrierRow], filters: &CarrierFilters) -> Vec<CarrierRow> {
     let mut rows = filtered_carrier_rows(rows, filters);
     carrier_sort_rows(&mut rows, &filters.sort);
@@ -1282,7 +2082,8 @@ fn filtered_carrier_rows(rows: &[CarrierRow], filters: &CarrierFilters) -> Vec<C
 }
 
 fn carrier_row_matches_filters(row: &CarrierRow, filters: &CarrierFilters) -> bool {
-    carrier_matches_status(row, &filters.status)
+    carrier_matches_search(row, &filters.q)
+        && carrier_matches_status(row, &filters.status)
         && (carrier_contains(row.equipment_types.as_deref(), &filters.equipment)
             || carrier_equipment_profile_contains(&row.equipment_profile, &filters.equipment)
             || carrier_contains(row.capacity_notes.as_deref(), &filters.equipment))
@@ -1292,8 +2093,23 @@ fn carrier_row_matches_filters(row: &CarrierRow, filters: &CarrierFilters) -> bo
         && (carrier_contains(row.preferred_lanes.as_deref(), &filters.region)
             || carrier_contains(row.preferred_regions.as_deref(), &filters.region))
         && carrier_contains(row.safety_state.as_deref(), &filters.safety)
+        && carrier_contains(row.compliance_state.as_deref(), &filters.compliance)
+        && carrier_contains(row.insurance_state.as_deref(), &filters.insurance)
         && carrier_contains(row.assigned_owner.as_deref(), &filters.owner)
         && carrier_matches_flag(row, &filters.flag)
+        && carrier_matches_flag(row, &filters.risk)
+}
+
+fn carrier_matches_search(row: &CarrierRow, query: &str) -> bool {
+    let query = query.trim();
+    query.is_empty()
+        || carrier_contains(Some(row.name.as_str()), query)
+        || carrier_contains(row.mc_number.as_deref(), query)
+        || carrier_contains(row.dot_number.as_deref(), query)
+        || carrier_contains(row.email.as_deref(), query)
+        || carrier_contains(row.phone.as_deref(), query)
+        || carrier_contains(row.assigned_owner.as_deref(), query)
+        || carrier_contains(row.risk_flags.as_deref(), query)
 }
 
 fn carrier_matches_status(row: &CarrierRow, status: &str) -> bool {
@@ -1373,6 +2189,55 @@ fn optional_or(value: Option<String>, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+fn compact_parts<const N: usize>(parts: [Option<String>; N]) -> String {
+    let value = parts
+        .into_iter()
+        .filter_map(|part| part.map(|value| value.trim().to_string()))
+        .filter(|value| !value.is_empty() && value != "-")
+        .collect::<Vec<_>>()
+        .join(" / ");
+
+    if value.is_empty() {
+        "-".to_string()
+    } else {
+        value
+    }
+}
+
+fn bool_label(value: bool) -> String {
+    if value {
+        "Yes".to_string()
+    } else {
+        "No".to_string()
+    }
+}
+
+fn carrier_token_list(values: &[String]) -> String {
+    if values.is_empty() {
+        "-".to_string()
+    } else {
+        values
+            .iter()
+            .map(|value| carrier_label(value))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+trait BlankStringExt {
+    fn if_empty(self, fallback: &str) -> String;
+}
+
+impl BlankStringExt for String {
+    fn if_empty(self, fallback: &str) -> String {
+        if self.trim().is_empty() {
+            fallback.to_string()
+        } else {
+            self
+        }
+    }
+}
+
 fn compact_date(value: &str) -> String {
     value
         .split_once('.')
@@ -1382,29 +2247,38 @@ fn compact_date(value: &str) -> String {
         .replace('Z', "")
 }
 
-fn carrier_profile_panel(
+fn carrier_inspector_panel(
     loading: bool,
     error: Option<String>,
-    detail: Option<CarrierDetail>,
+    detail: Option<CarrierDetailResponse>,
     permissions: Vec<String>,
-) -> impl IntoView {
+) -> View {
     if loading {
         view! { <div class="preview-message">"Loading"</div> }.into_view()
     } else if let Some(message) = error {
         view! { <div class="search-alert">{message}</div> }.into_view()
-    } else if let Some(record) = detail {
-        let rows = carrier_profile_rows(&record, &permissions);
-        let links = carrier_profile_links(&record);
+    } else if let Some(response) = detail {
+        let profile = response.profile_ref().clone();
+        let sections = response.sections;
+        let section_rows = carrier_inspector_section_rows(&profile, &sections, &permissions);
+        let links = carrier_profile_links(&profile);
         view! {
             <div class="carrier-profile-inspector">
-                <dl class="inspector-list">
-                    {rows.into_iter().map(|(label, value)| view! {
-                        <div>
-                            <dt>{label}</dt>
-                            <dd>{value}</dd>
-                        </div>
+                <div class="carrier-inspector-sections">
+                    {section_rows.into_iter().map(|section| view! {
+                        <section class="carrier-inspector-section">
+                            <h3>{section.title}</h3>
+                            <dl class="inspector-list">
+                                {section.rows.into_iter().map(|(label, value)| view! {
+                                    <div>
+                                        <dt>{label}</dt>
+                                        <dd>{value}</dd>
+                                    </div>
+                                }).collect_view()}
+                            </dl>
+                        </section>
                     }).collect_view()}
-                </dl>
+                </div>
                 <nav class="carrier-profile-links" aria-label="Carrier profile links">
                     {links.into_iter().map(|(label, href)| view! { <a href=href>{label}</a> }).collect_view()}
                 </nav>
@@ -1414,6 +2288,559 @@ fn carrier_profile_panel(
     } else {
         view! { <div class="preview-message">"No record"</div> }.into_view()
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CarrierInspectorSection {
+    title: &'static str,
+    rows: Vec<(String, String)>,
+}
+
+fn carrier_inspector_section_rows(
+    profile: &CarrierDetail,
+    sections: &CarrierDetailSections,
+    permissions: &[String],
+) -> Vec<CarrierInspectorSection> {
+    vec![
+        CarrierInspectorSection {
+            title: "Profile",
+            rows: carrier_profile_rows(profile, permissions),
+        },
+        CarrierInspectorSection {
+            title: "Contacts",
+            rows: carrier_contact_rows(&sections.contacts),
+        },
+        CarrierInspectorSection {
+            title: "Compliance",
+            rows: carrier_compliance_rows(sections.compliance.as_ref()),
+        },
+        CarrierInspectorSection {
+            title: "Insurance",
+            rows: carrier_insurance_rows(sections.insurance.as_ref()),
+        },
+        CarrierInspectorSection {
+            title: "Documents",
+            rows: carrier_document_rows(&sections.documents),
+        },
+        CarrierInspectorSection {
+            title: "Lanes",
+            rows: carrier_lane_rows(&sections.lanes),
+        },
+        CarrierInspectorSection {
+            title: "Equipment",
+            rows: carrier_equipment_rows(profile, &sections.equipment_profile),
+        },
+        CarrierInspectorSection {
+            title: "Performance",
+            rows: sections
+                .performance
+                .as_ref()
+                .map(carrier_performance_rows)
+                .unwrap_or_else(|| {
+                    vec![(
+                        "Performance".to_string(),
+                        "No performance records".to_string(),
+                    )]
+                }),
+        },
+        CarrierInspectorSection {
+            title: "Rates",
+            rows: carrier_rate_rows(&sections.rates),
+        },
+        CarrierInspectorSection {
+            title: "Onboarding",
+            rows: carrier_onboarding_rows(sections.onboarding.as_ref()),
+        },
+        CarrierInspectorSection {
+            title: "Loads",
+            rows: carrier_load_rows(&sections.load_history, &sections.tender_history),
+        },
+        CarrierInspectorSection {
+            title: "Communications",
+            rows: carrier_communication_rows(&sections.communication_history),
+        },
+        CarrierInspectorSection {
+            title: "Activity",
+            rows: carrier_activity_rows(
+                &sections.tasks,
+                &sections.claims_incidents,
+                sections.approval.as_ref(),
+                sections.block.as_ref(),
+            ),
+        },
+        CarrierInspectorSection {
+            title: "Audit",
+            rows: carrier_audit_rows(profile, sections),
+        },
+    ]
+}
+
+fn carrier_contact_rows(contacts: &[CarrierContact]) -> Vec<(String, String)> {
+    if contacts.is_empty() {
+        return vec![("Contacts".to_string(), "No contacts".to_string())];
+    }
+
+    contacts
+        .iter()
+        .take(6)
+        .map(|contact| {
+            let status = if contact.do_not_contact {
+                "Do not contact"
+            } else if contact.active {
+                "Active"
+            } else {
+                "Inactive"
+            };
+            (
+                contact.name.clone(),
+                compact_parts([
+                    contact.role.clone(),
+                    contact.email.clone(),
+                    contact.phone.clone(),
+                    Some(status.to_string()),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_compliance_rows(summary: Option<&CarrierComplianceSummary>) -> Vec<(String, String)> {
+    let Some(summary) = summary else {
+        return vec![(
+            "Compliance".to_string(),
+            "No compliance summary".to_string(),
+        )];
+    };
+
+    vec![
+        (
+            "State".to_string(),
+            carrier_label(&summary.compliance_state),
+        ),
+        (
+            "Authority".to_string(),
+            optional_value(summary.authority_status.clone()),
+        ),
+        (
+            "Safety".to_string(),
+            optional_value(summary.safety_rating.clone()),
+        ),
+        (
+            "FMCSA".to_string(),
+            optional_value(summary.fmcsa_snapshot_date.clone()),
+        ),
+        (
+            "Insurance expiration".to_string(),
+            optional_value(summary.insurance_expiration.clone()),
+        ),
+        ("W-9".to_string(), bool_label(summary.w9_on_file)),
+        (
+            "Agreement".to_string(),
+            bool_label(summary.carrier_agreement_on_file),
+        ),
+        (
+            "Assignment".to_string(),
+            bool_label(summary.assignment_eligible),
+        ),
+        (
+            "Blockers".to_string(),
+            carrier_token_list(&summary.blockers),
+        ),
+        ("Missing".to_string(), carrier_token_list(&summary.missing)),
+        ("Expired".to_string(), carrier_token_list(&summary.expired)),
+    ]
+}
+
+fn carrier_insurance_rows(summary: Option<&CarrierInsuranceSummary>) -> Vec<(String, String)> {
+    let Some(summary) = summary else {
+        return vec![("Insurance".to_string(), "No insurance summary".to_string())];
+    };
+
+    let mut rows = vec![
+        ("State".to_string(), carrier_label(&summary.insurance_state)),
+        (
+            "Assignment".to_string(),
+            bool_label(summary.assignment_eligible),
+        ),
+        ("Hold".to_string(), bool_label(summary.hold_required)),
+        (
+            "Hold reason".to_string(),
+            optional_value(summary.hold_reason.clone()),
+        ),
+        ("Missing".to_string(), carrier_token_list(&summary.missing)),
+        ("Expired".to_string(), carrier_token_list(&summary.expired)),
+        (
+            "Expiring".to_string(),
+            carrier_token_list(&summary.expiring),
+        ),
+    ];
+
+    for policy in summary.policies.iter().take(4) {
+        rows.push((
+            carrier_label(&policy.policy_type),
+            compact_parts([
+                policy.insurer.clone(),
+                policy.expiration_date.clone(),
+                Some(carrier_label(&policy.verification_state)),
+                Some(if policy.expired { "Expired" } else { "Current" }.to_string()),
+            ]),
+        ));
+    }
+
+    rows
+}
+
+fn carrier_document_rows(documents: &[CarrierDocument]) -> Vec<(String, String)> {
+    if documents.is_empty() {
+        return vec![("Documents".to_string(), "No documents".to_string())];
+    }
+
+    documents
+        .iter()
+        .take(6)
+        .map(|document| {
+            (
+                document.document_label.clone(),
+                compact_parts([
+                    document.file_name.clone(),
+                    Some(carrier_label(&document.status)),
+                    Some(carrier_label(&document.virus_scan_status)),
+                    Some(compact_date(&document.updated_at)),
+                    Some(
+                        if document.restricted {
+                            "Restricted"
+                        } else {
+                            "Visible"
+                        }
+                        .to_string(),
+                    ),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_lane_rows(lanes: &[CarrierLane]) -> Vec<(String, String)> {
+    if lanes.is_empty() {
+        return vec![("Lanes".to_string(), "No lanes".to_string())];
+    }
+
+    lanes
+        .iter()
+        .take(6)
+        .map(|lane| {
+            (
+                lane.lane_label.clone(),
+                compact_parts([
+                    lane.lane.clone().or_else(|| lane.region.clone()),
+                    Some(carrier_label(&lane.lane_type)),
+                    Some(if lane.active { "Active" } else { "Inactive" }.to_string()),
+                    Some(format!("{} loads", lane.linked_load_count)),
+                    Some(
+                        if lane.assignment_eligible {
+                            "Eligible"
+                        } else {
+                            "Blocked"
+                        }
+                        .to_string(),
+                    ),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_equipment_rows(
+    profile: &CarrierDetail,
+    equipment_profile: &[String],
+) -> Vec<(String, String)> {
+    let tags = if equipment_profile.is_empty() {
+        carrier_equipment_tags(&profile.equipment_profile)
+    } else {
+        carrier_equipment_tags(equipment_profile)
+    };
+
+    vec![
+        (
+            "Equipment".to_string(),
+            if tags.is_empty() {
+                optional_value(profile.equipment_offered.clone())
+            } else {
+                tags.join(", ")
+            },
+        ),
+        (
+            "Count".to_string(),
+            profile
+                .equipment_count
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+        ),
+        (
+            "Available".to_string(),
+            profile
+                .available_capacity
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+        ),
+        (
+            "Recurring".to_string(),
+            optional_value(profile.recurring_capacity.clone()),
+        ),
+        (
+            "Seasonal".to_string(),
+            optional_value(profile.seasonal_capacity.clone()),
+        ),
+        (
+            "Notes".to_string(),
+            optional_value(profile.capacity_notes.clone()),
+        ),
+    ]
+}
+
+fn carrier_rate_rows(rates: &[CarrierRateAgreement]) -> Vec<(String, String)> {
+    if rates.is_empty() {
+        return vec![("Rates".to_string(), "No rates".to_string())];
+    }
+
+    rates
+        .iter()
+        .take(6)
+        .map(|rate| {
+            (
+                rate.title.clone(),
+                compact_parts([
+                    Some(carrier_label(&rate.agreement_type)),
+                    rate.lane.clone(),
+                    Some(carrier_money_value(rate.rate_cents)),
+                    Some(
+                        if rate.rate_restricted {
+                            "Restricted"
+                        } else {
+                            "Visible"
+                        }
+                        .to_string(),
+                    ),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_onboarding_rows(summary: Option<&CarrierOnboardingSummary>) -> Vec<(String, String)> {
+    let Some(summary) = summary else {
+        return vec![(
+            "Onboarding".to_string(),
+            "No onboarding summary".to_string(),
+        )];
+    };
+
+    vec![
+        (
+            "Readiness".to_string(),
+            carrier_label(&summary.readiness_state),
+        ),
+        (
+            "Progress".to_string(),
+            format!("{}%", summary.onboarding_progress_percent.clamp(0, 100)),
+        ),
+        (
+            "Checklist".to_string(),
+            summary
+                .checklist
+                .iter()
+                .take(5)
+                .map(|item| format!("{} {}", item.label, carrier_label(&item.state)))
+                .collect::<Vec<_>>()
+                .join(", ")
+                .if_empty("No checklist items"),
+        ),
+        (
+            "Blockers".to_string(),
+            summary
+                .blockers
+                .iter()
+                .take(5)
+                .map(|item| item.label.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+                .if_empty("No blockers"),
+        ),
+        (
+            "Documents".to_string(),
+            summary
+                .documents
+                .iter()
+                .take(5)
+                .map(|item| carrier_label(&item.document_type))
+                .collect::<Vec<_>>()
+                .join(", ")
+                .if_empty("No documents"),
+        ),
+        (
+            "Tasks".to_string(),
+            summary
+                .tasks
+                .iter()
+                .take(5)
+                .map(|task| format!("{} {}", task.title, carrier_label(&task.status)))
+                .collect::<Vec<_>>()
+                .join(", ")
+                .if_empty("No tasks"),
+        ),
+    ]
+}
+
+fn carrier_load_rows(
+    loads: &[CarrierLoadHistory],
+    tenders: &[CarrierTenderHistory],
+) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = loads
+        .iter()
+        .take(5)
+        .map(|load| {
+            (
+                load.load_number.clone(),
+                compact_parts([
+                    load.customer_name.clone(),
+                    load.lane.clone(),
+                    Some(carrier_label(&load.status)),
+                    load.pickup_at.clone().map(|value| compact_date(&value)),
+                    Some(
+                        if load.rate_restricted {
+                            "Rate restricted"
+                        } else {
+                            "Rate visible"
+                        }
+                        .to_string(),
+                    ),
+                ]),
+            )
+        })
+        .collect();
+
+    if rows.is_empty() {
+        rows.push(("Loads".to_string(), "No load history".to_string()));
+    }
+
+    rows.push((
+        "Tenders".to_string(),
+        if tenders.is_empty() {
+            "No tender history".to_string()
+        } else {
+            format!("{} tender records", tenders.len())
+        },
+    ));
+    rows
+}
+
+fn carrier_communication_rows(records: &[CarrierActivityRecord]) -> Vec<(String, String)> {
+    if records.is_empty() {
+        return vec![(
+            "Communications".to_string(),
+            "No communications".to_string(),
+        )];
+    }
+
+    records
+        .iter()
+        .take(6)
+        .map(|record| {
+            (
+                carrier_label(&record.communication_type),
+                compact_parts([
+                    Some(carrier_label(&record.channel)),
+                    Some(carrier_label(&record.direction)),
+                    Some(carrier_label(&record.status)),
+                    record.subject.clone(),
+                    Some(
+                        if record.content_redacted {
+                            "Redacted"
+                        } else {
+                            "Visible"
+                        }
+                        .to_string(),
+                    ),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_activity_rows(
+    tasks: &[CarrierTask],
+    claims: &[CarrierClaimIncident],
+    approval: Option<&CarrierApprovalSummary>,
+    block: Option<&CarrierBlockSummary>,
+) -> Vec<(String, String)> {
+    let mut rows = vec![
+        (
+            "Tasks".to_string(),
+            if tasks.is_empty() {
+                "No tasks".to_string()
+            } else {
+                format!("{} active task records", tasks.len())
+            },
+        ),
+        (
+            "Claims".to_string(),
+            if claims.is_empty() {
+                "No claims or incidents".to_string()
+            } else {
+                format!("{} claim or incident records", claims.len())
+            },
+        ),
+    ];
+
+    if let Some(approval) = approval {
+        rows.push((
+            "Approval".to_string(),
+            carrier_label(&approval.approval_state),
+        ));
+    }
+    if let Some(block) = block {
+        rows.push((
+            "Block".to_string(),
+            compact_parts([
+                Some(carrier_label(&block.block_state)),
+                Some(block.reason.clone()),
+                block.owner.clone(),
+                Some(compact_date(&block.effective_at)),
+            ]),
+        ));
+    }
+    rows
+}
+
+fn carrier_audit_rows(
+    profile: &CarrierDetail,
+    sections: &CarrierDetailSections,
+) -> Vec<(String, String)> {
+    vec![
+        (
+            "Audit summary".to_string(),
+            optional_or(
+                sections
+                    .audit_summary
+                    .clone()
+                    .or(profile.audit_summary.clone()),
+                "No audit summary",
+            ),
+        ),
+        (
+            "Risk summary".to_string(),
+            optional_or(sections.risk_summary.clone(), "No risk summary"),
+        ),
+        ("Updated".to_string(), compact_date(&profile.updated_at)),
+        (
+            "Activity count".to_string(),
+            format!(
+                "{} tasks / {} communications",
+                sections.tasks.len(),
+                sections.communication_history.len()
+            ),
+        ),
+    ]
 }
 
 fn carrier_profile_rows(record: &CarrierDetail, permissions: &[String]) -> Vec<(String, String)> {
@@ -1949,11 +3376,47 @@ fn detail_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn carrier_detail_error_message_handles_not_found() {
         assert_eq!(detail_error_message(404, "Carrier"), "Carrier not found");
         assert_eq!(detail_error_message(500, "Carrier"), "Carrier unavailable");
+    }
+
+    #[test]
+    fn carrier_api_error_message_uses_safe_copy_and_correlation_id() {
+        let message = carrier_api_error_message(
+            500,
+            "Carrier",
+            Some(CarrierApiError {
+                error: Some("carrier_query_failed".to_string()),
+                code: Some("carrier_query_failed".to_string()),
+                message: Some("Service unavailable".to_string()),
+                correlation_id: Some("corr-1".to_string()),
+            }),
+        );
+
+        assert_eq!(message, "Service unavailable. Ref: corr-1");
+    }
+
+    #[test]
+    fn carrier_api_error_message_blocks_stack_sql_and_secret_text() {
+        let message = carrier_api_error_message(
+            500,
+            "Carrier",
+            Some(CarrierApiError {
+                error: Some("carrier_query_failed".to_string()),
+                code: Some("carrier_query_failed".to_string()),
+                message: Some("SELECT * FROM carriers stack token".to_string()),
+                correlation_id: Some("corr-2".to_string()),
+            }),
+        );
+
+        assert_eq!(message, "Carrier unavailable. Ref: corr-2");
+        assert!(!carrier_error_message_is_safe("stack trace"));
+        assert!(!carrier_error_message_is_safe("database_url"));
+        assert!(carrier_error_message_is_safe("Service unavailable"));
     }
 
     #[test]
@@ -1990,6 +3453,388 @@ mod tests {
         assert!(!carrier_empty_message()
             .to_ascii_lowercase()
             .contains("placeholder"));
+    }
+
+    #[test]
+    fn carrier_command_bar_exposes_required_controls_and_permission_gates() {
+        let source = include_str!("carriers.rs");
+
+        for expected in [
+            "Carrier Directory",
+            "New Carrier",
+            "Refresh",
+            "Export",
+            "\"Search\"",
+            "\"Status\"",
+            "\"Compliance\"",
+            "\"Insurance\"",
+            "\"Equipment\"",
+            "\"Lane\"",
+            "\"Region\"",
+            "\"Safety\"",
+            "\"Owner\"",
+            "\"Risk\"",
+            "\"Sort\"",
+            "CARRIER_COMPLIANCE_FILTERS",
+            "CARRIER_INSURANCE_FILTERS",
+            "CARRIER_RISK_FILTERS",
+            "carrier_filter_url_with(&query_map.get_untracked().to_query_string(), \"q\", &value)",
+            "carrier_filter_url_with(&query_map.get_untracked().to_query_string(), \"compliance\", &value)",
+            "carrier_filter_url_with(&query_map.get_untracked().to_query_string(), \"insurance\", &value)",
+            "carrier_filter_url_with(&query_map.get_untracked().to_query_string(), \"risk\", &value)",
+            "refresh_tick.update(|value| *value = value.saturating_add(1))",
+            "carrier_export_route_for_filters(&filters.get_untracked())",
+            "disabled=move || !carrier_can_read(&permissions.get())",
+            "disabled=move || !carrier_can_export(&permissions.get())",
+            "disabled=move || !carrier_can_create(&permissions.get())",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier command bar contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_inspector_exposes_required_flat_sections_and_routes() {
+        let source = include_str!("carriers.rs");
+
+        for expected in [
+            "Carrier Inspector",
+            "carrier_inspector_panel(",
+            "carrier_inspector_section_rows(",
+            "class=\"carrier-inspector-sections\"",
+            "class=\"carrier-inspector-section\"",
+            "title: \"Profile\"",
+            "title: \"Contacts\"",
+            "title: \"Compliance\"",
+            "title: \"Insurance\"",
+            "title: \"Documents\"",
+            "title: \"Lanes\"",
+            "title: \"Equipment\"",
+            "title: \"Performance\"",
+            "title: \"Rates\"",
+            "title: \"Onboarding\"",
+            "title: \"Loads\"",
+            "title: \"Communications\"",
+            "title: \"Activity\"",
+            "title: \"Audit\"",
+            "/api/carriers/{id}",
+            "/carriers/{}/contacts",
+            "/carriers/{}/documents",
+            "/carriers/{}/compliance",
+            "/carriers/{}/rates",
+            "/carriers/{}/onboarding",
+            "/carriers/{}/performance",
+            "/carriers/{}/audit",
+            "detail.set(Some(record))",
+            "profile_ref()",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier inspector contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_inspector_section_rows_are_complete_and_ordered() {
+        let profile = CarrierDetail {
+            id: "carrier-1".to_string(),
+            name: "Saber Carrier".to_string(),
+            status: "active".to_string(),
+            updated_at: "2026-06-06T10:05:00Z".to_string(),
+            ..Default::default()
+        };
+        let sections = CarrierDetailSections::default();
+        let rows = carrier_inspector_section_rows(&profile, &sections, &[]);
+
+        assert_eq!(
+            rows.iter().map(|section| section.title).collect::<Vec<_>>(),
+            vec![
+                "Profile",
+                "Contacts",
+                "Compliance",
+                "Insurance",
+                "Documents",
+                "Lanes",
+                "Equipment",
+                "Performance",
+                "Rates",
+                "Onboarding",
+                "Loads",
+                "Communications",
+                "Activity",
+                "Audit",
+            ]
+        );
+        assert!(rows.iter().all(|section| !section.rows.is_empty()));
+    }
+
+    #[test]
+    fn carrier_list_response_deserializes_envelope_and_defaults() {
+        let response: CarrierListResponse = serde_json::from_value(json!({
+            "carriers": [],
+            "limit": 50,
+            "cursor": 100,
+            "next_cursor": 150,
+            "sort": "updated_desc",
+            "filters": ["q", "status"]
+        }))
+        .expect("carrier list envelope should deserialize");
+
+        assert_eq!(response.carriers.len(), 0);
+        assert_eq!(response.limit, 50);
+        assert_eq!(response.cursor, 100);
+        assert_eq!(response.next_cursor, Some(150));
+        assert_eq!(response.sort, "updated_desc");
+        assert_eq!(response.filters, vec!["q", "status"]);
+
+        let legacy: CarrierListResponse =
+            serde_json::from_value(json!({ "carriers": [] })).expect("defaults");
+        assert_eq!(legacy.limit, 25);
+        assert_eq!(legacy.cursor, 0);
+        assert_eq!(legacy.next_cursor, None);
+        assert!(legacy.filters.is_empty());
+    }
+
+    #[test]
+    fn carrier_detail_response_deserializes_profile_envelope_and_default_sections() {
+        let response: CarrierDetailResponse = serde_json::from_value(json!({
+            "id": "carrier-root",
+            "name": "Root Carrier",
+            "status": "active",
+            "created_at": "2026-06-06T10:00:00Z",
+            "updated_at": "2026-06-06T10:05:00Z",
+            "carrier": {
+                "id": "carrier-nested",
+                "name": "Nested Carrier",
+                "status": "active",
+                "created_at": "2026-06-06T10:00:00Z",
+                "updated_at": "2026-06-06T10:05:00Z"
+            },
+            "sections": {}
+        }))
+        .expect("carrier detail envelope should deserialize");
+
+        assert!(response.sections.contacts.is_empty());
+        assert!(response.sections.documents.is_empty());
+        assert!(response.sections.lanes.is_empty());
+        assert!(response.sections.rates.is_empty());
+        assert_eq!(
+            response.section_limits,
+            CarrierDetailSectionLimits::default()
+        );
+        assert_eq!(response.into_profile().id, "carrier-nested");
+    }
+
+    #[test]
+    fn carrier_section_api_types_deserialize_with_empty_array_defaults() {
+        let response: CarrierDetailResponse = serde_json::from_value(json!({
+            "id": "carrier-1",
+            "name": "Saber Carrier",
+            "status": "active",
+            "created_at": "2026-06-06T10:00:00Z",
+            "updated_at": "2026-06-06T10:05:00Z",
+            "sections": {
+                "contacts": [{
+                    "id": "contact-1",
+                    "carrier_id": "carrier-1",
+                    "name": "Dispatch",
+                    "active": true,
+                    "do_not_contact": false
+                }],
+                "documents": [{
+                    "id": "document-1",
+                    "carrier_id": "carrier-1",
+                    "file_name": "w9.pdf",
+                    "document_type": "w_9",
+                    "document_label": "W-9",
+                    "status": "uploaded",
+                    "virus_scan_status": "clean",
+                    "uploaded_at": "2026-06-06T10:00:00Z",
+                    "updated_at": "2026-06-06T10:00:00Z",
+                    "sensitive": true,
+                    "restricted": false
+                }],
+                "compliance": {
+                    "carrier_id": "carrier-1",
+                    "w9_on_file": true,
+                    "carrier_agreement_on_file": true,
+                    "compliance_state": "eligible",
+                    "assignment_eligible": true
+                },
+                "insurance": {
+                    "carrier_id": "carrier-1",
+                    "insurance_state": "clear",
+                    "assignment_eligible": true,
+                    "policies": [{
+                        "policy_type": "auto_liability",
+                        "verification_state": "verified",
+                        "required": true,
+                        "expired": false,
+                        "expiring": false
+                    }]
+                },
+                "authority": {
+                    "carrier_id": "carrier-1",
+                    "out_of_service": false,
+                    "manual_override": false,
+                    "authority_state": "active",
+                    "assignment_eligible": true
+                },
+                "lanes": [{
+                    "id": "lane-1",
+                    "carrier_id": "carrier-1",
+                    "lane_type": "preferred",
+                    "lane_label": "Preferred Lane",
+                    "lane": "Atlanta -> Dallas",
+                    "active": true,
+                    "linked_load_count": 2,
+                    "load_search_url": "/loads?carrier=carrier-1",
+                    "assignment_eligible": true
+                }],
+                "equipment_profile": ["dry_van"],
+                "onboarding": {
+                    "carrier_id": "carrier-1",
+                    "carrier_name": "Saber Carrier",
+                    "readiness_state": "ready",
+                    "onboarding_progress_percent": 100,
+                    "checklist": [{
+                        "key": "profile",
+                        "label": "Profile",
+                        "state": "complete"
+                    }],
+                    "blockers": [{
+                        "key": "insurance",
+                        "label": "Insurance"
+                    }],
+                    "documents": [{
+                        "document_type": "w_9",
+                        "document_id": "document-1",
+                        "route": "/documents/document-1"
+                    }],
+                    "approvals": [{
+                        "key": "approval",
+                        "label": "Approval",
+                        "state": "approved"
+                    }],
+                    "tasks": [{
+                        "task_id": "task-1",
+                        "title": "Review",
+                        "status": "open",
+                        "route": "/tasks/task-1"
+                    }]
+                },
+                "performance": {
+                    "carrier_id": "carrier-1",
+                    "carrier_name": "Saber Carrier",
+                    "loads_completed": 10,
+                    "tracking_responsiveness_state": "responsive",
+                    "tracking_responsiveness_inputs": {},
+                    "claims_count": 0,
+                    "damage_count": 0,
+                    "late_paperwork_count": 0,
+                    "billing_disputes_count": 0,
+                    "customer_complaints_count": 0
+                },
+                "rates": [{
+                    "id": "rate-1",
+                    "carrier_id": "carrier-1",
+                    "agreement_type": "lane",
+                    "title": "ATL-DAL",
+                    "rate_restricted": true
+                }],
+                "tasks": [{
+                    "task_id": "task-1",
+                    "title": "Review",
+                    "status": "open",
+                    "condition": "onboarding",
+                    "route": "/tasks/task-1"
+                }],
+                "claims_incidents": [{
+                    "id": "claim-1",
+                    "carrier_id": "carrier-1",
+                    "record_type": "claim",
+                    "title": "Claim",
+                    "severity": "low",
+                    "status": "open"
+                }],
+                "approval": {
+                    "carrier_id": "carrier-1",
+                    "approval_state": "approved"
+                },
+                "block": {
+                    "carrier_id": "carrier-1",
+                    "block_state": "blocked",
+                    "reason": "Review",
+                    "effective_at": "2026-06-06T10:00:00Z"
+                },
+                "load_history": [{
+                    "load_id": "load-1",
+                    "load_number": "SL-1",
+                    "load_route": "/loads/load-1",
+                    "status": "delivered",
+                    "rate_restricted": true
+                }],
+                "tender_history": [{
+                    "browser_edi_route": "/edi",
+                    "load_id": "load-1",
+                    "state": "accepted"
+                }],
+                "communication_history": [{
+                    "communication_id": "activity-1",
+                    "source": "message",
+                    "communication_type": "email",
+                    "channel": "email",
+                    "status": "sent",
+                    "direction": "outbound",
+                    "content_redacted": true
+                }],
+                "audit_summary": "Updated by Ops",
+                "risk_summary": "Clear"
+            }
+        }))
+        .expect("carrier section API types should deserialize");
+
+        let sections = response.sections;
+        assert_eq!(sections.contacts[0].name, "Dispatch");
+        assert_eq!(sections.documents[0].document_label, "W-9");
+        assert_eq!(sections.compliance.unwrap().missing, Vec::<String>::new());
+        assert_eq!(
+            sections.insurance.unwrap().policies[0].policy_type,
+            "auto_liability"
+        );
+        assert_eq!(sections.authority.unwrap().failures, Vec::<String>::new());
+        assert_eq!(sections.lanes[0].lane.as_deref(), Some("Atlanta -> Dallas"));
+        assert_eq!(sections.equipment_profile, vec!["dry_van"]);
+        assert_eq!(sections.onboarding.unwrap().checklist[0].key, "profile");
+        assert_eq!(
+            sections.performance.unwrap().tracking_responsiveness_inputs,
+            CarrierTrackingResponsivenessInputs::default()
+        );
+        assert!(sections.rates[0].rate_restricted);
+        assert_eq!(sections.tasks[0].condition, "onboarding");
+        assert_eq!(sections.claims_incidents[0].title, "Claim");
+        assert_eq!(sections.approval.unwrap().approval_state, "approved");
+        assert_eq!(sections.block.unwrap().block_state, "blocked");
+        assert!(sections.load_history[0].rate_restricted);
+        assert_eq!(sections.tender_history[0].state, "accepted");
+        assert!(sections.communication_history[0].content_redacted);
+    }
+
+    #[test]
+    fn carrier_api_error_deserializes_machine_fields() {
+        let error: CarrierApiError = serde_json::from_value(json!({
+            "error": "not_found",
+            "code": "not_found",
+            "message": "Carrier not found",
+            "correlation_id": "corr-1"
+        }))
+        .expect("carrier api error should deserialize");
+
+        assert_eq!(error.code.as_deref(), Some("not_found"));
+        assert_eq!(error.correlation_id.as_deref(), Some("corr-1"));
     }
 
     #[test]
@@ -2339,26 +4184,32 @@ mod tests {
     #[test]
     fn carrier_filters_round_trip_url_state_and_clear_individual_values() {
         let filters = carrier_filters_from_query_string(
-            "status=active&equipment=Reefer&lane=Atlanta+GA&region=Southeast&safety=satisfactory&owner=Ops&flag=preferred",
+            "q=road&status=active&equipment=Reefer&lane=Atlanta+GA&region=Southeast&safety=satisfactory&compliance=eligible&insurance=clear&owner=Ops&flag=preferred&risk=claims",
         );
 
+        assert_eq!(filters.q, "road");
         assert_eq!(filters.status, "active");
         assert_eq!(filters.equipment, "Reefer");
         assert_eq!(filters.lane, "Atlanta GA");
         assert_eq!(filters.region, "Southeast");
         assert_eq!(filters.safety, "satisfactory");
+        assert_eq!(filters.compliance, "eligible");
+        assert_eq!(filters.insurance, "clear");
         assert_eq!(filters.owner, "Ops");
         assert_eq!(filters.flag, "preferred");
+        assert_eq!(filters.risk, "claims");
         assert_eq!(
             carrier_filter_url_with(
-                "status=active&equipment=Reefer&lane=Atlanta+GA&region=Southeast&safety=satisfactory&owner=Ops&flag=preferred",
+                "q=road&status=active&equipment=Reefer&lane=Atlanta+GA&region=Southeast&safety=satisfactory&compliance=eligible&insurance=clear&owner=Ops&flag=preferred&risk=claims",
                 "lane",
                 "",
             ),
-            "/carriers?status=active&equipment=Reefer&region=Southeast&safety=satisfactory&owner=Ops&flag=preferred"
+            "/carriers?q=road&status=active&equipment=Reefer&region=Southeast&safety=satisfactory&compliance=eligible&insurance=clear&owner=Ops&flag=preferred&risk=claims"
         );
         assert_eq!(
-            carrier_filters_clear_url("status=blocked&equipment=Flatbed&owner=Ops"),
+            carrier_filters_clear_url(
+                "q=road&status=blocked&equipment=Flatbed&compliance=failed&insurance=expired&owner=Ops&risk=claims&cursor=50",
+            ),
             "/carriers"
         );
     }
@@ -2438,14 +4289,17 @@ mod tests {
             },
         ];
         let filters = CarrierFilters {
-            q: String::new(),
+            q: "preferred".to_string(),
             status: "active".to_string(),
             equipment: "reefer".to_string(),
             lane: "atlanta".to_string(),
             region: "southeast".to_string(),
             safety: "satisfactory".to_string(),
+            compliance: "eligible".to_string(),
+            insurance: "clear".to_string(),
             owner: "ops".to_string(),
             flag: "preferred".to_string(),
+            risk: "preferred".to_string(),
             sort: carrier_default_sort().to_string(),
             limit: 25,
             cursor: 0,
@@ -2471,6 +4325,10 @@ mod tests {
         assert_eq!(
             carrier_list_route_for_filters(&filters),
             "/api/carriers?q=road&limit=100&cursor=75&sort=updated_desc"
+        );
+        assert_eq!(
+            carrier_export_route_for_filters(&filters),
+            "/api/carriers/export?q=road&limit=100&cursor=75&sort=updated_desc"
         );
         assert_eq!(
             carrier_pagination_url(&filters, 175),

@@ -8,8 +8,9 @@ use axum::{
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use sqlx::FromRow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::{
@@ -22,10 +23,35 @@ use crate::{
 pub fn location_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_locations).post(create_location))
+        .route("/import/validate", post(validate_location_import))
         .route("/:id", get(get_location).patch(update_location))
         .route("/:id/address-correction", patch(correct_location_address))
         .route("/:id/geocode", post(update_location_geocode))
         .route("/:id/timezone", post(update_location_timezone))
+        .route("/:id/risk-flags", get(get_location_risk_flags))
+        .route("/:id/data-quality", get(get_location_data_quality))
+        .route(
+            "/:id/block",
+            get(get_location_block).post(post_location_block),
+        )
+        .route("/:id/block/restore", post(post_location_block_restore))
+        .route(
+            "/:id/needs-review",
+            get(get_location_needs_review).post(post_location_needs_review),
+        )
+        .route(
+            "/:id/needs-review/complete",
+            post(post_location_needs_review_complete),
+        )
+        .route(
+            "/:id/archive",
+            get(get_location_archive).post(post_location_archive),
+        )
+        .route("/:id/archive/restore", post(post_location_archive_restore))
+        .route(
+            "/:id/tasks",
+            get(list_location_tasks).post(create_location_task),
+        )
         .route(
             "/:id/duplicate-candidates",
             get(list_location_duplicate_candidates),
@@ -102,9 +128,44 @@ pub struct LocationListQuery {
     pub limit: Option<i64>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationTaskListQuery {
+    pub limit: Option<i64>,
+    pub include_closed: Option<bool>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct LocationListResponse {
-    pub locations: Vec<LocationRecord>,
+    pub locations: Vec<LocationListRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow)]
+pub struct LocationListRecord {
+    pub id: Uuid,
+    pub name: String,
+    pub location_type: Option<String>,
+    pub status: Option<String>,
+    pub address: Option<String>,
+    pub city: Option<String>,
+    pub state: Option<String>,
+    pub postal_code: Option<String>,
+    pub country: String,
+    pub timezone: Option<String>,
+    pub primary_contact: Option<String>,
+    pub linked_customer: Option<String>,
+    pub linked_carrier: Option<String>,
+    pub appointment_required: Option<bool>,
+    pub hours_status: Option<String>,
+    pub dock_restrictions: Option<String>,
+    pub geofence_status: Option<String>,
+    pub last_load: Option<String>,
+    pub open_loads: Option<i64>,
+    pub risk_flags: Option<String>,
+    pub owner: Option<String>,
+    pub geocode_state: Option<String>,
+    pub open_task_count: Option<i64>,
+    pub tasks_route: Option<String>,
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -126,6 +187,30 @@ pub struct LocationCreateRequest {
 #[derive(Debug, Serialize)]
 pub struct LocationCreateResponse {
     pub location: LocationRecord,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationImportValidateRequest {
+    pub csv: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocationImportValidationError {
+    pub row_number: usize,
+    pub field: String,
+    pub code: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationImportValidateResponse {
+    pub validation_only: bool,
+    pub valid: bool,
+    pub validation_token: Option<String>,
+    pub accepted_count: usize,
+    pub rejected_count: usize,
+    pub created_count: usize,
+    pub headers: Vec<String>,
+    pub errors: Vec<LocationImportValidationError>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -936,6 +1021,395 @@ struct NormalizedLocationInstructionsUpdate {
     reason: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LocationRiskFlagRecord {
+    pub code: String,
+    pub label: String,
+    pub severity: String,
+    pub source: String,
+    pub detail: Option<String>,
+    pub route: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LocationRiskFlagsResponse {
+    pub location_id: Uuid,
+    pub location_name: String,
+    pub risk_flags: Vec<LocationRiskFlagRecord>,
+    pub risk_score: i64,
+    pub detention_risk: Option<String>,
+    pub table_route: String,
+    pub inspector_route: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LocationRiskFlagInputs {
+    missing_geocode: bool,
+    invalid_timezone: bool,
+    missing_hours: bool,
+    appointment_required_without_method: bool,
+    no_contact: bool,
+    blocked_status: bool,
+    duplicate_candidate: bool,
+    high_detention: bool,
+    missed_appointments: bool,
+    low_address_confidence: bool,
+    missing_restrictions: bool,
+    detention_event_count: i64,
+    location_load_count: i64,
+    missed_appointment_count: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct LocationRiskFlagSourceRow {
+    location_name: String,
+    missing_geocode: bool,
+    invalid_timezone: bool,
+    missing_hours: bool,
+    appointment_required_without_method: bool,
+    no_contact: bool,
+    blocked_status: bool,
+    duplicate_candidate: bool,
+    high_detention: bool,
+    missed_appointments: bool,
+    low_address_confidence: bool,
+    missing_restrictions: bool,
+    detention_event_count: i64,
+    location_load_count: i64,
+    missed_appointment_count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LocationDataQualityIssue {
+    pub code: String,
+    pub label: String,
+    pub severity: String,
+    pub owner: Option<String>,
+    pub customer: Option<String>,
+    pub carrier: Option<String>,
+    pub location_type: Option<String>,
+    pub region: Option<String>,
+    pub status: Option<String>,
+    pub correction_route: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LocationDataQualityResponse {
+    pub location_id: Uuid,
+    pub location_name: String,
+    pub issue_count: usize,
+    pub issues: Vec<LocationDataQualityIssue>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, PartialEq)]
+pub struct LocationBlockRecord {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub block_state: String,
+    pub reason: String,
+    pub owner: String,
+    pub effective_date: NaiveDate,
+    pub expires_at: Option<NaiveDate>,
+    pub restored_at: Option<DateTime<Utc>>,
+    pub restore_reason: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationBlockResponse {
+    pub location_id: Uuid,
+    pub block: Option<LocationBlockRecord>,
+    pub blocks_new_operational_use: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationBlockRequest {
+    pub reason: Option<String>,
+    pub owner: Option<String>,
+    pub effective_date: Option<String>,
+    pub expires_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationBlockUpdateResponse {
+    pub location_id: Uuid,
+    pub block: LocationBlockRecord,
+    pub blocks_new_operational_use: bool,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationBlockRestoreRequest {
+    pub restore_reason: Option<String>,
+    pub restore_status: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationBlockRestoreResponse {
+    pub location_id: Uuid,
+    pub block: LocationBlockRecord,
+    pub restored_status: String,
+    pub blocks_new_operational_use: bool,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, PartialEq)]
+pub struct LocationNeedsReviewRecord {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub review_state: String,
+    pub source: String,
+    pub reason: String,
+    pub owner: String,
+    pub due_date: Option<NaiveDate>,
+    pub next_review_date: Option<NaiveDate>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub completion_reason: Option<String>,
+    pub task_id: Option<Uuid>,
+    pub notes: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationNeedsReviewResponse {
+    pub location_id: Uuid,
+    pub review: Option<LocationNeedsReviewRecord>,
+    pub task_route: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationNeedsReviewRequest {
+    pub reason: Option<String>,
+    pub owner: Option<String>,
+    pub source: Option<String>,
+    pub due_date: Option<String>,
+    pub next_review_date: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationNeedsReviewUpdateResponse {
+    pub location_id: Uuid,
+    pub review: LocationNeedsReviewRecord,
+    pub task_route: String,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationNeedsReviewCompleteRequest {
+    pub completion_reason: Option<String>,
+    pub next_review_date: Option<String>,
+    pub restore_status: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationNeedsReviewCompleteResponse {
+    pub location_id: Uuid,
+    pub review: LocationNeedsReviewRecord,
+    pub restored_status: String,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, PartialEq)]
+pub struct LocationArchiveRecord {
+    pub id: Uuid,
+    pub location_id: Uuid,
+    pub archive_state: String,
+    pub reason: String,
+    pub owner: String,
+    pub archived_at: DateTime<Utc>,
+    pub restored_at: Option<DateTime<Utc>>,
+    pub restore_reason: Option<String>,
+    pub restore_status: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationArchiveResponse {
+    pub location_id: Uuid,
+    pub archive: Option<LocationArchiveRecord>,
+    pub blocks_new_operational_use: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationArchiveRequest {
+    pub reason: Option<String>,
+    pub owner: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationArchiveUpdateResponse {
+    pub location_id: Uuid,
+    pub archive: LocationArchiveRecord,
+    pub blocks_new_operational_use: bool,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationArchiveRestoreRequest {
+    pub restore_reason: Option<String>,
+    pub restore_status: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationArchiveRestoreResponse {
+    pub location_id: Uuid,
+    pub archive: LocationArchiveRecord,
+    pub restored_status: String,
+    pub blocks_new_operational_use: bool,
+    pub changed_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LocationTaskCreateRequest {
+    pub title: String,
+    pub condition: String,
+    pub task_type: Option<String>,
+    pub priority: Option<String>,
+    pub queue: Option<String>,
+    pub assigned_user_id: Option<Uuid>,
+    pub due_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct LocationTaskRecord {
+    pub task_id: Uuid,
+    pub title: String,
+    pub status: String,
+    pub task_type: Option<String>,
+    pub priority: Option<String>,
+    pub queue: Option<String>,
+    pub assigned_user_id: Option<Uuid>,
+    pub assigned_user_email: Option<String>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub condition: String,
+    pub route: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationTaskListResponse {
+    pub location_id: Uuid,
+    pub tasks: Vec<LocationTaskRecord>,
+    pub open_task_count: i64,
+    pub task_create_route: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationTaskCreateResponse {
+    pub location_id: Uuid,
+    pub task: LocationTaskRecord,
+    pub duplicate_blocked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NormalizedLocationBlock {
+    reason: String,
+    owner: String,
+    effective_date: NaiveDate,
+    expires_at: Option<NaiveDate>,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NormalizedLocationBlockRestore {
+    restore_reason: String,
+    restore_status: String,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NormalizedLocationNeedsReview {
+    reason: String,
+    owner: String,
+    source: String,
+    due_date: Option<NaiveDate>,
+    next_review_date: Option<NaiveDate>,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NormalizedLocationNeedsReviewComplete {
+    completion_reason: String,
+    next_review_date: Option<NaiveDate>,
+    restore_status: String,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NormalizedLocationArchive {
+    reason: String,
+    owner: String,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NormalizedLocationArchiveRestore {
+    restore_reason: String,
+    restore_status: String,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, FromRow, PartialEq, Eq)]
+struct LocationStatusRecord {
+    id: Uuid,
+    name: String,
+    status: Option<String>,
+    status_reason: Option<String>,
+    owner: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LocationDataQualityInputs {
+    owner: Option<String>,
+    customer: Option<String>,
+    carrier: Option<String>,
+    location_type: Option<String>,
+    region: Option<String>,
+    status: Option<String>,
+    missing_required_fields: bool,
+    invalid_address: bool,
+    invalid_timezone: bool,
+    missing_geocode: bool,
+    missing_hours: bool,
+    duplicate_candidate: bool,
+    missing_appointment_contact: bool,
+    missing_access_rules: bool,
+    impossible_coordinates: bool,
+}
+
+#[derive(Debug, FromRow)]
+struct LocationDataQualitySourceRow {
+    location_name: String,
+    owner: Option<String>,
+    customer: Option<String>,
+    carrier: Option<String>,
+    location_type: Option<String>,
+    region: Option<String>,
+    status: Option<String>,
+    missing_required_fields: bool,
+    invalid_address: bool,
+    invalid_timezone: bool,
+    missing_geocode: bool,
+    missing_hours: bool,
+    duplicate_candidate: bool,
+    missing_appointment_contact: bool,
+    missing_access_rules: bool,
+    impossible_coordinates: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct LocationDuplicateCandidate {
     pub candidate_location_id: Uuid,
@@ -1270,6 +1744,43 @@ async fn create_location(
         Json(LocationCreateResponse { location }),
     )
         .into_response()
+}
+
+async fn validate_location_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<LocationImportValidateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match validate_location_import_csv(db, company_name, &request.csv).await {
+        Ok(response) => Json(response).into_response(),
+        Err("location_import_duplicate_lookup_failed") => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_import_duplicate_lookup_failed",
+        ),
+        Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+    }
 }
 
 async fn update_location(
@@ -5001,6 +5512,1019 @@ async fn update_location_instructions(
     .into_response()
 }
 
+async fn get_location_risk_flags(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_risk_flag_inputs(db, company_name, id).await {
+        Ok(Some((location_name, inputs))) => {
+            let risk_flags = location_risk_flags_from_inputs(id, &inputs);
+            Json(LocationRiskFlagsResponse {
+                location_id: id,
+                location_name,
+                risk_score: location_risk_score(&risk_flags),
+                detention_risk: location_detention_risk_label(&inputs),
+                table_route: "/locations".to_string(),
+                inspector_route: format!("/locations/{id}"),
+                risk_flags,
+            })
+            .into_response()
+        }
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_risk_flags_query_failed",
+        ),
+    }
+}
+
+async fn get_location_data_quality(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_data_quality_inputs(db, company_name, id).await {
+        Ok(Some((location_name, inputs))) => {
+            let issues = location_data_quality_issues_from_inputs(id, &inputs);
+            Json(LocationDataQualityResponse {
+                location_id: id,
+                location_name,
+                issue_count: issues.len(),
+                issues,
+            })
+            .into_response()
+        }
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_data_quality_query_failed",
+        ),
+    }
+}
+
+async fn get_location_block(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let location = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    match fetch_location_block(db, company_name, id).await {
+        Ok(block) => Json(LocationBlockResponse {
+            location_id: id,
+            blocks_new_operational_use: location_blocks_new_operational_use(
+                location.status.as_deref(),
+                block.is_some(),
+            ),
+            block,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_block_query_failed",
+        ),
+    }
+}
+
+async fn post_location_block(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationBlockRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let values = match validate_location_block_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    let block = match block_location(db, company_name, id, &values).await {
+        Ok(block) => block,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_block_update_failed",
+            )
+        }
+    };
+
+    let after = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    if write_location_block_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &after,
+        &block,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_block_audit_failed",
+        );
+    }
+
+    Json(LocationBlockUpdateResponse {
+        location_id: id,
+        block,
+        blocks_new_operational_use: location_blocks_new_operational_use(
+            after.status.as_deref(),
+            true,
+        ),
+        changed_fields: vec!["status", "status_reason", "owner", "block_state"],
+    })
+    .into_response()
+}
+
+async fn post_location_block_restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationBlockRestoreRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let values = match validate_location_block_restore_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    let active_block = match fetch_location_block(db, company_name, id).await {
+        Ok(Some(block)) => block,
+        Ok(None) => return api_error(StatusCode::BAD_REQUEST, "location_block_not_active"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_block_query_failed",
+            )
+        }
+    };
+
+    let block = match restore_location_block(db, company_name, id, active_block.id, &values).await {
+        Ok(block) => block,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_block_restore_failed",
+            )
+        }
+    };
+
+    let after = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    if write_location_block_restore_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &after,
+        &block,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_block_restore_audit_failed",
+        );
+    }
+
+    let restored_status = after
+        .status
+        .unwrap_or_else(|| values.restore_status.clone());
+    Json(LocationBlockRestoreResponse {
+        location_id: id,
+        block,
+        blocks_new_operational_use: location_blocks_new_operational_use(
+            Some(restored_status.as_str()),
+            false,
+        ),
+        restored_status,
+        changed_fields: vec!["status", "status_reason", "block_state", "restore_reason"],
+    })
+    .into_response()
+}
+
+async fn get_location_needs_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let location = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    match fetch_location_needs_review(db, company_name, id).await {
+        Ok(review) => Json(LocationNeedsReviewResponse {
+            location_id: location.id,
+            review,
+            task_route: location_needs_review_task_route(id),
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_needs_review_query_failed",
+        ),
+    }
+}
+
+async fn post_location_needs_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationNeedsReviewRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let values = match validate_location_needs_review_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    let review = match mark_location_needs_review(db, company_name, id, &values).await {
+        Ok(review) => review,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_needs_review_update_failed",
+            )
+        }
+    };
+
+    let after = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    let task_route = location_needs_review_task_route(id);
+    if write_location_needs_review_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &after,
+        &review,
+        &task_route,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_needs_review_audit_failed",
+        );
+    }
+
+    Json(LocationNeedsReviewUpdateResponse {
+        location_id: id,
+        review,
+        task_route,
+        changed_fields: vec!["status", "status_reason", "owner", "review_state"],
+    })
+    .into_response()
+}
+
+async fn post_location_needs_review_complete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationNeedsReviewCompleteRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let values = match validate_location_needs_review_complete_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    let Some(active_review) = (match fetch_location_needs_review(db, company_name, id).await {
+        Ok(review) => review,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_needs_review_query_failed",
+            )
+        }
+    }) else {
+        return api_error(StatusCode::BAD_REQUEST, "location_needs_review_not_active");
+    };
+
+    let review =
+        match complete_location_needs_review(db, company_name, id, active_review.id, &values).await
+        {
+            Ok(review) => review,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_needs_review_complete_failed",
+                )
+            }
+        };
+
+    let after = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    if write_location_needs_review_complete_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &after,
+        &review,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_needs_review_complete_audit_failed",
+        );
+    }
+
+    let restored_status = after
+        .status
+        .clone()
+        .unwrap_or_else(|| values.restore_status.clone());
+    Json(LocationNeedsReviewCompleteResponse {
+        location_id: id,
+        review,
+        restored_status,
+        changed_fields: vec![
+            "status",
+            "status_reason",
+            "review_state",
+            "completion_reason",
+            "next_review_date",
+        ],
+    })
+    .into_response()
+}
+
+async fn get_location_archive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let location = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    match fetch_location_archive(db, company_name, id).await {
+        Ok(archive) => Json(LocationArchiveResponse {
+            location_id: id,
+            blocks_new_operational_use: location_blocks_new_operational_use(
+                location.status.as_deref(),
+                archive.is_some(),
+            ),
+            archive,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_archive_query_failed",
+        ),
+    }
+}
+
+async fn post_location_archive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationArchiveRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let values = match validate_location_archive_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    let archive = match archive_location(db, company_name, id, &values).await {
+        Ok(archive) => archive,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_archive_update_failed",
+            )
+        }
+    };
+
+    let after = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    if write_location_archive_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &after,
+        &archive,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_archive_audit_failed",
+        );
+    }
+
+    Json(LocationArchiveUpdateResponse {
+        location_id: id,
+        archive,
+        blocks_new_operational_use: true,
+        changed_fields: vec!["status", "status_reason", "owner", "archive_state"],
+    })
+    .into_response()
+}
+
+async fn post_location_archive_restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationArchiveRestoreRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let values = match validate_location_archive_restore_request(&request) {
+        Ok(values) => values,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let before = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    let Some(active_archive) = (match fetch_location_archive(db, company_name, id).await {
+        Ok(archive) => archive,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_archive_query_failed",
+            )
+        }
+    }) else {
+        return api_error(StatusCode::BAD_REQUEST, "location_archive_not_active");
+    };
+
+    let archive =
+        match restore_location_archive(db, company_name, id, active_archive.id, &values).await {
+            Ok(archive) => archive,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_archive_restore_failed",
+                )
+            }
+        };
+
+    let after = match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(location)) => location,
+        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    };
+
+    if write_location_archive_restore_audit(
+        db,
+        &user,
+        company_name,
+        &before,
+        &after,
+        &archive,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_archive_restore_audit_failed",
+        );
+    }
+
+    let restored_status = after
+        .status
+        .clone()
+        .unwrap_or_else(|| values.restore_status.clone());
+    Json(LocationArchiveRestoreResponse {
+        location_id: id,
+        archive,
+        restored_status: restored_status.clone(),
+        blocks_new_operational_use: location_blocks_new_operational_use(
+            Some(restored_status.as_str()),
+            false,
+        ),
+        changed_fields: vec!["status", "status_reason", "archive_state", "restore_reason"],
+    })
+    .into_response()
+}
+
+async fn list_location_tasks(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<LocationTaskListQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    let include_closed = query.include_closed.unwrap_or(false);
+    let limit = query.limit.unwrap_or(25).clamp(1, 100);
+    let tasks = match fetch_location_tasks(db, company_name, id, limit, include_closed).await {
+        Ok(tasks) => tasks,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_tasks_query_failed",
+            )
+        }
+    };
+    let open_task_count = match count_open_location_tasks(db, company_name, id).await {
+        Ok(count) => count,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_tasks_query_failed",
+            )
+        }
+    };
+
+    Json(LocationTaskListResponse {
+        location_id: id,
+        tasks,
+        open_task_count,
+        task_create_route: format!("/api/locations/{id}/tasks"),
+    })
+    .into_response()
+}
+
+async fn create_location_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LocationTaskCreateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+    if !location_task_create_allowed(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_location_status_record_for_company(db, company_name, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+    }
+
+    let title = request.title.trim();
+    if title.is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "location_task_title_required");
+    }
+    let condition = match location_task_condition_token(&request.condition) {
+        Some(condition) => condition,
+        None => return api_error(StatusCode::BAD_REQUEST, "invalid_location_task_condition"),
+    };
+    let priority = match request.priority.as_deref() {
+        Some(value) => match location_task_priority_token(value) {
+            Some(priority) => priority,
+            None => return api_error(StatusCode::BAD_REQUEST, "invalid_location_task_priority"),
+        },
+        None => "normal",
+    };
+    let task_type = match request.task_type.as_deref() {
+        Some(value) => match location_task_type_token(value) {
+            Some(task_type) => task_type,
+            None => return api_error(StatusCode::BAD_REQUEST, "invalid_location_task_type"),
+        },
+        None => "location_follow_up",
+    };
+    let queue = match request.queue.as_deref() {
+        Some(value) => match location_task_queue_token(value) {
+            Some(queue) => Some(queue),
+            None => return api_error(StatusCode::BAD_REQUEST, "invalid_location_task_queue"),
+        },
+        None => Some("location_operations"),
+    };
+
+    if let Some(assigned_user_id) = request.assigned_user_id {
+        match location_task_assignee_belongs_to_company(db, company_name, assigned_user_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return api_error(StatusCode::BAD_REQUEST, "invalid_location_task_assignee")
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_task_assignee_validation_failed",
+                )
+            }
+        }
+    }
+
+    let source_record_ref = location_task_source_record_ref(id, condition);
+    match fetch_duplicate_active_location_task(db, company_name, id, &source_record_ref).await {
+        Ok(Some(_)) => return api_error(StatusCode::CONFLICT, "duplicate_active_location_task"),
+        Ok(None) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_task_duplicate_detection_failed",
+            )
+        }
+    }
+
+    let task = match insert_location_task(
+        db,
+        company_name,
+        id,
+        &user,
+        title,
+        task_type,
+        priority,
+        queue,
+        request.assigned_user_id,
+        request.due_at,
+        &source_record_ref,
+    )
+    .await
+    {
+        Ok(task) => task,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_task_create_failed",
+            )
+        }
+    };
+
+    if write_location_task_create_audit(
+        db,
+        &user,
+        company_name,
+        id,
+        &task,
+        condition,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_task_create_audit_failed",
+        );
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(LocationTaskCreateResponse {
+            location_id: id,
+            task,
+            duplicate_blocked: false,
+        }),
+    )
+        .into_response()
+}
+
 async fn list_locations(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -5045,18 +6569,244 @@ async fn list_locations(
             .replace('_', "\\_")
     );
 
-    match sqlx::query_as::<_, LocationRecord>(
+    match sqlx::query_as::<_, LocationListRecord>(
         r#"
-        select id, name, city, state, postal_code, country, created_at, updated_at
-        from locations
-        where company_name = $1
-          and (
-              name ilike $2 escape '\'
-              or coalesce(city, '') ilike $2 escape '\'
-              or coalesce(state, '') ilike $2 escape '\'
-              or coalesce(postal_code, '') ilike $2 escape '\'
-          )
-        order by lower(name) asc, id asc
+        with matched_locations as (
+            select locations.*
+            from locations
+            where company_name = $1
+              and (
+                  name ilike $2 escape '\'
+                  or coalesce(city, '') ilike $2 escape '\'
+                  or coalesce(state, '') ilike $2 escape '\'
+                  or coalesce(postal_code, '') ilike $2 escape '\'
+              )
+        )
+        select matched_locations.id,
+               matched_locations.name,
+               matched_locations.location_type,
+               matched_locations.status,
+               matched_locations.address,
+               matched_locations.city,
+               matched_locations.state,
+               matched_locations.postal_code,
+               matched_locations.country,
+               matched_locations.timezone,
+               matched_locations.primary_contact,
+               customer_link.linked_customer,
+               carrier_link.linked_carrier,
+               appointment_state.appointment_required,
+               case
+                   when hours_state.has_hours then 'Configured'
+                   else 'Missing'
+               end as hours_status,
+               access_state.dock_restrictions,
+               case
+                   when coalesce(matched_locations.geofence_enabled, false) then 'Configured'
+                   else 'Missing'
+               end as geofence_status,
+               load_state.last_load,
+               load_state.open_loads,
+               nullif(array_to_string(array_remove(array[
+                   case when risk_state.missing_geocode then 'Missing geocode' end,
+                   case when risk_state.invalid_timezone then 'Invalid timezone' end,
+                   case when risk_state.missing_hours then 'Missing hours' end,
+                   case when risk_state.appointment_required_without_method then 'Appointment method missing' end,
+                   case when risk_state.no_contact then 'No contact' end,
+                   case when risk_state.blocked_status then 'Blocked location' end,
+                   case when risk_state.duplicate_candidate then 'Possible duplicate' end,
+                   case when risk_state.high_detention then 'High detention' end,
+                   case when risk_state.missed_appointments then 'Missed appointments' end,
+                   case when risk_state.low_address_confidence then 'Low address confidence' end,
+                   case when risk_state.missing_restrictions then 'Missing restrictions' end
+               ]::text[], null), ', '), '') as risk_flags,
+               matched_locations.owner,
+               matched_locations.geocode_state,
+               task_state.open_task_count,
+               '/locations/' || matched_locations.id::text || '/tasks' as tasks_route,
+               matched_locations.updated_at
+        from matched_locations
+        left join lateral (
+            select string_agg(customers.name, ', ' order by lower(customers.name)) as linked_customer
+            from unnest(coalesce(matched_locations.linked_customer_ids, '{}'::uuid[])) linked(customer_id)
+            join customers
+              on customers.company_name = matched_locations.company_name
+             and customers.id = linked.customer_id
+        ) customer_link on true
+        left join lateral (
+            select string_agg(carriers.name, ', ' order by lower(carriers.name)) as linked_carrier
+            from unnest(coalesce(matched_locations.linked_carrier_ids, '{}'::uuid[])) linked(carrier_id)
+            join carriers
+              on carriers.company_name = matched_locations.company_name
+             and carriers.id = linked.carrier_id
+        ) carrier_link on true
+        left join lateral (
+            select true as has_hours
+            from location_hours
+            where location_hours.company_name = matched_locations.company_name
+              and location_hours.location_id = matched_locations.id
+            limit 1
+        ) hours_state on true
+        left join lateral (
+            select appointment_required
+            from location_appointment_rules
+            where location_appointment_rules.company_name = matched_locations.company_name
+              and location_appointment_rules.location_id = matched_locations.id
+            limit 1
+        ) appointment_state on true
+        left join lateral (
+            select nullif(trim(coalesce(truck_route_notes, hazmat_restrictions, ppe_requirements, '')), '') as dock_restrictions
+            from location_access_rules
+            where location_access_rules.company_name = matched_locations.company_name
+              and location_access_rules.location_id = matched_locations.id
+            limit 1
+        ) access_state on true
+        left join lateral (
+            select max(loads.updated_at)::text as last_load,
+                   count(*) filter (
+                       where lower(loads.status) not in ('delivered', 'closed', 'cancelled', 'canceled', 'archived')
+                   )::bigint as open_loads
+            from loads
+            where loads.company_name = matched_locations.company_name
+              and (loads.origin_location_id = matched_locations.id or loads.destination_location_id = matched_locations.id)
+        ) load_state on true
+        left join lateral (
+            select count(*)::bigint as open_task_count
+            from tasks
+            where tasks.company_name = matched_locations.company_name
+              and tasks.entity_type = 'location'
+              and tasks.entity_id = matched_locations.id
+              and lower(coalesce(tasks.status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+        ) task_state on true
+        left join lateral (
+            with active_contacts as (
+                select count(*)::bigint as contact_count
+                from contacts
+                where company_name = matched_locations.company_name
+                  and entity_type = 'location'
+                  and entity_id = matched_locations.id
+                  and active
+                  and not do_not_contact
+            ),
+            appointment_rules as (
+                select appointment_required,
+                       nullif(trim(coalesce(appointment_method, '')), '') as appointment_method
+                from location_appointment_rules
+                where company_name = matched_locations.company_name
+                  and location_id = matched_locations.id
+                limit 1
+            ),
+            access_rules as (
+                select nullif(trim(coalesce(dock_hours::text, '')), '') as dock_hours,
+                       nullif(trim(coalesce(hazmat_restrictions, truck_route_notes, ppe_requirements, '')), '') as restriction_text
+                from location_access_rules
+                where company_name = matched_locations.company_name
+                  and location_id = matched_locations.id
+                limit 1
+            ),
+            duplicate_state as (
+                select exists (
+                    select 1
+                    from locations other
+                    where other.company_name = matched_locations.company_name
+                      and other.id <> matched_locations.id
+                      and (
+                          (
+                              nullif(trim(coalesce(matched_locations.normalized_address, '')), '') is not null
+                              and lower(trim(coalesce(other.normalized_address, ''))) = lower(trim(matched_locations.normalized_address))
+                          )
+                          or lower(trim(other.name)) = lower(trim(matched_locations.name))
+                      )
+                ) as duplicate_candidate
+            ),
+            matched_loads as (
+                select loads.id
+                from loads
+                where loads.company_name = matched_locations.company_name
+                  and (loads.origin_location_id = matched_locations.id or loads.destination_location_id = matched_locations.id)
+            ),
+            load_counts as (
+                select count(distinct id)::bigint as location_load_count
+                from matched_loads
+            ),
+            detention_counts as (
+                select count(*)::bigint as detention_event_count
+                from matched_loads
+                join load_detention_events detention
+                  on detention.company_name = matched_locations.company_name
+                 and detention.load_id = matched_loads.id
+                 and detention.detention_state in ('at_risk', 'accruing', 'accruing_billable', 'billable', 'detention_recorded')
+                 and detention.created_at >= now() - interval '90 days'
+            ),
+            missed_appointment_counts as (
+                select count(distinct matched_loads.id)::bigint as missed_appointment_count
+                from matched_loads
+                join load_events
+                  on load_events.company_name = matched_locations.company_name
+                 and load_events.load_id = matched_loads.id
+                 and load_events.created_at >= now() - interval '90 days'
+                where lower(load_events.event_type) in ('missed_pickup', 'pickup_missed', 'missed_delivery', 'delivery_missed', 'missed_appointment')
+                   or lower(coalesce(load_events.event_data->>'appointment_state', '')) in ('missed', 'missed_pickup', 'missed_delivery')
+            ),
+            restricted_instruction_state as (
+                select exists (
+                    select 1
+                    from location_restricted_instructions restricted
+                    where restricted.company_name = matched_locations.company_name
+                      and restricted.location_id = matched_locations.id
+                      and (
+                          nullif(trim(coalesce(restricted.gate_code, '')), '') is not null
+                          or nullif(trim(coalesce(restricted.security_instructions, '')), '') is not null
+                          or nullif(trim(coalesce(restricted.restricted_routing_notes, '')), '') is not null
+                          or nullif(trim(coalesce(restricted.sensitive_facility_instructions, '')), '') is not null
+                      )
+                ) as has_restricted_instructions
+            )
+            select (
+                       coalesce(matched_locations.geocode_required, true)
+                       and (
+                           matched_locations.latitude is null
+                           or matched_locations.longitude is null
+                           or coalesce(matched_locations.geocode_state, 'missing') in ('missing', 'failed', 'invalid')
+                       )
+                   ) as missing_geocode,
+                   (
+                       matched_locations.timezone is null
+                       or coalesce(matched_locations.timezone_state, 'missing') in ('missing', 'invalid', 'failed')
+                   ) as invalid_timezone,
+                   coalesce((select dock_hours from access_rules), '') in ('', '{}', 'null') as missing_hours,
+                   (
+                       coalesce((select appointment_required from appointment_rules), false)
+                       and coalesce((select appointment_method from appointment_rules), '') not in ('phone', 'email', 'portal', 'edi', 'customer_managed', 'facility_managed', 'not_required', 'fcfs')
+                   ) as appointment_required_without_method,
+                   (
+                       nullif(trim(coalesce(matched_locations.primary_contact, '')), '') is null
+                       and coalesce((select contact_count from active_contacts), 0) = 0
+                   ) as no_contact,
+                   lower(coalesce(matched_locations.status, '')) = 'blocked' as blocked_status,
+                   coalesce((select duplicate_candidate from duplicate_state), false) as duplicate_candidate,
+                   (
+                       coalesce((select detention_event_count from detention_counts), 0) >= 5
+                       or (
+                           coalesce((select location_load_count from load_counts), 0) > 0
+                           and coalesce((select detention_event_count from detention_counts), 0)::numeric
+                               / greatest((select location_load_count from load_counts), 1)::numeric >= 0.20
+                       )
+                   ) as high_detention,
+                   coalesce((select missed_appointment_count from missed_appointment_counts), 0) > 0 as missed_appointments,
+                   (
+                       coalesce(matched_locations.address_correction_required, false)
+                       or coalesce(matched_locations.address_validation_state, 'missing') not in ('valid', 'corrected')
+                       or coalesce(matched_locations.geocode_state, 'missing') = 'low_confidence'
+                       or coalesce(matched_locations.geocode_confidence, 1.0) < 0.75
+                   ) as low_address_confidence,
+                   (
+                       coalesce((select restriction_text from access_rules), '') = ''
+                       and nullif(trim(coalesce(matched_locations.restricted_instructions, '')), '') is null
+                       and not coalesce((select has_restricted_instructions from restricted_instruction_state), false)
+                   ) as missing_restrictions
+        ) risk_state on true
+        order by lower(matched_locations.name) asc, matched_locations.id asc
         limit $3
         "#,
     )
@@ -5142,6 +6892,225 @@ async fn fetch_location_for_company(
     .bind(id)
     .bind(company_name)
     .fetch_optional(db)
+    .await
+}
+
+async fn fetch_location_status_record_for_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    id: Uuid,
+) -> Result<Option<LocationStatusRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationStatusRecord>(
+        r#"
+        select id,
+               name,
+               status,
+               status_reason,
+               owner
+        from locations
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn fetch_location_tasks(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    limit: i64,
+    include_closed: bool,
+) -> Result<Vec<LocationTaskRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationTaskRecord>(
+        r#"
+        select tasks.id as task_id,
+               tasks.title,
+               tasks.status,
+               tasks.task_type,
+               tasks.priority,
+               tasks.queue,
+               tasks.assigned_user_id,
+               assigned_user.email as assigned_user_email,
+               tasks.due_at,
+               case
+                   when tasks.source_record_ref like $2::text || ':%'
+                       then coalesce(nullif(split_part(tasks.source_record_ref, ':', 2), ''), 'general')
+                   else 'general'
+               end as condition,
+               '/tasks/' || tasks.id::text as route,
+               tasks.created_at,
+               tasks.updated_at
+        from tasks
+        left join users assigned_user
+          on assigned_user.id = tasks.assigned_user_id
+         and assigned_user.company_name = tasks.company_name
+        where tasks.company_name = $1
+          and tasks.entity_type = 'location'
+          and tasks.entity_id = $2
+          and (
+              $3::bool
+              or lower(coalesce(tasks.status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+          )
+        order by
+          case when lower(coalesce(tasks.status, '')) in ('done', 'closed', 'completed', 'cancelled', 'canceled') then 1 else 0 end asc,
+          tasks.due_at asc nulls last,
+          tasks.updated_at desc,
+          tasks.id asc
+        limit $4
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(include_closed)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+async fn count_open_location_tasks(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from tasks
+        where company_name = $1
+          and entity_type = 'location'
+          and entity_id = $2
+          and lower(coalesce(status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_duplicate_active_location_task(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    source_record_ref: &str,
+) -> Result<Option<LocationTaskRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationTaskRecord>(
+        r#"
+        select tasks.id as task_id,
+               tasks.title,
+               tasks.status,
+               tasks.task_type,
+               tasks.priority,
+               tasks.queue,
+               tasks.assigned_user_id,
+               assigned_user.email as assigned_user_email,
+               tasks.due_at,
+               coalesce(nullif(split_part(tasks.source_record_ref, ':', 2), ''), 'general') as condition,
+               '/tasks/' || tasks.id::text as route,
+               tasks.created_at,
+               tasks.updated_at
+        from tasks
+        left join users assigned_user
+          on assigned_user.id = tasks.assigned_user_id
+         and assigned_user.company_name = tasks.company_name
+        where tasks.company_name = $1
+          and tasks.entity_type = 'location'
+          and tasks.entity_id = $2
+          and tasks.source = 'location_inspector'
+          and tasks.source_record_ref = $3
+          and lower(coalesce(tasks.status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+        order by tasks.created_at asc, tasks.id asc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(source_record_ref)
+    .fetch_optional(db)
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_location_task(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    user: &AuthUser,
+    title: &str,
+    task_type: &str,
+    priority: &str,
+    queue: Option<&str>,
+    assigned_user_id: Option<Uuid>,
+    due_at: Option<DateTime<Utc>>,
+    source_record_ref: &str,
+) -> Result<LocationTaskRecord, sqlx::Error> {
+    sqlx::query_as::<_, LocationTaskRecord>(
+        r#"
+        with inserted as (
+            insert into tasks (
+                id, company_name, entity_type, entity_id, title, status, task_type, priority,
+                queue, assigned_user_id, due_at, source_record_ref, source, created_by_user_id
+            )
+            values ($1, $2, 'location', $3, $4, 'open', $5, $6, $7, $8, $9, $10, 'location_inspector', $11)
+            returning id, company_name, title, status, task_type, priority, queue, assigned_user_id,
+                      due_at, source_record_ref, created_at, updated_at
+        )
+        select inserted.id as task_id,
+               inserted.title,
+               inserted.status,
+               inserted.task_type,
+               inserted.priority,
+               inserted.queue,
+               inserted.assigned_user_id,
+               assigned_user.email as assigned_user_email,
+               inserted.due_at,
+               coalesce(nullif(split_part(inserted.source_record_ref, ':', 2), ''), 'general') as condition,
+               '/tasks/' || inserted.id::text as route,
+               inserted.created_at,
+               inserted.updated_at
+        from inserted
+        left join users assigned_user
+          on assigned_user.id = inserted.assigned_user_id
+         and assigned_user.company_name = inserted.company_name
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(location_id)
+    .bind(title)
+    .bind(task_type)
+    .bind(priority)
+    .bind(queue)
+    .bind(assigned_user_id)
+    .bind(due_at)
+    .bind(source_record_ref)
+    .bind(user.id)
+    .fetch_one(db)
+    .await
+}
+
+async fn location_task_assignee_belongs_to_company(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    assigned_user_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists(
+            select 1
+            from users
+            where id = $1
+              and company_name = $2
+        )
+        "#,
+    )
+    .bind(assigned_user_id)
+    .bind(company_name)
+    .fetch_one(db)
     .await
 }
 
@@ -6370,6 +8339,1763 @@ async fn fetch_location_geocode_for_company(
     Ok(summary.unwrap_or_else(missing_location_geocode_summary))
 }
 
+async fn fetch_location_risk_flag_inputs(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Option<(String, LocationRiskFlagInputs)>, sqlx::Error> {
+    let row = sqlx::query_as::<_, LocationRiskFlagSourceRow>(
+        r#"
+        with selected_location as (
+            select *
+            from locations
+            where company_name = $1
+              and id = $2
+        ),
+        active_contacts as (
+            select count(*)::bigint as contact_count
+            from contacts
+            where company_name = $1
+              and entity_type = 'location'
+              and entity_id = $2
+              and active
+              and not do_not_contact
+        ),
+        appointment_rules as (
+            select appointment_required,
+                   nullif(trim(coalesce(appointment_method, '')), '') as appointment_method
+            from location_appointment_rules
+            where company_name = $1
+              and location_id = $2
+            limit 1
+        ),
+        access_rules as (
+            select nullif(trim(coalesce(dock_hours::text, '')), '') as dock_hours,
+                   nullif(trim(coalesce(hazmat_restrictions, truck_route_notes, ppe_requirements, '')), '') as restriction_text
+            from location_access_rules
+            where company_name = $1
+              and location_id = $2
+            limit 1
+        ),
+        duplicate_state as (
+            select exists (
+                select 1
+                from selected_location selected
+                join locations other
+                  on other.company_name = $1
+                 and other.id <> selected.id
+                where (
+                    nullif(trim(coalesce(selected.normalized_address, '')), '') is not null
+                    and lower(trim(coalesce(other.normalized_address, ''))) = lower(trim(selected.normalized_address))
+                )
+                or lower(trim(other.name)) = lower(trim(selected.name))
+            ) as duplicate_candidate
+        ),
+        matched_loads as (
+            select loads.id
+            from loads
+            where loads.company_name = $1
+              and (loads.origin_location_id = $2 or loads.destination_location_id = $2)
+        ),
+        load_counts as (
+            select count(distinct id)::bigint as location_load_count
+            from matched_loads
+        ),
+        detention_counts as (
+            select count(*)::bigint as detention_event_count
+            from matched_loads
+            join load_detention_events detention
+              on detention.company_name = $1
+             and detention.load_id = matched_loads.id
+             and detention.detention_state in ('at_risk', 'accruing', 'accruing_billable', 'billable', 'detention_recorded')
+             and detention.created_at >= now() - interval '90 days'
+        ),
+        missed_appointment_counts as (
+            select count(distinct matched_loads.id)::bigint as missed_appointment_count
+            from matched_loads
+            join load_events
+              on load_events.company_name = $1
+             and load_events.load_id = matched_loads.id
+             and load_events.created_at >= now() - interval '90 days'
+            where lower(load_events.event_type) in ('missed_pickup', 'pickup_missed', 'missed_delivery', 'delivery_missed', 'missed_appointment')
+               or lower(coalesce(load_events.event_data->>'appointment_state', '')) in ('missed', 'missed_pickup', 'missed_delivery')
+        ),
+        restricted_instruction_state as (
+            select exists (
+                select 1
+                from location_restricted_instructions restricted
+                where restricted.company_name = $1
+                  and restricted.location_id = $2
+                  and (
+                      nullif(trim(coalesce(restricted.gate_code, '')), '') is not null
+                      or nullif(trim(coalesce(restricted.security_instructions, '')), '') is not null
+                      or nullif(trim(coalesce(restricted.restricted_routing_notes, '')), '') is not null
+                      or nullif(trim(coalesce(restricted.sensitive_facility_instructions, '')), '') is not null
+                  )
+            ) as has_restricted_instructions
+        )
+        select selected.name as location_name,
+               (
+                   coalesce(selected.geocode_required, true)
+                   and (
+                       selected.latitude is null
+                       or selected.longitude is null
+                       or coalesce(selected.geocode_state, 'missing') in ('missing', 'failed', 'invalid')
+                   )
+               ) as missing_geocode,
+               (
+                   selected.timezone is null
+                   or coalesce(selected.timezone_state, 'missing') in ('missing', 'invalid', 'failed')
+               ) as invalid_timezone,
+               coalesce((select dock_hours from access_rules), '') in ('', '{}', 'null') as missing_hours,
+               (
+                   coalesce((select appointment_required from appointment_rules), false)
+                   and coalesce((select appointment_method from appointment_rules), '') not in ('phone', 'email', 'portal', 'edi', 'customer_managed', 'facility_managed', 'not_required', 'fcfs')
+               ) as appointment_required_without_method,
+               (
+                   nullif(trim(coalesce(selected.primary_contact, '')), '') is null
+                   and coalesce((select contact_count from active_contacts), 0) = 0
+               ) as no_contact,
+               lower(coalesce(selected.status, '')) = 'blocked' as blocked_status,
+               coalesce((select duplicate_candidate from duplicate_state), false) as duplicate_candidate,
+               (
+                   coalesce((select detention_event_count from detention_counts), 0) >= 5
+                   or (
+                       coalesce((select location_load_count from load_counts), 0) > 0
+                       and coalesce((select detention_event_count from detention_counts), 0)::numeric
+                           / greatest((select location_load_count from load_counts), 1)::numeric >= 0.20
+                   )
+               ) as high_detention,
+               coalesce((select missed_appointment_count from missed_appointment_counts), 0) > 0 as missed_appointments,
+               (
+                   coalesce(selected.address_correction_required, false)
+                   or coalesce(selected.address_validation_state, 'missing') not in ('valid', 'corrected')
+                   or coalesce(selected.geocode_state, 'missing') = 'low_confidence'
+                   or coalesce(selected.geocode_confidence, 1.0) < 0.75
+               ) as low_address_confidence,
+               (
+                   coalesce((select restriction_text from access_rules), '') = ''
+                   and nullif(trim(coalesce(selected.restricted_instructions, '')), '') is null
+                   and not coalesce((select has_restricted_instructions from restricted_instruction_state), false)
+               ) as missing_restrictions,
+               coalesce((select detention_event_count from detention_counts), 0)::bigint as detention_event_count,
+               coalesce((select location_load_count from load_counts), 0)::bigint as location_load_count,
+               coalesce((select missed_appointment_count from missed_appointment_counts), 0)::bigint as missed_appointment_count
+        from selected_location selected
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(row.map(|row| {
+        (
+            row.location_name,
+            LocationRiskFlagInputs {
+                missing_geocode: row.missing_geocode,
+                invalid_timezone: row.invalid_timezone,
+                missing_hours: row.missing_hours,
+                appointment_required_without_method: row.appointment_required_without_method,
+                no_contact: row.no_contact,
+                blocked_status: row.blocked_status,
+                duplicate_candidate: row.duplicate_candidate,
+                high_detention: row.high_detention,
+                missed_appointments: row.missed_appointments,
+                low_address_confidence: row.low_address_confidence,
+                missing_restrictions: row.missing_restrictions,
+                detention_event_count: row.detention_event_count,
+                location_load_count: row.location_load_count,
+                missed_appointment_count: row.missed_appointment_count,
+            },
+        )
+    }))
+}
+
+async fn fetch_location_data_quality_inputs(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Option<(String, LocationDataQualityInputs)>, sqlx::Error> {
+    let row = sqlx::query_as::<_, LocationDataQualitySourceRow>(
+        r#"
+        with selected_location as (
+            select *
+            from locations
+            where company_name = $1
+              and id = $2
+        ),
+        customer_names as (
+            select string_agg(customers.name, ', ' order by lower(customers.name)) as customer
+            from selected_location selected
+            join unnest(coalesce(selected.linked_customer_ids, '{}'::uuid[])) linked(customer_id) on true
+            join customers
+              on customers.company_name = selected.company_name
+             and customers.id = linked.customer_id
+        ),
+        carrier_names as (
+            select string_agg(carriers.name, ', ' order by lower(carriers.name)) as carrier
+            from selected_location selected
+            join unnest(coalesce(selected.linked_carrier_ids, '{}'::uuid[])) linked(carrier_id) on true
+            join carriers
+              on carriers.company_name = selected.company_name
+             and carriers.id = linked.carrier_id
+        ),
+        active_contacts as (
+            select count(*)::bigint as contact_count
+            from contacts
+            where company_name = $1
+              and entity_type = 'location'
+              and entity_id = $2
+              and active
+              and not do_not_contact
+        ),
+        hours_state as (
+            select exists (
+                select 1
+                from location_hours
+                where company_name = $1
+                  and location_id = $2
+            ) as has_hours
+        ),
+        appointment_rules as (
+            select appointment_required,
+                   appointment_contact_id,
+                   nullif(trim(coalesce(appointment_contact, '')), '') as appointment_contact,
+                   nullif(trim(coalesce(appointment_method, '')), '') as appointment_method
+            from location_appointment_rules
+            where company_name = $1
+              and location_id = $2
+            limit 1
+        ),
+        access_rules as (
+            select exists (
+                select 1
+                from location_access_rules
+                where company_name = $1
+                  and location_id = $2
+            ) as has_access_rules,
+            (
+                select nullif(trim(coalesce(dock_hours::text, '')), '')
+                from location_access_rules
+                where company_name = $1
+                  and location_id = $2
+                limit 1
+            ) as dock_hours
+        ),
+        duplicate_state as (
+            select exists (
+                select 1
+                from selected_location selected
+                join locations other
+                  on other.company_name = selected.company_name
+                 and other.id <> selected.id
+                where (
+                    nullif(trim(coalesce(selected.normalized_address, '')), '') is not null
+                    and lower(trim(coalesce(other.normalized_address, ''))) = lower(trim(selected.normalized_address))
+                )
+                or lower(trim(other.name)) = lower(trim(selected.name))
+            ) as duplicate_candidate
+        )
+        select selected.name as location_name,
+               nullif(trim(coalesce(selected.owner, '')), '') as owner,
+               (select customer from customer_names) as customer,
+               (select carrier from carrier_names) as carrier,
+               nullif(trim(coalesce(selected.location_type, '')), '') as location_type,
+               nullif(trim(concat_ws(', ', nullif(selected.city, ''), nullif(selected.state, ''))), '') as region,
+               nullif(trim(coalesce(selected.status, '')), '') as status,
+               (
+                   nullif(trim(coalesce(selected.name, '')), '') is null
+                   or nullif(trim(coalesce(selected.location_type, '')), '') is null
+                   or nullif(trim(coalesce(selected.status, '')), '') is null
+                   or nullif(trim(coalesce(selected.address, '')), '') is null
+                   or nullif(trim(coalesce(selected.city, '')), '') is null
+                   or nullif(trim(coalesce(selected.state, '')), '') is null
+                   or nullif(trim(coalesce(selected.postal_code, '')), '') is null
+                   or nullif(trim(coalesce(selected.country, '')), '') is null
+               ) as missing_required_fields,
+               (
+                   coalesce(selected.address_correction_required, false)
+                   or coalesce(selected.address_validation_state, 'missing') not in ('valid', 'corrected')
+               ) as invalid_address,
+               (
+                   selected.timezone is null
+                   or coalesce(selected.timezone_state, 'missing') in ('missing', 'invalid', 'failed')
+               ) as invalid_timezone,
+               (
+                   coalesce(selected.geocode_required, true)
+                   and (
+                       selected.latitude is null
+                       or selected.longitude is null
+                       or coalesce(selected.geocode_state, 'missing') in ('missing', 'failed', 'invalid')
+                   )
+               ) as missing_geocode,
+               (
+                   not coalesce((select has_hours from hours_state), false)
+                   or coalesce((select dock_hours from access_rules), '') in ('', '{}', 'null')
+               ) as missing_hours,
+               coalesce((select duplicate_candidate from duplicate_state), false) as duplicate_candidate,
+               (
+                   coalesce((select appointment_required from appointment_rules), false)
+                   and (select appointment_contact_id from appointment_rules) is null
+                   and coalesce((select appointment_contact from appointment_rules), '') = ''
+                   and coalesce((select contact_count from active_contacts), 0) = 0
+               ) as missing_appointment_contact,
+               not coalesce((select has_access_rules from access_rules), false) as missing_access_rules,
+               (
+                   selected.latitude is not null
+                   and selected.longitude is not null
+                   and (
+                       selected.latitude < -90.0
+                       or selected.latitude > 90.0
+                       or selected.longitude < -180.0
+                       or selected.longitude > 180.0
+                   )
+               ) as impossible_coordinates
+        from selected_location selected
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(row.map(|row| {
+        (
+            row.location_name,
+            LocationDataQualityInputs {
+                owner: row.owner,
+                customer: row.customer,
+                carrier: row.carrier,
+                location_type: row.location_type,
+                region: row.region,
+                status: row.status,
+                missing_required_fields: row.missing_required_fields,
+                invalid_address: row.invalid_address,
+                invalid_timezone: row.invalid_timezone,
+                missing_geocode: row.missing_geocode,
+                missing_hours: row.missing_hours,
+                duplicate_candidate: row.duplicate_candidate,
+                missing_appointment_contact: row.missing_appointment_contact,
+                missing_access_rules: row.missing_access_rules,
+                impossible_coordinates: row.impossible_coordinates,
+            },
+        )
+    }))
+}
+
+async fn fetch_location_block(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Option<LocationBlockRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationBlockRecord>(
+        r#"
+        select id,
+               location_id,
+               block_state,
+               reason,
+               owner,
+               effective_date,
+               expires_at,
+               restored_at,
+               restore_reason,
+               notes,
+               created_at,
+               updated_at
+        from location_block_records
+        where company_name = $1
+          and location_id = $2
+          and active
+          and block_state = 'active'
+          and effective_date <= current_date
+          and (expires_at is null or expires_at >= current_date)
+        order by effective_date desc, created_at desc, id asc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn block_location(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    values: &NormalizedLocationBlock,
+) -> Result<LocationBlockRecord, sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    sqlx::query(
+        r#"
+        update location_block_records
+        set active = false,
+            block_state = 'superseded',
+            updated_at = now()
+        where company_name = $1
+          and location_id = $2
+          and active
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let block = sqlx::query_as::<_, LocationBlockRecord>(
+        r#"
+        insert into location_block_records (
+            id, company_name, location_id, block_state, reason, owner,
+            effective_date, expires_at, active, notes, created_at, updated_at
+        )
+        values ($1, $2, $3, 'active', $4, $5, $6, $7, true, $8, now(), now())
+        returning id,
+                  location_id,
+                  block_state,
+                  reason,
+                  owner,
+                  effective_date,
+                  expires_at,
+                  restored_at,
+                  restore_reason,
+                  notes,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(location_id)
+    .bind(&values.reason)
+    .bind(&values.owner)
+    .bind(values.effective_date)
+    .bind(values.expires_at)
+    .bind(&values.notes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update locations
+        set status = 'blocked',
+            status_reason = $3,
+            owner = $4,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(&values.reason)
+    .bind(&values.owner)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(block)
+}
+
+async fn restore_location_block(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    block_id: Uuid,
+    values: &NormalizedLocationBlockRestore,
+) -> Result<LocationBlockRecord, sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    let block = sqlx::query_as::<_, LocationBlockRecord>(
+        r#"
+        update location_block_records
+        set active = false,
+            block_state = 'restored',
+            restored_at = now(),
+            restore_reason = $4,
+            notes = coalesce($5, notes),
+            updated_at = now()
+        where company_name = $1
+          and location_id = $2
+          and id = $3
+          and active
+          and block_state = 'active'
+        returning id,
+                  location_id,
+                  block_state,
+                  reason,
+                  owner,
+                  effective_date,
+                  expires_at,
+                  restored_at,
+                  restore_reason,
+                  notes,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(block_id)
+    .bind(&values.restore_reason)
+    .bind(&values.notes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update locations
+        set status = $3,
+            status_reason = $4,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(&values.restore_status)
+    .bind(&values.restore_reason)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(block)
+}
+
+async fn fetch_location_needs_review(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Option<LocationNeedsReviewRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationNeedsReviewRecord>(
+        r#"
+        select id,
+               location_id,
+               review_state,
+               source,
+               reason,
+               owner,
+               due_date,
+               next_review_date,
+               completed_at,
+               completion_reason,
+               task_id,
+               notes,
+               created_at,
+               updated_at
+        from location_review_records
+        where company_name = $1
+          and location_id = $2
+          and active
+          and review_state = 'needs_review'
+        order by created_at desc, id asc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn mark_location_needs_review(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    values: &NormalizedLocationNeedsReview,
+) -> Result<LocationNeedsReviewRecord, sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    sqlx::query(
+        r#"
+        update location_review_records
+        set active = false,
+            review_state = 'superseded',
+            updated_at = now()
+        where company_name = $1
+          and location_id = $2
+          and active
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let review = sqlx::query_as::<_, LocationNeedsReviewRecord>(
+        r#"
+        insert into location_review_records (
+            id, company_name, location_id, review_state, source, reason, owner,
+            due_date, next_review_date, task_id, notes, active
+        )
+        values ($1, $2, $3, 'needs_review', $4, $5, $6, $7, $8, null, $9, true)
+        returning id,
+                  location_id,
+                  review_state,
+                  source,
+                  reason,
+                  owner,
+                  due_date,
+                  next_review_date,
+                  completed_at,
+                  completion_reason,
+                  task_id,
+                  notes,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(location_id)
+    .bind(&values.source)
+    .bind(&values.reason)
+    .bind(&values.owner)
+    .bind(values.due_date)
+    .bind(values.next_review_date)
+    .bind(&values.notes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update locations
+        set status = 'needs_review',
+            status_reason = $3,
+            owner = $4,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(&values.reason)
+    .bind(&values.owner)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(review)
+}
+
+async fn complete_location_needs_review(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    review_id: Uuid,
+    values: &NormalizedLocationNeedsReviewComplete,
+) -> Result<LocationNeedsReviewRecord, sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    let review = sqlx::query_as::<_, LocationNeedsReviewRecord>(
+        r#"
+        update location_review_records
+        set active = false,
+            review_state = 'completed',
+            completed_at = now(),
+            completion_reason = $4,
+            next_review_date = coalesce($5, next_review_date),
+            notes = coalesce($6, notes),
+            updated_at = now()
+        where company_name = $1
+          and location_id = $2
+          and id = $3
+          and active
+          and review_state = 'needs_review'
+        returning id,
+                  location_id,
+                  review_state,
+                  source,
+                  reason,
+                  owner,
+                  due_date,
+                  next_review_date,
+                  completed_at,
+                  completion_reason,
+                  task_id,
+                  notes,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(review_id)
+    .bind(&values.completion_reason)
+    .bind(values.next_review_date)
+    .bind(&values.notes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update locations
+        set status = $3,
+            status_reason = $4,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(&values.restore_status)
+    .bind(&values.completion_reason)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(review)
+}
+
+fn location_needs_review_task_route(location_id: Uuid) -> String {
+    format!("/tasks?related_type=location&related={location_id}&condition=needs_review")
+}
+
+async fn fetch_location_archive(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+) -> Result<Option<LocationArchiveRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationArchiveRecord>(
+        r#"
+        select id,
+               location_id,
+               archive_state,
+               reason,
+               owner,
+               archived_at,
+               restored_at,
+               restore_reason,
+               restore_status,
+               notes,
+               created_at,
+               updated_at
+        from location_archive_records
+        where company_name = $1
+          and location_id = $2
+          and active
+          and archive_state = 'active'
+        order by archived_at desc, created_at desc, id asc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn archive_location(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    values: &NormalizedLocationArchive,
+) -> Result<LocationArchiveRecord, sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    sqlx::query(
+        r#"
+        update location_archive_records
+        set active = false,
+            archive_state = 'superseded',
+            updated_at = now()
+        where company_name = $1
+          and location_id = $2
+          and active
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let archive = sqlx::query_as::<_, LocationArchiveRecord>(
+        r#"
+        insert into location_archive_records (
+            id, company_name, location_id, archive_state, reason, owner,
+            archived_at, notes, active
+        )
+        values ($1, $2, $3, 'active', $4, $5, now(), $6, true)
+        returning id,
+                  location_id,
+                  archive_state,
+                  reason,
+                  owner,
+                  archived_at,
+                  restored_at,
+                  restore_reason,
+                  restore_status,
+                  notes,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(location_id)
+    .bind(&values.reason)
+    .bind(&values.owner)
+    .bind(&values.notes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update locations
+        set status = 'archived',
+            status_reason = $3,
+            owner = $4,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(&values.reason)
+    .bind(&values.owner)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(archive)
+}
+
+async fn restore_location_archive(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    archive_id: Uuid,
+    values: &NormalizedLocationArchiveRestore,
+) -> Result<LocationArchiveRecord, sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    let archive = sqlx::query_as::<_, LocationArchiveRecord>(
+        r#"
+        update location_archive_records
+        set active = false,
+            archive_state = 'restored',
+            restored_at = now(),
+            restore_reason = $4,
+            restore_status = $5,
+            notes = coalesce($6, notes),
+            updated_at = now()
+        where company_name = $1
+          and location_id = $2
+          and id = $3
+          and active
+          and archive_state = 'active'
+        returning id,
+                  location_id,
+                  archive_state,
+                  reason,
+                  owner,
+                  archived_at,
+                  restored_at,
+                  restore_reason,
+                  restore_status,
+                  notes,
+                  created_at,
+                  updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(archive_id)
+    .bind(&values.restore_reason)
+    .bind(&values.restore_status)
+    .bind(&values.notes)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update locations
+        set status = $3,
+            status_reason = $4,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(&values.restore_status)
+    .bind(&values.restore_reason)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(archive)
+}
+
+const LOCATION_IMPORT_MAX_ROWS: usize = 1000;
+const LOCATION_IMPORT_REQUIRED_HEADERS: &[&str] = &[
+    "facility_name",
+    "location_type",
+    "status",
+    "address",
+    "city",
+    "state",
+    "postal_code",
+    "country",
+];
+const LOCATION_IMPORT_ALLOWED_HEADERS: &[&str] = &[
+    "facility_name",
+    "location_type",
+    "status",
+    "status_reason",
+    "address",
+    "city",
+    "state",
+    "postal_code",
+    "country",
+    "timezone",
+    "geocode_lookup",
+    "primary_contact",
+    "contact_name",
+    "contact_email",
+    "contact_phone",
+    "contact_role",
+    "preferred_communication_method",
+    "do_not_contact",
+    "owner",
+    "hours_timezone",
+    "standard_business_hours",
+    "shipping_hours",
+    "receiving_hours",
+    "appointment_hours",
+    "guard_shack_hours",
+    "appointment_required",
+    "appointment_method",
+    "geofence_enabled",
+    "geofence_latitude",
+    "geofence_longitude",
+    "geofence_radius_meters",
+    "geofence_confidence",
+    "geofence_source",
+];
+
+async fn validate_location_import_csv(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    csv: &str,
+) -> Result<LocationImportValidateResponse, &'static str> {
+    let rows = parse_location_import_csv(csv)?;
+    if rows.is_empty() {
+        return Err("location_import_csv_required");
+    }
+    if rows.len() == 1 {
+        return Err("location_import_rows_required");
+    }
+    if rows.len() - 1 > LOCATION_IMPORT_MAX_ROWS {
+        return Err("location_import_row_limit_exceeded");
+    }
+
+    let headers = rows[0]
+        .iter()
+        .map(|header| location_import_header_token(header))
+        .collect::<Vec<_>>();
+    let header_map = location_import_header_map(&headers);
+    let mut errors = validate_location_import_headers(&headers, &header_map);
+    let mut identities = Vec::new();
+
+    for (index, row) in rows.iter().enumerate().skip(1) {
+        let row_number = index + 1;
+        if row.iter().all(|cell| cell.trim().is_empty()) {
+            continue;
+        }
+        validate_location_import_row(row_number, row, &header_map, &mut identities, &mut errors);
+    }
+
+    let existing_keys = location_import_existing_identity_keys(db, company_name, &identities)
+        .await
+        .map_err(|_| "location_import_duplicate_lookup_failed")?;
+    for identity in &identities {
+        if existing_keys.contains(&identity.identity_key) {
+            errors.push(location_import_error(
+                identity.row_number,
+                "facility_name",
+                "duplicate_location",
+            ));
+        }
+    }
+
+    let rejected_count = location_import_rejected_rows(&errors);
+    let data_rows = rows
+        .iter()
+        .skip(1)
+        .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+        .count();
+    let accepted_count = data_rows.saturating_sub(rejected_count);
+    let valid = errors.is_empty();
+
+    Ok(LocationImportValidateResponse {
+        validation_only: true,
+        valid,
+        validation_token: valid.then(|| location_import_validation_token(csv)),
+        accepted_count,
+        rejected_count,
+        created_count: 0,
+        headers,
+        errors,
+    })
+}
+
+fn validate_location_import_headers(
+    headers: &[String],
+    header_map: &HashMap<String, usize>,
+) -> Vec<LocationImportValidationError> {
+    let mut errors = Vec::new();
+    for required in LOCATION_IMPORT_REQUIRED_HEADERS {
+        if !header_map.contains_key(*required) {
+            errors.push(location_import_error(
+                1,
+                required,
+                "location_import_missing_required_column",
+            ));
+        }
+    }
+    for header in headers {
+        if header.is_empty() {
+            errors.push(location_import_error(
+                1,
+                "header",
+                "location_import_blank_column",
+            ));
+        } else if !LOCATION_IMPORT_ALLOWED_HEADERS.contains(&header.as_str()) {
+            errors.push(location_import_error(
+                1,
+                header,
+                "location_import_unknown_column",
+            ));
+        }
+    }
+    errors
+}
+
+fn validate_location_import_row(
+    row_number: usize,
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    identities: &mut Vec<LocationImportIdentity>,
+    errors: &mut Vec<LocationImportValidationError>,
+) {
+    let request = location_import_create_request(row, header_map);
+    if let Err(error) = validate_location_create_request(&request) {
+        errors.push(location_import_error(
+            row_number,
+            location_import_error_field(error),
+            error,
+        ));
+    }
+    if let Some(timezone) = location_import_cell(row, header_map, "timezone") {
+        if let Err(error) = validate_location_timezone(Some(&timezone), None, None) {
+            errors.push(location_import_error(row_number, "timezone", error));
+        }
+    }
+    validate_location_import_contact(row_number, row, header_map, errors);
+    validate_location_import_hours(row_number, row, header_map, errors);
+    validate_location_import_appointment(row_number, row, header_map, errors);
+    validate_location_import_geofence(row_number, row, header_map, errors);
+
+    if let Ok(address) = validate_location_address(
+        request.address.as_deref(),
+        request.city.as_deref(),
+        request.state.as_deref(),
+        request.postal_code.as_deref(),
+        request.country.as_deref(),
+    ) {
+        if let Some(name) = normalize_location_text(request.facility_name.as_deref()) {
+            let identity_key = location_import_identity_key(
+                &name,
+                &address.normalized_city,
+                &address.normalized_state,
+                &address.normalized_postal_code,
+                &address.normalized_country,
+            );
+            if identities
+                .iter()
+                .any(|existing| existing.identity_key == identity_key)
+            {
+                errors.push(location_import_error(
+                    row_number,
+                    "facility_name",
+                    "duplicate_import_location",
+                ));
+            }
+            identities.push(LocationImportIdentity {
+                row_number,
+                identity_key,
+                normalized_name: name.trim().to_ascii_lowercase(),
+            });
+        }
+    }
+}
+
+fn validate_location_import_contact(
+    row_number: usize,
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    errors: &mut Vec<LocationImportValidationError>,
+) {
+    let has_contact_fields = [
+        "contact_name",
+        "contact_email",
+        "contact_phone",
+        "contact_role",
+        "preferred_communication_method",
+        "do_not_contact",
+    ]
+    .iter()
+    .any(|field| location_import_cell(row, header_map, field).is_some());
+    if !has_contact_fields {
+        return;
+    }
+
+    let do_not_contact = match location_import_bool_cell(row, header_map, "do_not_contact") {
+        Ok(value) => value,
+        Err(error) => {
+            errors.push(location_import_error(row_number, "do_not_contact", error));
+            None
+        }
+    };
+    let request = LocationContactCreateRequest {
+        name: location_import_cell(row, header_map, "contact_name")
+            .or_else(|| location_import_cell(row, header_map, "primary_contact"))
+            .or_else(|| Some("Imported contact".to_string())),
+        email: location_import_cell(row, header_map, "contact_email"),
+        phone: location_import_cell(row, header_map, "contact_phone"),
+        role: location_import_cell(row, header_map, "contact_role")
+            .or_else(|| Some("shipping".to_string())),
+        preferred_communication_method: location_import_cell(
+            row,
+            header_map,
+            "preferred_communication_method",
+        ),
+        inactive: Some(false),
+        do_not_contact,
+    };
+    if let Err(error) = validate_location_contact_create_request(&request) {
+        errors.push(location_import_error(
+            row_number,
+            location_import_error_field(error),
+            error,
+        ));
+    }
+}
+
+fn validate_location_import_hours(
+    row_number: usize,
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    errors: &mut Vec<LocationImportValidationError>,
+) {
+    let fields = [
+        "hours_timezone",
+        "standard_business_hours",
+        "shipping_hours",
+        "receiving_hours",
+        "appointment_hours",
+        "guard_shack_hours",
+    ];
+    if !fields
+        .iter()
+        .any(|field| location_import_cell(row, header_map, field).is_some())
+    {
+        return;
+    }
+    let request = LocationHoursUpdateRequest {
+        timezone: location_import_cell(row, header_map, "hours_timezone")
+            .or_else(|| location_import_cell(row, header_map, "timezone")),
+        standard_business_hours: match location_import_json_cell(
+            row,
+            header_map,
+            "standard_business_hours",
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                errors.push(location_import_error(
+                    row_number,
+                    "standard_business_hours",
+                    error,
+                ));
+                None
+            }
+        },
+        shipping_hours: match location_import_json_cell(row, header_map, "shipping_hours") {
+            Ok(value) => value,
+            Err(error) => {
+                errors.push(location_import_error(row_number, "shipping_hours", error));
+                None
+            }
+        },
+        receiving_hours: match location_import_json_cell(row, header_map, "receiving_hours") {
+            Ok(value) => value,
+            Err(error) => {
+                errors.push(location_import_error(row_number, "receiving_hours", error));
+                None
+            }
+        },
+        appointment_hours: match location_import_json_cell(row, header_map, "appointment_hours") {
+            Ok(value) => value,
+            Err(error) => {
+                errors.push(location_import_error(
+                    row_number,
+                    "appointment_hours",
+                    error,
+                ));
+                None
+            }
+        },
+        guard_shack_hours: match location_import_json_cell(row, header_map, "guard_shack_hours") {
+            Ok(value) => value,
+            Err(error) => {
+                errors.push(location_import_error(
+                    row_number,
+                    "guard_shack_hours",
+                    error,
+                ));
+                None
+            }
+        },
+        lunch_windows: None,
+        weekends: None,
+        holidays: None,
+        blackout_dates: None,
+        temporary_closures: None,
+    };
+    if let Err(error) = validate_location_hours_update_request(&request) {
+        errors.push(location_import_error(
+            row_number,
+            location_import_error_field(error),
+            error,
+        ));
+    }
+}
+
+fn validate_location_import_appointment(
+    row_number: usize,
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    errors: &mut Vec<LocationImportValidationError>,
+) {
+    if let Err(error) = location_import_bool_cell(row, header_map, "appointment_required") {
+        errors.push(location_import_error(
+            row_number,
+            "appointment_required",
+            error,
+        ));
+    }
+    if let Some(method) = location_import_cell(row, header_map, "appointment_method") {
+        if let Err(error) = normalize_location_appointment_method(Some(&method)) {
+            errors.push(location_import_error(
+                row_number,
+                "appointment_method",
+                error,
+            ));
+        }
+    }
+}
+
+fn validate_location_import_geofence(
+    row_number: usize,
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    errors: &mut Vec<LocationImportValidationError>,
+) {
+    let fields = [
+        "geofence_enabled",
+        "geofence_latitude",
+        "geofence_longitude",
+        "geofence_radius_meters",
+        "geofence_confidence",
+        "geofence_source",
+    ];
+    if !fields
+        .iter()
+        .any(|field| location_import_cell(row, header_map, field).is_some())
+    {
+        return;
+    }
+
+    let enabled = match location_import_bool_cell(row, header_map, "geofence_enabled") {
+        Ok(value) => value,
+        Err(error) => {
+            errors.push(location_import_error(row_number, "geofence_enabled", error));
+            None
+        }
+    };
+    let center_latitude = match location_import_f64_cell(row, header_map, "geofence_latitude") {
+        Ok(value) => value,
+        Err(error) => {
+            errors.push(location_import_error(
+                row_number,
+                "geofence_latitude",
+                error,
+            ));
+            None
+        }
+    };
+    let center_longitude = match location_import_f64_cell(row, header_map, "geofence_longitude") {
+        Ok(value) => value,
+        Err(error) => {
+            errors.push(location_import_error(
+                row_number,
+                "geofence_longitude",
+                error,
+            ));
+            None
+        }
+    };
+    let radius_meters = match location_import_i32_cell(row, header_map, "geofence_radius_meters") {
+        Ok(value) => value,
+        Err(error) => {
+            errors.push(location_import_error(
+                row_number,
+                "geofence_radius_meters",
+                error,
+            ));
+            None
+        }
+    };
+    let mut has_geofence_range_error = false;
+    if center_latitude.is_some_and(|latitude| !(-90.0..=90.0).contains(&latitude)) {
+        has_geofence_range_error = true;
+        errors.push(location_import_error(
+            row_number,
+            "geofence_latitude",
+            "invalid_location_geofence_latitude",
+        ));
+    }
+    if center_longitude.is_some_and(|longitude| !(-180.0..=180.0).contains(&longitude)) {
+        has_geofence_range_error = true;
+        errors.push(location_import_error(
+            row_number,
+            "geofence_longitude",
+            "invalid_location_geofence_longitude",
+        ));
+    }
+    if radius_meters.is_some_and(|radius| !(50..=10000).contains(&radius)) {
+        has_geofence_range_error = true;
+        errors.push(location_import_error(
+            row_number,
+            "geofence_radius_meters",
+            "invalid_location_geofence_radius",
+        ));
+    }
+    if has_geofence_range_error {
+        return;
+    }
+
+    let request = LocationGeofenceUpdateRequest {
+        center_latitude,
+        center_longitude,
+        radius_meters,
+        confidence: match location_import_f64_cell(row, header_map, "geofence_confidence") {
+            Ok(value) => value,
+            Err(error) => {
+                errors.push(location_import_error(
+                    row_number,
+                    "geofence_confidence",
+                    error,
+                ));
+                None
+            }
+        },
+        enabled,
+        source: location_import_cell(row, header_map, "geofence_source")
+            .or_else(|| Some("import".to_string())),
+    };
+    let normalized = match validate_location_geofence_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => {
+            errors.push(location_import_error(
+                row_number,
+                location_import_error_field(error),
+                error,
+            ));
+            return;
+        }
+    };
+    let projected = LocationGeofenceRecord {
+        location_id: Uuid::nil(),
+        center_latitude: normalized.center_latitude,
+        center_longitude: normalized.center_longitude,
+        radius_meters: normalized.radius_meters,
+        confidence: normalized.confidence,
+        enabled: normalized.enabled.unwrap_or(false),
+        source: normalized.source,
+        updated_at: Utc::now(),
+    };
+    if let Err(error) = validate_projected_location_geofence(&projected) {
+        errors.push(location_import_error(
+            row_number,
+            location_import_error_field(error),
+            error,
+        ));
+    }
+}
+
+fn location_import_create_request(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+) -> LocationCreateRequest {
+    LocationCreateRequest {
+        facility_name: location_import_cell(row, header_map, "facility_name"),
+        location_type: location_import_cell(row, header_map, "location_type"),
+        status: location_import_cell(row, header_map, "status"),
+        status_reason: location_import_cell(row, header_map, "status_reason"),
+        address: location_import_cell(row, header_map, "address"),
+        city: location_import_cell(row, header_map, "city"),
+        state: location_import_cell(row, header_map, "state"),
+        postal_code: location_import_cell(row, header_map, "postal_code"),
+        country: location_import_cell(row, header_map, "country"),
+        timezone: location_import_cell(row, header_map, "timezone"),
+        geocode_lookup: location_import_bool_cell(row, header_map, "geocode_lookup")
+            .ok()
+            .flatten()
+            .unwrap_or(false),
+    }
+}
+
+fn parse_location_import_csv(csv: &str) -> Result<Vec<Vec<String>>, &'static str> {
+    if csv.trim().is_empty() {
+        return Err("location_import_csv_required");
+    }
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut cell = String::new();
+    let mut chars = csv.chars().peekable();
+    let mut in_quotes = false;
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if in_quotes && chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => {
+                row.push(cell.trim().to_string());
+                cell.clear();
+            }
+            '\n' if !in_quotes => {
+                row.push(cell.trim_end_matches('\r').trim().to_string());
+                cell.clear();
+                rows.push(row);
+                row = Vec::new();
+            }
+            _ => cell.push(ch),
+        }
+    }
+    if in_quotes {
+        return Err("location_import_csv_quote_unclosed");
+    }
+    row.push(cell.trim_end_matches('\r').trim().to_string());
+    if row.iter().any(|cell| !cell.is_empty()) {
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn location_import_header_map(headers: &[String]) -> HashMap<String, usize> {
+    headers
+        .iter()
+        .enumerate()
+        .map(|(index, header)| (header.clone(), index))
+        .collect()
+}
+
+fn location_import_header_token(value: &str) -> String {
+    let token = value
+        .trim()
+        .trim_start_matches('\u{feff}')
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match token.as_str() {
+        "name" | "facility" => "facility_name".to_string(),
+        "type" => "location_type".to_string(),
+        "zip" | "zipcode" | "zip_code" => "postal_code".to_string(),
+        "contact_method" => "preferred_communication_method".to_string(),
+        "latitude" => "geofence_latitude".to_string(),
+        "longitude" => "geofence_longitude".to_string(),
+        "radius_meters" => "geofence_radius_meters".to_string(),
+        _ => token,
+    }
+}
+
+fn location_import_cell(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    field: &str,
+) -> Option<String> {
+    header_map
+        .get(field)
+        .and_then(|index| row.get(*index))
+        .and_then(|value| normalize_location_text(Some(value)))
+}
+
+fn location_import_bool_cell(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    field: &str,
+) -> Result<Option<bool>, &'static str> {
+    let Some(value) = location_import_cell(row, header_map, field) else {
+        return Ok(None);
+    };
+    match normalize_location_token(Some(&value)).as_deref() {
+        Some("true" | "yes" | "y" | "1") => Ok(Some(true)),
+        Some("false" | "no" | "n" | "0") => Ok(Some(false)),
+        _ => Err("invalid_location_import_boolean"),
+    }
+}
+
+fn location_import_json_cell(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    field: &str,
+) -> Result<Option<serde_json::Value>, &'static str> {
+    let Some(value) = location_import_cell(row, header_map, field) else {
+        return Ok(None);
+    };
+    serde_json::from_str::<serde_json::Value>(&value)
+        .map(Some)
+        .map_err(|_| "invalid_location_hours_payload")
+}
+
+fn location_import_f64_cell(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    field: &str,
+) -> Result<Option<f64>, &'static str> {
+    let Some(value) = location_import_cell(row, header_map, field) else {
+        return Ok(None);
+    };
+    value
+        .parse::<f64>()
+        .map(Some)
+        .map_err(|_| "invalid_location_import_number")
+}
+
+fn location_import_i32_cell(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    field: &str,
+) -> Result<Option<i32>, &'static str> {
+    let Some(value) = location_import_cell(row, header_map, field) else {
+        return Ok(None);
+    };
+    value
+        .parse::<i32>()
+        .map(Some)
+        .map_err(|_| "invalid_location_import_number")
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationImportIdentity {
+    row_number: usize,
+    identity_key: String,
+    normalized_name: String,
+}
+
+async fn location_import_existing_identity_keys(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    identities: &[LocationImportIdentity],
+) -> Result<HashSet<String>, sqlx::Error> {
+    if identities.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let names = identities
+        .iter()
+        .map(|identity| identity.normalized_name.clone())
+        .collect::<Vec<_>>();
+    let rows = sqlx::query_scalar::<_, String>(
+        r#"
+        select lower(trim(name)) || '|' ||
+               lower(trim(coalesce(city, ''))) || '|' ||
+               lower(trim(coalesce(state, ''))) || '|' ||
+               lower(trim(coalesce(postal_code, ''))) || '|' ||
+               lower(trim(country)) as identity_key
+        from locations
+        where company_name = $1
+          and lower(trim(name)) = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(&names)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows.into_iter().collect())
+}
+
+fn location_import_identity_key(
+    name: &str,
+    city: &str,
+    state: &str,
+    postal_code: &str,
+    country: &str,
+) -> String {
+    [
+        name.trim().to_ascii_lowercase(),
+        city.trim().to_ascii_lowercase(),
+        state.trim().to_ascii_lowercase(),
+        postal_code.trim().to_ascii_lowercase(),
+        country.trim().to_ascii_lowercase(),
+    ]
+    .join("|")
+}
+
+fn location_import_validation_token(csv: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"location-import-validation-v1:");
+    hasher.update(csv.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn location_import_error(
+    row_number: usize,
+    field: &str,
+    code: &str,
+) -> LocationImportValidationError {
+    LocationImportValidationError {
+        row_number,
+        field: field.to_string(),
+        code: code.to_string(),
+    }
+}
+
+fn location_import_error_field(code: &str) -> &'static str {
+    match code {
+        "missing_location_facility_name" | "duplicate_location" => "facility_name",
+        "missing_location_type" | "invalid_location_type" => "location_type",
+        "missing_location_status"
+        | "invalid_location_status"
+        | "location_status_reason_required" => "status",
+        "missing_location_address"
+        | "invalid_location_country"
+        | "invalid_location_state"
+        | "invalid_location_postal_code"
+        | "location_address_incomplete" => "address",
+        "missing_location_city" => "city",
+        "missing_location_state" => "state",
+        "missing_location_postal_code" => "postal_code",
+        "missing_location_country" => "country",
+        "missing_location_timezone_or_geocode"
+        | "missing_location_timezone"
+        | "invalid_location_timezone"
+        | "invalid_location_hours_timezone" => "timezone",
+        "invalid_location_contact_email" => "contact_email",
+        "invalid_location_contact_phone" | "location_contact_channel_required" => "contact_phone",
+        "invalid_location_contact_role" | "location_contact_role_required" => "contact_role",
+        "invalid_location_contact_method" => "preferred_communication_method",
+        "invalid_location_geofence_latitude" => "geofence_latitude",
+        "invalid_location_geofence_longitude" => "geofence_longitude",
+        "invalid_location_geofence_radius" | "location_geofence_radius_required" => {
+            "geofence_radius_meters"
+        }
+        "invalid_location_geofence_confidence" => "geofence_confidence",
+        "missing_location_geofence_source" | "location_geofence_source_required" => {
+            "geofence_source"
+        }
+        "location_geofence_coordinates_required" => "geofence_latitude",
+        error if error.starts_with("invalid_location_hours") => "standard_business_hours",
+        _ => "row",
+    }
+}
+
+fn location_import_rejected_rows(errors: &[LocationImportValidationError]) -> usize {
+    let mut rows = HashSet::new();
+    for error in errors {
+        if error.row_number > 1 {
+            rows.insert(error.row_number);
+        }
+    }
+    rows.len()
+}
+
+fn location_task_create_allowed(user: &AuthUser) -> bool {
+    has_permission(user, "tasks.create")
+        || has_permission(user, "tasks.admin")
+        || has_permission(user, "locations.tasks")
+        || has_permission(user, "locations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn location_task_condition_token(value: &str) -> Option<&'static str> {
+    match location_task_token(value).as_str() {
+        "needs_review" | "review" => Some("needs_review"),
+        "data_quality" | "data_quality_issue" => Some("data_quality"),
+        "duplicate_candidate" | "duplicate" => Some("duplicate_candidate"),
+        "documents" | "missing_documents" | "document_requirements" => Some("documents"),
+        "hours" | "dock_hours" | "missing_hours" => Some("hours"),
+        "appointment" | "appointment_rules" => Some("appointment_rules"),
+        "access_rules" | "facility_access" | "restrictions" => Some("access_rules"),
+        "geofence" | "geofence_review" => Some("geofence"),
+        "blocked" | "block" => Some("blocked"),
+        "archive" | "archived" => Some("archive"),
+        "address" | "address_correction" | "low_address_confidence" => Some("address"),
+        "geocode" | "missing_geocode" => Some("geocode"),
+        "contacts" | "contact" | "missing_contact" => Some("contacts"),
+        "general" | "follow_up" => Some("general"),
+        _ => None,
+    }
+}
+
+fn location_task_type_token(value: &str) -> Option<&'static str> {
+    match location_task_token(value).as_str() {
+        "location_follow_up" | "follow_up" | "call" => Some("location_follow_up"),
+        "document_request" | "documents" => Some("document_request"),
+        "data_quality_review" | "data_quality" | "review" => Some("data_quality_review"),
+        "duplicate_review" | "duplicate" => Some("duplicate_review"),
+        "exception_resolution" | "blocked" | "archive" => Some("exception_resolution"),
+        _ => None,
+    }
+}
+
+fn location_task_priority_token(value: &str) -> Option<&'static str> {
+    match location_task_token(value).as_str() {
+        "low" => Some("low"),
+        "normal" | "medium" => Some("normal"),
+        "high" => Some("high"),
+        "urgent" => Some("urgent"),
+        _ => None,
+    }
+}
+
+fn location_task_queue_token(value: &str) -> Option<&'static str> {
+    match location_task_token(value).as_str() {
+        "location_operations" | "location_ops" | "locations" => Some("location_operations"),
+        "documents" | "location_documents" => Some("location_documents"),
+        "data_quality" | "quality" => Some("data_quality"),
+        "tracking" | "tracking_ops" => Some("tracking_ops"),
+        "billing" | "accounting" => Some("billing"),
+        _ => None,
+    }
+}
+
+fn location_task_source_record_ref(location_id: Uuid, condition: &str) -> String {
+    format!("{location_id}:{condition}")
+}
+
+fn location_task_token(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .replace("follow-up", "follow_up")
+        .replace(|ch: char| !ch.is_ascii_alphanumeric(), "_")
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
 async fn fetch_location_duplicate_profile(
     db: &sqlx::PgPool,
     id: Uuid,
@@ -6620,6 +10346,185 @@ fn validate_location_address_correction_request(
     )?;
 
     Ok(())
+}
+
+fn validate_location_block_request(
+    request: &LocationBlockRequest,
+) -> Result<NormalizedLocationBlock, &'static str> {
+    let Some(reason) = normalize_location_text(request.reason.as_deref()) else {
+        return Err("location_block_reason_required");
+    };
+    let Some(owner) = normalize_location_text(request.owner.as_deref()) else {
+        return Err("location_block_owner_required");
+    };
+    let effective_date = match request.effective_date.as_deref() {
+        Some(value) => parse_location_block_date(value, "location_block_effective_date_invalid")?,
+        None => Utc::now().date_naive(),
+    };
+    let expires_at = request
+        .expires_at
+        .as_deref()
+        .map(|value| parse_location_block_date(value, "location_block_expiration_invalid"))
+        .transpose()?;
+    if expires_at.is_some_and(|expiration| expiration < effective_date) {
+        return Err("location_block_expiration_invalid");
+    }
+
+    Ok(NormalizedLocationBlock {
+        reason,
+        owner,
+        effective_date,
+        expires_at,
+        notes: normalize_location_text(request.notes.as_deref()),
+    })
+}
+
+fn validate_location_block_restore_request(
+    request: &LocationBlockRestoreRequest,
+) -> Result<NormalizedLocationBlockRestore, &'static str> {
+    let Some(restore_reason) = normalize_location_text(request.restore_reason.as_deref()) else {
+        return Err("location_block_restore_reason_required");
+    };
+    let restore_status =
+        normalize_location_status(request.restore_status.as_deref().or(Some("active")))
+            .filter(|status| {
+                matches!(
+                    status.as_str(),
+                    "active" | "inactive" | "needs_review" | "geocode_review"
+                )
+            })
+            .ok_or("location_block_restore_status_invalid")?;
+
+    Ok(NormalizedLocationBlockRestore {
+        restore_reason,
+        restore_status,
+        notes: normalize_location_text(request.notes.as_deref()),
+    })
+}
+
+fn parse_location_block_date(value: &str, error: &'static str) -> Result<NaiveDate, &'static str> {
+    NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").map_err(|_| error)
+}
+
+fn location_blocks_new_operational_use(status: Option<&str>, has_active_block: bool) -> bool {
+    has_active_block
+        || status
+            .map(|value| value.trim().to_ascii_lowercase())
+            .is_some_and(|status| matches!(status.as_str(), "blocked" | "archived"))
+}
+
+fn normalize_location_review_source(value: Option<&str>) -> Option<String> {
+    let normalized = normalize_location_token(value)?;
+    match normalized.as_str() {
+        "data_quality" | "operator" | "stale_review" | "geocode_review" => Some(normalized),
+        _ => None,
+    }
+}
+
+fn parse_location_review_date(
+    value: Option<&str>,
+    error: &'static str,
+) -> Result<Option<NaiveDate>, &'static str> {
+    match normalize_location_text(value) {
+        Some(value) => NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+            .map(Some)
+            .map_err(|_| error),
+        None => Ok(None),
+    }
+}
+
+fn validate_location_needs_review_request(
+    request: &LocationNeedsReviewRequest,
+) -> Result<NormalizedLocationNeedsReview, &'static str> {
+    let Some(reason) = normalize_location_text(request.reason.as_deref()) else {
+        return Err("location_needs_review_reason_required");
+    };
+    let Some(owner) = normalize_location_text(request.owner.as_deref()) else {
+        return Err("location_needs_review_owner_required");
+    };
+    let source = normalize_location_review_source(request.source.as_deref())
+        .ok_or("location_needs_review_source_invalid")?;
+    let due_date = parse_location_review_date(
+        request.due_date.as_deref(),
+        "location_needs_review_due_date_invalid",
+    )?;
+    let next_review_date = parse_location_review_date(
+        request.next_review_date.as_deref(),
+        "location_needs_review_next_date_invalid",
+    )?;
+
+    Ok(NormalizedLocationNeedsReview {
+        reason,
+        owner,
+        source,
+        due_date,
+        next_review_date,
+        notes: normalize_location_text(request.notes.as_deref()),
+    })
+}
+
+fn validate_location_needs_review_complete_request(
+    request: &LocationNeedsReviewCompleteRequest,
+) -> Result<NormalizedLocationNeedsReviewComplete, &'static str> {
+    let Some(completion_reason) = normalize_location_text(request.completion_reason.as_deref())
+    else {
+        return Err("location_needs_review_completion_reason_required");
+    };
+    let next_review_date = parse_location_review_date(
+        request.next_review_date.as_deref(),
+        "location_needs_review_next_date_invalid",
+    )?;
+    let restore_status =
+        normalize_location_status(request.restore_status.as_deref().or(Some("active")))
+            .filter(|status| matches!(status.as_str(), "active" | "inactive" | "geocode_review"))
+            .ok_or("location_needs_review_restore_status_invalid")?;
+
+    Ok(NormalizedLocationNeedsReviewComplete {
+        completion_reason,
+        next_review_date,
+        restore_status,
+        notes: normalize_location_text(request.notes.as_deref()),
+    })
+}
+
+fn validate_location_archive_request(
+    request: &LocationArchiveRequest,
+) -> Result<NormalizedLocationArchive, &'static str> {
+    let Some(reason) = normalize_location_text(request.reason.as_deref()) else {
+        return Err("location_archive_reason_required");
+    };
+    let Some(owner) = normalize_location_text(request.owner.as_deref()) else {
+        return Err("location_archive_owner_required");
+    };
+
+    Ok(NormalizedLocationArchive {
+        reason,
+        owner,
+        notes: normalize_location_text(request.notes.as_deref()),
+    })
+}
+
+fn validate_location_archive_restore_request(
+    request: &LocationArchiveRestoreRequest,
+) -> Result<NormalizedLocationArchiveRestore, &'static str> {
+    let Some(restore_reason) = normalize_location_text(request.restore_reason.as_deref()) else {
+        return Err("location_archive_restore_reason_required");
+    };
+    let restore_status =
+        normalize_location_status(request.restore_status.as_deref().or(Some("active")))
+            .filter(|status| {
+                matches!(
+                    status.as_str(),
+                    "active" | "inactive" | "needs_review" | "geocode_review"
+                )
+            })
+            .ok_or("location_archive_restore_status_invalid")?;
+
+    Ok(NormalizedLocationArchiveRestore {
+        restore_reason,
+        restore_status,
+        notes: normalize_location_text(request.notes.as_deref()),
+    })
 }
 
 fn validate_location_address(
@@ -6946,6 +10851,302 @@ fn location_geocode_response(
         "state": geocode.state,
         "required": geocode.required,
     })
+}
+
+fn location_risk_flags_from_inputs(
+    location_id: Uuid,
+    inputs: &LocationRiskFlagInputs,
+) -> Vec<LocationRiskFlagRecord> {
+    let mut flags = Vec::new();
+    let mut push_flag = |code: &str,
+                         label: &str,
+                         severity: &str,
+                         source: &str,
+                         detail: Option<String>,
+                         route: Option<String>| {
+        flags.push(LocationRiskFlagRecord {
+            code: code.to_string(),
+            label: label.to_string(),
+            severity: severity.to_string(),
+            source: source.to_string(),
+            detail,
+            route,
+        });
+    };
+
+    if inputs.missing_geocode {
+        push_flag(
+            "missing_geocode",
+            "Missing geocode",
+            "high",
+            "locations",
+            Some("Latitude or longitude is missing while geocode is still required.".to_string()),
+            Some(format!("/locations/{location_id}/geocode")),
+        );
+    }
+    if inputs.invalid_timezone {
+        push_flag(
+            "invalid_timezone",
+            "Invalid timezone",
+            "high",
+            "locations",
+            Some(
+                "Timezone is missing or marked invalid for appointment and dispatch planning."
+                    .to_string(),
+            ),
+            Some(format!("/locations/{location_id}/timezone")),
+        );
+    }
+    if inputs.missing_hours {
+        push_flag(
+            "missing_hours",
+            "Missing hours",
+            "medium",
+            "location_access_rules",
+            Some("Dock or access hours are not configured.".to_string()),
+            Some(format!("/locations/{location_id}/access-rules")),
+        );
+    }
+    if inputs.appointment_required_without_method {
+        push_flag(
+            "appointment_required_without_method",
+            "Appointment method missing",
+            "high",
+            "location_appointment_rules",
+            Some("Appointments are required but no scheduling method is configured.".to_string()),
+            Some(format!("/locations/{location_id}/appointment-rules")),
+        );
+    }
+    if inputs.no_contact {
+        push_flag(
+            "no_contact",
+            "No contact",
+            "high",
+            "contacts",
+            Some("No active reachable location contact is on file.".to_string()),
+            Some(format!("/locations/{location_id}/contacts")),
+        );
+    }
+    if inputs.blocked_status {
+        push_flag(
+            "blocked_status",
+            "Blocked location",
+            "critical",
+            "locations",
+            Some("Status blocks new operational use until the location is restored.".to_string()),
+            Some(format!("/locations/{location_id}")),
+        );
+    }
+    if inputs.duplicate_candidate {
+        push_flag(
+            "duplicate_candidate",
+            "Possible duplicate",
+            "medium",
+            "locations",
+            Some(
+                "Another same-company location has matching name or normalized address evidence."
+                    .to_string(),
+            ),
+            Some(format!("/locations/{location_id}/duplicate-candidates")),
+        );
+    }
+    if inputs.high_detention {
+        push_flag(
+            "high_detention",
+            "High detention",
+            "high",
+            "load_detention_events",
+            Some(format!(
+                "{} detention events across {} location loads.",
+                inputs.detention_event_count, inputs.location_load_count
+            )),
+            Some(format!("/loads?location_id={location_id}&issue=detention")),
+        );
+    }
+    if inputs.missed_appointments {
+        push_flag(
+            "missed_appointments",
+            "Missed appointments",
+            "high",
+            "load_events",
+            Some(format!(
+                "{} missed appointments across {} location loads.",
+                inputs.missed_appointment_count, inputs.location_load_count
+            )),
+            Some(format!(
+                "/tasks?related_type=location&related={location_id}&condition=missed_appointment"
+            )),
+        );
+    }
+    if inputs.low_address_confidence {
+        push_flag(
+            "low_address_confidence",
+            "Low address confidence",
+            "medium",
+            "locations",
+            Some("Address validation or geocode confidence requires operator review.".to_string()),
+            Some(format!("/locations/{location_id}")),
+        );
+    }
+    if inputs.missing_restrictions {
+        push_flag(
+            "missing_restrictions",
+            "Missing restrictions",
+            "medium",
+            "location_restricted_instructions",
+            Some(
+                "No access restriction or restricted instruction evidence is configured."
+                    .to_string(),
+            ),
+            Some(format!("/locations/{location_id}/restricted-instructions")),
+        );
+    }
+
+    flags
+}
+
+fn location_risk_score(flags: &[LocationRiskFlagRecord]) -> i64 {
+    flags
+        .iter()
+        .map(|flag| match flag.severity.as_str() {
+            "critical" => 10,
+            "high" => 6,
+            "medium" => 3,
+            _ => 1,
+        })
+        .sum()
+}
+
+fn location_detention_risk_label(inputs: &LocationRiskFlagInputs) -> Option<String> {
+    if inputs.detention_event_count <= 0 {
+        return None;
+    }
+    let rate = if inputs.location_load_count > 0 {
+        inputs.detention_event_count as f64 / inputs.location_load_count as f64
+    } else {
+        0.0
+    };
+    if inputs.detention_event_count >= 5 || rate >= 0.20 {
+        Some("High".to_string())
+    } else if inputs.detention_event_count >= 2 || rate >= 0.10 {
+        Some("Medium".to_string())
+    } else {
+        Some("Low".to_string())
+    }
+}
+
+fn location_data_quality_issues_from_inputs(
+    location_id: Uuid,
+    inputs: &LocationDataQualityInputs,
+) -> Vec<LocationDataQualityIssue> {
+    let mut issues = Vec::new();
+    let mut push_issue = |code: &str,
+                          label: &str,
+                          severity: &str,
+                          correction_route: String,
+                          detail: Option<String>| {
+        issues.push(LocationDataQualityIssue {
+            code: code.to_string(),
+            label: label.to_string(),
+            severity: severity.to_string(),
+            owner: inputs.owner.clone(),
+            customer: inputs.customer.clone(),
+            carrier: inputs.carrier.clone(),
+            location_type: inputs.location_type.clone(),
+            region: inputs.region.clone(),
+            status: inputs.status.clone(),
+            correction_route,
+            detail,
+        });
+    };
+
+    if inputs.missing_required_fields {
+        push_issue(
+            "missing_required_fields",
+            "Missing required fields",
+            "high",
+            format!("/locations/{location_id}"),
+            Some("One or more required profile or address fields are blank.".to_string()),
+        );
+    }
+    if inputs.invalid_address {
+        push_issue(
+            "invalid_address",
+            "Invalid address",
+            "high",
+            format!("/locations/{location_id}/address-correction"),
+            Some("Address validation requires correction before operational use.".to_string()),
+        );
+    }
+    if inputs.invalid_timezone {
+        push_issue(
+            "invalid_timezone",
+            "Invalid timezone",
+            "high",
+            format!("/locations/{location_id}/timezone"),
+            Some(
+                "Timezone is missing or invalid for appointment and dispatch planning.".to_string(),
+            ),
+        );
+    }
+    if inputs.missing_geocode {
+        push_issue(
+            "missing_geocode",
+            "Missing geocode",
+            "high",
+            format!("/locations/{location_id}/geocode"),
+            Some("Required latitude or longitude evidence is missing.".to_string()),
+        );
+    }
+    if inputs.missing_hours {
+        push_issue(
+            "missing_hours",
+            "Missing hours",
+            "medium",
+            format!("/locations/{location_id}/hours"),
+            Some("Location hours or dock hours are not configured.".to_string()),
+        );
+    }
+    if inputs.duplicate_candidate {
+        push_issue(
+            "duplicate_candidate",
+            "Possible duplicate location",
+            "medium",
+            format!("/locations/{location_id}/duplicate-candidates"),
+            Some(
+                "Another same-company location has matching name or address evidence.".to_string(),
+            ),
+        );
+    }
+    if inputs.missing_appointment_contact {
+        push_issue(
+            "missing_appointment_contact",
+            "Missing appointment contact",
+            "high",
+            format!("/locations/{location_id}/appointment-rules"),
+            Some("Appointments are required but no appointment contact is configured.".to_string()),
+        );
+    }
+    if inputs.missing_access_rules {
+        push_issue(
+            "missing_access_rules",
+            "Missing access rules",
+            "medium",
+            format!("/locations/{location_id}/access-rules"),
+            Some("Access rules are not configured for dock and driver planning.".to_string()),
+        );
+    }
+    if inputs.impossible_coordinates {
+        push_issue(
+            "impossible_coordinates",
+            "Impossible coordinates",
+            "critical",
+            format!("/locations/{location_id}/geocode"),
+            Some("Latitude or longitude is outside valid world coordinate bounds.".to_string()),
+        );
+    }
+
+    issues
 }
 
 fn validate_location_timezone(
@@ -8331,6 +12532,173 @@ async fn write_location_update_audit(
     .await
 }
 
+async fn write_location_block_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &LocationStatusRecord,
+    after: &LocationStatusRecord,
+    block: &LocationBlockRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_block_audit_event(actor, company_name, before, after, block, correlation_id),
+    )
+    .await
+}
+
+async fn write_location_block_restore_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &LocationStatusRecord,
+    after: &LocationStatusRecord,
+    block: &LocationBlockRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_block_restore_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            block,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_location_needs_review_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &LocationStatusRecord,
+    after: &LocationStatusRecord,
+    review: &LocationNeedsReviewRecord,
+    task_route: &str,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_needs_review_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            review,
+            task_route,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_location_needs_review_complete_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &LocationStatusRecord,
+    after: &LocationStatusRecord,
+    review: &LocationNeedsReviewRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_needs_review_complete_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            review,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_location_archive_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &LocationStatusRecord,
+    after: &LocationStatusRecord,
+    archive: &LocationArchiveRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_archive_audit_event(actor, company_name, before, after, archive, correlation_id),
+    )
+    .await
+}
+
+async fn write_location_archive_restore_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    before: &LocationStatusRecord,
+    after: &LocationStatusRecord,
+    archive: &LocationArchiveRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_archive_restore_audit_event(
+            actor,
+            company_name,
+            before,
+            after,
+            archive,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_location_task_create_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    location_id: Uuid,
+    task: &LocationTaskRecord,
+    condition: &str,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        SearchAuditEvent::new(
+            Some(actor.id),
+            None,
+            "locations",
+            json!({
+                "actor_email": actor.email,
+                "company": company_name,
+                "location_id": location_id,
+                "task_id": task.task_id,
+                "title": task.title,
+                "condition": condition,
+                "task_type": task.task_type,
+                "priority": task.priority,
+                "queue": task.queue,
+                "assigned_user_id": task.assigned_user_id,
+                "due_at": task.due_at,
+                "duplicate_rule": "active location_inspector task per location condition"
+            }),
+            1,
+            0,
+        )
+        .for_company(Some(company_name))
+        .with_route("POST /api/locations/:id/tasks")
+        .with_operation("location_task_create")
+        .with_record(Some("task"), Some(&task.task_id.to_string()))
+        .with_correlation_id(correlation_id),
+    )
+    .await
+}
+
 async fn write_location_address_correction_audit(
     db: &sqlx::PgPool,
     actor: &AuthUser,
@@ -8882,6 +13250,274 @@ fn location_update_audit_event(
     .with_operation("location_update")
     .with_record(Some("location"), Some(&after.id.to_string()))
     .with_correlation_id(correlation_id)
+}
+
+fn location_block_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &LocationStatusRecord,
+    after: &LocationStatusRecord,
+    block: &LocationBlockRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/locations/:id/block",
+            "operation": "location_block",
+            "location_id": block.location_id,
+            "before": location_status_audit_snapshot(before),
+            "after": location_status_audit_snapshot(after),
+            "block_id": block.id,
+            "block_state": block.block_state,
+            "owner": block.owner,
+            "effective_date": block.effective_date,
+            "expires_at": block.expires_at,
+            "reason_present": !block.reason.trim().is_empty(),
+            "notes_present": block.notes.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            "blocks_new_operational_use": location_blocks_new_operational_use(
+                after.status.as_deref(),
+                true,
+            ),
+            "changed_fields": ["status", "status_reason", "owner", "block_state"],
+        }),
+        1,
+        4,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/locations/:id/block")
+    .with_operation("location_block")
+    .with_record(Some("location_block"), Some(&block.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_block_restore_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &LocationStatusRecord,
+    after: &LocationStatusRecord,
+    block: &LocationBlockRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/locations/:id/block/restore",
+            "operation": "location_block_restore",
+            "location_id": block.location_id,
+            "before": location_status_audit_snapshot(before),
+            "after": location_status_audit_snapshot(after),
+            "block_id": block.id,
+            "block_state": block.block_state,
+            "owner": block.owner,
+            "restored_at": block.restored_at,
+            "restore_reason_present": block
+                .restore_reason
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
+            "notes_present": block.notes.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            "blocks_new_operational_use": location_blocks_new_operational_use(
+                after.status.as_deref(),
+                false,
+            ),
+            "changed_fields": ["status", "status_reason", "block_state", "restore_reason"],
+        }),
+        1,
+        4,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/locations/:id/block/restore")
+    .with_operation("location_block_restore")
+    .with_record(Some("location_block"), Some(&block.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_needs_review_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &LocationStatusRecord,
+    after: &LocationStatusRecord,
+    review: &LocationNeedsReviewRecord,
+    task_route: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/locations/:id/needs-review",
+            "operation": "location_needs_review",
+            "location_id": review.location_id,
+            "before": location_status_audit_snapshot(before),
+            "after": location_status_audit_snapshot(after),
+            "review_id": review.id,
+            "review_state": review.review_state,
+            "source": review.source,
+            "owner": review.owner,
+            "due_date": review.due_date,
+            "next_review_date": review.next_review_date,
+            "task_id": review.task_id,
+            "task_route": task_route,
+            "reason_present": !review.reason.trim().is_empty(),
+            "notes_present": review.notes.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            "changed_fields": ["status", "status_reason", "owner", "review_state"],
+        }),
+        1,
+        4,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/locations/:id/needs-review")
+    .with_operation("location_needs_review")
+    .with_record(Some("location_review"), Some(&review.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_needs_review_complete_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &LocationStatusRecord,
+    after: &LocationStatusRecord,
+    review: &LocationNeedsReviewRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/locations/:id/needs-review/complete",
+            "operation": "location_needs_review_complete",
+            "location_id": review.location_id,
+            "before": location_status_audit_snapshot(before),
+            "after": location_status_audit_snapshot(after),
+            "review_id": review.id,
+            "review_state": review.review_state,
+            "source": review.source,
+            "owner": review.owner,
+            "completed_at": review.completed_at,
+            "next_review_date": review.next_review_date,
+            "completion_reason_present": review
+                .completion_reason
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
+            "notes_present": review.notes.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            "changed_fields": ["status", "status_reason", "review_state", "completion_reason", "next_review_date"],
+        }),
+        1,
+        5,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/locations/:id/needs-review/complete")
+    .with_operation("location_needs_review_complete")
+    .with_record(Some("location_review"), Some(&review.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_archive_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &LocationStatusRecord,
+    after: &LocationStatusRecord,
+    archive: &LocationArchiveRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/locations/:id/archive",
+            "operation": "location_archive",
+            "location_id": archive.location_id,
+            "before": location_status_audit_snapshot(before),
+            "after": location_status_audit_snapshot(after),
+            "archive_id": archive.id,
+            "archive_state": archive.archive_state,
+            "owner": archive.owner,
+            "archived_at": archive.archived_at,
+            "historical_loads_preserved": true,
+            "blocks_new_operational_use": location_blocks_new_operational_use(after.status.as_deref(), true),
+            "reason_present": !archive.reason.trim().is_empty(),
+            "notes_present": archive.notes.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            "changed_fields": ["status", "status_reason", "owner", "archive_state"],
+        }),
+        1,
+        4,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/locations/:id/archive")
+    .with_operation("location_archive")
+    .with_record(Some("location_archive"), Some(&archive.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_archive_restore_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before: &LocationStatusRecord,
+    after: &LocationStatusRecord,
+    archive: &LocationArchiveRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "actor_email": actor.email,
+            "company": company_name,
+            "route": "POST /api/locations/:id/archive/restore",
+            "operation": "location_archive_restore",
+            "location_id": archive.location_id,
+            "before": location_status_audit_snapshot(before),
+            "after": location_status_audit_snapshot(after),
+            "archive_id": archive.id,
+            "archive_state": archive.archive_state,
+            "restored_at": archive.restored_at,
+            "restore_status": archive.restore_status,
+            "historical_loads_preserved": true,
+            "blocks_new_operational_use": location_blocks_new_operational_use(after.status.as_deref(), false),
+            "reason_present": !archive.reason.trim().is_empty(),
+            "restore_reason_present": archive.restore_reason.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            "notes_present": archive.notes.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            "changed_fields": ["status", "status_reason", "archive_state", "restore_reason"],
+        }),
+        1,
+        4,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/locations/:id/archive/restore")
+    .with_operation("location_archive_restore")
+    .with_record(Some("location_archive"), Some(&archive.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn location_status_audit_snapshot(record: &LocationStatusRecord) -> serde_json::Value {
+    json!({
+        "id": record.id,
+        "name": record.name,
+        "status": record.status,
+        "status_reason_present": record
+            .status_reason
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty()),
+        "owner": record.owner,
+    })
 }
 
 fn location_address_correction_audit_event(
@@ -11042,6 +15678,111 @@ mod tests {
     }
 
     #[test]
+    fn location_import_validation_route_contract_is_validation_only_and_documented() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/import/validate\"",
+            "post(validate_location_import)",
+            "LocationImportValidateRequest",
+            "LocationImportValidateResponse",
+            "LocationImportValidationError",
+            "validate_location_import",
+            "validate_location_import_csv",
+            "parse_location_import_csv",
+            "validate_location_import_headers",
+            "validate_location_import_row",
+            "location_import_existing_identity_keys",
+            "validation_only: true",
+            "created_count: 0",
+            "location_import_missing_required_column",
+            "location_import_unknown_column",
+            "duplicate_import_location",
+            "duplicate_location",
+            "invalid_location_timezone",
+            "invalid_location_contact_email",
+            "invalid_location_hours_payload",
+            "invalid_location_geofence_latitude",
+            "location_import_duplicate_lookup_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location import validation source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "POST /api/locations/import/validate",
+            "Location import validation",
+            "validation_only=true",
+            "created_count=0",
+            "row-level errors",
+            "duplicate_import_location",
+            "duplicate_location",
+            "invalid_location_timezone",
+            "invalid_location_contact_email",
+            "invalid_location_hours_payload",
+            "invalid_location_geofence_latitude",
+            "location_import_duplicate_lookup_failed",
+            "browser `/locations/import`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location import validation route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_import_csv_parser_and_row_validation_cover_duplicate_and_bad_rows() {
+        let csv = "Name,Type,Status,Address,City,State,Postal Code,Country,Timezone,Contact Email,Standard Business Hours,Geofence Enabled,Geofence Latitude,Geofence Longitude,Geofence Radius Meters\n\"Dallas, North\",Warehouse,Active,100 Market St,Dallas,TX,75001,US,America/Chicago,ops@example.com,\"[{\"\"day\"\":\"\"monday\"\",\"\"open_time\"\":\"\"08:00\"\",\"\"close_time\"\":\"\"17:00\"\"}]\",yes,32.7,-96.8,250\n\"Dallas, North\",Warehouse,Active,100 Market St,Dallas,TX,75001,US,America/Chicago,ops@example.com,\"[{\"\"day\"\":\"\"monday\"\",\"\"open_time\"\":\"\"08:00\"\",\"\"close_time\"\":\"\"17:00\"\"}]\",yes,32.7,-96.8,250\nBad Yard,Yard,Active,1,Dallas,TX,75001,US,Mars/Base,bad-email,not-json,yes,91,-181,10\n";
+        let rows = super::parse_location_import_csv(csv).unwrap();
+        assert_eq!(rows[1][0], "Dallas, North");
+
+        let headers = rows[0]
+            .iter()
+            .map(|header| super::location_import_header_token(header))
+            .collect::<Vec<_>>();
+        let header_map = super::location_import_header_map(&headers);
+        assert!(super::validate_location_import_headers(&headers, &header_map).is_empty());
+
+        let mut identities = Vec::new();
+        let mut errors = Vec::new();
+        for (index, row) in rows.iter().enumerate().skip(1) {
+            super::validate_location_import_row(
+                index + 1,
+                row,
+                &header_map,
+                &mut identities,
+                &mut errors,
+            );
+        }
+
+        let codes = errors
+            .iter()
+            .map(|error| error.code.as_str())
+            .collect::<Vec<_>>();
+        for expected in [
+            "duplicate_import_location",
+            "invalid_location_timezone",
+            "invalid_location_contact_email",
+            "invalid_location_hours_payload",
+            "invalid_location_geofence_latitude",
+            "invalid_location_geofence_longitude",
+            "invalid_location_geofence_radius",
+        ] {
+            assert!(codes.contains(&expected), "missing import error {expected}");
+        }
+        assert_eq!(super::location_import_rejected_rows(&errors), 2);
+        assert_eq!(
+            super::location_import_validation_token("csv").len(),
+            64,
+            "validation token should be a sha256 hex digest"
+        );
+    }
+
+    #[test]
     fn location_create_audit_event_records_route_operation_company_and_required_fields() {
         let user = crate::api::auth::AuthUser {
             id: Uuid::from_u128(191),
@@ -12003,6 +16744,992 @@ mod tests {
             normalize_location_open_load_activity(Some("shop")).unwrap_err(),
             "invalid_location_open_load_activity"
         );
+    }
+
+    #[test]
+    fn location_risk_flags_are_route_owned_documented_and_table_visible() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let frontend = include_str!("../../../frontend/src/pages/locations.rs");
+
+        for expected in [
+            "\"/:id/risk-flags\"",
+            "get(get_location_risk_flags)",
+            "struct LocationRiskFlagRecord",
+            "struct LocationRiskFlagsResponse",
+            "struct LocationRiskFlagInputs",
+            "fetch_location_risk_flag_inputs",
+            "location_risk_flags_from_inputs",
+            "location_risk_score",
+            "location_detention_risk_label",
+            "location_risk_flags_query_failed",
+            "risk_flags",
+            "location_appointment_rules",
+            "location_access_rules",
+            "location_restricted_instructions",
+            "load_detention_events",
+            "missed_appointment_count",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location risk flag contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/risk-flags",
+            "Location risk flags",
+            "missing_geocode",
+            "invalid_timezone",
+            "appointment_required_without_method",
+            "low_address_confidence",
+            "missing_restrictions",
+            "location_risk_flags_query_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location risk route doc {expected}"
+            );
+        }
+
+        assert!(frontend.contains("\"Risk\""));
+        assert!(frontend.contains("optional_value(location.risk_flags.clone())"));
+    }
+
+    #[test]
+    fn location_risk_flags_map_requested_operator_risks() {
+        let location_id = Uuid::from_u128(990);
+        let inputs = LocationRiskFlagInputs {
+            missing_geocode: true,
+            invalid_timezone: true,
+            missing_hours: true,
+            appointment_required_without_method: true,
+            no_contact: true,
+            blocked_status: true,
+            duplicate_candidate: true,
+            high_detention: true,
+            missed_appointments: true,
+            low_address_confidence: true,
+            missing_restrictions: true,
+            detention_event_count: 5,
+            location_load_count: 10,
+            missed_appointment_count: 2,
+        };
+
+        let flags = location_risk_flags_from_inputs(location_id, &inputs);
+        let codes = flags
+            .iter()
+            .map(|flag| flag.code.as_str())
+            .collect::<Vec<_>>();
+
+        for expected in [
+            "missing_geocode",
+            "invalid_timezone",
+            "missing_hours",
+            "appointment_required_without_method",
+            "no_contact",
+            "blocked_status",
+            "duplicate_candidate",
+            "high_detention",
+            "missed_appointments",
+            "low_address_confidence",
+            "missing_restrictions",
+        ] {
+            assert!(codes.contains(&expected), "missing risk code {expected}");
+        }
+        assert!(flags
+            .iter()
+            .any(|flag| flag.label == "Blocked location" && flag.severity == "critical"));
+        assert!(flags
+            .iter()
+            .any(|flag| flag.route.as_deref()
+                == Some("/tasks?related_type=location&related=00000000-0000-0000-0000-0000000003de&condition=missed_appointment")));
+        assert_eq!(
+            location_detention_risk_label(&inputs).as_deref(),
+            Some("High")
+        );
+        assert!(location_risk_score(&flags) >= 50);
+    }
+
+    #[test]
+    fn location_data_quality_checks_are_route_owned_documented_and_grouped() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/data-quality\"",
+            "get(get_location_data_quality)",
+            "struct LocationDataQualityIssue",
+            "struct LocationDataQualityResponse",
+            "struct LocationDataQualityInputs",
+            "fetch_location_data_quality_inputs",
+            "location_data_quality_issues_from_inputs",
+            "location_data_quality_query_failed",
+            "missing_required_fields",
+            "invalid_address",
+            "missing_appointment_contact",
+            "impossible_coordinates",
+            "location_hours",
+            "location_appointment_rules",
+            "location_access_rules",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location data quality contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/locations/:id/data-quality",
+            "GET /api/locations/:id/data-quality",
+            "Location data quality checks",
+            "missing_required_fields",
+            "invalid_address",
+            "invalid_timezone",
+            "missing_geocode",
+            "missing_hours",
+            "duplicate_candidate",
+            "missing_appointment_contact",
+            "missing_access_rules",
+            "impossible_coordinates",
+            "location_data_quality_query_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location data quality route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_data_quality_issues_map_requested_checks_and_routes() {
+        let location_id = Uuid::from_u128(991);
+        let inputs = LocationDataQualityInputs {
+            owner: Some("Ops".to_string()),
+            customer: Some("Acme Foods".to_string()),
+            carrier: Some("Blue Line".to_string()),
+            location_type: Some("warehouse".to_string()),
+            region: Some("Dallas, TX".to_string()),
+            status: Some("needs_review".to_string()),
+            missing_required_fields: true,
+            invalid_address: true,
+            invalid_timezone: true,
+            missing_geocode: true,
+            missing_hours: true,
+            duplicate_candidate: true,
+            missing_appointment_contact: true,
+            missing_access_rules: true,
+            impossible_coordinates: true,
+        };
+
+        let issues = location_data_quality_issues_from_inputs(location_id, &inputs);
+        let codes = issues
+            .iter()
+            .map(|issue| issue.code.as_str())
+            .collect::<Vec<_>>();
+
+        for expected in [
+            "missing_required_fields",
+            "invalid_address",
+            "invalid_timezone",
+            "missing_geocode",
+            "missing_hours",
+            "duplicate_candidate",
+            "missing_appointment_contact",
+            "missing_access_rules",
+            "impossible_coordinates",
+        ] {
+            assert!(
+                codes.contains(&expected),
+                "missing data quality code {expected}"
+            );
+        }
+
+        assert_eq!(issues.len(), 9);
+        assert!(issues
+            .iter()
+            .all(|issue| issue.owner.as_deref() == Some("Ops")));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "impossible_coordinates"
+                && issue.severity == "critical"
+                && issue.correction_route
+                    == "/locations/00000000-0000-0000-0000-0000000003df/geocode"));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.code == "missing_appointment_contact"
+                && issue.correction_route
+                    == "/locations/00000000-0000-0000-0000-0000000003df/appointment-rules"));
+    }
+
+    #[test]
+    fn location_blocked_workflow_is_route_owned_documented_audited_and_migrated() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration =
+            include_str!("../../../backend/migrations/0276_location_block_workflow.sql");
+
+        for expected in [
+            "\"/:id/block\"",
+            "get(get_location_block).post(post_location_block)",
+            "\"/:id/block/restore\"",
+            "post(post_location_block_restore)",
+            "struct LocationBlockRecord",
+            "struct LocationBlockRequest",
+            "struct LocationBlockRestoreRequest",
+            "fetch_location_block",
+            "block_location",
+            "restore_location_block",
+            "validate_location_block_request",
+            "validate_location_block_restore_request",
+            "location_blocks_new_operational_use",
+            "write_location_block_audit",
+            "write_location_block_restore_audit",
+            "location_block_audit_event",
+            "location_block_restore_audit_event",
+            "location_block_reason_required",
+            "location_block_owner_required",
+            "location_block_restore_reason_required",
+            "location_block_not_active",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location blocked workflow contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "Location blocked workflow",
+            "location_block_records",
+            "location_block_reason_required",
+            "location_block_restore_reason_required",
+            "location_block_not_active",
+            "location_block_audit_failed",
+            "location_block_restore_audit_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location blocked workflow route doc {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists location_block_records",
+            "company_name text not null",
+            "location_id uuid not null references locations(id) on delete cascade",
+            "effective_date date not null",
+            "expires_at date",
+            "active boolean not null default true",
+            "location_block_records_active_uidx",
+            "location_block_records_company_location_idx",
+            "location_block_records_owner_idx",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing location block migration contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_blocked_workflow_validates_dates_restore_and_operational_use() {
+        let request = LocationBlockRequest {
+            reason: Some("  Security gate closed  ".to_string()),
+            owner: Some("  Ops Lead  ".to_string()),
+            effective_date: Some("2026-06-06".to_string()),
+            expires_at: Some("2026-06-10".to_string()),
+            notes: Some("  notify dispatch  ".to_string()),
+        };
+
+        let normalized = validate_location_block_request(&request).unwrap();
+        assert_eq!(normalized.reason, "Security gate closed");
+        assert_eq!(normalized.owner, "Ops Lead");
+        assert_eq!(
+            normalized.effective_date,
+            NaiveDate::from_ymd_opt(2026, 6, 6).unwrap()
+        );
+        assert_eq!(
+            normalized.expires_at,
+            Some(NaiveDate::from_ymd_opt(2026, 6, 10).unwrap())
+        );
+        assert_eq!(normalized.notes.as_deref(), Some("notify dispatch"));
+
+        assert_eq!(
+            validate_location_block_request(&LocationBlockRequest::default()).unwrap_err(),
+            "location_block_reason_required"
+        );
+        assert_eq!(
+            validate_location_block_request(&LocationBlockRequest {
+                reason: Some("Reason".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "location_block_owner_required"
+        );
+        assert_eq!(
+            validate_location_block_request(&LocationBlockRequest {
+                reason: Some("Reason".to_string()),
+                owner: Some("Owner".to_string()),
+                effective_date: Some("tomorrow".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "location_block_effective_date_invalid"
+        );
+        assert_eq!(
+            validate_location_block_request(&LocationBlockRequest {
+                reason: Some("Reason".to_string()),
+                owner: Some("Owner".to_string()),
+                effective_date: Some("2026-06-10".to_string()),
+                expires_at: Some("2026-06-09".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "location_block_expiration_invalid"
+        );
+
+        let restore = validate_location_block_restore_request(&LocationBlockRestoreRequest {
+            restore_reason: Some("  Dock reopened  ".to_string()),
+            restore_status: Some(" Needs Review ".to_string()),
+            notes: Some("  supervisor approved  ".to_string()),
+        })
+        .unwrap();
+        assert_eq!(restore.restore_reason, "Dock reopened");
+        assert_eq!(restore.restore_status, "needs_review");
+        assert_eq!(restore.notes.as_deref(), Some("supervisor approved"));
+        assert_eq!(
+            validate_location_block_restore_request(&LocationBlockRestoreRequest::default())
+                .unwrap_err(),
+            "location_block_restore_reason_required"
+        );
+        assert_eq!(
+            validate_location_block_restore_request(&LocationBlockRestoreRequest {
+                restore_reason: Some("Ready".to_string()),
+                restore_status: Some("blocked".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "location_block_restore_status_invalid"
+        );
+
+        assert!(location_blocks_new_operational_use(Some("blocked"), false));
+        assert!(location_blocks_new_operational_use(Some("active"), true));
+        assert!(!location_blocks_new_operational_use(Some("active"), false));
+    }
+
+    #[test]
+    fn location_blocked_workflow_audit_events_redact_reason_but_keep_evidence() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(42),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops User".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let before = LocationStatusRecord {
+            id: Uuid::from_u128(992),
+            name: "Dallas Yard".to_string(),
+            status: Some("active".to_string()),
+            status_reason: None,
+            owner: Some("Inbound".to_string()),
+        };
+        let after = LocationStatusRecord {
+            status: Some("blocked".to_string()),
+            status_reason: Some("Security gate closed".to_string()),
+            owner: Some("Ops Lead".to_string()),
+            ..before.clone()
+        };
+        let block = LocationBlockRecord {
+            id: Uuid::from_u128(993),
+            location_id: before.id,
+            block_state: "active".to_string(),
+            reason: "Security gate closed".to_string(),
+            owner: "Ops Lead".to_string(),
+            effective_date: NaiveDate::from_ymd_opt(2026, 6, 6).unwrap(),
+            expires_at: Some(NaiveDate::from_ymd_opt(2026, 6, 10).unwrap()),
+            restored_at: None,
+            restore_reason: None,
+            notes: Some("Private ops note".to_string()),
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 6, 6, 1, 0, 0).unwrap(),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 6, 1, 0, 0).unwrap(),
+        };
+
+        let event =
+            location_block_audit_event(&actor, "Saber", &before, &after, &block, Some("corr-1"));
+        assert_eq!(event.route, "POST /api/locations/:id/block");
+        assert_eq!(event.operation, "location_block");
+        assert_eq!(event.result_type.as_deref(), Some("location_block"));
+        assert_eq!(
+            event.record_id.as_deref(),
+            Some(block.id.to_string().as_str())
+        );
+        assert_eq!(event.filters["reason_present"], true);
+        assert_eq!(event.filters["notes_present"], true);
+        assert!(event.filters.get("reason").is_none());
+        assert!(event.filters.get("notes").is_none());
+        assert_eq!(event.filters["blocks_new_operational_use"], true);
+
+        let restored = LocationBlockRecord {
+            block_state: "restored".to_string(),
+            restored_at: Some(chrono::Utc.with_ymd_and_hms(2026, 6, 7, 1, 0, 0).unwrap()),
+            restore_reason: Some("Dock reopened".to_string()),
+            ..block.clone()
+        };
+        let restored_location = LocationStatusRecord {
+            status: Some("active".to_string()),
+            status_reason: Some("Dock reopened".to_string()),
+            ..after.clone()
+        };
+        let restore_event = location_block_restore_audit_event(
+            &actor,
+            "Saber",
+            &after,
+            &restored_location,
+            &restored,
+            Some("corr-2"),
+        );
+        assert_eq!(restore_event.route, "POST /api/locations/:id/block/restore");
+        assert_eq!(restore_event.operation, "location_block_restore");
+        assert_eq!(restore_event.filters["restore_reason_present"], true);
+        assert_eq!(restore_event.filters["blocks_new_operational_use"], false);
+        assert!(restore_event.filters.get("restore_reason").is_none());
+    }
+
+    #[test]
+    fn location_needs_review_workflow_is_route_owned_documented_audited_and_migrated() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration =
+            include_str!("../../../backend/migrations/0277_location_needs_review_workflow.sql");
+
+        for expected in [
+            "\"/:id/needs-review\"",
+            "get(get_location_needs_review).post(post_location_needs_review)",
+            "\"/:id/needs-review/complete\"",
+            "post(post_location_needs_review_complete)",
+            "struct LocationNeedsReviewRecord",
+            "struct LocationNeedsReviewRequest",
+            "struct LocationNeedsReviewCompleteRequest",
+            "fetch_location_needs_review",
+            "mark_location_needs_review",
+            "complete_location_needs_review",
+            "validate_location_needs_review_request",
+            "validate_location_needs_review_complete_request",
+            "location_needs_review_task_route",
+            "write_location_needs_review_audit",
+            "write_location_needs_review_complete_audit",
+            "location_needs_review_reason_required",
+            "location_needs_review_owner_required",
+            "location_needs_review_not_active",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location needs-review contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "Location needs-review workflow",
+            "location_review_records",
+            "location_needs_review_reason_required",
+            "location_needs_review_completion_reason_required",
+            "location_needs_review_not_active",
+            "location_needs_review_audit_failed",
+            "location_needs_review_complete_audit_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location needs-review route doc {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists location_review_records",
+            "location_id uuid not null references locations(id) on delete cascade",
+            "review_state text not null",
+            "source text not null",
+            "owner text not null",
+            "next_review_date date",
+            "location_review_records_active_uidx",
+            "location_review_records_company_location_idx",
+            "location_review_records_owner_idx",
+            "location_review_records_next_review_idx",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing location review migration contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_needs_review_workflow_validates_source_dates_completion_and_task_route() {
+        let request = LocationNeedsReviewRequest {
+            reason: Some("  Missing appointment rules  ".to_string()),
+            owner: Some("  Location Ops  ".to_string()),
+            source: Some(" Data Quality ".to_string()),
+            due_date: Some("2026-06-08".to_string()),
+            next_review_date: Some("2026-07-08".to_string()),
+            notes: Some("  queue for owner  ".to_string()),
+        };
+        let normalized = validate_location_needs_review_request(&request).unwrap();
+        assert_eq!(normalized.reason, "Missing appointment rules");
+        assert_eq!(normalized.owner, "Location Ops");
+        assert_eq!(normalized.source, "data_quality");
+        assert_eq!(
+            normalized.due_date,
+            Some(NaiveDate::from_ymd_opt(2026, 6, 8).unwrap())
+        );
+        assert_eq!(
+            normalized.next_review_date,
+            Some(NaiveDate::from_ymd_opt(2026, 7, 8).unwrap())
+        );
+        assert_eq!(normalized.notes.as_deref(), Some("queue for owner"));
+
+        assert_eq!(
+            validate_location_needs_review_request(&LocationNeedsReviewRequest::default())
+                .unwrap_err(),
+            "location_needs_review_reason_required"
+        );
+        assert_eq!(
+            validate_location_needs_review_request(&LocationNeedsReviewRequest {
+                reason: Some("Reason".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "location_needs_review_owner_required"
+        );
+        assert_eq!(
+            validate_location_needs_review_request(&LocationNeedsReviewRequest {
+                reason: Some("Reason".to_string()),
+                owner: Some("Owner".to_string()),
+                source: Some("spreadsheet".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "location_needs_review_source_invalid"
+        );
+        assert_eq!(
+            validate_location_needs_review_request(&LocationNeedsReviewRequest {
+                reason: Some("Reason".to_string()),
+                owner: Some("Owner".to_string()),
+                source: Some("operator".to_string()),
+                due_date: Some("next week".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "location_needs_review_due_date_invalid"
+        );
+
+        let complete =
+            validate_location_needs_review_complete_request(&LocationNeedsReviewCompleteRequest {
+                completion_reason: Some("  Reviewed and fixed  ".to_string()),
+                next_review_date: Some("2026-09-01".to_string()),
+                restore_status: Some(" Geocode Review ".to_string()),
+                notes: Some("  follow geocode  ".to_string()),
+            })
+            .unwrap();
+        assert_eq!(complete.completion_reason, "Reviewed and fixed");
+        assert_eq!(complete.restore_status, "geocode_review");
+        assert_eq!(
+            complete.next_review_date,
+            Some(NaiveDate::from_ymd_opt(2026, 9, 1).unwrap())
+        );
+        assert_eq!(
+            validate_location_needs_review_complete_request(
+                &LocationNeedsReviewCompleteRequest::default()
+            )
+            .unwrap_err(),
+            "location_needs_review_completion_reason_required"
+        );
+        assert_eq!(
+            validate_location_needs_review_complete_request(&LocationNeedsReviewCompleteRequest {
+                completion_reason: Some("Done".to_string()),
+                restore_status: Some("blocked".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "location_needs_review_restore_status_invalid"
+        );
+
+        let location_id = Uuid::from_u128(994);
+        assert_eq!(
+            location_needs_review_task_route(location_id),
+            "/tasks?related_type=location&related=00000000-0000-0000-0000-0000000003e2&condition=needs_review"
+        );
+    }
+
+    #[test]
+    fn location_needs_review_audit_events_redact_reason_but_keep_owner_and_task_evidence() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(43),
+            email: "reviewer@example.com".to_string(),
+            display_name: "Review User".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let before = LocationStatusRecord {
+            id: Uuid::from_u128(995),
+            name: "Fort Worth DC".to_string(),
+            status: Some("active".to_string()),
+            status_reason: None,
+            owner: Some("Inbound".to_string()),
+        };
+        let after = LocationStatusRecord {
+            status: Some("needs_review".to_string()),
+            status_reason: Some("Missing appointment rules".to_string()),
+            owner: Some("Location Ops".to_string()),
+            ..before.clone()
+        };
+        let review = LocationNeedsReviewRecord {
+            id: Uuid::from_u128(996),
+            location_id: before.id,
+            review_state: "needs_review".to_string(),
+            source: "data_quality".to_string(),
+            reason: "Missing appointment rules".to_string(),
+            owner: "Location Ops".to_string(),
+            due_date: Some(NaiveDate::from_ymd_opt(2026, 6, 8).unwrap()),
+            next_review_date: Some(NaiveDate::from_ymd_opt(2026, 7, 8).unwrap()),
+            completed_at: None,
+            completion_reason: None,
+            task_id: None,
+            notes: Some("Private review note".to_string()),
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 6, 6, 1, 0, 0).unwrap(),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 6, 1, 0, 0).unwrap(),
+        };
+        let task_route = location_needs_review_task_route(before.id);
+
+        let event = location_needs_review_audit_event(
+            &actor,
+            "Saber",
+            &before,
+            &after,
+            &review,
+            &task_route,
+            Some("corr-review"),
+        );
+        assert_eq!(event.route, "POST /api/locations/:id/needs-review");
+        assert_eq!(event.operation, "location_needs_review");
+        assert_eq!(event.result_type.as_deref(), Some("location_review"));
+        assert_eq!(event.filters["source"], "data_quality");
+        assert_eq!(event.filters["owner"], "Location Ops");
+        assert_eq!(event.filters["task_route"], task_route);
+        assert_eq!(event.filters["reason_present"], true);
+        assert_eq!(event.filters["notes_present"], true);
+        assert!(event.filters.get("reason").is_none());
+        assert!(event.filters.get("notes").is_none());
+
+        let completed = LocationNeedsReviewRecord {
+            review_state: "completed".to_string(),
+            completed_at: Some(chrono::Utc.with_ymd_and_hms(2026, 6, 7, 1, 0, 0).unwrap()),
+            completion_reason: Some("Reviewed and fixed".to_string()),
+            ..review.clone()
+        };
+        let restored_location = LocationStatusRecord {
+            status: Some("active".to_string()),
+            status_reason: Some("Reviewed and fixed".to_string()),
+            ..after.clone()
+        };
+        let complete_event = location_needs_review_complete_audit_event(
+            &actor,
+            "Saber",
+            &after,
+            &restored_location,
+            &completed,
+            Some("corr-complete"),
+        );
+        assert_eq!(
+            complete_event.route,
+            "POST /api/locations/:id/needs-review/complete"
+        );
+        assert_eq!(complete_event.operation, "location_needs_review_complete");
+        assert_eq!(complete_event.filters["completion_reason_present"], true);
+        assert!(complete_event.filters.get("completion_reason").is_none());
+    }
+
+    #[test]
+    fn location_archive_workflow_preserves_history_blocks_use_restores_and_audits() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration =
+            include_str!("../../../backend/migrations/0280_location_archive_workflow.sql");
+
+        for expected in [
+            "\"/:id/archive\"",
+            "get(get_location_archive).post(post_location_archive)",
+            "\"/:id/archive/restore\"",
+            "post(post_location_archive_restore)",
+            "struct LocationArchiveRecord",
+            "struct LocationArchiveRequest",
+            "struct LocationArchiveRestoreRequest",
+            "fetch_location_archive",
+            "archive_location",
+            "restore_location_archive",
+            "validate_location_archive_request",
+            "validate_location_archive_restore_request",
+            "write_location_archive_audit",
+            "write_location_archive_restore_audit",
+            "historical_loads_preserved",
+            "location_archive_reason_required",
+            "location_archive_owner_required",
+            "location_archive_restore_reason_required",
+            "location_archive_restore_status_invalid",
+            "location_archive_not_active",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location archive workflow contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "Location archive workflow",
+            "location_archive_records",
+            "location_archive_reason_required",
+            "location_archive_restore_reason_required",
+            "location_archive_not_active",
+            "location_archive_restore_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location archive route doc {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists location_archive_records",
+            "location_id uuid not null references locations(id) on delete cascade",
+            "archive_state text not null",
+            "archived_at timestamptz not null",
+            "location_archive_records_active_uidx",
+            "location_archive_records_company_location_idx",
+            "location_archive_records_owner_idx",
+            "location_archive_records_state_idx",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing location archive migration contract {expected}"
+            );
+        }
+
+        assert!(location_blocks_new_operational_use(Some("archived"), false));
+
+        let request = LocationArchiveRequest {
+            reason: Some("  Facility closed  ".to_string()),
+            owner: Some("  Archive Ops  ".to_string()),
+            notes: Some("  preserve history  ".to_string()),
+        };
+        let normalized = validate_location_archive_request(&request).unwrap();
+        assert_eq!(normalized.reason, "Facility closed");
+        assert_eq!(normalized.owner, "Archive Ops");
+        assert_eq!(normalized.notes.as_deref(), Some("preserve history"));
+        assert_eq!(
+            validate_location_archive_request(&LocationArchiveRequest::default()).unwrap_err(),
+            "location_archive_reason_required"
+        );
+        assert_eq!(
+            validate_location_archive_request(&LocationArchiveRequest {
+                reason: Some("Reason".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "location_archive_owner_required"
+        );
+
+        let restore = validate_location_archive_restore_request(&LocationArchiveRestoreRequest {
+            restore_reason: Some("  Reopened  ".to_string()),
+            restore_status: Some(" Needs Review ".to_string()),
+            notes: Some("  inspect first  ".to_string()),
+        })
+        .unwrap();
+        assert_eq!(restore.restore_reason, "Reopened");
+        assert_eq!(restore.restore_status, "needs_review");
+        assert_eq!(restore.notes.as_deref(), Some("inspect first"));
+        assert_eq!(
+            validate_location_archive_restore_request(&LocationArchiveRestoreRequest::default())
+                .unwrap_err(),
+            "location_archive_restore_reason_required"
+        );
+        assert_eq!(
+            validate_location_archive_restore_request(&LocationArchiveRestoreRequest {
+                restore_reason: Some("Reopened".to_string()),
+                restore_status: Some("Archived".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "location_archive_restore_status_invalid"
+        );
+    }
+
+    #[test]
+    fn location_archive_audit_events_record_history_preservation_and_redact_notes() {
+        let actor = AuthUser {
+            id: Uuid::from_u128(44),
+            email: "archive@example.com".to_string(),
+            display_name: "Archive User".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let before = LocationStatusRecord {
+            id: Uuid::from_u128(997),
+            name: "Closed Yard".to_string(),
+            status: Some("active".to_string()),
+            status_reason: None,
+            owner: Some("Inbound".to_string()),
+        };
+        let after = LocationStatusRecord {
+            status: Some("archived".to_string()),
+            status_reason: Some("Facility closed".to_string()),
+            owner: Some("Archive Ops".to_string()),
+            ..before.clone()
+        };
+        let archive = LocationArchiveRecord {
+            id: Uuid::from_u128(998),
+            location_id: before.id,
+            archive_state: "active".to_string(),
+            reason: "Facility closed".to_string(),
+            owner: "Archive Ops".to_string(),
+            archived_at: chrono::Utc.with_ymd_and_hms(2026, 6, 8, 1, 0, 0).unwrap(),
+            restored_at: None,
+            restore_reason: None,
+            restore_status: None,
+            notes: Some("Private archive note".to_string()),
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 6, 8, 1, 0, 0).unwrap(),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 8, 1, 0, 0).unwrap(),
+        };
+
+        let event = location_archive_audit_event(
+            &actor,
+            "Saber",
+            &before,
+            &after,
+            &archive,
+            Some("corr-archive"),
+        );
+        assert_eq!(event.route, "POST /api/locations/:id/archive");
+        assert_eq!(event.operation, "location_archive");
+        assert_eq!(event.result_type.as_deref(), Some("location_archive"));
+        assert_eq!(event.filters["historical_loads_preserved"], true);
+        assert_eq!(event.filters["blocks_new_operational_use"], true);
+        assert_eq!(event.filters["reason_present"], true);
+        assert_eq!(event.filters["notes_present"], true);
+        assert!(event.filters.get("reason").is_none());
+        assert!(event.filters.get("notes").is_none());
+
+        let restored = LocationArchiveRecord {
+            archive_state: "restored".to_string(),
+            restored_at: Some(chrono::Utc.with_ymd_and_hms(2026, 6, 9, 1, 0, 0).unwrap()),
+            restore_reason: Some("Reopened".to_string()),
+            restore_status: Some("active".to_string()),
+            ..archive.clone()
+        };
+        let restored_location = LocationStatusRecord {
+            status: Some("active".to_string()),
+            status_reason: Some("Reopened".to_string()),
+            ..after.clone()
+        };
+        let restore_event = location_archive_restore_audit_event(
+            &actor,
+            "Saber",
+            &after,
+            &restored_location,
+            &restored,
+            Some("corr-restore"),
+        );
+        assert_eq!(
+            restore_event.route,
+            "POST /api/locations/:id/archive/restore"
+        );
+        assert_eq!(restore_event.operation, "location_archive_restore");
+        assert_eq!(restore_event.filters["historical_loads_preserved"], true);
+        assert_eq!(restore_event.filters["restore_reason_present"], true);
+        assert_eq!(restore_event.filters["blocks_new_operational_use"], false);
+        assert!(restore_event.filters.get("restore_reason").is_none());
+    }
+
+    #[test]
+    fn location_tasks_route_contract_links_open_tasks_and_blocks_duplicate_conditions() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/:id/tasks\"",
+            "get(list_location_tasks).post(create_location_task)",
+            "LocationTaskRecord",
+            "LocationTaskListResponse",
+            "LocationTaskCreateRequest",
+            "LocationTaskCreateResponse",
+            "fetch_location_tasks",
+            "count_open_location_tasks",
+            "fetch_duplicate_active_location_task",
+            "insert_location_task",
+            "location_task_source_record_ref",
+            "location_task_create_allowed",
+            "open_task_count",
+            "tasks_route",
+            "tasks.entity_type = 'location'",
+            "'/locations/' || matched_locations.id::text || '/tasks' as tasks_route",
+            "entity_type = 'location'",
+            "source = 'location_inspector'",
+            "source_record_ref",
+            "duplicate_active_location_task",
+            "location_task_create_audit_failed",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/tasks",
+            "'/tasks/' || tasks.id::text",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location tasks source contract {expected}"
+            );
+        }
+
+        assert_eq!(
+            super::location_task_source_record_ref(Uuid::from_u128(91), "needs_review"),
+            "00000000-0000-0000-0000-00000000005b:needs_review"
+        );
+        assert_eq!(
+            super::location_task_condition_token("missing geocode"),
+            Some("geocode")
+        );
+        assert_eq!(
+            super::location_task_condition_token("duplicate candidate"),
+            Some("duplicate_candidate")
+        );
+        assert_eq!(
+            super::location_task_condition_token("unknown condition"),
+            None
+        );
+
+        for expected in [
+            "GET  /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "Location tasks integration",
+            "open_task_count",
+            "tasks_route",
+            "duplicate_active_location_task",
+            "source_record_ref='location_id:condition'",
+            "GET /api/tasks",
+            "POST /api/tasks",
+            "browser `/locations/:location_id`",
+            "browser `/tasks/:task_id`",
+            "location_task_create_audit_failed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location tasks route doc {expected}"
+            );
+        }
     }
 
     #[test]

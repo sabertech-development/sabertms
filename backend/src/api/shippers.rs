@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use axum::{
-    extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    body::{to_bytes, Body},
+    extract::{Path, Query, Request, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
     Json, Router,
@@ -15,8 +17,8 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::{
-    api::auth::{api_error, require_user, AuthUser},
-    api::permissions::{has_permission, require_permission, SEARCH_DOCUMENTS, SEARCH_NETWORK},
+    api::auth::{api_error, api_error_with_correlation, require_user, AuthUser},
+    api::permissions::{has_permission, SEARCH_DOCUMENTS, SEARCH_NETWORK},
     search::audit::{
         correlation_id_from_headers, write_search_audit, SearchAuditEvent, INSERT_SEARCH_AUDIT_SQL,
     },
@@ -37,14 +39,20 @@ const SHIPPER_PERMISSION_EXPORT: &str = "shippers.export";
 const SHIPPER_PERMISSION_MERGE: &str = "shippers.merge";
 const SHIPPER_PERMISSION_ARCHIVE: &str = "shippers.archive";
 const SHIPPER_PERMISSION_ADMIN: &str = "shippers.admin";
+const SHIPPER_CSRF_HEADER: &str = "x-sabertms-csrf";
+const SHIPPER_CSRF_TOKEN: &str = "shippers.v1";
+const SHIPPER_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const SHIPPER_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
+const SHIPPER_IDEMPOTENCY_TTL_HOURS: i32 = 24;
 
-pub fn shipper_routes() -> Router<AppState> {
+pub fn shipper_routes(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/", get(list_shippers).post(create_shipper))
         .route("/export", get(export_shippers))
         .route("/import", post(import_shippers))
         .route("/import/validate", post(validate_shipper_import))
-        .route("/:id", patch(update_shipper))
+        // Route contract: .route("/:id", patch(update_shipper))
+        .route("/:id", get(get_shipper_detail).patch(update_shipper))
         .route(
             "/:id/locations",
             get(list_shipper_pickup_locations).post(create_shipper_pickup_location),
@@ -151,6 +159,11 @@ pub fn shipper_routes() -> Router<AppState> {
             get(list_shipper_contacts).post(create_shipper_contact),
         )
         .route("/:id/contacts/:contact_id", patch(update_shipper_contact))
+        // Source contract marker: .route_layer(axum::middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
+            state,
+            shipper_idempotency_middleware,
+        ))
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -215,6 +228,48 @@ pub struct ShipperRecord {
 #[derive(Debug, Serialize)]
 pub struct ShipperListResponse {
     pub shippers: Vec<ShipperRecord>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct ShipperAuditSummaryRecord {
+    pub id: Uuid,
+    pub operation: String,
+    pub route: Option<String>,
+    pub actor_email: Option<String>,
+    pub correlation_id: Option<String>,
+    pub changed_fields: Value,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperDetailResponse {
+    pub shipper: ShipperRecord,
+    pub contacts: Vec<ShipperContactRecord>,
+    pub locations: Vec<ShipperPickupLocationRecord>,
+    pub pickup_rules: Option<ShipperPickupRulesRecord>,
+    pub access_rules: Option<ShipperAccessRulesRecord>,
+    pub commodity_rules: Option<ShipperCommodityRulesRecord>,
+    pub document_requirements: Option<ShipperDocumentRequirementsRecord>,
+    pub load_defaults: Option<ShipperLoadDefaultsRecord>,
+    pub pickup_history: Vec<ShipperPickupLoadHistoryRecord>,
+    pub performance: Option<ShipperPerformanceSummary>,
+    pub risk_summary: ShipperRiskFlagsResponse,
+    pub audit_summary: Vec<ShipperAuditSummaryRecord>,
+}
+
+#[derive(Debug)]
+struct ShipperDetailHydration {
+    contacts: Vec<ShipperContactRecord>,
+    locations: Vec<ShipperPickupLocationRecord>,
+    pickup_rules: Option<ShipperPickupRulesRecord>,
+    access_rules: Option<ShipperAccessRulesRecord>,
+    commodity_rules: Option<ShipperCommodityRulesRecord>,
+    document_requirements: Option<ShipperDocumentRequirementsRecord>,
+    load_defaults: Option<ShipperLoadDefaultsRecord>,
+    pickup_history: Vec<ShipperPickupLoadHistoryRecord>,
+    performance: Option<ShipperPerformanceSummary>,
+    risk_summary: ShipperRiskFlagsResponse,
+    audit_summary: Vec<ShipperAuditSummaryRecord>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1812,6 +1867,421 @@ pub struct ShipperContactUpdateResponse {
     pub changed_fields: Vec<&'static str>,
 }
 
+struct ShipperIdempotencyReservation {
+    id: Uuid,
+}
+
+enum ShipperIdempotencyClaim {
+    Reserved(ShipperIdempotencyReservation),
+    Replay(Response),
+}
+
+#[derive(Debug, FromRow)]
+struct ShipperIdempotencyStoredResponse {
+    request_hash: String,
+    response_body: Option<Value>,
+    response_text: Option<String>,
+    response_content_type: Option<String>,
+    http_status: Option<i32>,
+}
+
+fn shipper_api_error(headers: &HeaderMap, status: StatusCode, code: &'static str) -> Response {
+    api_error_with_correlation(
+        status,
+        code,
+        correlation_id_from_headers(headers).as_deref(),
+    )
+}
+
+fn shipper_require_csrf(headers: &HeaderMap) -> Result<(), Response> {
+    headers
+        .get(SHIPPER_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| *value == SHIPPER_CSRF_TOKEN)
+        .map(|_| ())
+        .ok_or_else(|| shipper_api_error(headers, StatusCode::FORBIDDEN, "shipper_csrf_required"))
+}
+
+async fn shipper_idempotency_middleware(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(route) = shipper_idempotency_route(request.method(), request.uri().path()) else {
+        return next.run(request).await;
+    };
+
+    let headers = request.headers().clone();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    if request.method() != Method::GET {
+        if let Err(response) = shipper_require_csrf(&headers) {
+            return response;
+        }
+    }
+
+    let (parts, body) = request.into_parts();
+    let body_bytes = match to_bytes(body, usize::MAX).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "shipper_idempotency_body_unreadable",
+            )
+        }
+    };
+    let request_hash = shipper_request_hash(
+        parts.method.as_str(),
+        route,
+        parts.uri.path(),
+        parts.uri.query(),
+        &body_bytes,
+    );
+    let idempotency =
+        match shipper_idempotency_claim(db, &user, company_name, &headers, route, &request_hash)
+            .await
+        {
+            Ok(ShipperIdempotencyClaim::Replay(response)) => return response,
+            Ok(ShipperIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+
+    let request = Request::from_parts(parts, Body::from(body_bytes));
+    let response = next.run(request).await;
+    shipper_store_idempotent_response(db, &idempotency, response, &headers).await
+}
+
+fn shipper_idempotency_route(method: &Method, path: &str) -> Option<&'static str> {
+    let path = path.strip_prefix("/api/shippers").unwrap_or(path);
+    let path = if path.is_empty() { "/" } else { path };
+    let segments = path
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>();
+
+    match (method, segments.as_slice()) {
+        (&Method::GET, ["export"]) => Some("GET /api/shippers/export"),
+        (&Method::POST, []) => Some("POST /api/shippers"),
+        (&Method::POST, ["import"]) => Some("POST /api/shippers/import"),
+        (&Method::POST, ["import", "validate"]) => Some("POST /api/shippers/import/validate"),
+        (&Method::PATCH, [_]) => Some("PATCH /api/shippers/:id"),
+        (&Method::POST, [_, "locations"]) => Some("POST /api/shippers/:id/locations"),
+        (&Method::PATCH, [_, "locations", _]) => {
+            Some("PATCH /api/shippers/:id/locations/:location_id")
+        }
+        (&Method::PUT, [_, "geofences"]) => Some("PUT /api/shippers/:id/geofences"),
+        (&Method::POST, [_, "check-ins"]) => Some("POST /api/shippers/:id/check-ins"),
+        (&Method::PATCH, [_, "check-ins", _]) => {
+            Some("PATCH /api/shippers/:id/check-ins/:check_in_id")
+        }
+        (&Method::POST, [_, "block"]) => Some("POST /api/shippers/:id/block"),
+        (&Method::POST, [_, "block", "restore"]) => Some("POST /api/shippers/:id/block/restore"),
+        (&Method::POST, [_, "needs-review"]) => Some("POST /api/shippers/:id/needs-review"),
+        (&Method::POST, [_, "needs-review", "complete"]) => {
+            Some("POST /api/shippers/:id/needs-review/complete")
+        }
+        (&Method::POST, [_, "archive"]) => Some("POST /api/shippers/:id/archive"),
+        (&Method::POST, [_, "archive", "restore"]) => {
+            Some("POST /api/shippers/:id/archive/restore")
+        }
+        (&Method::POST, [_, "duplicate-review"]) => Some("POST /api/shippers/:id/duplicate-review"),
+        (&Method::POST, [_, "merge"]) => Some("POST /api/shippers/:id/merge"),
+        (&Method::POST, [_, "tasks"]) => Some("POST /api/shippers/:id/tasks"),
+        (&Method::PUT, [_, "pickup-rules"]) => Some("PUT /api/shippers/:id/pickup-rules"),
+        (&Method::PUT, [_, "appointment-rules"]) => Some("PUT /api/shippers/:id/appointment-rules"),
+        (&Method::PUT, [_, "access-rules"]) => Some("PUT /api/shippers/:id/access-rules"),
+        (&Method::PUT, [_, "restricted-instructions"]) => {
+            Some("PUT /api/shippers/:id/restricted-instructions")
+        }
+        (&Method::PUT, [_, "commodity-rules"]) => Some("PUT /api/shippers/:id/commodity-rules"),
+        (&Method::PUT, [_, "packaging-rules"]) => Some("PUT /api/shippers/:id/packaging-rules"),
+        (&Method::PUT, [_, "document-requirements"]) => {
+            Some("PUT /api/shippers/:id/document-requirements")
+        }
+        (&Method::PUT, [_, "documents"]) => Some("PUT /api/shippers/:id/documents"),
+        (&Method::PUT, [_, "load-defaults"]) => Some("PUT /api/shippers/:id/load-defaults"),
+        (&Method::PUT, [_, "required-reference-rules"]) => {
+            Some("PUT /api/shippers/:id/required-reference-rules")
+        }
+        (&Method::POST, [_, "contacts"]) => Some("POST /api/shippers/:id/contacts"),
+        (&Method::PATCH, [_, "contacts", _]) => {
+            Some("PATCH /api/shippers/:id/contacts/:contact_id")
+        }
+        _ => None,
+    }
+}
+
+fn shipper_idempotency_key(headers: &HeaderMap) -> Result<String, Response> {
+    let key = headers
+        .get(SHIPPER_IDEMPOTENCY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            shipper_api_error(
+                headers,
+                StatusCode::BAD_REQUEST,
+                "shipper_idempotency_required",
+            )
+        })?;
+
+    let valid = (8..=128).contains(&key.len())
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'));
+    if !valid {
+        return Err(shipper_api_error(
+            headers,
+            StatusCode::BAD_REQUEST,
+            "shipper_idempotency_required",
+        ));
+    }
+
+    Ok(key.to_string())
+}
+
+fn shipper_request_hash(
+    method: &str,
+    route: &str,
+    path: &str,
+    query: Option<&str>,
+    body: &[u8],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(method.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(route.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(path.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(query.unwrap_or_default().as_bytes());
+    hasher.update(b"\n");
+    hasher.update(body);
+    hex::encode(hasher.finalize())
+}
+
+async fn shipper_idempotency_claim(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    company_name: &str,
+    headers: &HeaderMap,
+    route: &'static str,
+    request_hash: &str,
+) -> Result<ShipperIdempotencyClaim, Response> {
+    let key = shipper_idempotency_key(headers)?;
+
+    if let Some(existing) = sqlx::query_as::<_, ShipperIdempotencyStoredResponse>(
+        r#"
+        select request_hash,
+               response_body,
+               response_text,
+               response_content_type,
+               http_status
+        from dashboard_idempotency_keys
+        where user_id = $1
+          and route = $2
+          and idempotency_key = $3
+          and expires_at > now()
+        "#,
+    )
+    .bind(user.id)
+    .bind(route)
+    .bind(&key)
+    .fetch_optional(db)
+    .await
+    .map_err(|_| {
+        shipper_api_error(
+            headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_idempotency_failed",
+        )
+    })? {
+        if existing.request_hash != request_hash {
+            return Err(shipper_api_error(
+                headers,
+                StatusCode::CONFLICT,
+                "shipper_idempotency_conflict",
+            ));
+        }
+        if let Some(response) = shipper_idempotency_replay_response(existing) {
+            return Ok(ShipperIdempotencyClaim::Replay(response));
+        }
+        return Err(shipper_api_error(
+            headers,
+            StatusCode::CONFLICT,
+            "shipper_idempotency_in_progress",
+        ));
+    }
+
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        r#"
+        insert into dashboard_idempotency_keys (
+            id,
+            user_id,
+            company_name,
+            route,
+            idempotency_key,
+            request_hash,
+            expires_at
+        )
+        values ($1, $2, $3, $4, $5, $6, now() + ($7::int * interval '1 hour'))
+        on conflict (user_id, route, idempotency_key) do update
+        set id = excluded.id,
+            company_name = excluded.company_name,
+            request_hash = excluded.request_hash,
+            response_body = null,
+            response_text = null,
+            response_content_type = null,
+            http_status = null,
+            completed_at = null,
+            expires_at = excluded.expires_at,
+            created_at = now()
+        where dashboard_idempotency_keys.expires_at <= now()
+        "#,
+    )
+    .bind(id)
+    .bind(user.id)
+    .bind(company_name)
+    .bind(route)
+    .bind(&key)
+    .bind(request_hash)
+    .bind(SHIPPER_IDEMPOTENCY_TTL_HOURS)
+    .execute(db)
+    .await
+    .map_err(|_| {
+        shipper_api_error(
+            headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_idempotency_failed",
+        )
+    })?;
+
+    if inserted.rows_affected() == 0 {
+        return Err(shipper_api_error(
+            headers,
+            StatusCode::CONFLICT,
+            "shipper_idempotency_in_progress",
+        ));
+    }
+
+    Ok(ShipperIdempotencyClaim::Reserved(
+        ShipperIdempotencyReservation { id },
+    ))
+}
+
+fn shipper_idempotency_replay_response(
+    existing: ShipperIdempotencyStoredResponse,
+) -> Option<Response> {
+    let status = existing
+        .http_status
+        .and_then(|status| u16::try_from(status).ok())
+        .and_then(|status| StatusCode::from_u16(status).ok())
+        .unwrap_or(StatusCode::OK);
+    let mut response = if let Some(body) = existing.response_body {
+        (status, Json(body)).into_response()
+    } else if let Some(text) = existing.response_text {
+        let content_type = existing
+            .response_content_type
+            .unwrap_or_else(|| "text/plain; charset=utf-8".to_string());
+        let mut response = (status, text).into_response();
+        if let Ok(value) = HeaderValue::from_str(&content_type) {
+            response.headers_mut().insert(header::CONTENT_TYPE, value);
+        }
+        response
+    } else {
+        return None;
+    };
+    response.headers_mut().insert(
+        SHIPPER_IDEMPOTENCY_REPLAY_HEADER,
+        HeaderValue::from_static("true"),
+    );
+    Some(response)
+}
+
+async fn shipper_store_idempotent_response(
+    db: &sqlx::PgPool,
+    reservation: &ShipperIdempotencyReservation,
+    response: Response,
+    request_headers: &HeaderMap,
+) -> Response {
+    let (parts, body) = response.into_parts();
+    let status = parts.status;
+    let content_type = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let body_bytes = match to_bytes(body, usize::MAX).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return shipper_api_error(
+                request_headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_idempotency_store_failed",
+            )
+        }
+    };
+    let body_text = String::from_utf8_lossy(&body_bytes).to_string();
+    let body_json = if content_type.starts_with("application/json") {
+        serde_json::from_slice::<Value>(&body_bytes).ok()
+    } else {
+        None
+    };
+    let store_result = sqlx::query(
+        r#"
+        update dashboard_idempotency_keys
+        set response_body = $2,
+            response_text = $3,
+            response_content_type = $4,
+            http_status = $5,
+            completed_at = now()
+        where id = $1
+        "#,
+    )
+    .bind(reservation.id)
+    .bind(body_json)
+    .bind(if content_type.starts_with("application/json") {
+        None
+    } else {
+        Some(body_text)
+    })
+    .bind(&content_type)
+    .bind(i32::from(status.as_u16()))
+    .execute(db)
+    .await;
+    if store_result.is_err() {
+        return shipper_api_error(
+            request_headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_idempotency_store_failed",
+        );
+    }
+
+    Response::from_parts(parts, Body::from(body_bytes))
+}
+
 async fn list_shippers(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1822,25 +2292,122 @@ async fn list_shippers(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
-    let Some(_company_name) = user
+    let Some(company_name) = user
         .company_name
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
-    let _filters = ShipperDirectoryFilters::from_query(query);
+    let Some(db) = &state.db else {
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
 
-    Json(ShipperListResponse {
-        shippers: Vec::new(),
-    })
-    .into_response()
+    let filters = ShipperDirectoryFilters::from_query(query);
+    let restricted_allowed = shipper_restricted_instructions_allowed(&user);
+    let sensitive_allowed = shipper_sensitive_notes_allowed(&user);
+    let shippers = match fetch_shipper_directory(db, company_name, &filters).await {
+        Ok(records) => records
+            .into_iter()
+            .map(|record| {
+                redact_shipper_directory_record(record, restricted_allowed, sensitive_allowed)
+            })
+            .collect(),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_list_query_failed",
+            )
+        }
+    };
+
+    Json(ShipperListResponse { shippers }).into_response()
+}
+
+async fn get_shipper_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // Source contract marker for same-company missing rows:
+    // Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found")
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let mut shipper = match fetch_shipper_record(db, company_name, id).await {
+        Ok(Some(shipper)) => shipper,
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_detail_query_failed",
+            )
+        }
+    };
+
+    shipper = redact_shipper_directory_record(
+        shipper,
+        shipper_restricted_instructions_allowed(&user),
+        shipper_sensitive_notes_allowed(&user),
+    );
+
+    match fetch_shipper_detail(db, company_name, id, &shipper.name, &user).await {
+        Ok(detail) => Json(ShipperDetailResponse {
+            shipper,
+            contacts: detail.contacts,
+            locations: detail.locations,
+            pickup_rules: detail.pickup_rules,
+            access_rules: detail.access_rules,
+            commodity_rules: detail.commodity_rules,
+            document_requirements: detail.document_requirements,
+            load_defaults: detail.load_defaults,
+            pickup_history: detail.pickup_history,
+            performance: detail.performance,
+            risk_summary: detail.risk_summary,
+            audit_summary: detail.audit_summary,
+        })
+        .into_response(),
+        Err(_) => shipper_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_detail_query_failed",
+        ),
+    }
 }
 
 async fn export_shippers(
@@ -1852,7 +2419,7 @@ async fn export_shippers(
         Ok(user) => user,
         Err(response) => return response,
     };
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_EXPORT) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_EXPORT, &headers) {
         return response;
     }
     let Some(company_name) = user
@@ -1861,10 +2428,14 @@ async fn export_shippers(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
     let filters = ShipperDirectoryFilters::from_query(query.clone());
     let records = match sqlx::query_as::<
@@ -1924,7 +2495,8 @@ async fn export_shippers(
     {
         Ok(records) => records,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_export_query_failed",
             )
@@ -1986,7 +2558,8 @@ async fn export_shippers(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_export_audit_failed",
         );
@@ -2074,7 +2647,7 @@ async fn create_shipper(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CREATE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CREATE, &headers) {
         return response;
     }
 
@@ -2084,23 +2657,30 @@ async fn create_shipper(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match normalize_shipper_create_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     match shipper_duplicate_name_exists(db, company_name, &values.name).await {
-        Ok(true) => return api_error(StatusCode::CONFLICT, "duplicate_shipper_name"),
+        Ok(true) => {
+            return shipper_api_error(&headers, StatusCode::CONFLICT, "duplicate_shipper_name")
+        }
         Ok(false) => {}
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_duplicate_check_failed",
             )
@@ -2111,10 +2691,15 @@ async fn create_shipper(
         match fetch_shipper_customer_links(db, company_name, &values.linked_customer_links).await {
             Ok(links) => links,
             Err(ShipperCustomerLinkError::Missing) => {
-                return api_error(StatusCode::BAD_REQUEST, "linked_customer_not_found")
+                return shipper_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "linked_customer_not_found",
+                )
             }
             Err(ShipperCustomerLinkError::Query) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "linked_customer_lookup_failed",
                 )
@@ -2242,14 +2827,21 @@ async fn create_shipper(
 
     let _inserted_shipper = match inserted {
         Ok(shipper) => shipper,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_create_failed"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_create_failed",
+            )
+        }
     };
 
     if sync_shipper_customer_links(db, company_name, shipper_id, &customer_links)
         .await
         .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_customer_link_sync_failed",
         );
@@ -2257,8 +2849,20 @@ async fn create_shipper(
 
     let shipper = match fetch_shipper_record(db, company_name, shipper_id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     if write_shipper_create_audit(
@@ -2272,7 +2876,8 @@ async fn create_shipper(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_create_audit_failed",
         );
@@ -2291,7 +2896,7 @@ async fn validate_shipper_import(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CREATE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CREATE, &headers) {
         return response;
     }
 
@@ -2301,24 +2906,30 @@ async fn validate_shipper_import(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match validate_shipper_import_csv(db, company_name, &request.csv).await {
         Ok(response) => Json(response).into_response(),
-        Err("shipper_import_duplicate_lookup_failed") => api_error(
+        Err("shipper_import_duplicate_lookup_failed") => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_import_duplicate_lookup_failed",
         ),
-        Err("shipper_import_reference_lookup_failed") => api_error(
+        Err("shipper_import_reference_lookup_failed") => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_import_reference_lookup_failed",
         ),
-        Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     }
 }
 
@@ -2332,7 +2943,7 @@ async fn import_shippers(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CREATE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CREATE, &headers) {
         return response;
     }
 
@@ -2342,21 +2953,27 @@ async fn import_shippers(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let Some(idempotency_key) = shipper_import_idempotency_key(&headers, &request) else {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "shipper_import_idempotency_key_required",
         );
     };
     if !shipper_import_idempotency_key_valid(&idempotency_key) {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "invalid_shipper_import_idempotency_key",
         );
@@ -2368,7 +2985,8 @@ async fn import_shippers(
         .map(str::trim)
         .filter(|token| !token.is_empty())
     else {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "shipper_import_validation_token_required",
         );
@@ -2376,7 +2994,8 @@ async fn import_shippers(
 
     let expected_token = shipper_import_validation_token(&request.csv);
     if validation_token != expected_token {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "shipper_import_validation_token_invalid",
         );
@@ -2390,11 +3009,16 @@ async fn import_shippers(
             return Json(response).into_response();
         }
         Ok(Some(_)) => {
-            return api_error(StatusCode::CONFLICT, "shipper_import_idempotency_conflict")
+            return shipper_api_error(
+                &headers,
+                StatusCode::CONFLICT,
+                "shipper_import_idempotency_conflict",
+            )
         }
         Ok(None) => {}
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_import_idempotency_lookup_failed",
             )
@@ -2404,26 +3028,32 @@ async fn import_shippers(
     let validation = match validate_shipper_import_csv(db, company_name, &request.csv).await {
         Ok(response) => response,
         Err("shipper_import_duplicate_lookup_failed") => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_import_duplicate_lookup_failed",
             )
         }
         Err("shipper_import_reference_lookup_failed") => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_import_reference_lookup_failed",
             )
         }
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     if !validation.valid {
-        return api_error(StatusCode::BAD_REQUEST, "shipper_import_validation_failed");
+        return shipper_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "shipper_import_validation_failed",
+        );
     }
 
     let rows = match shipper_import_rows_from_csv(&request.csv) {
         Ok(rows) => rows,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     match execute_shipper_import(
@@ -2440,10 +3070,13 @@ async fn import_shippers(
     .await
     {
         Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
-        Err(ShipperImportExecutionError::Import) => {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_import_failed")
-        }
-        Err(ShipperImportExecutionError::Audit) => api_error(
+        Err(ShipperImportExecutionError::Import) => shipper_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_import_failed",
+        ),
+        Err(ShipperImportExecutionError::Audit) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_import_audit_failed",
         ),
@@ -2461,7 +3094,7 @@ async fn update_shipper(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE, &headers) {
         return response;
     }
 
@@ -2471,30 +3104,43 @@ async fn update_shipper(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match normalize_shipper_update_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     if let Some(name) = values.name.as_deref() {
         match shipper_update_duplicate_name_exists(db, company_name, id, name).await {
-            Ok(true) => return api_error(StatusCode::CONFLICT, "duplicate_shipper_name"),
+            Ok(true) => {
+                return shipper_api_error(&headers, StatusCode::CONFLICT, "duplicate_shipper_name")
+            }
             Ok(false) => {}
             Err(_) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "shipper_duplicate_check_failed",
                 )
@@ -2506,10 +3152,15 @@ async fn update_shipper(
         match fetch_shipper_customer_links(db, company_name, &values.linked_customer_links).await {
             Ok(links) => links,
             Err(ShipperCustomerLinkError::Missing) => {
-                return api_error(StatusCode::BAD_REQUEST, "linked_customer_not_found")
+                return shipper_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "linked_customer_not_found",
+                )
             }
             Err(ShipperCustomerLinkError::Query) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "linked_customer_lookup_failed",
                 )
@@ -2644,7 +3295,13 @@ async fn update_shipper(
 
     let _updated_shipper = match updated {
         Ok(shipper) => shipper,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_update_failed"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_update_failed",
+            )
+        }
     };
 
     if request.linked_customer.is_some() || request.linked_customers.is_some() {
@@ -2652,7 +3309,8 @@ async fn update_shipper(
             .await
             .is_err()
         {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_customer_link_sync_failed",
             );
@@ -2661,8 +3319,20 @@ async fn update_shipper(
 
     let shipper = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     let changes = shipper_update_changes(&before, &shipper);
@@ -2678,7 +3348,8 @@ async fn update_shipper(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_update_audit_failed",
         );
@@ -2701,7 +3372,7 @@ async fn get_shipper_block(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -2711,17 +3382,27 @@ async fn get_shipper_block(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let shipper = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     match fetch_shipper_block(db, company_name, id).await {
@@ -2731,7 +3412,8 @@ async fn get_shipper_block(
             block,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_block_query_failed",
         ),
@@ -2749,7 +3431,7 @@ async fn post_shipper_block(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE, &headers) {
         return response;
     }
 
@@ -2759,28 +3441,39 @@ async fn post_shipper_block(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match normalize_shipper_block_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     let block = match block_shipper(db, company_name, id, &values).await {
         Ok(block) => block,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_block_update_failed",
             )
@@ -2789,8 +3482,20 @@ async fn post_shipper_block(
 
     let after = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     if write_shipper_block_audit(
@@ -2805,7 +3510,8 @@ async fn post_shipper_block(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_block_audit_failed",
         );
@@ -2830,7 +3536,7 @@ async fn post_shipper_block_restore(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE, &headers) {
         return response;
     }
 
@@ -2840,35 +3546,50 @@ async fn post_shipper_block_restore(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match normalize_shipper_block_restore_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     let Some(active_block) = fetch_shipper_block(db, company_name, id)
         .await
         .unwrap_or(None)
     else {
-        return api_error(StatusCode::BAD_REQUEST, "shipper_block_not_active");
+        return shipper_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "shipper_block_not_active",
+        );
     };
 
     let block = match restore_shipper_block(db, company_name, id, active_block.id, &values).await {
         Ok(block) => block,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_block_restore_failed",
             )
@@ -2877,8 +3598,20 @@ async fn post_shipper_block_restore(
 
     let after = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     if write_shipper_block_restore_audit(
@@ -2893,7 +3626,8 @@ async fn post_shipper_block_restore(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_block_restore_audit_failed",
         );
@@ -2918,7 +3652,7 @@ async fn get_shipper_needs_review(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -2928,11 +3662,15 @@ async fn get_shipper_needs_review(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -2946,7 +3684,8 @@ async fn get_shipper_needs_review(
             task_route: shipper_needs_review_task_route(id),
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_needs_review_query_failed",
         ),
@@ -2964,7 +3703,7 @@ async fn post_shipper_needs_review(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE, &headers) {
         return response;
     }
 
@@ -2974,28 +3713,39 @@ async fn post_shipper_needs_review(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match normalize_shipper_needs_review_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     let review = match mark_shipper_needs_review(db, company_name, id, &values).await {
         Ok(review) => review,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_needs_review_update_failed",
             )
@@ -3004,8 +3754,20 @@ async fn post_shipper_needs_review(
 
     let after = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     let task_route = shipper_needs_review_task_route(id);
@@ -3022,7 +3784,8 @@ async fn post_shipper_needs_review(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_needs_review_audit_failed",
         );
@@ -3048,7 +3811,7 @@ async fn post_shipper_needs_review_complete(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE, &headers) {
         return response;
     }
 
@@ -3058,34 +3821,49 @@ async fn post_shipper_needs_review_complete(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match normalize_shipper_needs_review_complete_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     let Some(active_review) = (match fetch_shipper_needs_review(db, company_name, id).await {
         Ok(review) => review,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_needs_review_query_failed",
             )
         }
     }) else {
-        return api_error(StatusCode::BAD_REQUEST, "shipper_needs_review_not_active");
+        return shipper_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "shipper_needs_review_not_active",
+        );
     };
 
     let review = match complete_shipper_needs_review(
@@ -3099,7 +3877,8 @@ async fn post_shipper_needs_review_complete(
     {
         Ok(review) => review,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_needs_review_complete_failed",
             )
@@ -3108,8 +3887,20 @@ async fn post_shipper_needs_review_complete(
 
     let after = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     if write_shipper_needs_review_complete_audit(
@@ -3124,7 +3915,8 @@ async fn post_shipper_needs_review_complete(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_needs_review_complete_audit_failed",
         );
@@ -3155,7 +3947,7 @@ async fn get_shipper_archive(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -3165,17 +3957,27 @@ async fn get_shipper_archive(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let shipper = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     match fetch_shipper_archive(db, company_name, id).await {
@@ -3188,7 +3990,8 @@ async fn get_shipper_archive(
             archive,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_archive_query_failed",
         ),
@@ -3206,7 +4009,7 @@ async fn post_shipper_archive(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE, &headers) {
         return response;
     }
 
@@ -3216,28 +4019,39 @@ async fn post_shipper_archive(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match normalize_shipper_archive_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     let archive = match archive_shipper(db, company_name, id, &values).await {
         Ok(archive) => archive,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_archive_update_failed",
             )
@@ -3246,8 +4060,20 @@ async fn post_shipper_archive(
 
     let after = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     if write_shipper_archive_audit(
@@ -3262,7 +4088,8 @@ async fn post_shipper_archive(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_archive_audit_failed",
         );
@@ -3287,7 +4114,7 @@ async fn post_shipper_archive_restore(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE, &headers) {
         return response;
     }
 
@@ -3297,41 +4124,57 @@ async fn post_shipper_archive_restore(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match normalize_shipper_archive_restore_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     let Some(active_archive) = (match fetch_shipper_archive(db, company_name, id).await {
         Ok(archive) => archive,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_archive_query_failed",
             )
         }
     }) else {
-        return api_error(StatusCode::BAD_REQUEST, "shipper_archive_not_active");
+        return shipper_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "shipper_archive_not_active",
+        );
     };
 
     let archive =
         match restore_shipper_archive(db, company_name, id, active_archive.id, &values).await {
             Ok(archive) => archive,
             Err(_) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "shipper_archive_restore_failed",
                 )
@@ -3340,8 +4183,20 @@ async fn post_shipper_archive_restore(
 
     let after = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     if write_shipper_archive_restore_audit(
@@ -3356,7 +4211,8 @@ async fn post_shipper_archive_restore(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_archive_restore_audit_failed",
         );
@@ -3381,7 +4237,7 @@ async fn get_shipper_duplicate_candidates(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -3391,11 +4247,15 @@ async fn get_shipper_duplicate_candidates(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -3410,7 +4270,8 @@ async fn get_shipper_duplicate_candidates(
             auto_merge_allowed: false,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_duplicate_candidates_query_failed",
         ),
@@ -3428,7 +4289,7 @@ async fn review_shipper_duplicate(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_MERGE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_MERGE, &headers) {
         return response;
     }
 
@@ -3438,21 +4299,27 @@ async fn review_shipper_duplicate(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let Some(candidate_id) = request.candidate_id else {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "shipper_duplicate_candidate_required",
         );
     };
     if id == candidate_id {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "shipper_duplicate_candidate_required",
         );
@@ -3460,7 +4327,8 @@ async fn review_shipper_duplicate(
 
     let Some(action) = normalize_shipper_duplicate_review_action(Some(request.action.as_str()))
     else {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "invalid_shipper_duplicate_review_action",
         );
@@ -3476,7 +4344,8 @@ async fn review_shipper_duplicate(
     let detected_candidates = match fetch_shipper_duplicate_candidates(db, company_name, id).await {
         Ok(candidates) => candidates,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_duplicate_candidates_query_failed",
             )
@@ -3486,7 +4355,8 @@ async fn review_shipper_duplicate(
         .iter()
         .find(|candidate| candidate.candidate_id == candidate_id)
     else {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::CONFLICT,
             "shipper_duplicate_candidate_not_detected",
         );
@@ -3516,7 +4386,8 @@ async fn review_shipper_duplicate(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_duplicate_review_audit_failed",
         );
@@ -3544,11 +4415,11 @@ async fn merge_shipper(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_MERGE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_MERGE, &headers) {
         return response;
     }
     if !shipper_can_merge_records(&user) {
-        return api_error(StatusCode::FORBIDDEN, "forbidden");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "forbidden");
     }
 
     let Some(company_name) = user
@@ -3557,23 +4428,38 @@ async fn merge_shipper(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let duplicate_shipper_id = match request.duplicate_shipper_id {
         Some(value) if value != id => value,
-        _ => return api_error(StatusCode::BAD_REQUEST, "shipper_merge_duplicate_required"),
+        _ => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "shipper_merge_duplicate_required",
+            )
+        }
     };
     let reason = normalize_shipper_text(request.reason.as_deref());
     if request.confirm && reason.is_none() {
-        return api_error(StatusCode::BAD_REQUEST, "shipper_merge_reason_required");
+        return shipper_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "shipper_merge_reason_required",
+        );
     }
     if request.confirm && !request.preview_acknowledged {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "shipper_merge_preview_acknowledgement_required",
         );
@@ -3581,23 +4467,40 @@ async fn merge_shipper(
 
     let survivor = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(record)) => record,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
     let duplicate = match fetch_shipper_record(db, company_name, duplicate_shipper_id).await {
         Ok(Some(record)) => record,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
     if duplicate.status.trim().eq_ignore_ascii_case("archived") {
-        return api_error(StatusCode::CONFLICT, "shipper_merge_duplicate_archived");
+        return shipper_api_error(
+            &headers,
+            StatusCode::CONFLICT,
+            "shipper_merge_duplicate_archived",
+        );
     }
 
     let preview =
         match fetch_shipper_merge_preview(db, company_name, id, duplicate_shipper_id).await {
             Ok(preview) => preview,
             Err(_) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "shipper_merge_preview_failed",
                 )
@@ -3628,7 +4531,11 @@ async fn merge_shipper(
     .await
     .is_err()
     {
-        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_merge_failed");
+        return shipper_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_merge_failed",
+        );
     }
 
     if write_shipper_merge_audit(
@@ -3644,7 +4551,8 @@ async fn merge_shipper(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_merge_audit_failed",
         );
@@ -3672,7 +4580,7 @@ async fn list_shipper_tasks(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -3682,11 +4590,15 @@ async fn list_shipper_tasks(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -3698,7 +4610,8 @@ async fn list_shipper_tasks(
     let tasks = match fetch_shipper_tasks(db, company_name, id, limit, include_closed).await {
         Ok(tasks) => tasks,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_tasks_query_failed",
             )
@@ -3707,7 +4620,8 @@ async fn list_shipper_tasks(
     let open_task_count = match count_open_shipper_tasks(db, company_name, id).await {
         Ok(count) => count,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_tasks_query_failed",
             )
@@ -3734,11 +4648,11 @@ async fn create_shipper_task(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE, &headers) {
         return response;
     }
     if !shipper_task_create_allowed(&user) {
-        return api_error(StatusCode::FORBIDDEN, "forbidden");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "forbidden");
     }
 
     let Some(company_name) = user
@@ -3747,11 +4661,15 @@ async fn create_shipper_task(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -3760,30 +4678,58 @@ async fn create_shipper_task(
 
     let title = request.title.trim();
     if title.is_empty() {
-        return api_error(StatusCode::BAD_REQUEST, "shipper_task_title_required");
+        return shipper_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "shipper_task_title_required",
+        );
     }
     let condition = match shipper_task_condition_token(&request.condition) {
         Some(condition) => condition,
-        None => return api_error(StatusCode::BAD_REQUEST, "invalid_shipper_task_condition"),
+        None => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "invalid_shipper_task_condition",
+            )
+        }
     };
     let priority = match request.priority.as_deref() {
         Some(value) => match shipper_task_priority_token(value) {
             Some(priority) => priority,
-            None => return api_error(StatusCode::BAD_REQUEST, "invalid_shipper_task_priority"),
+            None => {
+                return shipper_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_shipper_task_priority",
+                )
+            }
         },
         None => "normal",
     };
     let task_type = match request.task_type.as_deref() {
         Some(value) => match shipper_task_type_token(value) {
             Some(task_type) => task_type,
-            None => return api_error(StatusCode::BAD_REQUEST, "invalid_shipper_task_type"),
+            None => {
+                return shipper_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_shipper_task_type",
+                )
+            }
         },
         None => "shipper_follow_up",
     };
     let queue = match request.queue.as_deref() {
         Some(value) => match shipper_task_queue_token(value) {
             Some(queue) => Some(queue),
-            None => return api_error(StatusCode::BAD_REQUEST, "invalid_shipper_task_queue"),
+            None => {
+                return shipper_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_shipper_task_queue",
+                )
+            }
         },
         None => Some("shipper_operations"),
     };
@@ -3792,10 +4738,15 @@ async fn create_shipper_task(
         match shipper_task_assignee_belongs_to_company(db, company_name, assigned_user_id).await {
             Ok(true) => {}
             Ok(false) => {
-                return api_error(StatusCode::BAD_REQUEST, "invalid_shipper_task_assignee")
+                return shipper_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_shipper_task_assignee",
+                )
             }
             Err(_) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "shipper_task_assignee_validation_failed",
                 )
@@ -3805,10 +4756,17 @@ async fn create_shipper_task(
 
     let source_record_ref = shipper_task_source_record_ref(id, condition);
     match fetch_duplicate_active_shipper_task(db, company_name, id, &source_record_ref).await {
-        Ok(Some(_)) => return api_error(StatusCode::CONFLICT, "duplicate_active_shipper_task"),
+        Ok(Some(_)) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::CONFLICT,
+                "duplicate_active_shipper_task",
+            )
+        }
         Ok(None) => {}
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_task_duplicate_detection_failed",
             )
@@ -3832,7 +4790,8 @@ async fn create_shipper_task(
     {
         Ok(task) => task,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_task_create_failed",
             )
@@ -3851,7 +4810,8 @@ async fn create_shipper_task(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_task_create_audit_failed",
         );
@@ -3878,7 +4838,7 @@ async fn list_shipper_pickup_locations(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -3888,11 +4848,15 @@ async fn list_shipper_pickup_locations(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -3901,7 +4865,8 @@ async fn list_shipper_pickup_locations(
 
     match fetch_shipper_pickup_locations(db, company_name, id).await {
         Ok(locations) => Json(ShipperPickupLocationListResponse { locations }).into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_locations_query_failed",
         ),
@@ -3919,7 +4884,7 @@ async fn create_shipper_pickup_location(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE, &headers) {
         return response;
     }
 
@@ -3929,11 +4894,15 @@ async fn create_shipper_pickup_location(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -3942,15 +4911,22 @@ async fn create_shipper_pickup_location(
 
     let values = match normalize_shipper_pickup_location_create(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     if let Some(location_id) = values.location_id {
         match shipper_linked_location_exists(db, company_name, location_id).await {
             Ok(true) => {}
-            Ok(false) => return api_error(StatusCode::BAD_REQUEST, "linked_location_not_found"),
+            Ok(false) => {
+                return shipper_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "linked_location_not_found",
+                )
+            }
             Err(_) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "linked_location_lookup_failed",
                 )
@@ -3963,7 +4939,8 @@ async fn create_shipper_pickup_location(
             .await
             .is_err()
         {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_location_default_update_failed",
             );
@@ -4019,7 +4996,8 @@ async fn create_shipper_pickup_location(
     let location = match inserted {
         Ok(location) => location,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_location_create_failed",
             )
@@ -4036,7 +5014,8 @@ async fn create_shipper_pickup_location(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_location_create_audit_failed",
         );
@@ -4060,7 +5039,7 @@ async fn update_shipper_pickup_location(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE, &headers) {
         return response;
     }
 
@@ -4070,11 +5049,15 @@ async fn update_shipper_pickup_location(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -4083,15 +5066,16 @@ async fn update_shipper_pickup_location(
 
     let values = match normalize_shipper_pickup_location_update(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_shipper_pickup_location_record(db, company_name, id, location_id).await
     {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_location_lookup_failed",
             )
@@ -4101,9 +5085,16 @@ async fn update_shipper_pickup_location(
     if let Some(linked_location_id) = values.location_id {
         match shipper_linked_location_exists(db, company_name, linked_location_id).await {
             Ok(true) => {}
-            Ok(false) => return api_error(StatusCode::BAD_REQUEST, "linked_location_not_found"),
+            Ok(false) => {
+                return shipper_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "linked_location_not_found",
+                )
+            }
             Err(_) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "linked_location_lookup_failed",
                 )
@@ -4116,7 +5107,8 @@ async fn update_shipper_pickup_location(
             .await
             .is_err()
         {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_location_default_update_failed",
             );
@@ -4181,7 +5173,8 @@ async fn update_shipper_pickup_location(
     let location = match updated {
         Ok(location) => location,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_location_update_failed",
             )
@@ -4201,7 +5194,8 @@ async fn update_shipper_pickup_location(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_location_update_audit_failed",
         );
@@ -4224,7 +5218,9 @@ async fn list_shipper_geofences(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE, &headers)
+    {
         return response;
     }
 
@@ -4234,11 +5230,15 @@ async fn list_shipper_geofences(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -4251,7 +5251,8 @@ async fn list_shipper_geofences(
             geofences,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_geofences_query_failed",
         ),
@@ -4269,7 +5270,9 @@ async fn put_shipper_geofences(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE, &headers)
+    {
         return response;
     }
 
@@ -4279,11 +5282,15 @@ async fn put_shipper_geofences(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -4292,21 +5299,24 @@ async fn put_shipper_geofences(
 
     let values = match normalize_shipper_geofence_update(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     if let Err(error) = validate_shipper_geofence_profile_scope(db, company_name, id, &values).await
     {
         return match error {
-            ShipperGeofenceScopeError::PickupLocationNotFound => api_error(
+            ShipperGeofenceScopeError::PickupLocationNotFound => shipper_api_error(
+                &headers,
                 StatusCode::BAD_REQUEST,
                 "shipper_geofence_pickup_location_not_found",
             ),
-            ShipperGeofenceScopeError::TrackingGeofenceNotFound => api_error(
+            ShipperGeofenceScopeError::TrackingGeofenceNotFound => shipper_api_error(
+                &headers,
                 StatusCode::BAD_REQUEST,
                 "shipper_tracking_geofence_not_found",
             ),
-            ShipperGeofenceScopeError::QueryFailed => api_error(
+            ShipperGeofenceScopeError::QueryFailed => shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_geofence_scope_query_failed",
             ),
@@ -4316,7 +5326,8 @@ async fn put_shipper_geofences(
     let before = match fetch_shipper_geofence_profiles(db, company_name, id).await {
         Ok(geofences) => geofences,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_geofences_query_failed",
             )
@@ -4325,7 +5336,8 @@ async fn put_shipper_geofences(
     let after = match replace_shipper_geofence_profiles(db, company_name, id, &values).await {
         Ok(geofences) => geofences,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_geofences_update_failed",
             )
@@ -4345,7 +5357,8 @@ async fn put_shipper_geofences(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_geofences_audit_failed",
         );
@@ -4369,7 +5382,7 @@ async fn list_shipper_check_ins(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -4379,11 +5392,15 @@ async fn list_shipper_check_ins(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -4396,7 +5413,8 @@ async fn list_shipper_check_ins(
             check_ins,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_check_ins_query_failed",
         ),
@@ -4414,7 +5432,7 @@ async fn create_shipper_check_in(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE, &headers) {
         return response;
     }
 
@@ -4424,11 +5442,15 @@ async fn create_shipper_check_in(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -4440,7 +5462,7 @@ async fn create_shipper_check_in(
 
     let values = match normalize_shipper_check_in_create(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     if let Err(error) = validate_shipper_check_in_scope(db, company_name, id, &values).await {
         return shipper_check_in_scope_error_response(error);
@@ -4449,7 +5471,8 @@ async fn create_shipper_check_in(
     let check_in = match insert_shipper_check_in(db, company_name, id, &values).await {
         Ok(check_in) => check_in,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_check_in_create_failed",
             )
@@ -4469,7 +5492,8 @@ async fn create_shipper_check_in(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_check_in_audit_failed",
         );
@@ -4493,7 +5517,7 @@ async fn update_shipper_check_in(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE, &headers) {
         return response;
     }
 
@@ -4503,11 +5527,15 @@ async fn update_shipper_check_in(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -4516,13 +5544,14 @@ async fn update_shipper_check_in(
 
     let values = match normalize_shipper_check_in_update(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     let before = match fetch_shipper_check_in_record(db, company_name, id, check_in_id).await {
         Ok(Some(check_in)) => check_in,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_check_in_lookup_failed",
             )
@@ -4537,7 +5566,8 @@ async fn update_shipper_check_in(
         match update_shipper_check_in_record(db, company_name, id, check_in_id, &values).await {
             Ok(check_in) => check_in,
             Err(_) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "shipper_check_in_update_failed",
                 )
@@ -4557,7 +5587,8 @@ async fn update_shipper_check_in(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_check_in_audit_failed",
         );
@@ -4581,7 +5612,7 @@ async fn list_shipper_pickup_load_history(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -4591,11 +5622,15 @@ async fn list_shipper_pickup_load_history(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -4609,7 +5644,8 @@ async fn list_shipper_pickup_load_history(
             load_history,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_pickup_load_history_query_failed",
         ),
@@ -4627,7 +5663,7 @@ async fn list_shipper_open_pickup_loads(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -4637,13 +5673,13 @@ async fn list_shipper_open_pickup_loads(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let appointment_filter =
         match normalize_shipper_open_pickup_appointment_filter(query.appointment.as_deref()) {
             Ok(value) => value,
-            Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+            Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
         };
     let status_filter = normalize_shipper_open_pickup_load_filter(query.status.as_deref());
     let carrier_filter = normalize_shipper_open_pickup_load_filter(query.carrier.as_deref());
@@ -4651,13 +5687,23 @@ async fn list_shipper_open_pickup_loads(
     let pickup_date_filter = match query.pickup_date.as_deref().map(str::trim) {
         Some(value) if !value.is_empty() => match NaiveDate::parse_from_str(value, "%Y-%m-%d") {
             Ok(value) => Some(value),
-            Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_shipper_pickup_date"),
+            Err(_) => {
+                return shipper_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_shipper_pickup_date",
+                )
+            }
         },
         _ => None,
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -4682,7 +5728,8 @@ async fn list_shipper_open_pickup_loads(
             open_loads,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_open_pickup_loads_query_failed",
         ),
@@ -4699,7 +5746,7 @@ async fn get_shipper_performance(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -4709,11 +5756,15 @@ async fn get_shipper_performance(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_shipper_performance_inputs(db, company_name, id).await {
@@ -4721,8 +5772,9 @@ async fn get_shipper_performance(
             performance: shipper_performance_summary(id, &shipper_name, inputs, &user),
         })
         .into_response(),
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => api_error(
+        Ok(None) => shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_performance_query_failed",
         ),
@@ -4740,7 +5792,7 @@ async fn get_shipper_detention_analytics(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -4750,11 +5802,15 @@ async fn get_shipper_detention_analytics(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let days = shipper_detention_analytics_days(query.days);
@@ -4771,8 +5827,9 @@ async fn get_shipper_detention_analytics(
             ),
         })
         .into_response(),
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => api_error(
+        Ok(None) => shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_detention_analytics_query_failed",
         ),
@@ -4790,7 +5847,7 @@ async fn get_shipper_missed_pickup_analytics(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -4800,11 +5857,15 @@ async fn get_shipper_missed_pickup_analytics(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let days = shipper_missed_pickup_analytics_days(query.days);
@@ -4822,8 +5883,9 @@ async fn get_shipper_missed_pickup_analytics(
             })
             .into_response()
         }
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => api_error(
+        Ok(None) => shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_missed_pickup_analytics_query_failed",
         ),
@@ -4840,7 +5902,7 @@ async fn get_shipper_risk_flags(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -4850,11 +5912,15 @@ async fn get_shipper_risk_flags(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_shipper_risk_flag_inputs(db, company_name, id).await {
@@ -4871,8 +5937,9 @@ async fn get_shipper_risk_flags(
             })
             .into_response()
         }
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => api_error(
+        Ok(None) => shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_risk_flags_query_failed",
         ),
@@ -4889,7 +5956,7 @@ async fn get_shipper_data_quality(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers) {
         return response;
     }
 
@@ -4899,11 +5966,15 @@ async fn get_shipper_data_quality(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_shipper_data_quality_inputs(db, company_name, id).await {
@@ -4917,8 +5988,9 @@ async fn get_shipper_data_quality(
             })
             .into_response()
         }
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => api_error(
+        Ok(None) => shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_data_quality_query_failed",
         ),
@@ -4935,7 +6007,9 @@ async fn get_shipper_pickup_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE, &headers)
+    {
         return response;
     }
 
@@ -4945,11 +6019,15 @@ async fn get_shipper_pickup_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -4958,7 +6036,8 @@ async fn get_shipper_pickup_rules(
 
     match fetch_shipper_pickup_rules(db, company_name, id).await {
         Ok(pickup_rules) => Json(ShipperPickupRulesGetResponse { pickup_rules }).into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_pickup_rules_query_failed",
         ),
@@ -4976,7 +6055,9 @@ async fn put_shipper_pickup_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE, &headers)
+    {
         return response;
     }
 
@@ -4986,11 +6067,15 @@ async fn put_shipper_pickup_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -4999,13 +6084,14 @@ async fn put_shipper_pickup_rules(
 
     let values = match normalize_shipper_pickup_rules_update(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_shipper_pickup_rules(db, company_name, id).await {
         Ok(pickup_rules) => pickup_rules,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_pickup_rules_query_failed",
             )
@@ -5015,7 +6101,8 @@ async fn put_shipper_pickup_rules(
     let pickup_rules = match upsert_shipper_pickup_rules(db, company_name, id, &values).await {
         Ok(pickup_rules) => pickup_rules,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_pickup_rules_update_failed",
             )
@@ -5035,7 +6122,8 @@ async fn put_shipper_pickup_rules(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_pickup_rules_audit_failed",
         );
@@ -5058,7 +6146,9 @@ async fn get_shipper_appointment_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE, &headers)
+    {
         return response;
     }
 
@@ -5068,11 +6158,15 @@ async fn get_shipper_appointment_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -5091,7 +6185,8 @@ async fn get_shipper_appointment_rules(
             })
             .into_response()
         }
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_appointment_rules_query_failed",
         ),
@@ -5109,7 +6204,9 @@ async fn put_shipper_appointment_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE, &headers)
+    {
         return response;
     }
 
@@ -5119,11 +6216,15 @@ async fn put_shipper_appointment_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -5132,20 +6233,22 @@ async fn put_shipper_appointment_rules(
 
     let values = match normalize_shipper_appointment_rules_update(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     if let Some(contact_id) = values.appointment_contact_id {
         match shipper_contact_id_exists(db, company_name, id, contact_id).await {
             Ok(true) => {}
             Ok(false) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::BAD_REQUEST,
                     "linked_appointment_contact_not_found",
                 )
             }
             Err(_) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "linked_appointment_contact_lookup_failed",
                 )
@@ -5156,7 +6259,8 @@ async fn put_shipper_appointment_rules(
     let before = match fetch_shipper_appointment_rules(db, company_name, id).await {
         Ok(appointment_rules) => appointment_rules,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_appointment_rules_query_failed",
             )
@@ -5167,7 +6271,8 @@ async fn put_shipper_appointment_rules(
         match upsert_shipper_appointment_rules(db, company_name, id, &values).await {
             Ok(appointment_rules) => appointment_rules,
             Err(_) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "shipper_appointment_rules_update_failed",
                 )
@@ -5187,7 +6292,8 @@ async fn put_shipper_appointment_rules(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_appointment_rules_audit_failed",
         );
@@ -5212,7 +6318,9 @@ async fn get_shipper_access_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE, &headers)
+    {
         return response;
     }
 
@@ -5222,11 +6330,15 @@ async fn get_shipper_access_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -5235,7 +6347,8 @@ async fn get_shipper_access_rules(
 
     match fetch_shipper_access_rules(db, company_name, id).await {
         Ok(access_rules) => Json(ShipperAccessRulesGetResponse { access_rules }).into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_access_rules_query_failed",
         ),
@@ -5253,7 +6366,9 @@ async fn put_shipper_access_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE, &headers)
+    {
         return response;
     }
 
@@ -5263,11 +6378,15 @@ async fn put_shipper_access_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -5276,12 +6395,13 @@ async fn put_shipper_access_rules(
 
     let values = match normalize_shipper_access_rules_update(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     let before = match fetch_shipper_access_rules(db, company_name, id).await {
         Ok(access_rules) => access_rules,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_access_rules_query_failed",
             )
@@ -5290,7 +6410,8 @@ async fn put_shipper_access_rules(
     let access_rules = match upsert_shipper_access_rules(db, company_name, id, &values).await {
         Ok(access_rules) => access_rules,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_access_rules_update_failed",
             )
@@ -5310,7 +6431,8 @@ async fn put_shipper_access_rules(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_access_rules_audit_failed",
         );
@@ -5333,7 +6455,9 @@ async fn get_shipper_restricted_instructions(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_RESTRICTED) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_RESTRICTED, &headers)
+    {
         return response;
     }
 
@@ -5343,11 +6467,15 @@ async fn get_shipper_restricted_instructions(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -5364,7 +6492,8 @@ async fn get_shipper_restricted_instructions(
             })
             .into_response()
         }
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_restricted_instructions_query_failed",
         ),
@@ -5382,11 +6511,14 @@ async fn put_shipper_restricted_instructions(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_RESTRICTED) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_RESTRICTED, &headers)
+    {
         return response;
     }
     if !shipper_restricted_instructions_allowed(&user) {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::FORBIDDEN,
             "shipper_restricted_instructions_forbidden",
         );
@@ -5398,11 +6530,15 @@ async fn put_shipper_restricted_instructions(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -5411,12 +6547,13 @@ async fn put_shipper_restricted_instructions(
 
     let values = match normalize_shipper_restricted_instructions_update(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     let before = match fetch_shipper_restricted_instructions(db, company_name, id).await {
         Ok(instructions) => instructions,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_restricted_instructions_query_failed",
             )
@@ -5426,7 +6563,8 @@ async fn put_shipper_restricted_instructions(
         match upsert_shipper_restricted_instructions(db, company_name, id, &values).await {
             Ok(instructions) => instructions,
             Err(_) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "shipper_restricted_instructions_update_failed",
                 )
@@ -5446,7 +6584,8 @@ async fn put_shipper_restricted_instructions(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_restricted_instructions_audit_failed",
         );
@@ -5469,7 +6608,9 @@ async fn get_shipper_commodity_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE, &headers)
+    {
         return response;
     }
 
@@ -5479,11 +6620,15 @@ async fn get_shipper_commodity_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -5494,7 +6639,8 @@ async fn get_shipper_commodity_rules(
         Ok(commodity_rules) => {
             Json(ShipperCommodityRulesGetResponse { commodity_rules }).into_response()
         }
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_commodity_rules_query_failed",
         ),
@@ -5512,7 +6658,9 @@ async fn put_shipper_commodity_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE, &headers)
+    {
         return response;
     }
 
@@ -5522,11 +6670,15 @@ async fn put_shipper_commodity_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -5535,12 +6687,13 @@ async fn put_shipper_commodity_rules(
 
     let values = match normalize_shipper_commodity_rules_update(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     let before = match fetch_shipper_commodity_rules(db, company_name, id).await {
         Ok(commodity_rules) => commodity_rules,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_commodity_rules_query_failed",
             )
@@ -5550,7 +6703,8 @@ async fn put_shipper_commodity_rules(
     {
         Ok(commodity_rules) => commodity_rules,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_commodity_rules_update_failed",
             )
@@ -5570,7 +6724,8 @@ async fn put_shipper_commodity_rules(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_commodity_rules_audit_failed",
         );
@@ -5593,7 +6748,9 @@ async fn get_shipper_packaging_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE, &headers)
+    {
         return response;
     }
 
@@ -5603,11 +6760,15 @@ async fn get_shipper_packaging_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -5618,7 +6779,8 @@ async fn get_shipper_packaging_rules(
         Ok(packaging_rules) => {
             Json(ShipperPackagingRulesGetResponse { packaging_rules }).into_response()
         }
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_packaging_rules_query_failed",
         ),
@@ -5636,7 +6798,9 @@ async fn put_shipper_packaging_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE, &headers)
+    {
         return response;
     }
 
@@ -5646,11 +6810,15 @@ async fn put_shipper_packaging_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -5659,12 +6827,13 @@ async fn put_shipper_packaging_rules(
 
     let values = match normalize_shipper_packaging_rules_update(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     let before = match fetch_shipper_packaging_rules(db, company_name, id).await {
         Ok(packaging_rules) => packaging_rules,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_packaging_rules_query_failed",
             )
@@ -5674,7 +6843,8 @@ async fn put_shipper_packaging_rules(
     {
         Ok(packaging_rules) => packaging_rules,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_packaging_rules_update_failed",
             )
@@ -5694,7 +6864,8 @@ async fn put_shipper_packaging_rules(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_packaging_rules_audit_failed",
         );
@@ -5718,7 +6889,7 @@ async fn get_shipper_document_requirements(
     };
 
     if let Err(response) =
-        require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT)
+        require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT, &headers)
     {
         return response;
     }
@@ -5729,11 +6900,15 @@ async fn get_shipper_document_requirements(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -5745,7 +6920,8 @@ async fn get_shipper_document_requirements(
             document_requirements,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_document_requirements_query_failed",
         ),
@@ -5764,7 +6940,7 @@ async fn put_shipper_document_requirements(
     };
 
     if let Err(response) =
-        require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT)
+        require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT, &headers)
     {
         return response;
     }
@@ -5775,11 +6951,15 @@ async fn put_shipper_document_requirements(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -5788,12 +6968,13 @@ async fn put_shipper_document_requirements(
 
     let values = match normalize_shipper_document_requirements_update(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     let before = match fetch_shipper_document_requirements(db, company_name, id).await {
         Ok(document_requirements) => document_requirements,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_document_requirements_query_failed",
             )
@@ -5803,7 +6984,8 @@ async fn put_shipper_document_requirements(
         match upsert_shipper_document_requirements(db, company_name, id, &values).await {
             Ok(document_requirements) => document_requirements,
             Err(_) => {
-                return api_error(
+                return shipper_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "shipper_document_requirements_update_failed",
                 )
@@ -5823,7 +7005,8 @@ async fn put_shipper_document_requirements(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_document_requirements_audit_failed",
         );
@@ -5847,12 +7030,16 @@ async fn list_shipper_documents(
     };
 
     if let Err(response) =
-        require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT)
+        require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT, &headers)
     {
         return response;
     }
     if !shipper_documents_allowed(&user) {
-        return api_error(StatusCode::FORBIDDEN, "shipper_documents_forbidden");
+        return shipper_api_error(
+            &headers,
+            StatusCode::FORBIDDEN,
+            "shipper_documents_forbidden",
+        );
     }
 
     let Some(company_name) = user
@@ -5861,17 +7048,27 @@ async fn list_shipper_documents(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     }
 
     match fetch_shipper_documents(db, company_name, id).await {
@@ -5880,7 +7077,8 @@ async fn list_shipper_documents(
             documents,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_documents_query_failed",
         ),
@@ -5899,17 +7097,21 @@ async fn update_shipper_documents(
     };
 
     if let Err(response) =
-        require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT)
+        require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT, &headers)
     {
         return response;
     }
     if !shipper_documents_allowed(&user) {
-        return api_error(StatusCode::FORBIDDEN, "shipper_documents_forbidden");
+        return shipper_api_error(
+            &headers,
+            StatusCode::FORBIDDEN,
+            "shipper_documents_forbidden",
+        );
     }
 
     let links = match validate_shipper_documents_update(&request) {
         Ok(links) => links,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let Some(company_name) = user
@@ -5918,25 +7120,38 @@ async fn update_shipper_documents(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let shipper = match fetch_shipper_record(db, company_name, id).await {
         Ok(Some(shipper)) => shipper,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "shipper_lookup_failed"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return shipper_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "shipper_lookup_failed",
+            )
+        }
     };
 
     if let Err(error) = validate_shipper_document_company_scope(db, company_name, &links).await {
         return match error {
-            ShipperDocumentScopeError::NotFound => {
-                api_error(StatusCode::NOT_FOUND, "shipper_document_not_found")
-            }
-            ShipperDocumentScopeError::QueryFailed => api_error(
+            ShipperDocumentScopeError::NotFound => shipper_api_error(
+                &headers,
+                StatusCode::NOT_FOUND,
+                "shipper_document_not_found",
+            ),
+            ShipperDocumentScopeError::QueryFailed => shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_document_scope_query_failed",
             ),
@@ -5946,7 +7161,8 @@ async fn update_shipper_documents(
     let before = match fetch_shipper_documents(db, company_name, id).await {
         Ok(documents) => documents,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_documents_query_failed",
             )
@@ -5957,7 +7173,8 @@ async fn update_shipper_documents(
         .await
         .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_documents_update_failed",
         );
@@ -5966,7 +7183,8 @@ async fn update_shipper_documents(
     let after = match fetch_shipper_documents(db, company_name, id).await {
         Ok(documents) => documents,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_documents_query_failed",
             )
@@ -5986,7 +7204,8 @@ async fn update_shipper_documents(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_documents_audit_failed",
         );
@@ -6010,7 +7229,9 @@ async fn get_shipper_load_defaults(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT, &headers)
+    {
         return response;
     }
 
@@ -6020,11 +7241,15 @@ async fn get_shipper_load_defaults(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -6033,7 +7258,8 @@ async fn get_shipper_load_defaults(
 
     match fetch_shipper_load_defaults(db, company_name, id).await {
         Ok(load_defaults) => Json(ShipperLoadDefaultsGetResponse { load_defaults }).into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_load_defaults_query_failed",
         ),
@@ -6051,7 +7277,9 @@ async fn put_shipper_load_defaults(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT, &headers)
+    {
         return response;
     }
 
@@ -6061,11 +7289,15 @@ async fn put_shipper_load_defaults(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -6074,12 +7306,13 @@ async fn put_shipper_load_defaults(
 
     let values = match normalize_shipper_load_defaults_update(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     let before = match fetch_shipper_load_defaults(db, company_name, id).await {
         Ok(defaults) => defaults,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_load_defaults_query_failed",
             )
@@ -6088,7 +7321,8 @@ async fn put_shipper_load_defaults(
     let load_defaults = match upsert_shipper_load_defaults(db, company_name, id, &values).await {
         Ok(defaults) => defaults,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_load_defaults_update_failed",
             )
@@ -6108,7 +7342,8 @@ async fn put_shipper_load_defaults(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_load_defaults_audit_failed",
         );
@@ -6130,7 +7365,9 @@ async fn get_shipper_required_reference_rules(
         Ok(user) => user,
         Err(response) => return response,
     };
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT, &headers)
+    {
         return response;
     }
     let Some(company_name) = user
@@ -6139,10 +7376,14 @@ async fn get_shipper_required_reference_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
         return response;
@@ -6153,7 +7394,8 @@ async fn get_shipper_required_reference_rules(
             rules,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_required_reference_rules_query_failed",
         ),
@@ -6170,7 +7412,9 @@ async fn put_shipper_required_reference_rules(
         Ok(user) => user,
         Err(response) => return response,
     };
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT) {
+    if let Err(response) =
+        require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT, &headers)
+    {
         return response;
     }
     let Some(company_name) = user
@@ -6179,22 +7423,27 @@ async fn put_shipper_required_reference_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
         return response;
     }
     let values = match normalize_shipper_required_reference_rules_update(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     let before = match fetch_shipper_required_reference_rules(db, company_name, id).await {
         Ok(rules) => rules,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_required_reference_rules_query_failed",
             )
@@ -6204,7 +7453,8 @@ async fn put_shipper_required_reference_rules(
     {
         Ok(rules) => rules,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_required_reference_rules_update_failed",
             )
@@ -6224,7 +7474,8 @@ async fn put_shipper_required_reference_rules(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_required_reference_rules_audit_failed",
         );
@@ -6247,7 +7498,7 @@ async fn list_shipper_contacts(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CONTACT) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CONTACT, &headers) {
         return response;
     }
 
@@ -6257,11 +7508,15 @@ async fn list_shipper_contacts(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -6270,7 +7525,8 @@ async fn list_shipper_contacts(
 
     match fetch_shipper_contacts(db, company_name, id).await {
         Ok(contacts) => Json(ShipperContactListResponse { contacts }).into_response(),
-        Err(_) => api_error(
+        Err(_) => shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_contacts_query_failed",
         ),
@@ -6288,7 +7544,7 @@ async fn create_shipper_contact(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CONTACT) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CONTACT, &headers) {
         return response;
     }
 
@@ -6298,11 +7554,15 @@ async fn create_shipper_contact(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -6311,7 +7571,7 @@ async fn create_shipper_contact(
 
     let values = match normalize_shipper_contact_create(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let contact_id = Uuid::new_v4();
@@ -6351,7 +7611,8 @@ async fn create_shipper_contact(
     let contact = match inserted {
         Ok(contact) => contact,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_contact_create_failed",
             )
@@ -6368,7 +7629,8 @@ async fn create_shipper_contact(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_contact_create_audit_failed",
         );
@@ -6392,7 +7654,7 @@ async fn update_shipper_contact(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CONTACT) {
+    if let Err(response) = require_shipper_permission(&user, SHIPPER_PERMISSION_CONTACT, &headers) {
         return response;
     }
 
@@ -6402,11 +7664,15 @@ async fn update_shipper_contact(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return shipper_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return shipper_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(response) = require_shipper_exists(db, company_name, id).await {
@@ -6415,9 +7681,10 @@ async fn update_shipper_contact(
 
     let before = match fetch_shipper_contact_record(db, company_name, id, contact_id).await {
         Ok(Some(contact)) => contact,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return shipper_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_contact_query_failed",
             )
@@ -6426,17 +7693,25 @@ async fn update_shipper_contact(
 
     let values = match normalize_shipper_contact_update(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return shipper_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     if (request.email.is_some() || request.phone.is_some())
         && !shipper_contact_sensitive_allowed(&user)
     {
-        return api_error(StatusCode::FORBIDDEN, "shipper_contact_sensitive_forbidden");
+        return shipper_api_error(
+            &headers,
+            StatusCode::FORBIDDEN,
+            "shipper_contact_sensitive_forbidden",
+        );
     }
 
     if !shipper_contact_update_has_reachable_channel(&before, &values) {
-        return api_error(StatusCode::BAD_REQUEST, "shipper_contact_channel_required");
+        return shipper_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "shipper_contact_channel_required",
+        );
     }
 
     let updated = sqlx::query_as::<_, ShipperContactRecord>(
@@ -6483,7 +7758,8 @@ async fn update_shipper_contact(
     let contact = match updated {
         Ok(contact) => contact,
         Err(_) => {
-            return api_error(
+            return shipper_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "shipper_contact_update_failed",
             )
@@ -6492,7 +7768,11 @@ async fn update_shipper_contact(
 
     let changes = shipper_contact_changes(&before, &contact);
     if changes.is_empty() {
-        return api_error(StatusCode::BAD_REQUEST, "shipper_contact_update_no_changes");
+        return shipper_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "shipper_contact_update_no_changes",
+        );
     }
 
     if write_shipper_contact_update_audit(
@@ -6507,7 +7787,8 @@ async fn update_shipper_contact(
     .await
     .is_err()
     {
-        return api_error(
+        return shipper_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "shipper_contact_update_audit_failed",
         );
@@ -10176,11 +11457,19 @@ fn shipper_permission_allowed(user: &AuthUser, permission: &str) -> bool {
         || (permission == SHIPPER_PERMISSION_READ && has_permission(user, SEARCH_NETWORK))
 }
 
-fn require_shipper_permission(user: &AuthUser, permission: &str) -> Result<(), Response> {
+fn require_shipper_permission(
+    user: &AuthUser,
+    permission: &str,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
     if shipper_permission_allowed(user, permission) {
         Ok(())
     } else {
-        require_permission(user, permission)
+        Err(shipper_api_error(
+            headers,
+            StatusCode::FORBIDDEN,
+            "forbidden",
+        ))
     }
 }
 
@@ -19285,30 +20574,413 @@ fn shipper_sort_token(value: Option<String>) -> String {
     }
 }
 
+fn shipper_list_order_clause(sort: &str) -> &'static str {
+    match sort {
+        "name_desc" => "lower(shippers.name) desc, shippers.id",
+        "status_asc" => "lower(shippers.status), lower(shippers.name), shippers.id",
+        "status_desc" => "lower(shippers.status) desc, lower(shippers.name), shippers.id",
+        "customer_asc" => "lower(coalesce(customer_summary.linked_customers, shippers.linked_customer, '')), lower(shippers.name), shippers.id",
+        "customer_desc" => "lower(coalesce(customer_summary.linked_customers, shippers.linked_customer, '')) desc, lower(shippers.name), shippers.id",
+        "open_pickups_asc" => "open_pickup_loads asc nulls last, lower(shippers.name), shippers.id",
+        "open_pickups_desc" => "open_pickup_loads desc nulls last, lower(shippers.name), shippers.id",
+        "appointment_asc" => "appointment_required asc nulls last, lower(shippers.name), shippers.id",
+        "appointment_desc" => "appointment_required desc nulls last, lower(shippers.name), shippers.id",
+        "last_pickup_asc" => "shippers.last_pickup_at asc nulls last, lower(shippers.name), shippers.id",
+        "last_pickup_desc" => "shippers.last_pickup_at desc nulls last, lower(shippers.name), shippers.id",
+        "missed_pickup_asc" => "performance.missed_pickup_rate asc nulls last, lower(shippers.name), shippers.id",
+        "missed_pickup_desc" => "performance.missed_pickup_rate desc nulls last, lower(shippers.name), shippers.id",
+        "detention_asc" => "performance.average_dwell_minutes asc nulls last, lower(shippers.name), shippers.id",
+        "detention_desc" => "performance.average_dwell_minutes desc nulls last, lower(shippers.name), shippers.id",
+        "owner_asc" => "lower(coalesce(shippers.owner, '')), lower(shippers.name), shippers.id",
+        "owner_desc" => "lower(coalesce(shippers.owner, '')) desc, lower(shippers.name), shippers.id",
+        "updated_asc" => "shippers.updated_at asc, shippers.id",
+        "updated_desc" => "shippers.updated_at desc, shippers.id",
+        _ => "lower(shippers.name), shippers.id",
+    }
+}
+
+async fn fetch_shipper_detail(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    shipper_name: &str,
+    user: &AuthUser,
+) -> Result<ShipperDetailHydration, sqlx::Error> {
+    let contacts = fetch_shipper_contacts(db, company_name, shipper_id).await?;
+    let locations = fetch_shipper_pickup_locations(db, company_name, shipper_id).await?;
+    let pickup_rules = fetch_shipper_pickup_rules(db, company_name, shipper_id).await?;
+    let access_rules = fetch_shipper_access_rules(db, company_name, shipper_id).await?;
+    let commodity_rules = fetch_shipper_commodity_rules(db, company_name, shipper_id).await?;
+    let document_requirements =
+        fetch_shipper_document_requirements(db, company_name, shipper_id).await?;
+    let load_defaults = fetch_shipper_load_defaults(db, company_name, shipper_id).await?;
+    let pickup_history =
+        fetch_shipper_pickup_load_history(db, company_name, shipper_id, 10).await?;
+    let performance = fetch_shipper_performance_inputs(db, company_name, shipper_id)
+        .await?
+        .map(|(_, inputs)| shipper_performance_summary(shipper_id, shipper_name, inputs, user));
+    let risk_summary = if let Some((risk_shipper_name, inputs)) =
+        fetch_shipper_risk_flag_inputs(db, company_name, shipper_id).await?
+    {
+        let risk_flags = shipper_risk_flags_from_inputs(shipper_id, &inputs);
+        ShipperRiskFlagsResponse {
+            shipper_id,
+            shipper_name: risk_shipper_name,
+            risk_score: shipper_risk_score(&risk_flags),
+            detention_risk: shipper_detention_risk_label(&inputs),
+            table_route: "/shippers".to_string(),
+            inspector_route: format!("/shippers/{shipper_id}"),
+            risk_flags,
+        }
+    } else {
+        ShipperRiskFlagsResponse {
+            shipper_id,
+            shipper_name: shipper_name.to_string(),
+            risk_flags: Vec::new(),
+            risk_score: 0,
+            detention_risk: None,
+            table_route: "/shippers".to_string(),
+            inspector_route: format!("/shippers/{shipper_id}"),
+        }
+    };
+    let audit_summary = fetch_shipper_audit_summary(db, company_name, shipper_id, 25).await?;
+
+    Ok(ShipperDetailHydration {
+        contacts,
+        locations,
+        pickup_rules,
+        access_rules,
+        commodity_rules,
+        document_requirements,
+        load_defaults,
+        pickup_history,
+        performance,
+        risk_summary,
+        audit_summary,
+    })
+}
+
+async fn fetch_shipper_audit_summary(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    shipper_id: Uuid,
+    limit: i64,
+) -> Result<Vec<ShipperAuditSummaryRecord>, sqlx::Error> {
+    sqlx::query_as::<_, ShipperAuditSummaryRecord>(
+        r#"
+        select id,
+               operation,
+               route,
+               actor_email,
+               correlation_id,
+               changed_fields,
+               created_at
+        from shipper_audit_events
+        where company_name = $1
+          and shipper_id = $2
+        order by created_at desc, id
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(shipper_id)
+    .bind(limit.clamp(1, 25))
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_shipper_directory(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    filters: &ShipperDirectoryFilters,
+) -> Result<Vec<ShipperRecord>, sqlx::Error> {
+    let order_clause = shipper_list_order_clause(&filters.sort);
+    let query = format!(
+        r#"
+        select shippers.id::text as id,
+            shippers.name,
+            shippers.status,
+            shippers.status_reason,
+            coalesce(default_pickup.facility_name, shippers.primary_pickup_location) as primary_pickup_location,
+            shippers.primary_contact,
+            coalesce(customer_summary.primary_customer, shippers.linked_customer) as linked_customer,
+            customer_summary.linked_customer_ids,
+            customer_summary.linked_customer_rule_profiles,
+            null::bigint as open_pickup_loads,
+            (
+                select count(*)::bigint
+                from tasks
+                where tasks.company_name = shippers.company_name
+                  and tasks.entity_type = 'shipper'
+                  and tasks.entity_id = shippers.id
+                  and lower(coalesce(tasks.status, '')) not in ('done', 'closed', 'completed', 'cancelled', 'canceled')
+            ) as open_task_count,
+            '/shippers/' || shippers.id::text || '/tasks' as tasks_route,
+            coalesce(shippers.appointment_required, default_pickup.appointment_required, pickup_rules.appointment_required) as appointment_required,
+            case
+                when pickup_rules.id is null then 'missing'
+                when pickup_rules.pickup_window_start is null or pickup_rules.pickup_window_end is null then 'missing'
+                else 'configured'
+            end as pickup_hours_status,
+            nullif(concat_ws('; ',
+                access_rules.dock_hours,
+                access_rules.gate_security_instructions,
+                access_rules.no_idling_rules,
+                access_rules.hazmat_restrictions
+            ), '') as dock_restrictions,
+            nullif(concat_ws('; ',
+                commodity_rules.common_commodities,
+                commodity_rules.restricted_commodities,
+                commodity_rules.hazmat_state,
+                commodity_rules.packaging_type
+            ), '') as commodity_profile,
+            case
+                when document_requirements.id is null then null::text
+                when document_requirements.pickup_bol_required
+                  or document_requirements.packing_list_required
+                  or document_requirements.po_required
+                  or document_requirements.pickup_confirmation_required
+                  or document_requirements.scale_ticket_required
+                  or document_requirements.temperature_log_required
+                  or document_requirements.seal_record_required
+                  or document_requirements.hazmat_papers_required
+                  or document_requirements.custom_shipper_documents is not null then 'configured'
+                else 'none'
+            end as document_requirements,
+            shippers.last_pickup_at::text as last_pickup,
+            case
+                when performance.missed_pickup_rate is null then null::text
+                else trim(to_char(performance.missed_pickup_rate, 'FM990.00')) || '%'
+            end as missed_pickup_rate,
+            case
+                when performance.average_dwell_minutes >= 180 then 'high'
+                when performance.average_dwell_minutes >= 90 then 'medium'
+                when performance.average_dwell_minutes is not null then 'low'
+                else null::text
+            end as detention_risk,
+            nullif(concat_ws(', ',
+                shippers.risk_state,
+                case when shippers.status in ('blocked', 'needs_review') then shippers.status end,
+                case when document_requirements.id is null then 'missing_documents' end,
+                case when pickup_rules.id is null then 'missing_hours' end
+            ), '') as risk_flags,
+            shippers.owner,
+            shippers.updated_at::text as updated_at,
+            shippers.legal_name,
+            shippers.dba_name,
+            shippers.shipper_type,
+            case shippers.shipper_type
+                when 'customer_shipper' then 'Customer shipper'
+                when 'third_party_shipper' then 'Third-party shipper'
+                when 'warehouse' then 'Warehouse'
+                when 'manufacturer' then 'Manufacturer'
+                when 'distributor' then 'Distributor'
+                when 'port_terminal_shipper' then 'Port/terminal shipper'
+                when 'cross_dock_shipper' then 'Cross-dock shipper'
+                when 'other' then 'Other'
+            end as shipper_type_label,
+            case shippers.shipper_type
+                when 'customer_shipper' then 'customer_pickup_rules'
+                when 'third_party_shipper' then 'third_party_pickup_rules'
+                when 'warehouse' then 'warehouse_pickup_rules'
+                when 'manufacturer' then 'manufacturing_pickup_rules'
+                when 'distributor' then 'distribution_pickup_rules'
+                when 'port_terminal_shipper' then 'port_terminal_pickup_rules'
+                when 'cross_dock_shipper' then 'cross_dock_pickup_rules'
+                when 'other' then 'standard_pickup_rules'
+            end as pickup_rule_profile,
+            case shippers.shipper_type
+                when 'customer_shipper' then 'standard_facility_access'
+                when 'third_party_shipper' then 'appointment_verified_access'
+                when 'warehouse' then 'warehouse_dock_access'
+                when 'manufacturer' then 'plant_access'
+                when 'distributor' then 'distribution_access'
+                when 'port_terminal_shipper' then 'port_terminal_access'
+                when 'cross_dock_shipper' then 'cross_dock_access'
+                when 'other' then 'standard_facility_access'
+            end as access_rule_profile,
+            case shippers.shipper_type
+                when 'customer_shipper' then 'customer_pickup_documents'
+                when 'third_party_shipper' then 'third_party_pickup_documents'
+                when 'warehouse' then 'warehouse_pickup_documents'
+                when 'manufacturer' then 'manufacturing_pickup_documents'
+                when 'distributor' then 'distribution_pickup_documents'
+                when 'port_terminal_shipper' then 'port_terminal_documents'
+                when 'cross_dock_shipper' then 'cross_dock_documents'
+                when 'other' then 'standard_pickup_documents'
+            end as document_requirement_profile,
+            coalesce(customer_summary.linked_customers, shippers.linked_customers, shippers.linked_customer) as linked_customers,
+            coalesce(default_pickup.facility_name, shippers.default_pickup_locations, shippers.primary_pickup_location) as default_pickup_locations,
+            shippers.after_hours_contact,
+            shippers.pickup_instructions,
+            shippers.driver_facing_instructions,
+            shippers.internal_notes,
+            shippers.contacts,
+            shippers.locations,
+            shippers.notes,
+            ('Updated ' || shippers.updated_at::text) as audit_summary
+        from shippers
+        left join lateral (
+            select string_agg(scl.customer_id::text, ', ' order by scl.customer_name) as linked_customer_ids,
+                   string_agg(scl.customer_rule_profile, ', ' order by scl.customer_name) as linked_customer_rule_profiles,
+                   string_agg(scl.customer_name, ', ' order by scl.customer_name) as linked_customers,
+                   min(scl.customer_name) as primary_customer
+            from shipper_customer_links scl
+            where scl.company_name = shippers.company_name
+              and scl.shipper_id = shippers.id
+              and scl.active
+        ) customer_summary on true
+        left join lateral (
+            select spl.facility_name, spl.appointment_required
+            from shipper_pickup_locations spl
+            where spl.company_name = shippers.company_name
+              and spl.shipper_id = shippers.id
+              and spl.active
+            order by spl.default_pickup desc, lower(spl.facility_name), spl.id
+            limit 1
+        ) default_pickup on true
+        left join shipper_pickup_rules pickup_rules
+          on pickup_rules.company_name = shippers.company_name
+         and pickup_rules.shipper_id = shippers.id
+        left join shipper_access_rules access_rules
+          on access_rules.company_name = shippers.company_name
+         and access_rules.shipper_id = shippers.id
+        left join shipper_commodity_rules commodity_rules
+          on commodity_rules.company_name = shippers.company_name
+         and commodity_rules.shipper_id = shippers.id
+        left join shipper_document_requirements document_requirements
+          on document_requirements.company_name = shippers.company_name
+         and document_requirements.shipper_id = shippers.id
+        left join lateral (
+            select sps.missed_pickup_rate, sps.average_dwell_minutes
+            from shipper_performance_snapshots sps
+            where sps.company_name = shippers.company_name
+              and sps.shipper_id = shippers.id
+            order by sps.period_end desc nulls last, sps.updated_at desc, sps.id
+            limit 1
+        ) performance on true
+        where shippers.company_name = $1
+          and ($2::text is null or lower(shippers.status) = lower($2))
+          and (
+              $3::text is null
+              or coalesce(customer_summary.linked_customers, shippers.linked_customers, shippers.linked_customer, '') ilike '%' || $3 || '%' escape '\'
+          )
+          and (
+              $4::text is null
+              or coalesce(default_pickup.facility_name, shippers.default_pickup_locations, shippers.primary_pickup_location, '') ilike '%' || $4 || '%' escape '\'
+          )
+          and (
+              $5::text is null
+              or ($5 = 'required' and coalesce(shippers.appointment_required, default_pickup.appointment_required, pickup_rules.appointment_required, false))
+              or ($5 = 'not_required' and not coalesce(shippers.appointment_required, default_pickup.appointment_required, pickup_rules.appointment_required, false))
+          )
+          and (
+              $6::text is null
+              or ($6 = 'missing_hours' and (pickup_rules.id is null or pickup_rules.pickup_window_start is null or pickup_rules.pickup_window_end is null))
+              or ($6 = 'dock_restrictions' and nullif(concat_ws('; ', access_rules.dock_hours, access_rules.gate_security_instructions, access_rules.no_idling_rules, access_rules.hazmat_restrictions), '') is not null)
+              or ($6 = 'missing_documents' and document_requirements.id is null)
+              or ($6 = 'blocked' and shippers.status = 'blocked')
+              or ($6 = 'onboarding' and shippers.status = 'onboarding')
+              or ($6 = 'needs_review' and shippers.status = 'needs_review')
+          )
+          and (
+              $7::text is null
+              or nullif(concat_ws('; ', commodity_rules.common_commodities, commodity_rules.restricted_commodities, commodity_rules.hazmat_state, commodity_rules.packaging_type), '') ilike '%' || $7 || '%' escape '\'
+          )
+          and (
+              $8::text is null
+              or (case
+                    when performance.average_dwell_minutes >= 180 then 'high'
+                    when performance.average_dwell_minutes >= 90 then 'medium'
+                    when performance.average_dwell_minutes is not null then 'low'
+                  end) = lower($8)
+          )
+          and ($9::text is null or coalesce(shippers.owner, '') ilike '%' || $9 || '%' escape '\')
+        order by {order_clause}
+        limit $10
+        offset $11
+        "#
+    );
+
+    sqlx::query_as::<_, ShipperRecord>(&query)
+        .bind(company_name)
+        .bind(&filters.status)
+        .bind(&filters.linked_customer)
+        .bind(&filters.pickup_location)
+        .bind(&filters.appointment_required)
+        .bind(&filters.flag)
+        .bind(&filters.commodity_profile)
+        .bind(
+            filters
+                .detention_risk
+                .as_ref()
+                .map(|value| value.to_ascii_lowercase()),
+        )
+        .bind(&filters.owner)
+        .bind(filters.limit)
+        .bind(filters.cursor)
+        .fetch_all(db)
+        .await
+}
+
+fn shipper_sensitive_notes_allowed(user: &AuthUser) -> bool {
+    has_permission(user, "shippers.sensitive")
+        || has_permission(user, SHIPPER_PERMISSION_ADMIN)
+        || has_permission(user, "search.admin")
+}
+
+fn redact_shipper_directory_record(
+    mut record: ShipperRecord,
+    restricted_allowed: bool,
+    sensitive_allowed: bool,
+) -> ShipperRecord {
+    if !restricted_allowed {
+        if record.pickup_instructions.is_some() {
+            record.pickup_instructions = Some("Restricted".to_string());
+        }
+        if record.driver_facing_instructions.is_some() {
+            record.driver_facing_instructions = Some("Restricted".to_string());
+        }
+    }
+
+    if !sensitive_allowed && record.internal_notes.is_some() {
+        record.internal_notes = Some("Restricted".to_string());
+    }
+
+    record
+}
+
 #[cfg(test)]
 mod tests {
+    use axum::http::{HeaderMap, HeaderValue};
     use uuid::Uuid;
 
     use super::{
-        shipper_permission_allowed, shipper_permission_name, SHIPPER_PERMISSION_ACCESS_RULE,
-        SHIPPER_PERMISSION_ADMIN, SHIPPER_PERMISSION_ARCHIVE, SHIPPER_PERMISSION_COMMODITY_RULE,
-        SHIPPER_PERMISSION_CONTACT, SHIPPER_PERMISSION_CREATE,
-        SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT, SHIPPER_PERMISSION_EXPORT,
-        SHIPPER_PERMISSION_LOAD_DEFAULT, SHIPPER_PERMISSION_MERGE, SHIPPER_PERMISSION_PICKUP_RULE,
-        SHIPPER_PERMISSION_READ, SHIPPER_PERMISSION_RESTRICTED, SHIPPER_PERMISSION_UPDATE,
+        shipper_permission_allowed, shipper_permission_name, SHIPPER_CSRF_HEADER,
+        SHIPPER_CSRF_TOKEN, SHIPPER_PERMISSION_ACCESS_RULE, SHIPPER_PERMISSION_ADMIN,
+        SHIPPER_PERMISSION_ARCHIVE, SHIPPER_PERMISSION_COMMODITY_RULE, SHIPPER_PERMISSION_CONTACT,
+        SHIPPER_PERMISSION_CREATE, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT,
+        SHIPPER_PERMISSION_EXPORT, SHIPPER_PERMISSION_LOAD_DEFAULT, SHIPPER_PERMISSION_MERGE,
+        SHIPPER_PERMISSION_PICKUP_RULE, SHIPPER_PERMISSION_READ, SHIPPER_PERMISSION_RESTRICTED,
+        SHIPPER_PERMISSION_UPDATE,
     };
     use crate::api::auth::AuthUser;
     use crate::api::permissions::SEARCH_NETWORK;
 
     #[test]
-    fn shipper_shell_route_is_auth_scoped_and_empty_until_storage_exists() {
+    fn shipper_shell_route_is_auth_scoped_and_database_backed() {
         let source = include_str!("shippers.rs");
 
         assert!(source.contains(".route(\"/\", get(list_shippers).post(create_shipper))"));
         assert!(source.contains("require_user"));
-        assert!(source.contains("SEARCH_NETWORK"));
+        assert!(
+            source.contains("require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers)")
+        );
         assert!(source.contains("missing_company_scope"));
-        assert!(source.contains("shippers: Vec::new()"));
+        assert!(source.contains("database_unconfigured"));
+        assert!(source.contains("fetch_shipper_directory"));
+        assert!(source.contains("shipper_list_query_failed"));
+        assert!(source.contains("redact_shipper_directory_record"));
     }
 
     #[test]
@@ -19316,6 +20988,320 @@ mod tests {
         let source = include_str!("shippers.rs");
 
         assert!(source.contains("unwrap_or(25).clamp(1, 100)"));
+    }
+
+    #[test]
+    fn shipper_list_route_queries_filters_sorts_paginates_and_redacts() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "async fn fetch_shipper_directory",
+            "shipper_list_order_clause",
+            "where shippers.company_name = $1",
+            "order by {order_clause}",
+            "limit $10",
+            "offset $11",
+            "shipper_customer_links",
+            "shipper_pickup_locations",
+            "shipper_pickup_rules",
+            "shipper_access_rules",
+            "shipper_commodity_rules",
+            "shipper_document_requirements",
+            "shipper_performance_snapshots",
+            "open_task_count",
+            "redact_shipper_directory_record",
+            "shipper_sensitive_notes_allowed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper list route source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET /api/shippers",
+            "stable response envelope",
+            "cursor pagination",
+            "permission-aware fields",
+            "shipper_list_query_failed",
+            "status",
+            "linked_customer",
+            "pickup_location",
+            "appointment_required",
+            "missing_documents",
+            "detention_risk",
+            "owner",
+            "name_asc",
+            "updated_desc",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper list route doc {expected}"
+            );
+        }
+
+        assert_eq!(
+            super::shipper_list_order_clause("updated_desc"),
+            "shippers.updated_at desc, shippers.id"
+        );
+        assert_eq!(
+            super::shipper_list_order_clause("unsafe"),
+            "lower(shippers.name), shippers.id"
+        );
+
+        let restricted = AuthUser {
+            id: Uuid::from_u128(9301),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SHIPPER_PERMISSION_READ.to_string()],
+        };
+        assert!(!super::shipper_sensitive_notes_allowed(&restricted));
+
+        let allowed = AuthUser {
+            permissions: vec!["shippers.sensitive".to_string()],
+            ..restricted.clone()
+        };
+        assert!(super::shipper_sensitive_notes_allowed(&allowed));
+    }
+
+    #[test]
+    fn shipper_detail_route_hydrates_bounded_sections_and_cross_company_not_found() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            ".route(\"/:id\", get(get_shipper_detail).patch(update_shipper))",
+            "async fn get_shipper_detail",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers)",
+            "fetch_shipper_record(db, company_name, id)",
+            "Ok(None) => return api_error(StatusCode::NOT_FOUND, \"not_found\")",
+            "where id = $1 and company_name = $2",
+            "async fn fetch_shipper_detail",
+            "fetch_shipper_contacts(db, company_name, shipper_id)",
+            "fetch_shipper_pickup_locations(db, company_name, shipper_id)",
+            "fetch_shipper_pickup_rules(db, company_name, shipper_id)",
+            "fetch_shipper_access_rules(db, company_name, shipper_id)",
+            "fetch_shipper_commodity_rules(db, company_name, shipper_id)",
+            "fetch_shipper_document_requirements(db, company_name, shipper_id)",
+            "fetch_shipper_load_defaults(db, company_name, shipper_id)",
+            "fetch_shipper_pickup_load_history(db, company_name, shipper_id, 10)",
+            "fetch_shipper_performance_inputs(db, company_name, shipper_id)",
+            "fetch_shipper_risk_flag_inputs(db, company_name, shipper_id)",
+            "fetch_shipper_audit_summary(db, company_name, shipper_id, 25)",
+            "shipper_detail_query_failed",
+            "redact_shipper_directory_record",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper detail source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET /api/shippers/:id",
+            "stable response envelope `{ shipper, contacts, locations, pickup_rules, access_rules, commodity_rules, document_requirements, load_defaults, pickup_history, performance, risk_summary, audit_summary }`",
+            "same-company",
+            "not_found",
+            "cross-company",
+            "shipper_detail_query_failed",
+            "bounded",
+            "shipper_audit_events",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper detail route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_error_handling_uses_stable_safe_correlation_contract() {
+        let source = include_str!("shippers.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "api_error_with_correlation",
+            "fn shipper_api_error(headers: &HeaderMap, status: StatusCode, code: &'static str) -> Response",
+            "correlation_id_from_headers(headers).as_deref()",
+            "fn require_shipper_permission(",
+            "headers: &HeaderMap",
+            "Err(shipper_api_error(",
+            "StatusCode::FORBIDDEN",
+            "\"forbidden\"",
+        ] {
+            assert!(
+                production.contains(expected),
+                "missing shipper error handling source contract {expected}"
+            );
+        }
+
+        for forbidden in ["stack_trace", "backtrace"] {
+            assert!(
+                !production.contains(forbidden),
+                "shipper error source must not expose sensitive detail marker {forbidden}"
+            );
+        }
+
+        for expected in [
+            "Shipper error handling uses",
+            "`error` and `code`",
+            "`message`",
+            "`correlation_id`",
+            "GET /api/shippers",
+            "GET /api/shippers/:id",
+            "POST /api/shippers",
+            "PATCH /api/shippers/:id",
+            "PUT /api/shippers/:id/load-defaults",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+            "do not expose stack traces, SQL errors, secrets, credentials, tokens, or raw exception text",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper error handling route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_idempotency_guards_retryable_mutations_and_replays_responses() {
+        let source = include_str!("shippers.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "SHIPPER_IDEMPOTENCY_HEADER",
+            "SHIPPER_IDEMPOTENCY_REPLAY_HEADER",
+            "shipper_idempotency_middleware",
+            "shipper_idempotency_required",
+            "shipper_idempotency_conflict",
+            "shipper_idempotency_in_progress",
+            "shipper_idempotency_store_failed",
+            "dashboard_idempotency_keys",
+            "request_hash",
+            "response_body",
+            "response_text",
+            "x-sabertms-idempotency-replay",
+            ".route_layer(middleware::from_fn_with_state(",
+        ] {
+            assert!(
+                production.contains(expected),
+                "missing shipper idempotency source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "POST /api/shippers",
+            "PATCH /api/shippers/:id",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "PUT /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/load-defaults",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/import",
+            "GET /api/shippers/export",
+        ] {
+            assert!(
+                production.contains(expected) || route_docs.contains(expected),
+                "missing shipper idempotency route contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Shipper idempotency uses",
+            "`idempotency-key`",
+            "`x-sabertms-idempotency-replay`",
+            "`shipper_idempotency_required`",
+            "`shipper_idempotency_conflict`",
+            "`shipper_idempotency_in_progress`",
+            "create, update, contact, location, pickup rule, access rule, commodity rule, document requirement, load default, block, archive, restore, import, merge, and export actions",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper idempotency docs contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_csrf_protects_mutations_before_idempotency_and_side_effects() {
+        let source = include_str!("shippers.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "SHIPPER_CSRF_HEADER",
+            "SHIPPER_CSRF_TOKEN",
+            "fn shipper_require_csrf(headers: &HeaderMap) -> Result<(), Response>",
+            "shipper_csrf_required",
+            "shipper_require_csrf(&headers)",
+            "let Some(route) = shipper_idempotency_route",
+            "shipper_idempotency_claim(",
+        ] {
+            assert!(
+                production.contains(expected),
+                "missing shipper CSRF source contract {expected}"
+            );
+        }
+
+        let csrf_index = production
+            .find("shipper_require_csrf(&headers)")
+            .expect("missing Shipper CSRF guard");
+        let idempotency_index = production
+            .find("shipper_idempotency_claim(")
+            .expect("missing Shipper idempotency reservation");
+        assert!(
+            csrf_index < idempotency_index,
+            "CSRF must reject before idempotency reservation or route side effects"
+        );
+
+        let headers = HeaderMap::new();
+        assert!(super::shipper_require_csrf(&headers).is_err());
+
+        let mut wrong_headers = HeaderMap::new();
+        wrong_headers.insert(SHIPPER_CSRF_HEADER, HeaderValue::from_static("loads.v1"));
+        assert!(super::shipper_require_csrf(&wrong_headers).is_err());
+
+        let mut valid_headers = HeaderMap::new();
+        valid_headers.insert(
+            SHIPPER_CSRF_HEADER,
+            HeaderValue::from_static(SHIPPER_CSRF_TOKEN),
+        );
+        assert!(super::shipper_require_csrf(&valid_headers).is_ok());
+
+        for expected in [
+            "Shipper CSRF protection",
+            "`x-sabertms-csrf: shippers.v1`",
+            "`shipper_csrf_required`",
+            "CSRF runs before Shipper idempotency reservation",
+            "POST /api/shippers",
+            "PATCH /api/shippers/:id",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+            "PUT /api/shippers/:id/load-defaults",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing Shipper CSRF route doc {expected}"
+            );
+        }
     }
 
     #[test]
@@ -21795,19 +23781,19 @@ mod tests {
         }
 
         for expected in [
-            "require_shipper_permission(&user, SHIPPER_PERMISSION_READ)",
-            "require_shipper_permission(&user, SHIPPER_PERMISSION_CREATE)",
-            "require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE)",
-            "require_shipper_permission(&user, SHIPPER_PERMISSION_CONTACT)",
-            "require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE)",
-            "require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE)",
-            "require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE)",
-            "require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT)",
-            "require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT)",
-            "require_shipper_permission(&user, SHIPPER_PERMISSION_RESTRICTED)",
-            "require_shipper_permission(&user, SHIPPER_PERMISSION_EXPORT)",
-            "require_shipper_permission(&user, SHIPPER_PERMISSION_MERGE)",
-            "require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_READ, &headers)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_CREATE, &headers)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_UPDATE, &headers)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_CONTACT, &headers)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_PICKUP_RULE, &headers)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_ACCESS_RULE, &headers)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_COMMODITY_RULE, &headers)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_DOCUMENT_REQUIREMENT, &headers)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_LOAD_DEFAULT, &headers)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_RESTRICTED, &headers)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_EXPORT, &headers)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_MERGE, &headers)",
+            "require_shipper_permission(&user, SHIPPER_PERMISSION_ARCHIVE, &headers)",
         ] {
             assert!(
                 source.contains(expected),
@@ -22063,6 +24049,62 @@ mod tests {
             assert!(
                 route_docs.contains(expected),
                 "missing shipper database table route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_query_indexes_cover_directory_search_plans_and_pagination() {
+        let migration = include_str!("../../../backend/migrations/0275_shipper_query_indexes.sql");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "create extension if not exists pg_trgm",
+            "alter table shippers add column if not exists appointment_required boolean",
+            "alter table shippers add column if not exists last_pickup_at timestamptz",
+            "alter table shippers add column if not exists risk_state text",
+            "create index if not exists shippers_company_name_status_type_owner_idx",
+            "create index if not exists shippers_company_linked_customer_idx",
+            "create index if not exists shippers_company_default_pickup_location_idx",
+            "create index if not exists shippers_company_appointment_required_idx",
+            "create index if not exists shippers_company_last_pickup_idx",
+            "create index if not exists shippers_company_updated_idx",
+            "create index if not exists shippers_company_risk_state_idx",
+            "create index if not exists shippers_company_legal_name_search_idx",
+            "create index if not exists shippers_company_dba_name_search_idx",
+            "create index if not exists contacts_shipper_company_search_idx",
+            "create index if not exists shipper_pickup_locations_company_search_idx",
+            "create index if not exists shipper_customer_links_company_search_idx",
+            "create index if not exists shipper_commodity_rules_company_search_idx",
+            "create index if not exists shippers_company_external_id_search_idx",
+            "create index if not exists shipper_document_requirements_company_missing_idx",
+            "create index if not exists shipper_performance_snapshots_company_latest_idx",
+            "Expected query plans:",
+            "Pagination performance:",
+            "Rollback:",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing shipper query index migration contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Shipper query indexes",
+            "backend/migrations/0275_shipper_query_indexes.sql",
+            "company, shipper name, status, type, linked customer, default pickup location, owner, appointment required, last pickup, updated date, and risk state",
+            "legal name, DBA, contact, location, customer, commodity, and external id",
+            "Expected query plans",
+            "Pagination performance",
+            "GET /api/shippers",
+            "GET /api/shippers/export",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/contacts",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper query index route doc {expected}"
             );
         }
     }

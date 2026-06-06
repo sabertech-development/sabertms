@@ -420,7 +420,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
 }
 
 pub(super) fn api_error(status: StatusCode, code: &'static str) -> Response {
-    (status, Json(serde_json::json!({ "error": code }))).into_response()
+    api_error_body(status, code, None)
 }
 
 pub(super) fn api_error_with_correlation(
@@ -428,15 +428,43 @@ pub(super) fn api_error_with_correlation(
     code: &'static str,
     correlation_id: Option<&str>,
 ) -> Response {
-    let mut body = serde_json::json!({ "error": code });
-    if let Some(correlation_id) = correlation_id
+    api_error_body(status, code, correlation_id)
+}
+
+fn api_error_body(
+    status: StatusCode,
+    code: &'static str,
+    correlation_id: Option<&str>,
+) -> Response {
+    let correlation_id = if let Some(correlation_id) = correlation_id
         .map(str::trim)
         .filter(|correlation_id| !correlation_id.is_empty())
     {
-        body["correlation_id"] = serde_json::json!(correlation_id);
-    }
+        Some(correlation_id.to_string())
+    } else {
+        Some(Uuid::new_v4().to_string())
+    };
+
+    let body = serde_json::json!({
+        "error": code,
+        "code": code,
+        "message": api_error_message(status, code),
+        "correlation_id": correlation_id,
+    });
 
     (status, Json(body)).into_response()
+}
+
+fn api_error_message(status: StatusCode, code: &str) -> &'static str {
+    match code {
+        "authentication_required" | "invalid_session" | "invalid_credentials" => "Sign in again.",
+        "forbidden" | "missing_company_scope" => "Not permitted.",
+        "not_found" => "Not found.",
+        "database_unconfigured" => "Service unavailable.",
+        "rate_limited" => "Too many requests. Retry shortly.",
+        _ if status.is_client_error() => "Request could not be processed.",
+        _ => "Service unavailable.",
+    }
 }
 
 fn verify_password(password: &str, password_hash: &str) -> bool {
@@ -564,6 +592,22 @@ mod tests {
         );
 
         assert_eq!(read_session_cookie(&headers), Some("abc"));
+    }
+
+    #[test]
+    fn api_error_messages_are_stable_and_terse() {
+        assert_eq!(
+            api_error_message(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
+            "Service unavailable."
+        );
+        assert_eq!(
+            api_error_message(StatusCode::FORBIDDEN, "forbidden"),
+            "Not permitted."
+        );
+        assert_eq!(
+            api_error_message(StatusCode::BAD_REQUEST, "carrier_name_required"),
+            "Request could not be processed."
+        );
     }
 
     #[test]

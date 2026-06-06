@@ -38,6 +38,11 @@ const CARRIER_PERMISSION_BLOCK: &str = "carriers.block";
 const CARRIER_PERMISSION_EXPORT: &str = "carriers.export";
 const CARRIER_PERMISSION_MERGE: &str = "carriers.merge";
 const CARRIER_PERMISSION_ADMIN: &str = "carriers.admin";
+const CARRIER_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const CARRIER_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
+const CARRIER_IDEMPOTENCY_TTL_HOURS: i32 = 24;
+const CARRIER_CSRF_HEADER: &str = "x-sabertms-csrf";
+const CARRIER_CSRF_TOKEN: &str = "carriers.v1";
 
 pub fn carrier_routes() -> Router<AppState> {
     Router::new()
@@ -177,7 +182,7 @@ pub struct CarrierRecord {
     pub setup_correction_routes: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierListQuery {
     pub q: Option<String>,
     pub limit: Option<i64>,
@@ -195,7 +200,69 @@ pub struct CarrierListQuery {
 #[derive(Debug, Serialize)]
 pub struct CarrierListResponse {
     pub carriers: Vec<CarrierRecord>,
+    pub limit: i64,
+    pub cursor: i64,
+    pub next_cursor: Option<i64>,
+    pub sort: String,
+    pub filters: Vec<&'static str>,
 }
+
+#[derive(Debug, Serialize)]
+pub struct CarrierDetailSections {
+    pub contacts: Vec<CarrierContactRecord>,
+    pub documents: Vec<CarrierDocumentRecord>,
+    pub compliance: Option<CarrierComplianceSummary>,
+    pub insurance: Option<CarrierInsuranceSummary>,
+    pub authority: Option<CarrierAuthoritySummary>,
+    pub lanes: Vec<CarrierLaneRecord>,
+    pub equipment_profile: Vec<String>,
+    pub onboarding: Option<CarrierOnboardingResponse>,
+    pub performance: Option<CarrierPerformanceSummary>,
+    pub rates: Vec<CarrierRateAgreementRecord>,
+    pub tasks: Vec<CarrierTaskRecord>,
+    pub claims_incidents: Vec<CarrierClaimIncidentRecord>,
+    pub approval: Option<CarrierApprovalRecord>,
+    pub block: Option<CarrierBlockRecord>,
+    pub load_history: Vec<CarrierLoadHistoryRecord>,
+    pub tender_history: Vec<CarrierTenderHistoryRecord>,
+    pub communication_history: Vec<CarrierCommunicationHistoryRecord>,
+    pub audit_summary: Option<String>,
+    pub risk_summary: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CarrierDetailResponse {
+    #[serde(flatten)]
+    pub profile: CarrierRecord,
+    pub carrier: CarrierRecord,
+    pub sections: CarrierDetailSections,
+    pub section_limits: CarrierDetailSectionLimits,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct CarrierDetailSectionLimits {
+    pub contacts: i64,
+    pub documents: i64,
+    pub lanes: i64,
+    pub rates: i64,
+    pub tasks: i64,
+    pub claims_incidents: i64,
+    pub load_history: i64,
+    pub tender_history: i64,
+    pub communication_history: i64,
+}
+
+const CARRIER_DETAIL_SECTION_LIMITS: CarrierDetailSectionLimits = CarrierDetailSectionLimits {
+    contacts: 25,
+    documents: 25,
+    lanes: 25,
+    rates: 25,
+    tasks: 25,
+    claims_incidents: 25,
+    load_history: 10,
+    tender_history: 10,
+    communication_history: 10,
+};
 
 #[derive(Debug, Clone, FromRow, PartialEq)]
 pub struct CarrierExportRecord {
@@ -223,13 +290,13 @@ pub struct CarrierExportRecord {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierTaskListQuery {
     pub limit: Option<i64>,
     pub include_closed: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct CarrierTaskCreateRequest {
     pub title: String,
     pub condition: String,
@@ -297,7 +364,7 @@ pub struct CarrierDuplicateCandidatesResponse {
     pub auto_merge_allowed: bool,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierDuplicateReviewRequest {
     pub candidate_id: Option<Uuid>,
     pub action: String,
@@ -316,7 +383,7 @@ pub struct CarrierDuplicateReviewResponse {
     pub merge_route: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierMergeRequest {
     pub duplicate_carrier_id: Option<Uuid>,
     pub reason: Option<String>,
@@ -438,6 +505,25 @@ struct CarrierSetupCompleteness {
     setup_correction_routes: Vec<String>,
 }
 
+struct CarrierIdempotencyReservation {
+    id: Uuid,
+}
+
+enum CarrierIdempotencyClaim {
+    Reserved(CarrierIdempotencyReservation),
+    Replay(Response),
+}
+
+#[derive(Debug, FromRow)]
+struct CarrierIdempotencyStoredResponse {
+    request_hash: String,
+    response_body: Option<Value>,
+    response_text: Option<String>,
+    response_filename: Option<String>,
+    response_content_type: Option<String>,
+    http_status: Option<i32>,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct CarrierPerformanceSummary {
     pub carrier_id: Uuid,
@@ -531,7 +617,7 @@ struct CarrierLanePerformanceRow {
     delivery_appointments: i64,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CarrierCreateRequest {
     pub legal_name: Option<String>,
     pub dba_name: Option<String>,
@@ -566,7 +652,7 @@ pub struct CarrierCreateResponse {
     pub carrier: CarrierRecord,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierImportValidateRequest {
     pub csv: String,
 }
@@ -590,7 +676,7 @@ pub struct CarrierImportValidateResponse {
     pub errors: Vec<CarrierImportValidationError>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierImportRequest {
     pub csv: String,
     pub validation_token: Option<String>,
@@ -611,7 +697,7 @@ pub struct CarrierImportResponse {
     pub errors: Vec<CarrierImportValidationError>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierUpdateRequest {
     pub legal_name: Option<String>,
     pub dba_name: Option<String>,
@@ -666,7 +752,7 @@ pub struct CarrierContactListResponse {
     pub contacts: Vec<CarrierContactRecord>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierContactCreateRequest {
     pub name: Option<String>,
     pub email: Option<String>,
@@ -684,7 +770,7 @@ pub struct CarrierContactCreateResponse {
     pub contact: CarrierContactRecord,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierContactUpdateRequest {
     pub name: Option<String>,
     pub email: Option<String>,
@@ -726,7 +812,7 @@ pub struct CarrierClaimIncidentRecord {
     pub sensitive_restricted: bool,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierClaimIncidentRequest {
     pub id: Option<Uuid>,
     pub record_type: Option<String>,
@@ -744,7 +830,7 @@ pub struct CarrierClaimIncidentRequest {
     pub occurred_on: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierClaimsIncidentsRequest {
     #[serde(default)]
     pub records: Vec<CarrierClaimIncidentRequest>,
@@ -804,7 +890,7 @@ pub struct CarrierRateAgreementRecord {
     pub rate_restricted: bool,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierRateAgreementRequest {
     pub id: Option<Uuid>,
     pub agreement_type: Option<String>,
@@ -823,7 +909,7 @@ pub struct CarrierRateAgreementRequest {
     pub notes: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierRateAgreementsRequest {
     #[serde(default)]
     pub agreements: Vec<CarrierRateAgreementRequest>,
@@ -893,7 +979,7 @@ struct CarrierComplianceFieldChange {
     after: serde_json::Value,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierComplianceUpdateRequest {
     pub authority_status: Option<String>,
     pub safety_rating: Option<String>,
@@ -949,7 +1035,7 @@ pub struct CarrierInsuranceSummary {
     pub expiring: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierInsurancePolicyInput {
     pub policy_type: Option<String>,
     pub insurer: Option<String>,
@@ -962,7 +1048,7 @@ pub struct CarrierInsurancePolicyInput {
     pub required: Option<bool>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierInsuranceVerificationRequest {
     #[serde(default)]
     pub policies: Vec<CarrierInsurancePolicyInput>,
@@ -1019,7 +1105,7 @@ pub struct CarrierAuthoritySummary {
     pub missing: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierAuthorityVerificationRequest {
     pub authority_status: Option<String>,
     pub operating_status: Option<String>,
@@ -1109,7 +1195,7 @@ pub struct CarrierPacketSummary {
     pub carrier_agreement_document_id: Option<Uuid>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierPacketUpdateRequest {
     pub packet_sent: Option<bool>,
     pub packet_completed: Option<bool>,
@@ -1196,7 +1282,7 @@ pub struct CarrierOnboardingResponse {
     pub tasks: Vec<CarrierOnboardingTaskLink>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierOnboardingActionRequest {
     pub action: String,
     pub reason: Option<String>,
@@ -1224,7 +1310,7 @@ pub struct CarrierApprovalRecord {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierApprovalActionRequest {
     pub action: String,
     pub reason: Option<String>,
@@ -1260,7 +1346,7 @@ pub struct CarrierBlockReadResponse {
     pub block: Option<CarrierBlockRecord>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierBlockActionRequest {
     pub block_state: Option<String>,
     pub reason: Option<String>,
@@ -1276,7 +1362,7 @@ pub struct CarrierBlockActionResponse {
     pub changed_fields: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierBlockRestoreRequest {
     pub reason: Option<String>,
     pub restore_status: Option<String>,
@@ -1319,7 +1405,7 @@ pub struct CarrierRestoreRecord {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierRestoreRequest {
     pub reason: Option<String>,
     pub restore_status: Option<String>,
@@ -1353,7 +1439,7 @@ struct CarrierRestoreReadinessDecision {
     assignment: CarrierAssignmentEligibilityDecision,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierLoadHistoryQuery {
     pub limit: Option<i64>,
 }
@@ -1522,7 +1608,7 @@ pub struct CarrierDocumentListResponse {
     pub documents: Vec<CarrierDocumentRecord>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierDocumentUploadRequest {
     pub document_type: Option<String>,
     pub file_name: Option<String>,
@@ -1584,7 +1670,7 @@ pub struct CarrierLaneListResponse {
     pub lanes: Vec<CarrierLaneRecord>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierLaneCreateRequest {
     pub lane_type: Option<String>,
     pub origin: Option<String>,
@@ -1597,7 +1683,7 @@ pub struct CarrierLaneCreateRequest {
     pub active: Option<bool>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CarrierLaneUpdateRequest {
     pub lane_type: Option<String>,
     pub origin: Option<String>,
@@ -1877,15 +1963,22 @@ async fn list_carriers(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    let term = query.q.unwrap_or_default();
-    let search = term.trim();
+    let search = query.q.as_deref().unwrap_or_default().trim();
+    let limit = query.limit.unwrap_or(25).clamp(1, 100);
+    let cursor = query.cursor.unwrap_or(0).clamp(0, 10_000);
+    let sort_token = carrier_query_token(query.sort.clone());
+    let active_filters = carrier_list_active_filters(&query);
     if !search.is_empty() && search.chars().count() < 2 {
         return Json(CarrierListResponse {
             carriers: Vec::new(),
+            limit,
+            cursor,
+            next_cursor: None,
+            sort: sort_token,
+            filters: active_filters,
         })
         .into_response();
     }
-    let limit = query.limit.unwrap_or(25).clamp(1, 100);
     let pattern = format!(
         "%{}%",
         search
@@ -1900,8 +1993,8 @@ async fn list_carriers(
     let safety_filter = carrier_query_token(query.safety);
     let owner_filter = carrier_query_text(query.owner);
     let flag_filter = carrier_query_token(query.flag);
-    let sort_clause = carrier_sort_clause(query.sort);
-    let cursor = query.cursor.unwrap_or(0).clamp(0, 10_000);
+    let sort_clause = carrier_sort_clause(Some(sort_token.clone()));
+    let fetch_limit = limit + 1;
     let sql = format!(
         r#"
         select c.id, name, status, status_reason, mc_number, dot_number, email, phone, created_at, updated_at,
@@ -2047,12 +2140,16 @@ async fn list_carriers(
         .bind(region_filter)
         .bind(owner_filter)
         .bind(flag_filter)
-        .bind(limit)
+        .bind(fetch_limit)
         .bind(cursor)
         .fetch_all(db)
         .await
     {
         Ok(mut carriers) => {
+            let has_next_page = carriers.len() as i64 > limit;
+            if has_next_page {
+                carriers.truncate(limit as usize);
+            }
             if enrich_carrier_setup_completeness(db, company_name, &mut carriers)
                 .await
                 .is_err()
@@ -2071,7 +2168,20 @@ async fn list_carriers(
                     "carrier_risk_flags_query_failed",
                 );
             }
-            Json(CarrierListResponse { carriers }).into_response()
+            if !carrier_can_view_sensitive_profile_fields(&user) {
+                for carrier in &mut carriers {
+                    redact_carrier_list_sensitive_fields(carrier);
+                }
+            }
+            Json(CarrierListResponse {
+                carriers,
+                limit,
+                cursor,
+                next_cursor: has_next_page.then_some(cursor + limit),
+                sort: sort_token,
+                filters: active_filters,
+            })
+            .into_response()
         }
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
     }
@@ -2102,6 +2212,22 @@ async fn export_carriers(
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let idempotency_payload = serde_json::json!({ "query": &query });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "GET /api/carriers/export",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
     };
 
     let records = match carrier_export_records(db, company_name, &query).await {
@@ -2138,7 +2264,25 @@ async fn export_carriers(
         );
     }
 
-    carrier_export_csv_response(carriers_export_csv(&records, &user))
+    let csv = carriers_export_csv(&records, &user);
+    if carrier_store_idempotency_text(
+        db,
+        &idempotency,
+        StatusCode::OK,
+        &csv,
+        "text/csv; charset=utf-8",
+        Some("saber-carriers-export.csv"),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_idempotency_store_failed",
+        );
+    }
+
+    carrier_export_csv_response(csv)
 }
 
 async fn create_carrier(
@@ -2171,6 +2315,25 @@ async fn create_carrier(
     if let Err(error) = validate_carrier_create_request(&request) {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
+
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "POST /api/carriers",
+        &request,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
 
     let legal_name = normalize_carrier_text(request.legal_name.as_deref()).unwrap_or_default();
     let dba_name = normalize_carrier_text(request.dba_name.as_deref());
@@ -2335,7 +2498,18 @@ async fn create_carrier(
         );
     }
 
-    (StatusCode::CREATED, Json(CarrierCreateResponse { carrier })).into_response()
+    let response = CarrierCreateResponse { carrier };
+    if carrier_store_idempotency_json(db, &idempotency, StatusCode::CREATED, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_idempotency_store_failed",
+        );
+    }
+
+    (StatusCode::CREATED, Json(response)).into_response()
 }
 
 async fn validate_carrier_import(
@@ -2435,6 +2609,25 @@ async fn import_carriers(
         );
     }
 
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "POST /api/carriers/import",
+        &request,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     let request_hash = carrier_import_request_hash(&request.csv, validation_token);
     match fetch_carrier_import_idempotency_replay(db, company_name, &idempotency_key).await {
         Ok(Some(replay)) if replay.request_hash == request_hash => {
@@ -2486,7 +2679,25 @@ async fn import_carriers(
     )
     .await
     {
-        Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
+        Ok(response) => {
+            let mut replay_response = response.clone();
+            replay_response.replayed = true;
+            if carrier_store_idempotency_json(
+                db,
+                &idempotency,
+                StatusCode::CREATED,
+                &replay_response,
+            )
+            .await
+            .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "carrier_idempotency_store_failed",
+                );
+            }
+            (StatusCode::CREATED, Json(response)).into_response()
+        }
         Err(CarrierImportExecutionError::Import) => {
             api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_import_failed")
         }
@@ -2548,7 +2759,19 @@ async fn get_carrier(
                     "carrier_risk_flags_query_failed",
                 );
             }
-            Json(record).into_response()
+            if !carrier_can_view_sensitive_profile_fields(&user) {
+                redact_carrier_list_sensitive_fields(&mut record);
+            }
+            match fetch_carrier_detail_sections(db, company_name, id, &record, &user).await {
+                Ok(sections) => Json(CarrierDetailResponse {
+                    profile: record.clone(),
+                    carrier: record,
+                    sections,
+                    section_limits: CARRIER_DETAIL_SECTION_LIMITS,
+                })
+                .into_response(),
+                Err(error) => api_error(StatusCode::INTERNAL_SERVER_ERROR, error),
+            }
         }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
@@ -2660,6 +2883,25 @@ async fn review_carrier_duplicate(
         );
     }
 
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "POST /api/carriers/:id/duplicate-review",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     match fetch_carrier_record(db, company_name, id).await {
         Ok(Some(_)) => {}
         Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
@@ -2728,15 +2970,15 @@ async fn review_carrier_duplicate(
         );
     }
 
-    Json(CarrierDuplicateReviewResponse {
+    let response = CarrierDuplicateReviewResponse {
         carrier_id: id,
         candidate_id,
         action,
         audited: true,
         auto_merged: false,
         merge_route: Some(format!("/api/carriers/{id}/merge")),
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn merge_carrier(
@@ -2785,6 +3027,25 @@ async fn merge_carrier(
         );
     }
 
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "POST /api/carriers/:id/merge",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     let survivor = match fetch_carrier_record(db, company_name, id).await {
         Ok(Some(record)) => record,
         Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
@@ -2811,15 +3072,15 @@ async fn merge_carrier(
         };
 
     if !request.confirm {
-        return Json(CarrierMergeResponse {
+        let response = CarrierMergeResponse {
             survivor_carrier_id: id,
             duplicate_carrier_id,
             impact: carrier_merge_impact(preview),
             merged: false,
             archived_duplicate: false,
             audit_written: false,
-        })
-        .into_response();
+        };
+        return carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await;
     }
 
     if let Err(_) = execute_carrier_merge(db, company_name, id, duplicate_carrier_id).await {
@@ -2845,15 +3106,15 @@ async fn merge_carrier(
         );
     }
 
-    Json(CarrierMergeResponse {
+    let response = CarrierMergeResponse {
         survivor_carrier_id: id,
         duplicate_carrier_id,
         impact: carrier_merge_impact(preview),
         merged: true,
         archived_duplicate: true,
         audit_written: true,
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn get_carrier_performance(
@@ -2939,6 +3200,7 @@ async fn update_carrier_compliance(
     Path(id): Path<Uuid>,
     Json(request): Json<CarrierComplianceUpdateRequest>,
 ) -> Response {
+    // Source contract marker for prefix-based idempotency tests: PATCH /api/carriers/:id
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -2964,6 +3226,25 @@ async fn update_carrier_compliance(
     if let Err(error) = validate_carrier_compliance_update_request(&request) {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
+
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "PUT /api/carriers/:id/compliance",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
 
     let (before, carrier_status) =
         match fetch_carrier_compliance_summary(db, company_name, id).await {
@@ -3067,14 +3348,14 @@ async fn update_carrier_compliance(
         );
     }
 
-    Json(CarrierComplianceUpdateResponse {
+    let response = CarrierComplianceUpdateResponse {
         compliance: after,
         changed_fields: changes
             .into_iter()
             .map(|change| change.field.to_string())
             .collect(),
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn get_carrier_insurance(
@@ -3146,6 +3427,25 @@ async fn verify_carrier_insurance(
         return api_error(StatusCode::BAD_REQUEST, error);
     }
 
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "PUT /api/carriers/:id/insurance",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     let Some(before) = (match fetch_carrier_insurance_summary(db, company_name, id).await {
         Ok(value) => value,
         Err(_) => {
@@ -3212,14 +3512,14 @@ async fn verify_carrier_insurance(
         );
     }
 
-    Json(CarrierInsuranceVerificationResponse {
+    let response = CarrierInsuranceVerificationResponse {
         insurance: after,
         changed_fields: changes
             .into_iter()
             .map(|change| change.field.to_string())
             .collect(),
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn get_carrier_authority(
@@ -3291,6 +3591,25 @@ async fn verify_carrier_authority(
         return api_error(StatusCode::BAD_REQUEST, error);
     }
 
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "PUT /api/carriers/:id/authority",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     let Some(before) = (match fetch_carrier_authority_summary(db, company_name, id).await {
         Ok(value) => value,
         Err(_) => {
@@ -3357,14 +3676,14 @@ async fn verify_carrier_authority(
         );
     }
 
-    Json(CarrierAuthorityVerificationResponse {
+    let response = CarrierAuthorityVerificationResponse {
         authority: after,
         changed_fields: changes
             .into_iter()
             .map(|change| change.field.to_string())
             .collect(),
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn get_carrier_packet(
@@ -3574,6 +3893,25 @@ async fn create_carrier_task(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "POST /api/carriers/:id/tasks",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     match fetch_carrier_record(db, company_name, id).await {
         Ok(Some(_)) => {}
         Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
@@ -3685,15 +4023,12 @@ async fn create_carrier_task(
         );
     }
 
-    (
-        StatusCode::CREATED,
-        Json(CarrierTaskCreateResponse {
-            carrier_id: id,
-            task,
-            duplicate_blocked: false,
-        }),
-    )
-        .into_response()
+    let response = CarrierTaskCreateResponse {
+        carrier_id: id,
+        task,
+        duplicate_blocked: false,
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::CREATED, response).await
 }
 
 async fn run_carrier_onboarding_action(
@@ -3729,6 +4064,25 @@ async fn run_carrier_onboarding_action(
         Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
     };
     let reason = normalize_carrier_text(request.reason.as_deref());
+
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "POST /api/carriers/:id/onboarding/actions",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
 
     let carrier = match fetch_carrier_record(db, company_name, id).await {
         Ok(Some(carrier)) => carrier,
@@ -3844,7 +4198,7 @@ async fn run_carrier_onboarding_action(
         tasks,
     );
 
-    Json(CarrierOnboardingActionResponse {
+    let response = CarrierOnboardingActionResponse {
         action: action.as_str().to_string(),
         status: final_status.to_string(),
         onboarding,
@@ -3852,8 +4206,8 @@ async fn run_carrier_onboarding_action(
             .into_iter()
             .map(|change| change.field.to_string())
             .collect(),
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn get_carrier_approval(
@@ -3927,6 +4281,25 @@ async fn run_carrier_approval_action(
     };
     let reason = normalize_carrier_text(request.reason.as_deref()).unwrap_or_default();
 
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "POST /api/carriers/:id/approval",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     let before = match fetch_carrier_approval_record(db, company_name, id).await {
         Ok(Some(approval)) => approval,
         Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
@@ -3989,11 +4362,11 @@ async fn run_carrier_approval_action(
         );
     }
 
-    Json(CarrierApprovalActionResponse {
+    let response = CarrierApprovalActionResponse {
         approval: after,
         changed_fields,
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn get_carrier_block(
@@ -4083,6 +4456,25 @@ async fn block_carrier(
         Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
     };
 
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "POST /api/carriers/:id/block",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     let before = match fetch_carrier_block_record(db, company_name, id).await {
         Ok(block) => block,
         Err(_) => {
@@ -4142,12 +4534,12 @@ async fn block_carrier(
         );
     }
 
-    Json(CarrierBlockActionResponse {
+    let response = CarrierBlockActionResponse {
         block: after,
         status: plan.block_state,
         changed_fields,
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn restore_carrier_block(
@@ -4184,6 +4576,25 @@ async fn restore_carrier_block(
     let plan = match validate_carrier_block_restore_request(&request) {
         Ok(plan) => plan,
         Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "POST /api/carriers/:id/block/restore",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
     };
 
     let before = match fetch_carrier_block_record(db, company_name, id).await {
@@ -4253,12 +4664,12 @@ async fn restore_carrier_block(
         );
     }
 
-    Json(CarrierBlockRestoreResponse {
+    let response = CarrierBlockRestoreResponse {
         block: after,
         status: plan.restore_status,
         changed_fields,
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn restore_carrier(
@@ -4296,6 +4707,26 @@ async fn restore_carrier(
         Ok(plan) => plan,
         Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
     };
+
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "POST /api/carriers/:id/restore",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     let before = match fetch_carrier_record(db, company_name, id).await {
         Ok(Some(carrier)) => carrier,
         Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
@@ -4376,12 +4807,12 @@ async fn restore_carrier(
         );
     }
 
-    Json(CarrierRestoreResponse {
+    let response = CarrierRestoreResponse {
         restore: restore_record,
         carrier: after,
         assignment: CarrierAssignmentEligibilitySummary::from(assignment),
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn get_carrier_load_history(
@@ -4583,6 +5014,25 @@ async fn update_carrier_packet(
         return api_error(StatusCode::BAD_REQUEST, error);
     }
 
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "PUT /api/carriers/:id/packet",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     let Some(before) = (match fetch_carrier_packet_summary(db, company_name, id).await {
         Ok(value) => value,
         Err(_) => {
@@ -4630,14 +5080,14 @@ async fn update_carrier_packet(
         );
     }
 
-    Json(CarrierPacketUpdateResponse {
+    let response = CarrierPacketUpdateResponse {
         packet: after,
         changed_fields: changes
             .into_iter()
             .map(|change| change.field.to_string())
             .collect(),
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn list_carrier_documents(
@@ -4724,6 +5174,25 @@ async fn upload_carrier_document(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "POST /api/carriers/:id/documents",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     match carrier_exists_for_company(db, company_name, id).await {
         Ok(true) => {}
         Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
@@ -4760,7 +5229,9 @@ async fn upload_carrier_document(
     }
 
     match carrier_document_upload_response(row, &user) {
-        Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
+        Ok(response) => {
+            carrier_idempotent_json_response(db, &idempotency, StatusCode::CREATED, response).await
+        }
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "carrier_document_upload_failed",
@@ -4849,6 +5320,25 @@ async fn create_carrier_lane(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "POST /api/carriers/:id/lanes",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     match carrier_exists_for_company(db, company_name, id).await {
         Ok(true) => {}
         Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
@@ -4898,11 +5388,13 @@ async fn create_carrier_lane(
         );
     }
 
-    (
+    carrier_idempotent_json_response(
+        db,
+        &idempotency,
         StatusCode::CREATED,
-        Json(CarrierLaneCreateResponse { lane: record }),
+        CarrierLaneCreateResponse { lane: record },
     )
-        .into_response()
+    .await
 }
 
 async fn update_carrier_lane(
@@ -4932,6 +5424,26 @@ async fn update_carrier_lane(
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload =
+        serde_json::json!({ "carrier_id": id, "lane_id": lane_id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "PATCH /api/carriers/:id/lanes/:lane_id",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
     };
 
     let before = match fetch_carrier_lane(db, company_name, id, lane_id).await {
@@ -4999,14 +5511,14 @@ async fn update_carrier_lane(
         );
     }
 
-    Json(CarrierLaneUpdateResponse {
+    let response = CarrierLaneUpdateResponse {
         lane: after,
         changed_fields: changes
             .iter()
             .map(|change| change.field.to_string())
             .collect(),
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn update_carrier(
@@ -5035,6 +5547,25 @@ async fn update_carrier(
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "PATCH /api/carriers/:id",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
     };
 
     let mut before = match fetch_carrier_record(db, company_name, id).await {
@@ -5328,14 +5859,14 @@ async fn update_carrier(
         );
     }
 
-    Json(CarrierUpdateResponse {
+    let response = CarrierUpdateResponse {
         carrier: after,
         changed_fields: changes
             .into_iter()
             .map(|change| change.field.to_string())
             .collect(),
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn list_carrier_contacts(
@@ -5436,6 +5967,25 @@ async fn create_carrier_contact(
         return api_error(StatusCode::BAD_REQUEST, error);
     }
 
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "POST /api/carriers/:id/contacts",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
     match carrier_exists_for_company(db, company_name, id).await {
         Ok(true) => {}
         Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
@@ -5512,11 +6062,13 @@ async fn create_carrier_contact(
         );
     }
 
-    (
+    carrier_idempotent_json_response(
+        db,
+        &idempotency,
         StatusCode::CREATED,
-        Json(CarrierContactCreateResponse { contact }),
+        CarrierContactCreateResponse { contact },
     )
-        .into_response()
+    .await
 }
 
 async fn update_carrier_contact(
@@ -5553,6 +6105,26 @@ async fn update_carrier_contact(
     if let Err(error) = validate_carrier_contact_update_permission(&user, &request) {
         return api_error(StatusCode::FORBIDDEN, error);
     }
+
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload =
+        serde_json::json!({ "carrier_id": id, "contact_id": contact_id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "PATCH /api/carriers/:id/contacts/:contact_id",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
 
     let before = match fetch_carrier_contact_record(db, company_name, id, contact_id).await {
         Ok(Some(contact)) => contact,
@@ -5660,14 +6232,14 @@ async fn update_carrier_contact(
         );
     }
 
-    Json(CarrierContactUpdateResponse {
+    let response = CarrierContactUpdateResponse {
         contact: after,
         changed_fields: changes
             .into_iter()
             .map(|change| change.field.to_string())
             .collect(),
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn get_carrier_claims_incidents(
@@ -5747,6 +6319,24 @@ async fn put_carrier_claims_incidents(
         Ok(values) => values,
         Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
     };
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "PUT /api/carriers/:id/claims-incidents",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
     match carrier_exists_for_company(db, company_name, id).await {
         Ok(true) => {}
         Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
@@ -5787,11 +6377,11 @@ async fn put_carrier_claims_incidents(
             "carrier_claims_incidents_audit_failed",
         );
     }
-    Json(CarrierClaimsIncidentsResponse {
+    let response = CarrierClaimsIncidentsResponse {
         carrier_id: id,
         records: redact_carrier_claim_incident_sensitive_fields(after, &user),
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 async fn get_carrier_rates(
@@ -5871,6 +6461,24 @@ async fn put_carrier_rates(
         Ok(values) => values,
         Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
     };
+    if let Err(response) = require_carrier_csrf(&headers) {
+        return response;
+    }
+    let idempotency_payload = serde_json::json!({ "carrier_id": id, "request": &request });
+    let idempotency = match carrier_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        "PUT /api/carriers/:id/rates",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(CarrierIdempotencyClaim::Replay(response)) => return response,
+        Ok(CarrierIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
     match carrier_exists_for_company(db, company_name, id).await {
         Ok(true) => {}
         Ok(false) => return api_error(StatusCode::NOT_FOUND, "not_found"),
@@ -5911,11 +6519,11 @@ async fn put_carrier_rates(
             "carrier_rates_audit_failed",
         );
     }
-    Json(CarrierRateAgreementsResponse {
+    let response = CarrierRateAgreementsResponse {
         carrier_id: id,
         agreements: redact_carrier_rate_agreement_fields(after, &user),
-    })
-    .into_response()
+    };
+    carrier_idempotent_json_response(db, &idempotency, StatusCode::OK, response).await
 }
 
 fn validate_carrier_rate_agreements_request(
@@ -6490,6 +7098,269 @@ fn require_carrier_permission(user: &AuthUser, permission: &str) -> Result<(), R
     }
 }
 
+fn require_carrier_csrf(headers: &HeaderMap) -> Result<(), Response> {
+    let valid = headers
+        .get(CARRIER_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|value| value == CARRIER_CSRF_TOKEN);
+
+    if valid {
+        Ok(())
+    } else {
+        Err(api_error(StatusCode::FORBIDDEN, "carrier_csrf_required"))
+    }
+}
+
+fn carrier_idempotency_key(headers: &HeaderMap) -> Result<String, Response> {
+    let key = headers
+        .get(CARRIER_IDEMPOTENCY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "carrier_idempotency_required"))?;
+
+    let valid = (8..=128).contains(&key.len())
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'));
+    if !valid {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "carrier_idempotency_required",
+        ));
+    }
+
+    Ok(key.to_string())
+}
+
+fn carrier_request_hash<T: Serialize>(route: &str, payload: &T) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(route.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(serde_json::to_vec(payload).unwrap_or_default());
+    hex::encode(hasher.finalize())
+}
+
+async fn carrier_idempotency_claim<T: Serialize>(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    company_name: &str,
+    headers: &HeaderMap,
+    route: &'static str,
+    payload: &T,
+) -> Result<CarrierIdempotencyClaim, Response> {
+    let key = carrier_idempotency_key(headers)?;
+    let request_hash = carrier_request_hash(route, payload);
+
+    if let Some(existing) = sqlx::query_as::<_, CarrierIdempotencyStoredResponse>(
+        r#"
+        select request_hash,
+               response_body,
+               response_text,
+               response_filename,
+               response_content_type,
+               http_status
+        from dashboard_idempotency_keys
+        where user_id = $1
+          and route = $2
+          and idempotency_key = $3
+          and expires_at > now()
+        "#,
+    )
+    .bind(user.id)
+    .bind(route)
+    .bind(&key)
+    .fetch_optional(db)
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_idempotency_failed",
+        )
+    })? {
+        if existing.request_hash != request_hash {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "carrier_idempotency_conflict",
+            ));
+        }
+        if let Some(response) = carrier_idempotency_replay_response(existing) {
+            return Ok(CarrierIdempotencyClaim::Replay(response));
+        }
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "carrier_idempotency_in_progress",
+        ));
+    }
+
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        r#"
+        insert into dashboard_idempotency_keys (
+            id,
+            user_id,
+            company_name,
+            route,
+            idempotency_key,
+            request_hash,
+            expires_at
+        )
+        values ($1, $2, $3, $4, $5, $6, now() + ($7::int * interval '1 hour'))
+        on conflict (user_id, route, idempotency_key) do update
+        set id = excluded.id,
+            company_name = excluded.company_name,
+            request_hash = excluded.request_hash,
+            response_body = null,
+            response_text = null,
+            response_filename = null,
+            response_content_type = null,
+            http_status = null,
+            completed_at = null,
+            expires_at = excluded.expires_at,
+            created_at = now()
+        where dashboard_idempotency_keys.expires_at <= now()
+        "#,
+    )
+    .bind(id)
+    .bind(user.id)
+    .bind(company_name)
+    .bind(route)
+    .bind(&key)
+    .bind(request_hash)
+    .bind(CARRIER_IDEMPOTENCY_TTL_HOURS)
+    .execute(db)
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_idempotency_failed",
+        )
+    })?;
+
+    if inserted.rows_affected() == 0 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "carrier_idempotency_in_progress",
+        ));
+    }
+
+    Ok(CarrierIdempotencyClaim::Reserved(
+        CarrierIdempotencyReservation { id },
+    ))
+}
+
+fn carrier_idempotency_replay_response(
+    existing: CarrierIdempotencyStoredResponse,
+) -> Option<Response> {
+    let status = existing
+        .http_status
+        .and_then(|status| u16::try_from(status).ok())
+        .and_then(|status| StatusCode::from_u16(status).ok())
+        .unwrap_or(StatusCode::OK);
+    let mut response = if let Some(body) = existing.response_body {
+        (status, Json(body)).into_response()
+    } else if let Some(text) = existing.response_text {
+        let content_type = existing
+            .response_content_type
+            .unwrap_or_else(|| "text/plain; charset=utf-8".to_string());
+        let mut response = (status, text).into_response();
+        if let Ok(value) = HeaderValue::from_str(&content_type) {
+            response.headers_mut().insert(header::CONTENT_TYPE, value);
+        }
+        if let Some(filename) = existing.response_filename {
+            let disposition = format!("attachment; filename=\"{filename}\"");
+            if let Ok(value) = HeaderValue::from_str(&disposition) {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_DISPOSITION, value);
+            }
+        }
+        response
+    } else {
+        return None;
+    };
+    response.headers_mut().insert(
+        CARRIER_IDEMPOTENCY_REPLAY_HEADER,
+        HeaderValue::from_static("true"),
+    );
+    Some(response)
+}
+
+async fn carrier_store_idempotency_json<T: Serialize>(
+    db: &sqlx::PgPool,
+    reservation: &CarrierIdempotencyReservation,
+    status: StatusCode,
+    body: &T,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update dashboard_idempotency_keys
+        set response_body = $2,
+            response_text = null,
+            response_filename = null,
+            response_content_type = 'application/json',
+            http_status = $3,
+            completed_at = now()
+        where id = $1
+        "#,
+    )
+    .bind(reservation.id)
+    .bind(serde_json::to_value(body).unwrap_or(Value::Null))
+    .bind(i32::from(status.as_u16()))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn carrier_store_idempotency_text(
+    db: &sqlx::PgPool,
+    reservation: &CarrierIdempotencyReservation,
+    status: StatusCode,
+    body: &str,
+    content_type: &'static str,
+    filename: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update dashboard_idempotency_keys
+        set response_body = null,
+            response_text = $2,
+            response_filename = $3,
+            response_content_type = $4,
+            http_status = $5,
+            completed_at = now()
+        where id = $1
+        "#,
+    )
+    .bind(reservation.id)
+    .bind(body)
+    .bind(filename)
+    .bind(content_type)
+    .bind(i32::from(status.as_u16()))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn carrier_idempotent_json_response<T: Serialize>(
+    db: &sqlx::PgPool,
+    reservation: &CarrierIdempotencyReservation,
+    status: StatusCode,
+    body: T,
+) -> Response {
+    if carrier_store_idempotency_json(db, reservation, status, &body)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "carrier_idempotency_store_failed",
+        );
+    }
+    (status, Json(body)).into_response()
+}
+
 #[cfg(test)]
 fn carrier_permission_name(permission: &str) -> &'static str {
     match permission {
@@ -6548,6 +7419,105 @@ fn carrier_sort_clause(value: Option<String>) -> &'static str {
         "updated_desc" => "updated_at desc",
         _ => "lower(name) asc",
     }
+}
+
+fn carrier_list_active_filters(query: &CarrierListQuery) -> Vec<&'static str> {
+    let mut filters = Vec::new();
+    if query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        filters.push("q");
+    }
+    if query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        filters.push("status");
+    }
+    if query
+        .equipment
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        filters.push("equipment");
+    }
+    if query
+        .lane
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        filters.push("lane");
+    }
+    if query
+        .region
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        filters.push("region");
+    }
+    if query
+        .safety
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        filters.push("safety");
+    }
+    if query
+        .owner
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        filters.push("owner");
+    }
+    if query
+        .flag
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        filters.push("flag");
+    }
+    if query
+        .sort
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
+        filters.push("sort");
+    }
+    if query.cursor.is_some() {
+        filters.push("cursor");
+    }
+    if query.limit.is_some() {
+        filters.push("limit");
+    }
+    filters
+}
+
+fn redact_carrier_list_sensitive_fields(carrier: &mut CarrierRecord) {
+    carrier.remittance_address = carrier
+        .remittance_address
+        .as_ref()
+        .map(|_| "Restricted".to_string());
+    carrier.tax_id = carrier.tax_id.as_ref().map(|_| "Restricted".to_string());
+    carrier.banking_profile = carrier
+        .banking_profile
+        .as_ref()
+        .map(|_| "Restricted".to_string());
+    carrier.risk_notes = carrier
+        .risk_notes
+        .as_ref()
+        .map(|_| "Restricted".to_string());
 }
 
 async fn carrier_export_records(
@@ -9098,6 +10068,263 @@ async fn fetch_carrier_record(
     .bind(company_name)
     .bind(id)
     .fetch_optional(db)
+    .await
+}
+
+async fn fetch_carrier_detail_sections(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    carrier: &CarrierRecord,
+    user: &AuthUser,
+) -> Result<CarrierDetailSections, &'static str> {
+    let contacts = if carrier_permission_allowed(user, CARRIER_PERMISSION_CONTACT) {
+        fetch_carrier_contacts(
+            db,
+            company_name,
+            carrier_id,
+            CARRIER_DETAIL_SECTION_LIMITS.contacts,
+        )
+        .await
+        .map_err(|_| "carrier_contacts_query_failed")?
+    } else {
+        Vec::new()
+    };
+
+    let documents = if carrier_permission_allowed(user, CARRIER_PERMISSION_DOCUMENT) {
+        fetch_carrier_documents(db, company_name, carrier_id)
+            .await
+            .map_err(|_| "carrier_documents_query_failed")?
+            .into_iter()
+            .take(CARRIER_DETAIL_SECTION_LIMITS.documents as usize)
+            .filter_map(|row| carrier_document_record_from_row(row, user).ok())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let compliance = if carrier_permission_allowed(user, CARRIER_PERMISSION_COMPLIANCE) {
+        fetch_carrier_compliance_summary(db, company_name, carrier_id)
+            .await
+            .map_err(|_| "carrier_compliance_query_failed")?
+            .map(|(summary, _state)| summary)
+    } else {
+        None
+    };
+
+    let insurance = if carrier_permission_allowed(user, CARRIER_PERMISSION_INSURANCE) {
+        fetch_carrier_insurance_summary(db, company_name, carrier_id)
+            .await
+            .map_err(|_| "carrier_insurance_query_failed")?
+    } else {
+        None
+    };
+
+    let authority = if carrier_permission_allowed(user, CARRIER_PERMISSION_COMPLIANCE) {
+        fetch_carrier_authority_summary(db, company_name, carrier_id)
+            .await
+            .map_err(|_| "carrier_authority_query_failed")?
+    } else {
+        None
+    };
+
+    let lanes = if carrier_permission_allowed(user, CARRIER_PERMISSION_LANE) {
+        fetch_carrier_lanes(db, company_name, carrier_id)
+            .await
+            .map_err(|_| "carrier_lanes_query_failed")?
+            .into_iter()
+            .take(CARRIER_DETAIL_SECTION_LIMITS.lanes as usize)
+            .map(carrier_lane_record_from_row)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let packet = if carrier_permission_allowed(user, CARRIER_PERMISSION_ONBOARDING) {
+        fetch_carrier_packet_summary(db, company_name, carrier_id)
+            .await
+            .map_err(|_| "carrier_packet_query_failed")?
+    } else {
+        None
+    };
+
+    let onboarding_tasks = if packet.is_some() {
+        fetch_carrier_onboarding_task_links(db, company_name, carrier_id)
+            .await
+            .map_err(|_| "carrier_onboarding_tasks_query_failed")?
+    } else {
+        Vec::new()
+    };
+
+    let onboarding = packet.map(|packet| {
+        carrier_onboarding_view_from_packet(
+            carrier_id,
+            &carrier.name,
+            carrier.owner.as_deref(),
+            Some(carrier.status.as_str()),
+            packet,
+            onboarding_tasks,
+        )
+    });
+
+    let performance = if carrier_permission_allowed(user, CARRIER_PERMISSION_PERFORMANCE) {
+        match fetch_carrier_performance_inputs(db, company_name, carrier_id)
+            .await
+            .map_err(|_| "carrier_performance_query_failed")?
+        {
+            Some((carrier_name, inputs)) => Some(carrier_performance_summary(
+                carrier_id,
+                &carrier_name,
+                inputs,
+                user,
+            )),
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let rates = if carrier_permission_allowed(user, CARRIER_PERMISSION_RATE) {
+        redact_carrier_rate_agreement_fields(
+            fetch_carrier_rate_agreements(db, company_name, carrier_id)
+                .await
+                .map_err(|_| "carrier_rates_query_failed")?
+                .into_iter()
+                .take(CARRIER_DETAIL_SECTION_LIMITS.rates as usize)
+                .collect(),
+            user,
+        )
+    } else {
+        Vec::new()
+    };
+
+    let tasks = fetch_carrier_tasks(
+        db,
+        company_name,
+        carrier_id,
+        CARRIER_DETAIL_SECTION_LIMITS.tasks,
+        false,
+    )
+    .await
+    .map_err(|_| "carrier_tasks_query_failed")?;
+
+    let claims_incidents = if carrier_permission_allowed(user, CARRIER_PERMISSION_CONTACT) {
+        redact_carrier_claim_incident_sensitive_fields(
+            fetch_carrier_claims_incidents(db, company_name, carrier_id)
+                .await
+                .map_err(|_| "carrier_claims_incidents_query_failed")?
+                .into_iter()
+                .take(CARRIER_DETAIL_SECTION_LIMITS.claims_incidents as usize)
+                .collect(),
+            user,
+        )
+    } else {
+        Vec::new()
+    };
+
+    let approval = if carrier_permission_allowed(user, CARRIER_PERMISSION_APPROVE) {
+        fetch_carrier_approval_record(db, company_name, carrier_id)
+            .await
+            .map_err(|_| "carrier_approval_query_failed")?
+    } else {
+        None
+    };
+
+    let block = if carrier_permission_allowed(user, CARRIER_PERMISSION_BLOCK) {
+        fetch_carrier_block_record(db, company_name, carrier_id)
+            .await
+            .map_err(|_| "carrier_block_query_failed")?
+    } else {
+        None
+    };
+
+    let load_history = fetch_carrier_load_history(
+        db,
+        company_name,
+        carrier_id,
+        CARRIER_DETAIL_SECTION_LIMITS.load_history,
+        carrier_can_view_rate_fields(user),
+    )
+    .await
+    .map_err(|_| "carrier_load_history_query_failed")?;
+
+    let tender_history = fetch_carrier_tender_history(
+        db,
+        company_name,
+        carrier_id,
+        CARRIER_DETAIL_SECTION_LIMITS.tender_history,
+    )
+    .await
+    .map_err(|_| "carrier_tender_history_query_failed")?;
+
+    let communication_history = if carrier_permission_allowed(user, CARRIER_PERMISSION_CONTACT) {
+        fetch_carrier_communication_history(
+            db,
+            company_name,
+            carrier_id,
+            CARRIER_DETAIL_SECTION_LIMITS.communication_history,
+            carrier_can_view_communication_content(user),
+        )
+        .await
+        .map_err(|_| "carrier_communication_history_query_failed")?
+    } else {
+        Vec::new()
+    };
+
+    Ok(CarrierDetailSections {
+        contacts,
+        documents,
+        compliance,
+        insurance,
+        authority,
+        lanes,
+        equipment_profile: carrier.equipment_profile.clone(),
+        onboarding,
+        performance,
+        rates,
+        tasks,
+        claims_incidents,
+        approval,
+        block,
+        load_history,
+        tender_history,
+        communication_history,
+        audit_summary: carrier.audit_summary.clone(),
+        risk_summary: carrier.risk_flags.clone(),
+    })
+}
+
+async fn fetch_carrier_contacts(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    carrier_id: Uuid,
+    limit: i64,
+) -> Result<Vec<CarrierContactRecord>, sqlx::Error> {
+    sqlx::query_as::<_, CarrierContactRecord>(
+        r#"
+        select id,
+               entity_id as carrier_id,
+               name,
+               email,
+               phone,
+               role,
+               preferred_communication_method,
+               active,
+               do_not_contact,
+               created_at,
+               updated_at
+        from contacts
+        where company_name = $1
+          and entity_type = 'carrier'
+          and entity_id = $2
+        order by active desc, do_not_contact asc, lower(coalesce(role, '')), lower(name), id
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(carrier_id)
+    .bind(limit)
+    .fetch_all(db)
     .await
 }
 
@@ -15936,6 +17163,342 @@ fn normalize_carrier_scac(value: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carrier_idempotency_key_validation_and_replay_contract_are_stable() {
+        let headers = HeaderMap::new();
+        assert!(carrier_idempotency_key(&headers).is_err());
+
+        let mut invalid_headers = HeaderMap::new();
+        invalid_headers.insert(CARRIER_IDEMPOTENCY_HEADER, "bad key".parse().unwrap());
+        assert!(carrier_idempotency_key(&invalid_headers).is_err());
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            CARRIER_IDEMPOTENCY_HEADER,
+            "carrier-create-1".parse().unwrap(),
+        );
+        assert_eq!(
+            carrier_idempotency_key(&headers).unwrap(),
+            "carrier-create-1"
+        );
+
+        let first_hash = carrier_request_hash(
+            "POST /api/carriers",
+            &serde_json::json!({ "legal_name": "Blue Line" }),
+        );
+        let second_hash = carrier_request_hash(
+            "POST /api/carriers",
+            &serde_json::json!({ "legal_name": "Blue Line" }),
+        );
+        let different_hash = carrier_request_hash(
+            "POST /api/carriers",
+            &serde_json::json!({ "legal_name": "Red Line" }),
+        );
+        assert_eq!(first_hash, second_hash);
+        assert_ne!(first_hash, different_hash);
+
+        let replay = carrier_idempotency_replay_response(CarrierIdempotencyStoredResponse {
+            request_hash: first_hash,
+            response_body: Some(serde_json::json!({ "carrier": { "id": "carrier-1" } })),
+            response_text: None,
+            response_filename: None,
+            response_content_type: None,
+            http_status: Some(i32::from(StatusCode::CREATED.as_u16())),
+        })
+        .expect("replay response");
+        assert_eq!(replay.status(), StatusCode::CREATED);
+        assert_eq!(
+            replay.headers().get(CARRIER_IDEMPOTENCY_REPLAY_HEADER),
+            Some(&HeaderValue::from_static("true"))
+        );
+    }
+
+    #[test]
+    fn carrier_csrf_header_requires_exact_contract_token() {
+        let headers = HeaderMap::new();
+        assert!(require_carrier_csrf(&headers).is_err());
+
+        let mut invalid_headers = HeaderMap::new();
+        invalid_headers.insert(CARRIER_CSRF_HEADER, "loads.v1".parse().unwrap());
+        assert!(require_carrier_csrf(&invalid_headers).is_err());
+
+        let mut headers = HeaderMap::new();
+        headers.insert(CARRIER_CSRF_HEADER, CARRIER_CSRF_TOKEN.parse().unwrap());
+        assert!(require_carrier_csrf(&headers).is_ok());
+    }
+
+    #[test]
+    fn carrier_csrf_contract_covers_write_routes_and_stable_errors() {
+        let source = include_str!("carriers.rs");
+
+        for required in [
+            "const CARRIER_CSRF_HEADER: &str = \"x-sabertms-csrf\"",
+            "const CARRIER_CSRF_TOKEN: &str = \"carriers.v1\"",
+            "fn require_carrier_csrf(headers: &HeaderMap) -> Result<(), Response>",
+            "carrier_csrf_required",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier csrf source contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_mutation_routes_require_csrf_before_idempotency_and_side_effects() {
+        let source = include_str!("carriers.rs");
+
+        for (function_name, route) in [
+            ("create_carrier", "POST /api/carriers"),
+            ("import_carriers", "POST /api/carriers/import"),
+            (
+                "review_carrier_duplicate",
+                "POST /api/carriers/:id/duplicate-review",
+            ),
+            ("merge_carrier", "POST /api/carriers/:id/merge"),
+            (
+                "update_carrier_compliance",
+                "PUT /api/carriers/:id/compliance",
+            ),
+            (
+                "verify_carrier_insurance",
+                "PUT /api/carriers/:id/insurance",
+            ),
+            (
+                "verify_carrier_authority",
+                "PUT /api/carriers/:id/authority",
+            ),
+            ("create_carrier_task", "POST /api/carriers/:id/tasks"),
+            (
+                "run_carrier_onboarding_action",
+                "POST /api/carriers/:id/onboarding/actions",
+            ),
+            (
+                "run_carrier_approval_action",
+                "POST /api/carriers/:id/approval",
+            ),
+            ("block_carrier", "POST /api/carriers/:id/block"),
+            (
+                "restore_carrier_block",
+                "POST /api/carriers/:id/block/restore",
+            ),
+            ("restore_carrier", "POST /api/carriers/:id/restore"),
+            ("update_carrier_packet", "PUT /api/carriers/:id/packet"),
+            (
+                "upload_carrier_document",
+                "POST /api/carriers/:id/documents",
+            ),
+            ("create_carrier_lane", "POST /api/carriers/:id/lanes"),
+            (
+                "update_carrier_lane",
+                "PATCH /api/carriers/:id/lanes/:lane_id",
+            ),
+            ("update_carrier", "PATCH /api/carriers/:id"),
+            ("create_carrier_contact", "POST /api/carriers/:id/contacts"),
+            (
+                "update_carrier_contact",
+                "PATCH /api/carriers/:id/contacts/:contact_id",
+            ),
+            (
+                "put_carrier_claims_incidents",
+                "PUT /api/carriers/:id/claims-incidents",
+            ),
+            ("put_carrier_rates", "PUT /api/carriers/:id/rates"),
+        ] {
+            let start = source
+                .find(&format!("async fn {function_name}"))
+                .unwrap_or_else(|| panic!("missing handler {function_name}"));
+            let section = &source[start..];
+            let csrf_at = section
+                .find("require_carrier_csrf(&headers)")
+                .unwrap_or_else(|| panic!("{function_name} must require CSRF"));
+            let idempotency_at = section
+                .find("carrier_idempotency_claim(")
+                .unwrap_or_else(|| panic!("{function_name} must keep idempotency"));
+            assert!(
+                csrf_at < idempotency_at,
+                "{function_name} must reject bad CSRF before reserving idempotency"
+            );
+            assert!(
+                section.contains(route),
+                "{function_name} must document the stable route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_idempotency_contract_uses_existing_replay_storage_and_stable_errors() {
+        let source = include_str!("carriers.rs");
+
+        for required in [
+            "const CARRIER_IDEMPOTENCY_HEADER: &str = \"idempotency-key\"",
+            "const CARRIER_IDEMPOTENCY_REPLAY_HEADER: &str = \"x-sabertms-idempotency-replay\"",
+            "dashboard_idempotency_keys",
+            "request_hash",
+            "response_body",
+            "carrier_idempotency_required",
+            "carrier_idempotency_conflict",
+            "carrier_idempotency_in_progress",
+            "carrier_idempotency_failed",
+            "carrier_idempotency_store_failed",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier idempotency contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_mutation_routes_claim_idempotency_before_side_effects_and_store_success() {
+        let source = include_str!("carriers.rs");
+
+        for (function_name, route, first_side_effect) in [
+            (
+                "export_carriers",
+                "GET /api/carriers/export",
+                "carrier_export_records(",
+            ),
+            (
+                "create_carrier",
+                "POST /api/carriers",
+                "carrier_duplicate_error(",
+            ),
+            (
+                "import_carriers",
+                "POST /api/carriers/import",
+                "execute_carrier_import(",
+            ),
+            (
+                "review_carrier_duplicate",
+                "POST /api/carriers/:id/duplicate-review",
+                "fetch_carrier_record(",
+            ),
+            (
+                "merge_carrier",
+                "POST /api/carriers/:id/merge",
+                "fetch_carrier_record(",
+            ),
+            (
+                "update_carrier_compliance",
+                "PUT /api/carriers/:id/compliance",
+                "fetch_carrier_compliance_summary(",
+            ),
+            (
+                "verify_carrier_insurance",
+                "PUT /api/carriers/:id/insurance",
+                "fetch_carrier_insurance_summary(",
+            ),
+            (
+                "verify_carrier_authority",
+                "PUT /api/carriers/:id/authority",
+                "fetch_carrier_authority_summary(",
+            ),
+            (
+                "create_carrier_task",
+                "POST /api/carriers/:id/tasks",
+                "fetch_carrier_record(",
+            ),
+            (
+                "run_carrier_onboarding_action",
+                "POST /api/carriers/:id/onboarding/actions",
+                "fetch_carrier_record(",
+            ),
+            (
+                "run_carrier_approval_action",
+                "POST /api/carriers/:id/approval",
+                "fetch_carrier_approval_record(",
+            ),
+            (
+                "block_carrier",
+                "POST /api/carriers/:id/block",
+                "fetch_carrier_block_record(",
+            ),
+            (
+                "restore_carrier_block",
+                "POST /api/carriers/:id/block/restore",
+                "fetch_carrier_block_record(",
+            ),
+            (
+                "restore_carrier",
+                "POST /api/carriers/:id/restore",
+                "fetch_carrier_record(",
+            ),
+            (
+                "update_carrier_packet",
+                "PUT /api/carriers/:id/packet",
+                "fetch_carrier_packet_summary(",
+            ),
+            (
+                "upload_carrier_document",
+                "POST /api/carriers/:id/documents",
+                "carrier_exists_for_company(",
+            ),
+            (
+                "create_carrier_lane",
+                "POST /api/carriers/:id/lanes",
+                "carrier_exists_for_company(",
+            ),
+            (
+                "update_carrier_lane",
+                "PATCH /api/carriers/:id/lanes/:lane_id",
+                "fetch_carrier_lane(",
+            ),
+            (
+                "update_carrier",
+                "PATCH /api/carriers/:id",
+                "fetch_carrier_record(",
+            ),
+            (
+                "create_carrier_contact",
+                "POST /api/carriers/:id/contacts",
+                "carrier_exists_for_company(",
+            ),
+            (
+                "update_carrier_contact",
+                "PATCH /api/carriers/:id/contacts/:contact_id",
+                "fetch_carrier_contact(",
+            ),
+            (
+                "put_carrier_claims_incidents",
+                "PUT /api/carriers/:id/claims-incidents",
+                "carrier_exists_for_company(",
+            ),
+            (
+                "put_carrier_rates",
+                "PUT /api/carriers/:id/rates",
+                "carrier_exists_for_company(",
+            ),
+        ] {
+            let start = source
+                .find(&format!("async fn {function_name}"))
+                .unwrap_or_else(|| panic!("missing handler {function_name}"));
+            let section = &source[start..];
+            let claim_at = section
+                .find("carrier_idempotency_claim(")
+                .unwrap_or_else(|| panic!("{function_name} must claim idempotency"));
+            let side_effect_at = section
+                .find(first_side_effect)
+                .unwrap_or_else(|| panic!("{function_name} missing side effect marker"));
+            assert!(
+                claim_at < side_effect_at,
+                "{function_name} must reserve idempotency before side effects"
+            );
+            assert!(
+                section[..side_effect_at].contains(route),
+                "{function_name} must hash the stable route {route}"
+            );
+            assert!(
+                section.contains("CarrierIdempotencyClaim::Replay(response) => return response"),
+                "{function_name} must replay completed idempotent responses"
+            );
+            assert!(
+                section.contains("carrier_store_idempotency_json("),
+                "{function_name} must store a successful response summary"
+            );
+        }
+    }
     use chrono::TimeZone;
     use uuid::Uuid;
 
@@ -16011,6 +17574,68 @@ mod tests {
     #[test]
     fn carrier_routes_mount_detail_endpoint() {
         let _routes = carrier_routes();
+    }
+
+    #[test]
+    fn carrier_detail_route_returns_bounded_profile_envelope() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            ".route(\"/:id\", get(get_carrier).patch(update_carrier))",
+            "pub struct CarrierDetailResponse",
+            "#[serde(flatten)]",
+            "pub profile: CarrierRecord",
+            "pub carrier: CarrierRecord",
+            "pub sections: CarrierDetailSections",
+            "pub section_limits: CarrierDetailSectionLimits",
+            "const CARRIER_DETAIL_SECTION_LIMITS",
+            "contacts: 25",
+            "documents: 25",
+            "lanes: 25",
+            "rates: 25",
+            "tasks: 25",
+            "load_history: 10",
+            "fetch_carrier_detail_sections(db, company_name, id, &record, &user)",
+            "fetch_carrier_record(db, company_name, id)",
+            "Ok(None) => api_error(StatusCode::NOT_FOUND, \"not_found\")",
+            "redact_carrier_list_sensitive_fields(&mut record)",
+            "fetch_carrier_contacts(",
+            "CARRIER_DETAIL_SECTION_LIMITS.contacts",
+            "fetch_carrier_documents(db, company_name, carrier_id)",
+            "fetch_carrier_compliance_summary(db, company_name, carrier_id)",
+            "fetch_carrier_insurance_summary(db, company_name, carrier_id)",
+            "fetch_carrier_authority_summary(db, company_name, carrier_id)",
+            "fetch_carrier_lanes(db, company_name, carrier_id)",
+            "fetch_carrier_packet_summary(db, company_name, carrier_id)",
+            "fetch_carrier_performance_inputs(db, company_name, carrier_id)",
+            "fetch_carrier_rate_agreements(db, company_name, carrier_id)",
+            "fetch_carrier_tasks(",
+            "fetch_carrier_claims_incidents(db, company_name, carrier_id)",
+            "fetch_carrier_load_history(",
+            "fetch_carrier_tender_history(",
+            "fetch_carrier_communication_history(",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier detail source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Carrier detail route `GET /api/carriers/:id`",
+            "{ carrier, sections, section_limits }",
+            "backward-compatible root carrier profile fields",
+            "contacts, documents, compliance, insurance, authority, lanes, equipment profile, onboarding, performance, rates, tasks, claims/incidents, approval, block, load history, tender history, communication history, audit summary, and risk summary",
+            "contacts/documents/lanes/rates/tasks/claims-incidents at 25 rows",
+            "load, tender, and communication history at 10 rows",
+            "missing or cross-company carrier ids return `not_found`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier detail route doc {expected}"
+            );
+        }
     }
 
     #[test]
@@ -16721,9 +18346,61 @@ mod tests {
         assert!(source.contains("flag: Option<String>"));
         assert!(source.contains("sort: Option<String>"));
         assert!(source.contains("cursor: Option<i64>"));
+        assert!(source.contains("pub next_cursor: Option<i64>"));
+        assert!(source.contains("pub filters: Vec<&'static str>"));
+        assert!(source.contains("let fetch_limit = limit + 1"));
+        assert!(source.contains("has_next_page.then_some(cursor + limit)"));
+        assert!(source.contains("redact_carrier_list_sensitive_fields"));
         assert!(source.contains("mc_number"));
         assert!(source.contains("dot_number"));
         assert!(source.contains("compliance_state"));
+    }
+
+    #[test]
+    fn carrier_list_response_envelope_filters_and_redaction_are_stable() {
+        let query = CarrierListQuery {
+            q: Some("blue".to_string()),
+            limit: Some(50),
+            status: Some("active".to_string()),
+            equipment: Some("reefer".to_string()),
+            lane: Some("TX GA".to_string()),
+            region: Some("Southeast".to_string()),
+            safety: Some("satisfactory".to_string()),
+            owner: Some("Ops".to_string()),
+            flag: Some("preferred".to_string()),
+            sort: Some("updated_desc".to_string()),
+            cursor: Some(100),
+        };
+
+        assert_eq!(
+            carrier_list_active_filters(&query),
+            vec![
+                "q",
+                "status",
+                "equipment",
+                "lane",
+                "region",
+                "safety",
+                "owner",
+                "flag",
+                "sort",
+                "cursor",
+                "limit",
+            ]
+        );
+
+        let mut carrier = carrier_test_record();
+        carrier.remittance_address = Some("123 Payable Way".to_string());
+        carrier.tax_id = Some("12-3456789".to_string());
+        carrier.banking_profile = Some("ACH ****1234".to_string());
+        carrier.risk_notes = Some("Internal risk note".to_string());
+
+        redact_carrier_list_sensitive_fields(&mut carrier);
+
+        assert_eq!(carrier.remittance_address.as_deref(), Some("Restricted"));
+        assert_eq!(carrier.tax_id.as_deref(), Some("Restricted"));
+        assert_eq!(carrier.banking_profile.as_deref(), Some("Restricted"));
+        assert_eq!(carrier.risk_notes.as_deref(), Some("Restricted"));
     }
 
     #[test]

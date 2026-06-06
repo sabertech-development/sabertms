@@ -833,6 +833,10 @@ fn location_profile_rows(location: &LocationRow, permissions: &[String]) -> Vec<
             ),
         ),
         ("Owner".to_string(), optional_value(location.owner.clone())),
+        (
+            "Risk".to_string(),
+            optional_value(location.risk_flags.clone()),
+        ),
         ("Notes".to_string(), optional_value(location.notes.clone())),
         (
             "Dispatch".to_string(),
@@ -1616,6 +1620,7 @@ mod tests {
         assert!(restricted.contains(&("Facility".to_string(), "Dallas Cold Dock".to_string())));
         assert!(restricted.contains(&("Legal/entity".to_string(), "Acme Cold LLC".to_string())));
         assert!(restricted.contains(&("Geocode".to_string(), "low confidence".to_string())));
+        assert!(restricted.contains(&("Risk".to_string(), "Missing after-hours".to_string())));
         assert!(restricted.contains(&("Coordinates".to_string(), "Restricted".to_string())));
         assert!(restricted.contains(&(
             "Restricted instructions".to_string(),

@@ -39,8 +39,11 @@ Record these values before changing traffic:
 - Code Engine project
 - Code Engine app name
 - Active revision
+- Active image tag
 - Active image digest
 - Previous revision
+- Previous deployable revision
+- Previous deployable image
 - Previous image digest
 - Current git commit
 - Candidate rollback git commit
@@ -81,6 +84,38 @@ ibmcloud ce revision events --revision $env:ACTIVE_REVISION --output json
 ```
 
 The previous revision must show the expected application, image digest, readiness state, and compatible configuration. If the previous revision does not expose the expected image digest, stop and use the registry or release evidence index to identify the last known good image.
+
+## Rollback-Readiness Smoke After Deploy
+
+After a deployment completes and before the release is considered stable, capture rollback-readiness evidence while the previous deployable revision is still available. This check is non-destructive and must not update traffic, mutate freight records, create documents, accept tenders, publish to STLoads, or change database state.
+
+Record these rollback-readiness fields:
+
+- Active revision
+- Active image tag
+- Active image digest
+- Previous deployable revision
+- Previous deployable image
+- Previous image digest
+- Current Code Engine traffic target
+- Current git commit
+- Database migration version
+- Smoke actor
+- Smoke timestamp
+
+Run the non-destructive rollback-readiness smoke:
+
+```powershell
+ibmcloud ce application get --name $env:CODE_ENGINE_APP_NAME --output json
+ibmcloud ce revision list --application $env:CODE_ENGINE_APP_NAME --output json
+Invoke-WebRequest "$env:PUBLIC_BASE_URL/operations" -UseBasicParsing
+Invoke-WebRequest "$env:PUBLIC_BASE_URL/api/auth/session" -UseBasicParsing
+Invoke-WebRequest "$env:PUBLIC_BASE_URL/api/operations/command-center?limit=25" -UseBasicParsing
+```
+
+The smoke passes only when the active revision, active image tag, active image digest, previous deployable revision, and previous deployable image are identifiable, `/operations` responds without a blank shell, `GET /api/auth/session` returns a safe authenticated or unauthenticated response for the smoke context, and `GET /api/operations/command-center?limit=25` responds without a `500` or unsafe diagnostic body. The evidence does not expose credentials, tokens, database URLs, private notes, margin, cost, or restricted customer data.
+
+The release remains blocked when the previous deployable revision cannot be identified after deploy, the previous deployable image digest is unknown, the smoke response exposes restricted evidence, or the rollback-readiness smoke cannot prove `/operations`, `GET /api/auth/session`, and `GET /api/operations/command-center?limit=25` are reachable in a non-destructive way.
 
 ## Rollback By Previous Image
 
@@ -146,7 +181,10 @@ Record:
 - Rollback start time
 - Rollback completion time
 - New active rollback revision
+- Active image tag before rollback
 - Rollback image digest
+- Previous deployable revision
+- Previous deployable image
 - Revision list showing 100 percent traffic on the rollback revision
 - Startup log excerpt showing no migration, auth, or asset failure
 - Health check results
@@ -188,4 +226,3 @@ Use short, nontechnical language:
 - "Operations is temporarily degraded while we verify the rollback. Dispatch work remains visible where safe. Next update: {time}."
 
 Never include stack traces, SQL, raw route internals, registry tokens, credentials, private notes, exact coordinates, margin, cost data, raw provider payloads, or audit payloads.
-

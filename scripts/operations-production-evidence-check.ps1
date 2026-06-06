@@ -31,6 +31,8 @@ $requiredEvidenceAreas = @(
     "readiness review",
     "smoke tests",
     "post-deploy smoke",
+    "live Code Engine log review",
+    "live browser-console Operations check",
     "disaster recovery",
     "recovery drills",
     "incident response",
@@ -40,10 +42,12 @@ $requiredEvidenceAreas = @(
     "Code Engine rollback",
     "migration manifest",
     "migration rollback classification",
+    "Operations migration dry-run evidence",
     "permission regression",
     "exports governance",
     "production configuration",
     "customer-safe degradation copy",
+    "accepted Operations release gaps",
     "deploy evidence"
 )
 
@@ -51,6 +55,8 @@ $requiredArtifacts = @(
     "docs/operations-production-readiness-review.md",
     "docs/operations-production-smoke-tests.md",
     "docs/operations-post-deploy-browser-smoke.md",
+    "docs/operations-code-engine-log-review.md",
+    "docs/operations-live-browser-console-check.md",
     "docs/operations-disaster-recovery-validation.md",
     "docs/operations-recovery-drill-evidence.md",
     "docs/operations-incident-response-runbook.md",
@@ -60,6 +66,7 @@ $requiredArtifacts = @(
     "docs/operations-code-engine-rollback-runbook.md",
     "docs/migration-manifest.sha256",
     "docs/migration-rollback-classification.md",
+    "docs/operations-migration-dry-run-evidence.md",
     "docs/operations-permission-regression-matrix.md",
     "docs/operations-production-configuration-validation.md",
     "docs/operations-customer-safe-degradation-copy.md",
@@ -72,6 +79,8 @@ $requiredCommands = @(
     "scripts/operations-production-smoke-check.ps1",
     "scripts/operations-local-smoke.ps1",
     "scripts/operations-post-deploy-browser-smoke-check.ps1",
+    "scripts/operations-code-engine-log-review-check.ps1",
+    "scripts/operations-live-browser-console-check.ps1",
     "scripts/operations-disaster-recovery-check.ps1",
     "scripts/operations-recovery-drill-check.ps1",
     "scripts/operations-incident-runbook-check.ps1",
@@ -80,6 +89,7 @@ $requiredCommands = @(
     "scripts/operations-code-engine-rollback-check.ps1",
     "scripts/check-migration-manifest.ps1",
     "scripts/check-migration-rollback-classification.ps1",
+    "scripts/operations-migration-dry-run-check.ps1",
     "scripts/operations-permission-regression-check.ps1",
     "scripts/operations-production-configuration-check.ps1",
     "npm run test:e2e:search",
@@ -162,10 +172,26 @@ foreach ($term in $restrictedTerms) {
     }
 }
 
+$requiredAcceptedGapTerms = @(
+    "Accepted Operations Release Gaps",
+    "owner, reason, user impact, risk level, mitigation, follow-up target, and approval",
+    "release is blocked when any accepted gap lacks owner, mitigation, or approval",
+    "unsupported export formats",
+    "admin-only subroutes not surfaced in the panel",
+    "none accepted for current evidence package"
+)
+
+foreach ($term in $requiredAcceptedGapTerms) {
+    if (!$index.Contains($term)) {
+        $failures.Add("Missing accepted Operations release gaps term: $term")
+    }
+}
+
 foreach ($requiredRouteDoc in @(
     "Operations production evidence index",
     "docs/operations-production-evidence-index.md",
     "scripts/operations-production-evidence-check.ps1",
+    "accepted Operations release gaps",
     "GET /api/operations/command-center",
     "GET /api/operations/observability",
     "POST /api/operations/exports"
@@ -175,7 +201,8 @@ foreach ($requiredRouteDoc in @(
     }
 }
 
-$rows = $index -split "`r?`n" | Where-Object { $_.StartsWith("| ") -and $_ -notmatch "\| ---" -and $_ -notmatch "Evidence Area" }
+$requiredEvidenceIndex = ($index -split "## Accepted Operations Release Gaps")[0]
+$rows = $requiredEvidenceIndex -split "`r?`n" | Where-Object { $_.StartsWith("| ") -and $_ -notmatch "\| ---" -and $_ -notmatch "Evidence Area" }
 foreach ($row in $rows) {
     $columns = $row.Trim("|").Split("|") | ForEach-Object { $_.Trim() }
     if ($columns.Count -ne 8) {

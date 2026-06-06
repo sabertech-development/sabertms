@@ -1711,6 +1711,25 @@
   gap: 12px;
 }
 
+.carrier-inspector-sections {
+  display: grid;
+  gap: 0;
+}
+
+.carrier-inspector-section {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+  border-bottom: 1px solid #26313a;
+}
+
+.carrier-inspector-section h3 {
+  margin: 0;
+  color: #e7eff6;
+  font-size: 0.86rem;
+  letter-spacing: 0;
+}
+
 .carrier-profile-links {
   display: flex;
   flex-wrap: wrap;

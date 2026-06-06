@@ -8,6 +8,19 @@ pub const SEARCH_NETWORK: &str = "search.network";
 pub const SEARCH_DOCUMENTS: &str = "search.documents";
 pub const SEARCH_ACCOUNTING: &str = "search.accounting";
 
+pub const ASSETS_READ: &str = "assets.read";
+pub const ASSETS_CREATE: &str = "assets.create";
+pub const ASSETS_UPDATE: &str = "assets.update";
+pub const ASSETS_ASSIGN: &str = "assets.assign";
+pub const ASSETS_MAINTENANCE: &str = "assets.maintenance";
+pub const ASSETS_COMPLIANCE: &str = "assets.compliance";
+pub const ASSETS_DOCUMENT: &str = "assets.document";
+pub const ASSETS_TELEMATICS: &str = "assets.telematics";
+pub const ASSETS_COST: &str = "assets.cost";
+pub const ASSETS_EXPORT: &str = "assets.export";
+pub const ASSETS_RETIRE: &str = "assets.retire";
+pub const ASSETS_ADMIN: &str = "assets.admin";
+
 pub fn has_permission(user: &AuthUser, permission: &str) -> bool {
     let permission = permission.trim();
     !permission.is_empty()

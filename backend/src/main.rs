@@ -62,7 +62,7 @@ async fn main() {
     };
 
     let app = Router::new()
-        .nest("/api", api::api_routes())
+        .nest("/api", api::api_routes(state.clone()))
         .fallback(spa_or_asset)
         .layer(TraceLayer::new_for_http())
         .with_state(state);

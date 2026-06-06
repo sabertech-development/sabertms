@@ -1123,6 +1123,16 @@ struct OperationsErrorBody {
     retryable: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OperationsErrorCopyContract {
+    scenario: &'static str,
+    code: &'static str,
+    message: &'static str,
+    next_action: &'static str,
+    retryable: bool,
+    admin_evidence: &'static [&'static str],
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 struct OperationsVisibilityContractResponse {
     route: &'static str,
@@ -8001,6 +8011,12 @@ fn operations_error_body(code: &'static str) -> OperationsErrorBody {
 
 fn operations_error_retryable(code: &str) -> bool {
     code == "database_unconfigured"
+        || code == "rate_limited"
+        || code == "provider_degraded"
+        || code == "provider_outage"
+        || code == "route_unavailable"
+        || code == "stale_data"
+        || code.ends_with("_rate_limited")
         || code.ends_with("_query_failed")
         || code.ends_with("_write_failed")
         || code.ends_with("_failed")
@@ -8011,17 +8027,29 @@ fn operations_error_retryable(code: &str) -> bool {
 fn operations_error_message(code: &str) -> &'static str {
     match code {
         "authentication_required" => "Sign in to continue.",
-        "forbidden" | "operations_exception_mutation_not_permitted" => {
-            "You do not have permission for this action."
-        }
+        "forbidden"
+        | "operations_exception_mutation_not_permitted"
+        | "operations_export_not_permitted" => "You do not have permission for this action.",
         "company_scope_required" => "Your account is not attached to a company.",
         "database_unconfigured" => "Operations data is temporarily unavailable.",
+        "rate_limited" | "operations_export_rate_limited" => {
+            "Operations is receiving too many requests."
+        }
+        "provider_degraded" | "provider_outage" => "A connected service is degraded.",
+        "stale_data" => "Some Operations data may be stale.",
+        "route_unavailable" => "This Operations workflow is temporarily unavailable.",
         "operations_idempotency_required" => "This action needs a retry key.",
         "operations_idempotency_conflict" => "This retry key was already used for different work.",
         "operations_idempotency_in_progress" => "This action is already in progress.",
         "operations_bulk_review_not_confirmed" => "Review and confirm the bulk action first.",
+        "operations_bulk_action_blocked" => "This bulk action is blocked.",
         "operations_search_too_broad" => "Enter at least two characters or add a filter.",
         "operations_exception_not_found" => "That Operations record was not found.",
+        "operations_export_limit_exceeded" => "The export is too large.",
+        "operations_export_format_pdf_unsupported" => "That export format is not available.",
+        "operations_export_failed" | "operations_export_download_failed" => {
+            "The Operations export could not be prepared."
+        }
         OPERATIONS_FREEZE_MODE_ERROR => OPERATIONS_FREEZE_MESSAGE,
         code if code.contains("_required") => "Required information is missing.",
         code if code.contains("_invalid") => "Some information is not valid.",
@@ -8036,19 +8064,35 @@ fn operations_error_message(code: &str) -> &'static str {
 fn operations_error_next_action(code: &str) -> &'static str {
     match code {
         "authentication_required" => "Sign in and try again.",
-        "forbidden" | "operations_exception_mutation_not_permitted" => {
+        "forbidden"
+        | "operations_exception_mutation_not_permitted"
+        | "operations_export_not_permitted" => {
             "Ask an administrator to review your access."
         }
         "company_scope_required" => "Contact an administrator to attach your user to a company.",
         "database_unconfigured" => "Refresh shortly or contact support if this continues.",
+        "rate_limited" | "operations_export_rate_limited" => {
+            "Wait a moment, then retry once."
+        }
+        "provider_degraded" | "provider_outage" => {
+            "Continue safe manual work and retry provider actions later."
+        }
+        "stale_data" => "Refresh before acting on time-sensitive work.",
+        "route_unavailable" => "Use another Operations view or retry shortly.",
         "operations_idempotency_required" => "Refresh the page and try the action again.",
         "operations_idempotency_conflict" => "Start the action again with a new retry key.",
         "operations_idempotency_in_progress" => "Wait a moment, then refresh before retrying.",
         "operations_bulk_review_not_confirmed" => "Open the review panel, confirm, then submit.",
+        "operations_bulk_action_blocked" => "Review blocked rows before submitting again.",
         "operations_search_too_broad" => {
             "Add another character or narrow the search with a filter."
         }
         "operations_exception_not_found" => "Refresh the list and select the record again.",
+        "operations_export_limit_exceeded" => "Reduce the selected rows or filter the export.",
+        "operations_export_format_pdf_unsupported" => "Choose CSV, Excel, or JSON.",
+        "operations_export_failed" | "operations_export_download_failed" => {
+            "Retry the export after refreshing the page."
+        }
         OPERATIONS_FREEZE_MODE_ERROR => {
             "Continue read-only review or ask an administrator to turn off freeze mode after the incident."
         }
@@ -8060,6 +8104,67 @@ fn operations_error_next_action(code: &str) -> &'static str {
         code if code.ends_with("_failed") => "Retry after refreshing the page.",
         _ => "Refresh and try again.",
     }
+}
+
+fn operations_error_copy_contract() -> &'static [OperationsErrorCopyContract] {
+    &[
+        OperationsErrorCopyContract {
+            scenario: "auth failure",
+            code: "authentication_required",
+            message: "Sign in to continue.",
+            next_action: "Sign in and try again.",
+            retryable: false,
+            admin_evidence: &["correlation_id", "route", "status", "auth_state"],
+        },
+        OperationsErrorCopyContract {
+            scenario: "permission denial",
+            code: "forbidden",
+            message: "You do not have permission for this action.",
+            next_action: "Ask an administrator to review your access.",
+            retryable: false,
+            admin_evidence: &["correlation_id", "route", "status", "permission"],
+        },
+        OperationsErrorCopyContract {
+            scenario: "database unavailable",
+            code: "database_unconfigured",
+            message: "Operations data is temporarily unavailable.",
+            next_action: "Refresh shortly or contact support if this continues.",
+            retryable: true,
+            admin_evidence: &["correlation_id", "route", "status", "database_health"],
+        },
+        OperationsErrorCopyContract {
+            scenario: "export failure",
+            code: "operations_export_failed",
+            message: "The Operations export could not be prepared.",
+            next_action: "Retry the export after refreshing the page.",
+            retryable: true,
+            admin_evidence: &["correlation_id", "route", "status", "export_id"],
+        },
+        OperationsErrorCopyContract {
+            scenario: "rate limit",
+            code: "operations_export_rate_limited",
+            message: "Operations is receiving too many requests.",
+            next_action: "Wait a moment, then retry once.",
+            retryable: true,
+            admin_evidence: &["correlation_id", "route", "status", "rate_limit_bucket"],
+        },
+        OperationsErrorCopyContract {
+            scenario: "validation failure",
+            code: "operations_sla_rule_module_required",
+            message: "Required information is missing.",
+            next_action: "Complete the required field and try again.",
+            retryable: false,
+            admin_evidence: &["correlation_id", "route", "status", "validation_field"],
+        },
+        OperationsErrorCopyContract {
+            scenario: "provider degraded",
+            code: "provider_degraded",
+            message: "A connected service is degraded.",
+            next_action: "Continue safe manual work and retry provider actions later.",
+            retryable: true,
+            admin_evidence: &["correlation_id", "route", "status", "provider_status"],
+        },
+    ]
 }
 
 fn operations_idempotency_key(headers: &HeaderMap) -> Result<String, Response> {
@@ -11962,6 +12067,8 @@ mod tests {
         let route_docs = include_str!("../../../apiroutes.md");
         let review = include_str!("../../../docs/operations-production-readiness-review.md");
         let script = include_str!("../../../scripts/operations-production-readiness-check.ps1");
+        let drift_script =
+            include_str!("../../../scripts/operations-route-documentation-drift-check.ps1");
         let operations_source = [
             include_str!("../../../frontend/src/pages/search.rs"),
             include_str!("../../../frontend/src/pages/dashboard.rs"),
@@ -12005,6 +12112,9 @@ mod tests {
             "database signoff",
             "security signoff",
             "business signoff",
+            "accepted Operations release gaps",
+            "owner, reason, user impact, risk level, mitigation, follow-up target, and approval",
+            "release is blocked when an accepted gap lacks owner, mitigation, or approval",
             "release blocked",
             "cargo test --workspace",
             "powershell -ExecutionPolicy Bypass -File scripts/operations-production-evidence-check.ps1",
@@ -12043,8 +12153,10 @@ mod tests {
             "$requiredFiles",
             "$requiredRouteDocs",
             "$requiredReviewTerms",
+            "$requiredAcceptedGapTerms",
             "$forbiddenSourceTerms",
             "scripts/operations-production-evidence-check.ps1",
+            "scripts/operations-route-documentation-drift-check.ps1",
             "scripts/check-migration-manifest.ps1",
             "scripts/check-migration-rollback-classification.ps1",
             "docs/migration-rollback-classification.md",
@@ -12055,6 +12167,27 @@ mod tests {
             assert!(
                 script.contains(required_script_text),
                 "missing Operations production readiness script text {required_script_text}"
+            );
+        }
+
+        for required_drift_gate_text in [
+            "Operations route documentation drift check passed.",
+            "method",
+            "path",
+            "route_family",
+            "planned_status",
+            "implemented_status",
+            "backend/src/api/operations.rs",
+            "apiroutes.md",
+            "GET /api/operations/command-center",
+            "POST /api/operations/exports",
+            "GET /api/operations/exports/:export_id/download",
+        ] {
+            assert!(
+                drift_script.contains(required_drift_gate_text)
+                    || route_docs.contains(required_drift_gate_text)
+                    || script.contains(required_drift_gate_text),
+                "missing Operations route documentation drift gate text {required_drift_gate_text}"
             );
         }
     }
@@ -12084,6 +12217,7 @@ mod tests {
             "exports governance",
             "production configuration",
             "customer-safe degradation copy",
+            "accepted Operations release gaps",
             "deploy evidence",
             "Owner",
             "Cadence",
@@ -12091,6 +12225,8 @@ mod tests {
             "Command Or Script",
             "Route Impact",
             "Release Blocker Status",
+            "owner, reason, user impact, risk level, mitigation, follow-up target, and approval",
+            "release is blocked when any accepted gap lacks owner, mitigation, or approval",
             "STLoads remains the loadboard of record",
         ] {
             assert!(
@@ -12303,6 +12439,87 @@ mod tests {
             assert!(
                 route_docs.contains(required_route_doc),
                 "missing migration rollback classification route doc {required_route_doc}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_migration_dry_run_evidence_has_release_gate() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let dry_run = std::fs::read_to_string(
+            repo_root.join("docs/operations-migration-dry-run-evidence.md"),
+        )
+        .expect("docs/operations-migration-dry-run-evidence.md must exist");
+        let script = std::fs::read_to_string(
+            repo_root.join("scripts/operations-migration-dry-run-check.ps1"),
+        )
+        .expect("scripts/operations-migration-dry-run-check.ps1 must exist");
+        let dry_run_lower = dry_run.to_ascii_lowercase();
+
+        for required in [
+            "Operations Migration Dry-Run Evidence",
+            "current deployed revision",
+            "candidate revision",
+            "database migration path",
+            "Operations-owned migrations",
+            "ordered",
+            "classified",
+            "manifest-verified",
+            "compatible with the deployed application revision",
+            "forward-only",
+            "compensating migrations",
+            "restore-point",
+            "recovery evidence",
+            "RUN_MIGRATIONS",
+            "DATABASE_SCHEMA",
+            "ordering drift",
+            "missing rollback classification",
+            "manifest mismatch",
+            "incompatible schema changes",
+            "unsafe startup settings",
+            "release blocked",
+            "scripts/check-migration-manifest.ps1",
+            "scripts/check-migration-rollback-classification.ps1",
+            "scripts/operations-production-configuration-check.ps1",
+        ] {
+            assert!(
+                dry_run.contains(required)
+                    || dry_run_lower.contains(&required.to_ascii_lowercase()),
+                "missing Operations migration dry-run evidence term {required}"
+            );
+        }
+
+        for required_script_text in [
+            "docs/operations-migration-dry-run-evidence.md",
+            "apiroutes.md",
+            "Operations migration dry-run evidence check passed.",
+            "operations_migration_dry_run_evidence_has_release_gate",
+            "scripts/check-migration-manifest.ps1",
+            "scripts/check-migration-rollback-classification.ps1",
+            "scripts/operations-production-configuration-check.ps1",
+            "RUN_MIGRATIONS",
+            "DATABASE_SCHEMA",
+            "release blocked",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations migration dry-run script text {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "docs/operations-migration-dry-run-evidence.md",
+            "scripts/operations-migration-dry-run-check.ps1",
+            "operations_migration_dry_run_evidence_has_release_gate",
+            "Operations migration dry-run evidence",
+            "GET /api/operations/command-center",
+            "GET /api/operations/observability",
+            "GET /api/auth/session",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing Operations migration dry-run route doc {required_route_doc}"
             );
         }
     }
@@ -12646,6 +12863,13 @@ mod tests {
             "Operations Code Engine Rollback Runbook",
             "previous image",
             "previous revision",
+            "active revision",
+            "active image tag",
+            "active image digest",
+            "previous deployable revision",
+            "previous deployable image",
+            "rollback-readiness smoke",
+            "non-destructive rollback-readiness smoke",
             "traffic",
             "100%",
             "health checks",
@@ -12664,7 +12888,9 @@ mod tests {
             "Invoke-WebRequest",
             "GET /api/auth/session",
             "GET /api/operations/command-center",
+            "GET /api/operations/command-center?limit=25",
             "GET /api/operations/observability",
+            "does not expose credentials, tokens, database URLs, private notes, margin, cost, or restricted customer data",
             "/operations",
             "/dashboard",
             "/loads",
@@ -12718,6 +12944,13 @@ mod tests {
             "docs/operations-code-engine-rollback-runbook.md",
             "scripts/operations-code-engine-rollback-check.ps1",
             "operations_code_engine_rollback_runbook_has_command_coverage",
+            "rollback-readiness smoke",
+            "non-destructive rollback-readiness smoke",
+            "active revision",
+            "active image tag",
+            "active image digest",
+            "previous deployable revision",
+            "previous deployable image",
             "GET /api/auth/session",
             "GET /api/operations/command-center",
             "GET /api/operations/observability",
@@ -12730,6 +12963,96 @@ mod tests {
             assert!(
                 route_docs.contains(required_route_doc),
                 "missing Operations Code Engine rollback route doc {required_route_doc}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_code_engine_log_review_has_release_signoff_gate() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let log_review = include_str!("../../../docs/operations-code-engine-log-review.md");
+        let script = include_str!("../../../scripts/operations-code-engine-log-review-check.ps1");
+        let log_review_lower = log_review.to_ascii_lowercase();
+
+        for required in [
+            "Operations Code Engine Log Review",
+            "after post-deploy Operations smoke",
+            "ibmcloud ce application get --name",
+            "ibmcloud ce revision logs --revision",
+            "ibmcloud ce application logs --name",
+            "WASM panics",
+            "backend panics",
+            "repeated 500s",
+            "auth loops",
+            "migration errors",
+            "export failures",
+            "route permission failures",
+            "expected 401 or 403",
+            "client-side loops",
+            "sanitized log evidence",
+            "release blocked",
+            "credentials, cookies, tokens, database URLs, or restricted payloads",
+            "private notes",
+            "margin",
+            "cost",
+            "correlation id",
+            "GET /api/operations/command-center",
+            "GET /api/operations/observability",
+            "POST /api/operations/exports",
+        ] {
+            assert!(
+                log_review.contains(required)
+                    || log_review_lower.contains(&required.to_ascii_lowercase()),
+                "missing Operations Code Engine log review term {required}"
+            );
+        }
+
+        for forbidden in [
+            "password=",
+            "secret=",
+            "token=",
+            "authorization:",
+            "cookie:",
+            "postgres://actual",
+        ] {
+            assert!(
+                !log_review_lower.contains(forbidden),
+                "Operations Code Engine log review contains forbidden evidence term {forbidden}"
+            );
+        }
+
+        for required_script_text in [
+            "docs/operations-code-engine-log-review.md",
+            "apiroutes.md",
+            "Operations Code Engine log review check passed.",
+            "operations_code_engine_log_review_has_release_signoff_gate",
+            "ibmcloud ce revision logs --revision",
+            "ibmcloud ce application logs --name",
+            "repeated 500s",
+            "auth loops",
+            "migration errors",
+            "export failures",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations Code Engine log review script term {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "docs/operations-code-engine-log-review.md",
+            "scripts/operations-code-engine-log-review-check.ps1",
+            "operations_code_engine_log_review_has_release_signoff_gate",
+            "live Code Engine log review",
+            "GET /api/operations/command-center",
+            "GET /api/operations/observability",
+            "GET /api/operations/audit",
+            "GET /api/operations/activity",
+            "POST /api/operations/exports",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing Operations Code Engine log review route doc {required_route_doc}"
             );
         }
     }
@@ -12904,6 +13227,84 @@ mod tests {
             assert!(
                 route_docs.contains(required_route_doc),
                 "missing Operations post-deploy smoke route doc {required_route_doc}"
+            );
+        }
+    }
+
+    #[test]
+    fn operations_live_browser_console_check_has_repeatable_gate() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let console_check = std::fs::read_to_string(
+            repo_root.join("docs/operations-live-browser-console-check.md"),
+        )
+        .expect("docs/operations-live-browser-console-check.md must exist");
+        let script = std::fs::read_to_string(
+            repo_root.join("scripts/operations-live-browser-console-check.ps1"),
+        )
+        .expect("scripts/operations-live-browser-console-check.ps1 must exist");
+        let console_check_lower = console_check.to_ascii_lowercase();
+
+        for required in [
+            "Operations Live Browser Console Check",
+            "authenticated browser session",
+            "/operations",
+            "uncaught browser errors",
+            "WASM panics",
+            "disposed-signal errors",
+            "failed-resource loops",
+            "raw 403 spam",
+            "auth redirect loops",
+            "refresh",
+            "queue tabs",
+            "filters",
+            "sort preference",
+            "row selection",
+            "inspector rendering",
+            "export controls",
+            "sanitized console evidence",
+            "sanitized screenshots",
+            "credentials, cookies, tokens, private notes, margin, cost, or restricted customer data",
+            "release blocked",
+            "GET /api/auth/session",
+            "GET /api/operations/command-center",
+            "POST /api/operations/exports",
+        ] {
+            assert!(
+                console_check.contains(required)
+                    || console_check_lower.contains(&required.to_ascii_lowercase()),
+                "missing Operations live browser console coverage {required}"
+            );
+        }
+
+        for required_script_text in [
+            "docs/operations-live-browser-console-check.md",
+            "apiroutes.md",
+            "PLAYWRIGHT_BASE_URL",
+            "PLAYWRIGHT_SKIP_WEB_SERVER=1",
+            "npm run test:e2e:operations",
+            "Operations live browser console check passed.",
+            "operations_live_browser_console_check_has_repeatable_gate",
+        ] {
+            assert!(
+                script.contains(required_script_text),
+                "missing Operations live browser console script text {required_script_text}"
+            );
+        }
+
+        for required_route_doc in [
+            "docs/operations-live-browser-console-check.md",
+            "scripts/operations-live-browser-console-check.ps1",
+            "operations_live_browser_console_check_has_repeatable_gate",
+            "live browser-console Operations check",
+            "GET /api/auth/session",
+            "GET /api/operations/command-center",
+            "POST /api/operations/exports",
+            "/operations",
+        ] {
+            assert!(
+                route_docs.contains(required_route_doc),
+                "missing Operations live browser console route doc {required_route_doc}"
             );
         }
     }
@@ -14860,10 +15261,109 @@ mod tests {
             operations_error_body("operations_exception_not_found"),
         ] {
             let combined = format!("{} {}", body.message, body.next_action).to_ascii_lowercase();
-            for forbidden in ["sql", "panic", "stack", "provider", "database error"] {
+            for forbidden in [
+                "sql",
+                "panic",
+                "stack",
+                "database error",
+                "postgres://",
+                "bearer",
+                "token",
+                "password",
+                "secret",
+                "private note",
+                "raw provider payload",
+                "margin",
+                "precise coordinate",
+            ] {
                 assert!(
                     !combined.contains(forbidden),
                     "unsafe error text leaked {forbidden}: {combined}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn operations_error_copy_contract_covers_required_failure_classes() {
+        let contract = operations_error_copy_contract();
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "auth failure",
+            "permission denial",
+            "database unavailable",
+            "export failure",
+            "rate limit",
+            "validation failure",
+            "provider degraded",
+        ] {
+            assert!(
+                contract.iter().any(|entry| entry.scenario == required),
+                "missing Operations error-copy scenario {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Operations error-copy docs scenario {required}"
+            );
+        }
+
+        for entry in contract {
+            let body = operations_error_body(entry.code);
+            assert_eq!(
+                body.message, entry.message,
+                "Operations error message drifted for {}",
+                entry.code
+            );
+            assert_eq!(
+                body.next_action, entry.next_action,
+                "Operations next action drifted for {}",
+                entry.code
+            );
+            assert_eq!(
+                body.retryable, entry.retryable,
+                "Operations retryability drifted for {}",
+                entry.code
+            );
+            assert!(
+                entry.admin_evidence.contains(&"correlation_id")
+                    && entry.admin_evidence.contains(&"route")
+                    && entry.admin_evidence.contains(&"status"),
+                "admin evidence must preserve sanitized diagnostic context for {}",
+                entry.code
+            );
+
+            let operator_copy =
+                format!("{} {}", body.message, body.next_action).to_ascii_lowercase();
+            for forbidden in [
+                "select ",
+                "insert ",
+                "update ",
+                "delete from",
+                "stack",
+                "panic",
+                "internal enum",
+                "restricted id",
+                "postgres://",
+                "database url",
+                "authorization",
+                "bearer",
+                "token",
+                "credential",
+                "password",
+                "secret",
+                "raw provider payload",
+                "provider payload",
+                "private note",
+                "margin",
+                "cost",
+                "latitude",
+                "longitude",
+                "precise coordinate",
+            ] {
+                assert!(
+                    !operator_copy.contains(forbidden),
+                    "Operations operator copy leaked forbidden term {forbidden}: {operator_copy}"
                 );
             }
         }
@@ -14876,12 +15376,18 @@ mod tests {
 
         for required in [
             "OperationsErrorBody",
+            "OperationsErrorCopyContract",
+            "operations_error_copy_contract",
             "operations_error_body",
             "message",
             "next_action",
             "retryable",
             "authentication_required",
             "forbidden",
+            "database_unconfigured",
+            "operations_export_failed",
+            "operations_export_rate_limited",
+            "provider_degraded",
             "operations_idempotency_conflict",
             "operations_idempotency_in_progress",
             "operations_exception_not_found",
@@ -14899,8 +15405,17 @@ mod tests {
             "`next_action`",
             "`retryable`",
             "plain English",
+            "Operations error-copy contract",
+            "auth failure",
+            "permission denial",
+            "database unavailable",
+            "export failure",
+            "rate limit",
+            "validation failure",
+            "provider degraded",
             "operations_idempotency_conflict",
             "operations_audit_query_failed",
+            "scripts/operations-error-copy-check.ps1",
         ] {
             assert!(
                 route_docs.contains(required),

@@ -38,14 +38,14 @@ pub mod search_views;
 pub mod shippers;
 pub mod tasks;
 
-pub fn api_routes() -> Router<AppState> {
+pub fn api_routes(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
         .nest("/auth", auth_routes())
         .nest("/customers", customer_routes())
         .nest("/assets", asset_routes())
         .nest("/carriers", carrier_routes())
-        .nest("/shippers", shipper_routes())
+        .nest("/shippers", shipper_routes(state))
         .nest("/locations", location_routes())
         .nest("/contacts", contact_routes())
         .nest("/documents", document_routes())
@@ -260,12 +260,32 @@ mod route_integration_tests {
             ),
             (Method::GET, "/api/assets".to_string(), None),
             (
+                Method::GET,
+                "/api/assets/export?status=available&terminal=DFW".to_string(),
+                None,
+            ),
+            (
                 Method::POST,
                 "/api/assets".to_string(),
                 Some(
                     r#"{"unit_number":"TRK-100","asset_type":"tractor","status":"available","ownership_type":"owned","owner":"Fleet Ops","equipment_class":"tractor","terminal":"DFW","home_base":"Dallas North","yard":"Yard A","operating_region":"South","available_now":true,"last_known_location":"Dallas, TX","location_confidence":"gps"}"#,
                 ),
             ),
+            (
+                Method::POST,
+                "/api/assets/import/validate".to_string(),
+                Some(
+                    r#"{"csv":"unit_number,asset_type,status,ownership_type,equipment_class,terminal,vin_or_serial,plate,lease_start,lease_end,capabilities\nTRK-100,tractor,available,owned,tractor,DFW,1M8GDM9AXKP042788,ABC123,2026-01-01,2026-12-31,reefer;hazmat"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                "/api/assets/import".to_string(),
+                Some(
+                    r#"{"csv":"unit_number,asset_type,status,ownership_type,equipment_class,terminal,vin_or_serial,plate\nTRK-100,tractor,available,owned,tractor,DFW,1M8GDM9AXKP042788,ABC123","validation_token":"asset-import-token","idempotency_key":"asset-import-100"}"#,
+                ),
+            ),
+            (Method::GET, format!("/api/assets/{id}"), None),
             (
                 Method::PATCH,
                 format!("/api/assets/{id}"),
@@ -1399,9 +1419,10 @@ mod route_integration_tests {
     }
 
     fn test_api_app(rate_limit: u32) -> Router {
+        let state = test_state(rate_limit);
         Router::new()
-            .nest("/api", api_routes())
-            .with_state(test_state(rate_limit))
+            .nest("/api", api_routes(state.clone()))
+            .with_state(state)
     }
 
     fn route_request(method: Method, uri: &str, body: Option<&'static str>) -> Request<Body> {
