@@ -3,6 +3,7 @@ pub struct Feature {
     pub label: &'static str,
     pub path: &'static str,
     pub group: FeatureGroup,
+    pub required_permission: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -14,163 +15,218 @@ pub enum FeatureGroup {
     Support,
 }
 
-pub const FEATURES: [Feature; 31] = [
+pub const FEATURES: [Feature; 32] = [
     Feature {
         label: "Command Center",
         path: "/operations",
         group: FeatureGroup::Operations,
+        required_permission: None,
     },
     Feature {
         label: "Search",
         path: "/search",
         group: FeatureGroup::Operations,
+        required_permission: None,
     },
     Feature {
         label: "Dashboard",
         path: "/dashboard",
         group: FeatureGroup::Operations,
+        required_permission: None,
     },
     Feature {
         label: "Loads",
         path: "/loads",
         group: FeatureGroup::Operations,
+        required_permission: None,
     },
     Feature {
         label: "Tasks",
         path: "/tasks",
         group: FeatureGroup::Operations,
+        required_permission: None,
     },
     Feature {
         label: "Load Boards",
         path: "/load-boards",
         group: FeatureGroup::Operations,
+        required_permission: None,
     },
     Feature {
         label: "Tracking",
         path: "/tracking",
         group: FeatureGroup::Operations,
+        required_permission: None,
     },
     Feature {
         label: "LTL Orders",
         path: "/ltl-orders",
         group: FeatureGroup::Operations,
+        required_permission: None,
     },
     Feature {
         label: "EDI / Tenders",
         path: "/edi",
         group: FeatureGroup::Operations,
+        required_permission: None,
     },
     Feature {
         label: "Customers",
         path: "/customers",
         group: FeatureGroup::Network,
+        required_permission: None,
     },
     Feature {
         label: "Shippers",
         path: "/shippers",
         group: FeatureGroup::Network,
+        required_permission: None,
     },
     Feature {
         label: "Assets",
         path: "/assets",
         group: FeatureGroup::Network,
+        required_permission: None,
     },
     Feature {
         label: "Carriers",
         path: "/carriers",
         group: FeatureGroup::Network,
+        required_permission: None,
     },
     Feature {
         label: "Locations",
         path: "/locations",
         group: FeatureGroup::Network,
+        required_permission: None,
     },
     Feature {
         label: "Rates",
         path: "/rates",
         group: FeatureGroup::Finance,
+        required_permission: None,
     },
     Feature {
         label: "Documents",
         path: "/documents",
         group: FeatureGroup::Operations,
+        required_permission: None,
     },
     Feature {
         label: "Doc Templates",
         path: "/document-templates",
         group: FeatureGroup::Operations,
+        required_permission: None,
     },
     Feature {
         label: "Reporting",
         path: "/reporting",
         group: FeatureGroup::Finance,
+        required_permission: None,
     },
     Feature {
         label: "Accounting",
         path: "/accounting",
         group: FeatureGroup::Finance,
+        required_permission: None,
     },
     Feature {
         label: "Factoring",
         path: "/factoring",
         group: FeatureGroup::Finance,
+        required_permission: None,
     },
     Feature {
         label: "Carrier Payments",
         path: "/carrier-payments",
         group: FeatureGroup::Finance,
+        required_permission: None,
     },
     Feature {
         label: "IFTA",
         path: "/ifta",
         group: FeatureGroup::Finance,
+        required_permission: None,
     },
     Feature {
         label: "Fuel",
         path: "/fuel",
         group: FeatureGroup::Finance,
+        required_permission: None,
     },
     Feature {
         label: "Settings",
         path: "/settings",
         group: FeatureGroup::Admin,
+        required_permission: None,
     },
     Feature {
         label: "Integrations",
         path: "/integrations",
         group: FeatureGroup::Admin,
+        required_permission: None,
     },
     Feature {
         label: "Compliance",
         path: "/compliance",
         group: FeatureGroup::Admin,
+        required_permission: None,
     },
     Feature {
         label: "Audit",
         path: "/audit",
         group: FeatureGroup::Admin,
+        required_permission: None,
     },
     Feature {
         label: "Search Quality",
         path: "/search-quality",
         group: FeatureGroup::Admin,
+        required_permission: None,
+    },
+    Feature {
+        label: "Saber Admin",
+        path: "/saber-admin",
+        group: FeatureGroup::Admin,
+        required_permission: Some("sabertech.admin"),
     },
     Feature {
         label: "Help",
         path: "/help",
         group: FeatureGroup::Support,
+        required_permission: None,
     },
     Feature {
         label: "Messages",
         path: "/messages",
         group: FeatureGroup::Support,
+        required_permission: None,
     },
     Feature {
         label: "Contact Log",
         path: "/contact-log",
         group: FeatureGroup::Support,
+        required_permission: None,
     },
 ];
+
+pub fn feature_visible(feature: &Feature, permissions: &[String]) -> bool {
+    feature.required_permission.is_none_or(|required| {
+        permissions
+            .iter()
+            .any(|permission| permission.eq_ignore_ascii_case(required))
+    })
+}
+
+pub fn visible_features_for_group(
+    group: FeatureGroup,
+    permissions: &[String],
+) -> Vec<&'static Feature> {
+    FEATURES
+        .iter()
+        .filter(|feature| feature.group == group && feature_visible(feature, permissions))
+        .collect()
+}
 
 #[cfg(test)]
 mod tests {
@@ -178,7 +234,7 @@ mod tests {
 
     #[test]
     fn includes_ascend_level_feature_count() {
-        assert_eq!(FEATURES.len(), 31);
+        assert_eq!(FEATURES.len(), 32);
     }
 
     #[test]
@@ -195,5 +251,19 @@ mod tests {
         assert!(paths.contains(&"/audit"));
         assert!(paths.contains(&"/search-quality"));
         assert!(paths.contains(&"/load-boards"));
+    }
+
+    #[test]
+    fn saber_admin_feature_is_hidden_without_explicit_internal_permission() {
+        let admin = FEATURES
+            .iter()
+            .find(|feature| feature.path == "/saber-admin")
+            .expect("admin feature exists");
+
+        assert_eq!(admin.label, "Saber Admin");
+        assert_eq!(admin.required_permission, Some("sabertech.admin"));
+        assert!(!feature_visible(admin, &[]));
+        assert!(!feature_visible(admin, &["settings.admin".to_string()]));
+        assert!(feature_visible(admin, &["sabertech.admin".to_string()]));
     }
 }

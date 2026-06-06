@@ -126,6 +126,227 @@
   background: var(--ops-action-blocked-bg);
 }
 
+.saber-admin-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 360px);
+  gap: var(--ops-panel-gap);
+  align-items: start;
+}
+
+.saber-admin-work-area,
+.saber-admin-inspector {
+  border: 1px solid var(--ops-border-strong);
+  background: var(--ops-panel-bg);
+}
+
+.saber-admin-panel-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(180px, 1fr));
+  gap: 10px;
+  padding: 12px;
+}
+
+.saber-admin-panel-grid-compact {
+  grid-template-columns: repeat(6, minmax(120px, 1fr));
+  gap: 8px;
+  padding-bottom: 0;
+}
+
+.saber-admin-panel {
+  display: grid;
+  gap: 6px;
+  min-height: 96px;
+  padding: 12px;
+  border: 1px solid var(--ops-border-strong);
+  background: #0f1821;
+}
+
+.saber-admin-panel span,
+.saber-admin-panel small,
+.saber-admin-inspector dt {
+  color: var(--ops-text-muted);
+  font-size: 0.78rem;
+  font-weight: 850;
+}
+
+.saber-admin-panel strong,
+.saber-admin-inspector dd {
+  color: var(--ops-text-primary);
+  font-size: 1rem;
+}
+
+.saber-admin-panel small {
+  align-self: end;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saber-admin-unavailable {
+  margin-top: 32px;
+}
+
+.saber-admin-filters {
+  display: grid;
+  grid-template-columns: minmax(160px, 220px) repeat(4, minmax(132px, 1fr)) repeat(3, max-content);
+  gap: 8px;
+  padding: 12px;
+  align-items: center;
+}
+
+.saber-admin-filters select,
+.saber-admin-filters input {
+  min-height: 36px;
+  border: 1px solid var(--ops-border-strong);
+  border-radius: var(--ops-control-radius);
+  background: var(--ops-control-bg);
+  color: var(--ops-text-primary);
+  padding: 0 10px;
+  font: inherit;
+}
+
+.saber-admin-table-wrap {
+  overflow: auto;
+  max-height: min(58vh, 620px);
+  border-top: 1px solid var(--ops-border-strong);
+}
+
+.saber-admin-table {
+  width: 100%;
+  min-width: 960px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.saber-admin-table th,
+.saber-admin-table td {
+  height: 42px;
+  padding: 0 12px;
+  border-right: 1px solid var(--ops-border-quiet);
+  border-bottom: 1px solid var(--ops-border-quiet);
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saber-admin-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ops-table-header-bg);
+  color: var(--ops-text-muted);
+  font-size: 0.75rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.saber-admin-table td {
+  color: var(--ops-text-primary);
+  font-size: 0.86rem;
+}
+
+.saber-admin-table tbody tr {
+  cursor: pointer;
+}
+
+.saber-admin-table tbody tr:hover td,
+.saber-admin-row-selected td {
+  background: var(--ops-table-selected-bg);
+}
+
+.saber-admin-empty,
+.saber-admin-inspector-section p {
+  margin: 0;
+  color: var(--ops-text-secondary);
+  font-weight: 760;
+}
+
+.saber-admin-inspector-section {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ops-border-quiet);
+}
+
+.saber-admin-inspector-section h3 {
+  margin: 0;
+  color: var(--ops-text-muted);
+  font-size: 0.78rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.saber-admin-inspector-section span {
+  color: var(--ops-text-muted);
+}
+
+.saber-admin-workflow input,
+.saber-admin-workflow select,
+.saber-admin-workflow textarea {
+  width: 100%;
+  min-height: 36px;
+  border: 1px solid var(--ops-border-strong);
+  border-radius: var(--ops-control-radius);
+  background: var(--ops-control-bg);
+  color: var(--ops-text-primary);
+  padding: 0 10px;
+  font: inherit;
+}
+
+.saber-admin-workflow textarea {
+  min-height: 74px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+.saber-admin-checkbox {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--ops-text-secondary);
+  font-size: 0.8rem;
+  font-weight: 760;
+}
+
+.saber-admin-checkbox input {
+  width: 16px;
+  min-height: 16px;
+}
+
+.saber-admin-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 960px) {
+  .saber-admin-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .saber-admin-panel-grid {
+    grid-template-columns: repeat(2, minmax(160px, 1fr));
+  }
+
+  .saber-admin-filters {
+    grid-template-columns: 1fr;
+  }
+
+  .saber-admin-filters .secondary-action,
+  .saber-admin-filters .saber-admin-export-action {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 620px) {
+  .saber-admin-panel-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .operations-technical-details {
   display: grid;
   gap: 6px;
@@ -4894,6 +5115,23 @@ tr:focus-visible td {
 .auth-tabs a.active {
   background: linear-gradient(120deg, rgba(37, 99, 235, 0.92), rgba(226, 242, 255, 0.22));
   color: #f8fbff;
+}
+
+.auth-check {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  min-height: 30px;
+  color: #bfd3ea;
+  font-size: 0.8rem;
+  font-weight: 760;
+}
+
+.auth-check input {
+  width: 16px;
+  height: 16px;
+  accent-color: #69bce5;
 }
 
 .auth-error {
@@ -10332,6 +10570,49 @@ dd {
   font-size: 0.68rem;
   font-weight: 900;
   text-transform: uppercase;
+}
+
+.new-load-generated-documents {
+  border-color: #3a5263;
+  box-shadow: inset 0 0 0 1px rgba(90, 134, 158, 0.2);
+}
+
+.new-load-generated-documents div {
+  grid-template-columns: minmax(140px, 1.1fr) minmax(130px, 0.9fr) minmax(150px, 1fr) minmax(130px, 0.8fr) minmax(150px, 0.9fr);
+  min-width: 760px;
+}
+
+.new-load-generated-documents span {
+  min-height: 38px;
+  border-color: #334858;
+}
+
+.new-load-generated-documents button {
+  min-height: 28px;
+  border: 1px solid #3f6174;
+  background: #132330;
+  color: #e6edf3;
+  padding: 0 9px;
+  font-size: 0.66rem;
+  font-weight: 850;
+  text-transform: uppercase;
+}
+
+.new-load-generated-documents button:disabled {
+  border-color: #2f3e4a;
+  background: #101820;
+  color: #7f95a4;
+  cursor: not-allowed;
+}
+
+@media (max-width: 760px) {
+  .new-load-generated-documents {
+    max-width: 100%;
+  }
+
+  .new-load-generated-documents div {
+    min-width: 720px;
+  }
 }
 
 .new-load-stop-actions {

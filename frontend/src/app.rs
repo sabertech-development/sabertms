@@ -334,6 +334,7 @@ fn ShellRoutes() -> impl IntoView {
                                 <Route path="/ifta" view=ifta::IftaPage/>
                                 <Route path="/fuel" view=fuel::FuelPage/>
                                 <Route path="/settings" view=settings::SettingsPage/>
+                                <Route path="/saber-admin" view=admin::SaberAdminPage/>
                                 <Route path="/integrations" view=integrations::IntegrationsPage/>
                                 <Route path="/compliance" view=compliance::CompliancePage/>
                                 <Route path="/audit" view=audit::AuditPage/>

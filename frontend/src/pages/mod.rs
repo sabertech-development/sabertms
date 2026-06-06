@@ -1,4 +1,5 @@
 pub mod accounting;
+pub mod admin;
 pub mod assets;
 pub mod audit;
 pub mod carrier_payments;

@@ -5,6 +5,190 @@ Source of record for the load board: `StevenClarkDev/STLoads`, `rust-port` only.
 Load board portal:
 `https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud/`
 
+## Saber Tech Administrative Center
+
+Saber Tech administrative center route shell:
+
+```text
+Browser route: /saber-admin
+Frontend owner: frontend/src/pages/admin.rs
+Navigation owner: frontend/src/features.rs and frontend/src/nav.rs
+Required permission: sabertech.admin
+Required access permission: sabertech.admin.access
+Session gate: GET /api/auth/session
+Visibility: hidden from ordinary customer, carrier, operator, and trial users unless the session includes sabertech.admin.access
+Direct-route denial: non-admin users receive a generic Page unavailable state without admin route details
+Bootstrap migration: backend/migrations/0282_saber_admin_security_permissions.sql grants explicit Saber Tech permissions to search_admin
+```
+
+Implemented Saber Tech admin API route ownership:
+
+```text
+GET /api/saber-admin/leads
+GET /api/saber-admin/leads/export
+GET /api/saber-admin/leads/:id
+GET /api/saber-admin/leads/:id/usage
+PATCH /api/saber-admin/leads/:id/workflow
+GET /api/saber-admin/system-health
+```
+
+Saber Tech admin security boundary:
+
+```text
+Browser access permission: sabertech.admin.access
+Legacy backend super-admin permission: sabertech.admin
+Lead read permission: sabertech.leads.read
+Lead update permission: sabertech.leads.update
+Lead export permission: sabertech.leads.export
+Suppression permission: sabertech.suppression
+Impersonation permission: sabertech.impersonation
+System health permission: sabertech.system_health
+GET /api/saber-admin/leads requires sabertech.admin.access plus sabertech.leads.read
+GET /api/saber-admin/leads/:id requires sabertech.admin.access plus sabertech.leads.read
+GET /api/saber-admin/leads/:id/usage requires sabertech.admin.access plus sabertech.leads.read
+GET /api/saber-admin/leads/export requires sabertech.admin.access plus sabertech.leads.export, reason, export rate limiting, safe CSV/Excel formatting, and export audit
+PATCH /api/saber-admin/leads/:id/workflow requires sabertech.admin.access plus sabertech.leads.update, x-sabertms-csrf, idempotency-key, mutation rate limiting, reason, workflow event evidence, and audit logging
+Suppression through PATCH /api/saber-admin/leads/:id/workflow additionally requires sabertech.suppression and blocks follow-up task creation
+GET /api/saber-admin/system-health requires sabertech.admin.access plus sabertech.system_health and returns only sanitized status, database_configured, route_scope, and secrets=redacted
+GET /api/saber-admin/system-health health widgets: registration_volume, trial_activation_count, failed_signup_count, auth_failure_count, conversion_count, recent_deployment_state, widgets, status, message, and route_scope
+GET /api/saber-admin/system-health metric sources: saber_admin_trial_leads aggregate counts plus search_audit_log failed authentication activity over the last 24 hours
+GET /api/saber-admin/system-health deployment state: reads only sanitized revision-style environment values and returns Not reported or Reported when raw values look secret-like
+GET /api/saber-admin/system-health degraded state: returns status=degraded, message=Metrics unavailable, zero metrics, six degraded widgets, and no secrets when the database is unavailable or metrics cannot be queried
+GET /api/saber-admin/system-health widget routes: /api/saber-admin/leads?status=all, /api/saber-admin/leads?status=active_trials, /api/saber-admin/leads?status=failed_signups, /api/saber-admin/leads?status=converted_accounts, and /api/saber-admin/system-health
+GET /api/saber-admin/system-health redaction: never returns database URLs, tokens, cookies, passwords, private tenant data, raw auth payloads, raw audit filters, customer details, precise coordinates, margin, cost, or private notes
+POST /api/saber-admin/impersonation/start is reserved for future impersonation work and must require sabertech.admin.access plus sabertech.impersonation, CSRF, idempotency, rate limiting, and audit before implementation
+Forbidden users: customer-company admins, trial users, carrier users, and ordinary operators cannot access Saber Tech admin APIs through direct routes or hidden navigation
+Stable boundary errors: authentication_required, forbidden, rate_limited, saber_admin_csrf_required, saber_admin_idempotency_required, saber_admin_export_reason_required, saber_admin_suppression_permission_required
+```
+
+Saber Tech admin production smoke coverage:
+
+```text
+Smoke documentation: docs/saber-admin-production-smoke-tests.md
+Smoke checker: scripts/saber-admin-production-smoke-check.ps1
+Pinned test: saber_admin_production_smoke_coverage_is_repeatable_and_route_documented
+Browser route covered: /saber-admin
+Session route covered: GET /api/auth/session
+Admin API routes covered: GET /api/saber-admin/leads, GET /api/saber-admin/leads/export, GET /api/saber-admin/leads/:id, GET /api/saber-admin/leads/:id/usage, PATCH /api/saber-admin/leads/:id/workflow, GET /api/saber-admin/system-health
+Smoke workflow coverage: internal admin login, admin navigation, lead list, lead detail, lead update, export, suppression, and system health
+Forbidden access for a non-admin user must return a generic unavailable or forbidden response without lead data, admin details, credentials, tokens, private notes, or restricted customer data
+Browser console blockers: no panics, failed-resource loops, raw 403 spam, or auth redirect loops
+Button and tab coverage: Apply filters, Refresh, Export CSV, Export Excel, Save lead, Mark contacted, Mark converted, and Suppress must call implemented routes or stay unavailable with a plain reason
+Production data contract: no demo or placeholder lead data appears in production accounts unless explicitly seeded for an internal demo account
+Release blockers: stale admin route documentation, failed admin login, broken admin navigation, failed lead list/detail/update/export/suppression/system-health checks, non-admin data exposure, raw browser failure loops, or demo lead leakage
+This smoke gate adds no STLoads mutation route, IBM deployment route, external publication route, build step, commit, or push.
+```
+
+Saber Tech lead list and detail APIs:
+
+```text
+Browser route: /saber-admin
+Backend owner: backend/src/api/saber_admin.rs
+Frontend owner: frontend/src/pages/admin.rs
+Required permission: sabertech.admin
+Required read permission: sabertech.admin.access plus sabertech.leads.read
+List route: GET /api/saber-admin/leads
+List filters: status, trial_status, company, owner, date_from, date_to, limit
+List records: name, email, phone, company, role/title, signup time, trial status, last login, account status, lead owner
+Export route: GET /api/saber-admin/leads/export
+Export permission: sabertech.admin.access plus sabertech.leads.export
+Export rate limit: RateLimitTier::Export per user and company
+Export reason: required
+Export filters: status, trial_status, company, owner, date_from, date_to, limit, format, reason
+Export formats: csv and Excel-compatible xls
+Export headers: Name, Email, Phone, Company, Role, Signup Time, Trial Status, Lead Owner, Follow-up Date, Usage Summary
+Export filename: saber-admin-leads-{safe-reason}.csv or saber-admin-leads-{safe-reason}.xls
+Export content types: text/csv; charset=utf-8 and application/vnd.ms-excel; charset=utf-8
+Export audit: every export writes search_audit_log with actor, route GET /api/saber-admin/leads/export, operation saber_admin_lead_export, filters, row count, reason, timestamp, and correlation id
+Export redaction: exports include only safe lead identity, follow-up, and summary usage counts; exports exclude credentials, passwords, cookies, tokens, internal audit payloads, customer private notes, operational financials, margin, private documents, exact provider payloads, precise coordinates, and restricted tenant data
+Export empty state: empty exports return a valid header-only file without fake rows
+Detail route: GET /api/saber-admin/leads/:id
+Detail records: selected lead, safe registration activity, registration metadata, trial usage summary, safe notes, follow-up tasks, conversion state
+Detail privacy fields: marketing_contact_consent, phone_contact_consent, privacy_policy_version, do_not_contact, suppression_reason, suppressed_at, and retention_classification
+Usage route: GET /api/saber-admin/leads/:id/usage
+Usage permission: sabertech.admin.access plus sabertech.leads.read
+Usage records: account_created, last_login, repeated_signup_count, repeated_login_count, modules_visited, load_created_count, document_generated_count, search_use_count, invite_count, and hot_lead_signals
+Usage sources: user_sessions, loads, documents, search_audit_log, users.trial_expires_at, same-company users added after signup, and saber_admin_trial_leads duplicate grouping
+Usage signals: active_trial, created_first_load, generated_first_document, used_search, invited_users, repeated_logins
+Usage model: rule-based only; no opaque lead score, model score, or automated rank is returned
+Authorization: customer-company admins, ordinary operators, carrier users, and trial users receive forbidden responses without lead data
+Redaction: detail and usage responses do not expose passwords, cookies, tokens, credentials, private customer notes, margin, raw audit payloads, precise coordinates, private documents, or restricted operational data
+Empty state: empty lead lists return an empty records array and the browser renders No records
+Demo data: none seeded by these routes
+Route status: implemented
+No STLoads route, IBM route, external publication route, build step, commit, or push is added by these APIs.
+```
+
+Saber Tech lead follow-up workflow:
+
+```text
+Workflow route: PATCH /api/saber-admin/leads/:id/workflow
+Backend owner: backend/src/api/saber_admin.rs
+Frontend owner: frontend/src/pages/admin.rs
+Required permission: sabertech.admin
+Required update permission: sabertech.admin.access plus sabertech.leads.update
+Suppression permission: sabertech.suppression
+Required CSRF: x-sabertms-csrf: saber-admin.v1
+Required idempotency: idempotency-key
+Mutation rate limit: RateLimitTier::SavedViewMutation per user and company
+Request fields: lead_owner, lead_status, follow_up_at, internal_note, mark_contacted, mark_converted, mark_do_not_contact, suppression_reason, create_follow_up_task, reason
+Reason requirement: every workflow mutation requires a reason; disqualification, suppression, conversion, owner assignment, notes, and task creation cannot proceed without it
+Lead state: updates lead_owner, lead_status, follow_up_at, lead_contact_state, contacted_at, and converted_at on saber_admin_trial_leads
+Privacy state: lead_status=suppressed or mark_do_not_contact=true sets do_not_contact=true, suppression_reason, suppressed_at, suppressed_by_user_id, and retention_classification=suppressed_lead_retention
+Follow-up protection: suppressed or do-not-contact leads cannot create follow-up tasks; future notification workflows must treat do_not_contact=true as a send blocker
+Notes: internal notes are stored in saber_admin_lead_notes and are not exposed to customer-company users
+Tasks: create_follow_up_task=true creates an internal Tasks row with company_name Saber Tech, entity_type saber_admin_lead, source saber_admin, task_type internal_admin, queue sales_follow_up, title Follow up trial lead, source_record_ref equal to the lead id, and no email or phone in the task title
+Evidence: writes saber_admin_lead_workflow_events with before_state, after_state, actor_user_id, event_type, reason, optional task_id, correlation_id, and timestamp
+Audit: writes search_audit_log with route PATCH /api/saber-admin/leads/:id/workflow, operation saber_admin_lead_workflow_update, result_type saber_admin_lead, record id, before/after safe state, reason, note_present flag, task_requested flag, and correlation id
+Retention classes: active_trial_lead_retention, abandoned_trial_lead_retention, converted_customer_retention, and suppressed_lead_retention
+Export protection: GET /api/saber-admin/leads/export excludes do_not_contact=true and lead_status=suppressed leads
+Stable errors: authentication_required, forbidden, rate_limited, saber_admin_csrf_required, saber_admin_idempotency_required, saber_admin_suppression_permission_required, database_unconfigured, not_found, saber_admin_lead_workflow_change_required, saber_admin_lead_status_invalid, saber_admin_lead_reason_required, saber_admin_lead_suppressed_follow_up_blocked, saber_admin_lead_workflow_lookup_failed, saber_admin_lead_workflow_update_failed, saber_admin_lead_note_create_failed, saber_admin_lead_follow_up_task_create_failed, saber_admin_lead_workflow_event_failed, saber_admin_lead_workflow_audit_failed
+No STLoads route, IBM route, external publication route, build step, commit, or push is added by this workflow.
+```
+
+Planned Saber Tech admin API route ownership:
+
+```text
+GET /api/saber-admin/trials
+GET /api/saber-admin/companies
+GET /api/saber-admin/users
+GET /api/saber-admin/lead-status
+```
+
+Trial registration lead capture:
+
+```text
+Existing public API route: POST /api/auth/register
+Frontend source: /signup
+Backend owner: backend/src/api/auth.rs
+Migration: backend/migrations/0281_saber_admin_trial_leads.sql
+Internal admin table: saber_admin_trial_leads
+Write behavior: append one lead row for each signup attempt after request validation
+Successful trial status: trial_created
+Duplicate account status: duplicate_account
+Duplicate behavior: preserve history using duplicate_group_key; do not overwrite previous lead rows
+Created account link: created_user_id is set when the user exists or is created
+Search fields: normalized_email, normalized_phone, normalized_company_name
+Consent fields: marketing_contact_consent, phone_contact_consent, privacy_policy_version
+Source field: source_route, normally /signup
+Route visibility: lead rows are not returned by this public route and are reserved for Saber Tech admin APIs
+```
+
+Trial lead capture payload accepted by `POST /api/auth/register`:
+
+```text
+email: string, required
+display_name: string, required
+company_name: string, required
+phone: string, optional display value
+role_title: string, optional
+source_route: string, optional, sanitized to a local route
+marketing_contact_consent: boolean, default false
+phone_contact_consent: boolean, default false
+privacy_policy_version: string, optional
+password: string, required, minimum 8 characters
+```
+
 ## Integration Rule
 
 Saber TMS should treat STLoads as the load board of record. Saber owns operator workflow, internal load records, and broker-side audit. STLoads owns published board state, carrier marketplace state, booking, chat, and STLoads reconciliation.
@@ -4141,7 +4325,7 @@ New Load carrier assignment preparation:
 
 New Load generated document readiness setup:
 
-`/loads/new` loads company document requirement configuration from `GET /api/loadboard/loads/requirements` and combines configured required documents with safe customer/operator-entered document additions. The generated document panel is a draft-owned table, not an upload form. It always shows generated document rows for BOL, rate confirmation, customer confirmation, POD, and invoice packet, then adds any customer-required template rows such as lumper receipt, hazmat certification, customer packet, or company-specific safe document tokens. Each row exposes `Document`, `Source`, `Status`, `Last updated`, and `Actions`. Row status is derived from current New Load draft completion, customer rules, carrier assignment, financial readiness, template availability, and load lifecycle state using only these plain-English states: `Waiting on customer`, `Waiting on carrier`, `Waiting on stops`, `Ready`, `Generated`, `Needs review`, `Available after delivery`, and `Available after billing review`. BOL and customer confirmation wait on customer/stops, rate confirmation waits on carrier assignment, POD is available after delivery, and invoice packet is available after billing review until customer rate and carrier cost are present and valid. The panel does not render document-upload-before-create language, upload-only controls, placeholder document rows, raw document codes, or fake document data. `POST /api/loadboard/loads` accepts optional `required_documents`; `required_documents` is recorded in the local `load_created` event and is read by `GET /api/loadboard/loads/:id/documents`, `GET /api/loadboard/loads`, and `GET /api/loadboard/loads/export` through the existing document readiness contract. Later document persistence work remains on `GET /api/loadboard/loads/:id/documents`, `POST /api/loadboard/loads/:id/documents`, `PATCH /api/loadboard/loads/:id/documents/:document_id`, and `DELETE /api/loadboard/loads/:id/documents/:document_id`. This task adds no new backend route, IBM deployment route, STLoads mutation route, or database migration.
+`/loads/new` loads company document requirement configuration from `GET /api/loadboard/loads/requirements` and combines configured required documents with safe customer/operator-entered document additions. The generated document panel is a draft-owned table, not an upload form. It always shows generated document rows for BOL, rate confirmation, customer confirmation, POD, and invoice packet, then adds any customer-required template rows such as lumper receipt, hazmat certification, customer packet, or company-specific safe document tokens. Each row exposes `Document`, `Source`, `Status`, `Last updated`, and `Actions` in a five-column generated-document table with stable row height, bolder dark-panel outlines, horizontal overflow on narrow screens, and no nested card layout. Row status is derived from current New Load draft completion, customer rules, carrier assignment, financial readiness, template availability, and load lifecycle state using only these plain-English states: `Waiting on customer`, `Waiting on carrier`, `Waiting on stops`, `Ready`, `Generated`, `Needs review`, `Available after delivery`, and `Available after billing review`. BOL and customer confirmation wait on customer/stops, rate confirmation waits on carrier assignment, POD is available after delivery, and invoice packet is available after billing review until customer rate and carrier cost are present and valid. Disabled document actions stay visible and expose concise operator reasons such as `Enter customer and lane details first`, `Assign a carrier first`, `Complete origin and destination first`, `Available after delivery`, and `Complete billing details first` through accessible button labels and title text. The panel does not render document-upload-before-create language, upload-only controls, placeholder document rows, raw document codes, or fake document data. `POST /api/loadboard/loads` accepts optional `required_documents`; `required_documents` is recorded in the local `load_created` event and is read by `GET /api/loadboard/loads/:id/documents`, `GET /api/loadboard/loads`, and `GET /api/loadboard/loads/export` through the existing document readiness contract. Later document persistence work remains on `GET /api/loadboard/loads/:id/documents`, `POST /api/loadboard/loads/:id/documents`, `PATCH /api/loadboard/loads/:id/documents/:document_id`, and `DELETE /api/loadboard/loads/:id/documents/:document_id`. This task adds no new backend route, IBM deployment route, STLoads mutation route, or database migration.
 
 New Load generated document preview:
 

@@ -1,4 +1,4 @@
-use crate::features::{FeatureGroup, FEATURES};
+use crate::features::{visible_features_for_group, FeatureGroup};
 use gloo_net::http::Request;
 use leptos::*;
 use leptos_router::*;
@@ -53,6 +53,7 @@ fn module_code(label: &str) -> &'static str {
         "Compliance" => "CO",
         "Audit" => "AU",
         "Search Quality" => "SQ",
+        "Saber Admin" => "SA",
         "Help" => "HE",
         "Messages" => "MS",
         "Contact Log" => "CL",
@@ -84,11 +85,14 @@ struct SessionResponse {
 #[derive(Clone, Debug, Deserialize)]
 struct SessionUser {
     company_name: Option<String>,
+    #[serde(default)]
+    permissions: Vec<String>,
 }
 
 #[component]
 pub fn SideNav() -> impl IntoView {
     let company_name = create_rw_signal(None::<String>);
+    let permissions = create_rw_signal(Vec::<String>::new());
 
     create_effect(move |_| {
         spawn_local(async move {
@@ -102,7 +106,10 @@ pub fn SideNav() -> impl IntoView {
                 return;
             };
             if session.authenticated {
-                company_name.set(session.user.and_then(|user| user.company_name));
+                if let Some(user) = session.user {
+                    company_name.set(user.company_name);
+                    permissions.set(user.permissions);
+                }
             }
         });
     });
@@ -121,7 +128,7 @@ pub fn SideNav() -> impl IntoView {
                     <div class="nav-group-heading">
                         <p>{group_label(group)}</p>
                     </div>
-                    {FEATURES.iter().filter(move |feature| feature.group == group).map(|feature| view! {
+                    {move || visible_features_for_group(group, &permissions.get()).into_iter().map(|feature| view! {
                         <A href=feature.path active_class="active">
                             <span class="module-code">{module_code(feature.label)}</span>
                             <span class="nav-label">{feature.label}</span>
@@ -151,6 +158,7 @@ mod tests {
         assert_eq!(module_code("Accounting"), "AR");
         assert_eq!(module_code("Contact Log"), "CL");
         assert_eq!(module_code("Search Quality"), "SQ");
+        assert_eq!(module_code("Saber Admin"), "SA");
     }
 
     #[test]

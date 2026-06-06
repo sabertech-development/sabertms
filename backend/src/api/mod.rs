@@ -7,9 +7,10 @@ use crate::{
         document_templates::document_template_routes, documents::document_routes,
         invoices::invoice_routes, loadboard::loadboard_routes, locations::location_routes,
         messages::message_routes, operations::operations_routes,
-        recent_searches::recent_search_routes, search::search_routes,
-        search_alerts::search_alert_routes, search_quality::search_quality_routes,
-        search_views::search_view_routes, shippers::shipper_routes, tasks::task_routes,
+        recent_searches::recent_search_routes, saber_admin::saber_admin_routes,
+        search::search_routes, search_alerts::search_alert_routes,
+        search_quality::search_quality_routes, search_views::search_view_routes,
+        shippers::shipper_routes, tasks::task_routes,
     },
     state::AppState,
 };
@@ -30,6 +31,7 @@ pub mod messages;
 pub mod operations;
 pub mod permissions;
 pub mod recent_searches;
+pub mod saber_admin;
 pub mod search;
 pub mod search_alerts;
 pub mod search_quality;
@@ -52,6 +54,7 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
         .nest("/document-templates", document_template_routes())
         .nest("/messages", message_routes())
         .nest("/operations", operations_routes())
+        .nest("/saber-admin", saber_admin_routes())
         .nest("/tasks", task_routes())
         .nest("/accounting/invoices", invoice_routes())
         .nest("/loadboard", loadboard_routes())

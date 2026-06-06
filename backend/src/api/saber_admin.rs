@@ -1,0 +1,2457 @@
+use axum::{
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, patch},
+    Json, Router,
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
+use uuid::Uuid;
+
+use crate::{
+    api::auth::{api_error, require_user, AuthUser},
+    api::permissions::{
+        has_permission, SABERTECH_ADMIN, SABERTECH_ADMIN_ACCESS, SABERTECH_IMPERSONATION,
+        SABERTECH_LEADS_EXPORT, SABERTECH_LEADS_READ, SABERTECH_LEADS_UPDATE,
+        SABERTECH_SUPPRESSION, SABERTECH_SYSTEM_HEALTH,
+    },
+    middleware::rate_limit::RateLimitTier,
+    search::audit::{correlation_id_for_request, write_search_audit, SearchAuditEvent},
+    state::AppState,
+};
+
+const SABER_ADMIN_CSRF_HEADER: &str = "x-sabertms-csrf";
+const SABER_ADMIN_CSRF_TOKEN: &str = "saber-admin.v1";
+const SABER_ADMIN_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const LEAD_WORKFLOW_AUDIT_ROUTE: &str = "PATCH /api/saber-admin/leads/:id/workflow";
+const LEAD_EXPORT_AUDIT_ROUTE: &str = "GET /api/saber-admin/leads/export";
+
+pub fn saber_admin_routes() -> Router<AppState> {
+    Router::new()
+        .route("/leads", get(list_leads))
+        .route("/leads/export", get(export_leads))
+        .route("/leads/:id", get(get_lead))
+        .route("/leads/:id/usage", get(get_lead_usage))
+        .route("/leads/:id/workflow", patch(update_lead_workflow))
+        .route("/system-health", get(get_system_health))
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LeadListFilters {
+    pub status: Option<String>,
+    pub trial_status: Option<String>,
+    pub company: Option<String>,
+    pub owner: Option<String>,
+    pub date_from: Option<String>,
+    pub date_to: Option<String>,
+    pub limit: Option<i64>,
+    pub format: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LeadListResponse {
+    pub records: Vec<LeadListRecord>,
+    pub filters: LeadListFilters,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, PartialEq, Eq)]
+pub struct LeadListRecord {
+    pub id: Uuid,
+    pub display_name: String,
+    pub submitted_email: String,
+    pub submitted_phone: Option<String>,
+    pub company_name: String,
+    pub role_title: Option<String>,
+    pub signup_time: DateTime<Utc>,
+    pub trial_status: String,
+    pub last_login: Option<DateTime<Utc>>,
+    pub account_status: String,
+    pub lead_owner: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LeadDetailResponse {
+    pub record: LeadListRecord,
+    pub activity: Vec<LeadActivityItem>,
+    pub metadata: LeadDetailMetadata,
+    pub usage_summary: LeadUsageSummary,
+    pub notes: Vec<LeadNote>,
+    pub follow_up_tasks: Vec<LeadFollowUpTask>,
+    pub conversion_state: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LeadActivityItem {
+    pub label: String,
+    pub occurred_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LeadDetailMetadata {
+    pub source_route: String,
+    pub privacy_policy_version: Option<String>,
+    pub marketing_contact_consent: bool,
+    pub phone_contact_consent: bool,
+    pub do_not_contact: bool,
+    pub suppression_reason: Option<String>,
+    pub suppressed_at: Option<DateTime<Utc>>,
+    pub retention_classification: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LeadUsageSummary {
+    pub account_created: bool,
+    pub last_login: Option<DateTime<Utc>>,
+    pub repeated_signup_count: i64,
+    pub repeated_login_count: i64,
+    pub modules_visited: Vec<String>,
+    pub load_created_count: i64,
+    pub document_generated_count: i64,
+    pub search_use_count: i64,
+    pub invite_count: i64,
+    pub hot_lead_signals: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, PartialEq, Eq)]
+pub struct LeadNote {
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, PartialEq, Eq)]
+pub struct LeadFollowUpTask {
+    pub title: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LeadWorkflowRequest {
+    pub lead_owner: Option<String>,
+    pub lead_status: Option<String>,
+    pub follow_up_at: Option<String>,
+    pub internal_note: Option<String>,
+    pub mark_contacted: Option<bool>,
+    pub mark_converted: Option<bool>,
+    pub mark_do_not_contact: Option<bool>,
+    pub suppression_reason: Option<String>,
+    pub create_follow_up_task: Option<bool>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LeadWorkflowResponse {
+    pub lead_id: Uuid,
+    pub lead_owner: Option<String>,
+    pub lead_status: String,
+    pub follow_up_at: Option<DateTime<Utc>>,
+    pub lead_contact_state: String,
+    pub converted_at: Option<DateTime<Utc>>,
+    pub note_saved: bool,
+    pub follow_up_task_id: Option<Uuid>,
+    pub follow_up_task_route: Option<String>,
+}
+
+#[derive(Clone, Debug, FromRow, PartialEq, Eq)]
+struct LeadExportRecord {
+    display_name: String,
+    submitted_email: String,
+    submitted_phone: Option<String>,
+    company_name: String,
+    role_title: Option<String>,
+    signup_time: DateTime<Utc>,
+    trial_status: String,
+    lead_owner: Option<String>,
+    follow_up_at: Option<DateTime<Utc>>,
+    load_created_count: i64,
+    document_generated_count: i64,
+    search_use_count: i64,
+    invite_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LeadExportFileMetadata {
+    filename: String,
+    content_type: &'static str,
+    format: &'static str,
+}
+
+#[derive(Clone, Debug, FromRow, Serialize, PartialEq, Eq)]
+struct LeadWorkflowSnapshot {
+    lead_owner: Option<String>,
+    lead_status: String,
+    follow_up_at: Option<DateTime<Utc>>,
+    lead_contact_state: String,
+    converted_at: Option<DateTime<Utc>>,
+    do_not_contact: bool,
+    suppression_reason: Option<String>,
+    suppressed_at: Option<DateTime<Utc>>,
+    retention_classification: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct SaberAdminSystemHealthResponse {
+    status: String,
+    database_configured: bool,
+    route_scope: String,
+    secrets: String,
+    message: String,
+    metrics: SaberAdminSystemHealthMetrics,
+    recent_deployment_state: String,
+    widgets: Vec<SaberAdminHealthWidget>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+struct SaberAdminSystemHealthMetrics {
+    registration_volume: i64,
+    trial_activation_count: i64,
+    failed_signup_count: i64,
+    auth_failure_count: i64,
+    conversion_count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct SaberAdminHealthWidget {
+    label: String,
+    value: i64,
+    state: String,
+    route: String,
+}
+
+#[derive(Clone, Debug, FromRow, PartialEq, Eq)]
+struct SaberAdminSystemHealthRow {
+    registration_volume: i64,
+    trial_activation_count: i64,
+    failed_signup_count: i64,
+    auth_failure_count: i64,
+    conversion_count: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SaberAdminPermission {
+    LeadRead,
+    LeadUpdate,
+    LeadExport,
+    LeadSuppress,
+    Impersonation,
+    SystemHealth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SaberAdminRoutePolicy {
+    route: &'static str,
+    permission: &'static str,
+    csrf_required: bool,
+    idempotency_required: bool,
+    rate_limit: Option<RateLimitTier>,
+    audited: bool,
+}
+
+fn saber_admin_route_policies() -> Vec<SaberAdminRoutePolicy> {
+    let impersonation_permission = saber_admin_permission_key(SaberAdminPermission::Impersonation);
+
+    vec![
+        SaberAdminRoutePolicy {
+            route: "Browser /saber-admin",
+            permission: SABERTECH_ADMIN_ACCESS,
+            csrf_required: false,
+            idempotency_required: false,
+            rate_limit: None,
+            audited: false,
+        },
+        SaberAdminRoutePolicy {
+            route: "GET /api/saber-admin/leads",
+            permission: SABERTECH_LEADS_READ,
+            csrf_required: false,
+            idempotency_required: false,
+            rate_limit: None,
+            audited: false,
+        },
+        SaberAdminRoutePolicy {
+            route: "GET /api/saber-admin/leads/:id",
+            permission: SABERTECH_LEADS_READ,
+            csrf_required: false,
+            idempotency_required: false,
+            rate_limit: None,
+            audited: false,
+        },
+        SaberAdminRoutePolicy {
+            route: "GET /api/saber-admin/leads/:id/usage",
+            permission: SABERTECH_LEADS_READ,
+            csrf_required: false,
+            idempotency_required: false,
+            rate_limit: None,
+            audited: false,
+        },
+        SaberAdminRoutePolicy {
+            route: LEAD_EXPORT_AUDIT_ROUTE,
+            permission: SABERTECH_LEADS_EXPORT,
+            csrf_required: false,
+            idempotency_required: false,
+            rate_limit: Some(RateLimitTier::Export),
+            audited: true,
+        },
+        SaberAdminRoutePolicy {
+            route: LEAD_WORKFLOW_AUDIT_ROUTE,
+            permission: SABERTECH_LEADS_UPDATE,
+            csrf_required: true,
+            idempotency_required: true,
+            rate_limit: Some(RateLimitTier::SavedViewMutation),
+            audited: true,
+        },
+        SaberAdminRoutePolicy {
+            route: "PATCH /api/saber-admin/leads/:id/suppression",
+            permission: SABERTECH_SUPPRESSION,
+            csrf_required: true,
+            idempotency_required: true,
+            rate_limit: Some(RateLimitTier::SavedViewMutation),
+            audited: true,
+        },
+        SaberAdminRoutePolicy {
+            route: "POST /api/saber-admin/impersonation/start",
+            permission: impersonation_permission,
+            csrf_required: true,
+            idempotency_required: true,
+            rate_limit: Some(RateLimitTier::SavedViewMutation),
+            audited: true,
+        },
+        SaberAdminRoutePolicy {
+            route: "GET /api/saber-admin/system-health",
+            permission: SABERTECH_SYSTEM_HEALTH,
+            csrf_required: false,
+            idempotency_required: false,
+            rate_limit: None,
+            audited: false,
+        },
+    ]
+}
+
+fn saber_admin_permission_key(permission: SaberAdminPermission) -> &'static str {
+    match permission {
+        SaberAdminPermission::LeadRead => SABERTECH_LEADS_READ,
+        SaberAdminPermission::LeadUpdate => SABERTECH_LEADS_UPDATE,
+        SaberAdminPermission::LeadExport => SABERTECH_LEADS_EXPORT,
+        SaberAdminPermission::LeadSuppress => SABERTECH_SUPPRESSION,
+        SaberAdminPermission::Impersonation => SABERTECH_IMPERSONATION,
+        SaberAdminPermission::SystemHealth => SABERTECH_SYSTEM_HEALTH,
+    }
+}
+
+fn saber_admin_can(user: &AuthUser, permission: SaberAdminPermission) -> bool {
+    if has_permission(user, SABERTECH_ADMIN) {
+        return true;
+    }
+
+    has_permission(user, SABERTECH_ADMIN_ACCESS)
+        && has_permission(user, saber_admin_permission_key(permission))
+}
+
+fn require_saber_admin_permission(
+    user: &AuthUser,
+    permission: SaberAdminPermission,
+) -> Result<(), Response> {
+    saber_admin_can(user, permission)
+        .then_some(())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "forbidden"))
+}
+
+fn check_saber_admin_rate_limit(state: &AppState, user: &AuthUser, tier: RateLimitTier) -> bool {
+    state
+        .search_rate_limiter
+        .check_user_tier(tier, &user.id.to_string())
+        && state
+            .search_rate_limiter
+            .check_company_tier(tier, user.company_name.as_deref())
+}
+
+fn saber_admin_idempotency_key(headers: &HeaderMap) -> Result<String, &'static str> {
+    headers
+        .get(SABER_ADMIN_IDEMPOTENCY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| value.len() >= 8 && value.len() <= 128)
+        .map(ToString::to_string)
+        .ok_or("saber_admin_idempotency_required")
+}
+
+fn validate_saber_admin_mutation_security(
+    request: &LeadWorkflowRequest,
+    can_suppress: bool,
+) -> Result<(), &'static str> {
+    let suppresses = request.mark_do_not_contact.unwrap_or(false)
+        || normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("suppressed");
+
+    if suppresses && !can_suppress {
+        return Err("saber_admin_suppression_permission_required");
+    }
+
+    Ok(())
+}
+
+fn saber_admin_system_health_response(
+    row: Option<SaberAdminSystemHealthRow>,
+    database_configured: bool,
+    deployment_state: Option<&str>,
+) -> SaberAdminSystemHealthResponse {
+    let Some(row) = row else {
+        return SaberAdminSystemHealthResponse {
+            status: "degraded".to_string(),
+            database_configured,
+            route_scope: "saber_admin".to_string(),
+            secrets: "redacted".to_string(),
+            message: "Metrics unavailable".to_string(),
+            metrics: SaberAdminSystemHealthMetrics::default(),
+            recent_deployment_state: sanitize_saber_admin_deployment_state(deployment_state),
+            widgets: saber_admin_degraded_health_widgets(),
+        };
+    };
+
+    let metrics = SaberAdminSystemHealthMetrics {
+        registration_volume: row.registration_volume,
+        trial_activation_count: row.trial_activation_count,
+        failed_signup_count: row.failed_signup_count,
+        auth_failure_count: row.auth_failure_count,
+        conversion_count: row.conversion_count,
+    };
+
+    SaberAdminSystemHealthResponse {
+        status: "ready".to_string(),
+        database_configured,
+        route_scope: "saber_admin".to_string(),
+        secrets: "redacted".to_string(),
+        message: "Ready".to_string(),
+        metrics,
+        recent_deployment_state: sanitize_saber_admin_deployment_state(deployment_state),
+        widgets: vec![
+            saber_admin_health_widget(
+                "Registrations",
+                row.registration_volume,
+                "/api/saber-admin/leads?status=all",
+            ),
+            saber_admin_health_widget(
+                "Active trials",
+                row.trial_activation_count,
+                "/api/saber-admin/leads?status=active_trials",
+            ),
+            saber_admin_health_widget(
+                "Failed signups",
+                row.failed_signup_count,
+                "/api/saber-admin/leads?status=failed_signups",
+            ),
+            saber_admin_health_widget(
+                "Auth failures",
+                row.auth_failure_count,
+                "/api/saber-admin/system-health",
+            ),
+            saber_admin_health_widget(
+                "Conversions",
+                row.conversion_count,
+                "/api/saber-admin/leads?status=converted_accounts",
+            ),
+            SaberAdminHealthWidget {
+                label: "Deployment".to_string(),
+                value: 0,
+                state: sanitize_saber_admin_deployment_state(deployment_state),
+                route: "/api/saber-admin/system-health".to_string(),
+            },
+        ],
+    }
+}
+
+fn saber_admin_health_widget(label: &str, value: i64, route: &str) -> SaberAdminHealthWidget {
+    SaberAdminHealthWidget {
+        label: label.to_string(),
+        value,
+        state: if value == 0 { "empty" } else { "ready" }.to_string(),
+        route: route.to_string(),
+    }
+}
+
+fn saber_admin_degraded_health_widgets() -> Vec<SaberAdminHealthWidget> {
+    [
+        "Registrations",
+        "Active trials",
+        "Failed signups",
+        "Auth failures",
+        "Conversions",
+        "Deployment",
+    ]
+    .into_iter()
+    .map(|label| SaberAdminHealthWidget {
+        label: label.to_string(),
+        value: 0,
+        state: "degraded".to_string(),
+        route: "/api/saber-admin/system-health".to_string(),
+    })
+    .collect()
+}
+
+fn saber_admin_deployment_state() -> Option<String> {
+    [
+        "K_REVISION",
+        "CE_REVISION",
+        "CODE_ENGINE_REVISION",
+        "APP_REVISION",
+    ]
+    .into_iter()
+    .find_map(|key| std::env::var(key).ok())
+}
+
+fn sanitize_saber_admin_deployment_state(value: Option<&str>) -> String {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return "Not reported".to_string();
+    };
+    let lower = value.to_ascii_lowercase();
+    if [
+        "secret",
+        "token",
+        "password",
+        "cookie",
+        "database_url",
+        "postgres",
+    ]
+    .into_iter()
+    .any(|restricted| lower.contains(restricted))
+    {
+        return "Reported".to_string();
+    }
+
+    value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
+        .take(80)
+        .collect::<String>()
+}
+
+async fn list_leads(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(filters): Query<LeadListFilters>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::LeadRead) {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_leads(db, &filters).await {
+        Ok(records) => Json(LeadListResponse {
+            records,
+            filters,
+            next_cursor: None,
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_leads_query_failed",
+        ),
+    }
+}
+
+async fn get_lead(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::LeadRead) {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_lead_detail(db, id).await {
+        Ok(Some(detail)) => Json(detail).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_lead_query_failed",
+        ),
+    }
+}
+
+async fn export_leads(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(filters): Query<LeadListFilters>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::LeadExport) {
+        return response;
+    }
+
+    if !check_saber_admin_rate_limit(&state, &user, RateLimitTier::Export) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+
+    if filters
+        .reason
+        .as_deref()
+        .is_none_or(|reason| reason.trim().is_empty())
+    {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "saber_admin_export_reason_required",
+        );
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let records = match fetch_lead_export_records(db, &filters).await {
+        Ok(records) => records,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "saber_admin_lead_export_query_failed",
+            )
+        }
+    };
+
+    let reason = normalize_optional_text(filters.reason.as_deref())
+        .unwrap_or_else(|| "lead-export".to_string());
+    let correlation_id = correlation_id_for_request(&headers);
+    let audit = SearchAuditEvent::new(
+        Some(user.id),
+        filters.company.as_deref(),
+        "saber_admin_leads",
+        lead_export_audit_filters(&filters, &reason),
+        records.len(),
+        0,
+    )
+    .for_company(Some("Saber Tech"))
+    .with_route(LEAD_EXPORT_AUDIT_ROUTE)
+    .with_operation("saber_admin_lead_export")
+    .with_record(Some("saber_admin_leads"), None)
+    .with_source("saber_tms")
+    .with_correlation_id(Some(&correlation_id));
+
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_lead_export_audit_failed",
+        );
+    }
+
+    lead_export_response(&filters, &records)
+}
+
+async fn get_lead_usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::LeadRead) {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_lead_usage(db, id).await {
+        Ok(Some(usage)) => Json(usage).into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_lead_usage_query_failed",
+        ),
+    }
+}
+
+async fn get_system_health(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::SystemHealth)
+    {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return Json(saber_admin_system_health_response(
+            None,
+            false,
+            saber_admin_deployment_state().as_deref(),
+        ))
+        .into_response();
+    };
+
+    let row = sqlx::query_as::<_, SaberAdminSystemHealthRow>(SABER_ADMIN_SYSTEM_HEALTH_SQL)
+        .fetch_one(db)
+        .await
+        .ok();
+
+    Json(saber_admin_system_health_response(
+        row,
+        true,
+        saber_admin_deployment_state().as_deref(),
+    ))
+    .into_response()
+}
+
+async fn update_lead_workflow(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LeadWorkflowRequest>,
+) -> Response {
+    if let Err(response) = require_saber_admin_csrf(&headers) {
+        return response;
+    }
+
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::LeadUpdate) {
+        return response;
+    }
+
+    if saber_admin_idempotency_key(&headers).is_err() {
+        return api_error(StatusCode::BAD_REQUEST, "saber_admin_idempotency_required");
+    }
+
+    if !check_saber_admin_rate_limit(&state, &user, RateLimitTier::SavedViewMutation) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+
+    if let Err(error) = validate_lead_workflow_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    if let Err(error) = validate_saber_admin_mutation_security(
+        &request,
+        saber_admin_can(&user, SaberAdminPermission::LeadSuppress),
+    ) {
+        return api_error(StatusCode::FORBIDDEN, error);
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let before = match sqlx::query_as::<_, LeadWorkflowSnapshot>(LEAD_WORKFLOW_SNAPSHOT_SQL)
+        .bind(id)
+        .fetch_optional(db)
+        .await
+    {
+        Ok(Some(before)) => before,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "saber_admin_lead_workflow_lookup_failed",
+            )
+        }
+    };
+
+    let lead_owner =
+        normalize_optional_text(request.lead_owner.as_deref()).or(before.lead_owner.clone());
+    let lead_status = normalize_lead_status(request.lead_status.as_deref())
+        .unwrap_or_else(|| before.lead_status.clone());
+    let follow_up_at = normalize_optional_text(request.follow_up_at.as_deref())
+        .or_else(|| before.follow_up_at.map(|value| value.to_rfc3339()));
+    let suppress_lead = request.mark_do_not_contact.unwrap_or(false)
+        || normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("suppressed");
+    let suppression_reason = normalize_optional_text(request.suppression_reason.as_deref())
+        .or_else(|| normalize_optional_text(request.reason.as_deref()))
+        .or(before.suppression_reason.clone());
+
+    let after = match sqlx::query_as::<_, LeadWorkflowSnapshot>(LEAD_WORKFLOW_UPDATE_SQL)
+        .bind(id)
+        .bind(lead_owner)
+        .bind(lead_status)
+        .bind(follow_up_at)
+        .bind(request.mark_contacted.unwrap_or(false))
+        .bind(request.mark_converted.unwrap_or(false))
+        .bind(suppress_lead)
+        .bind(suppression_reason)
+        .bind(user.id)
+        .fetch_one(db)
+        .await
+    {
+        Ok(after) => after,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "saber_admin_lead_workflow_update_failed",
+            )
+        }
+    };
+
+    let note_saved = if let Some(note) = normalize_optional_text(request.internal_note.as_deref()) {
+        match sqlx::query(LEAD_NOTE_INSERT_SQL)
+            .bind(Uuid::new_v4())
+            .bind(id)
+            .bind(note)
+            .bind(user.id)
+            .execute(db)
+            .await
+        {
+            Ok(_) => true,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "saber_admin_lead_note_create_failed",
+                )
+            }
+        }
+    } else {
+        false
+    };
+
+    let follow_up_task_id = if request.create_follow_up_task.unwrap_or(false) {
+        match sqlx::query_scalar::<_, Uuid>(LEAD_FOLLOW_UP_TASK_SQL)
+            .bind(Uuid::new_v4())
+            .bind("Saber Tech")
+            .bind(id)
+            .bind(user.id)
+            .bind(after.follow_up_at)
+            .fetch_one(db)
+            .await
+        {
+            Ok(task_id) => Some(task_id),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "saber_admin_lead_follow_up_task_create_failed",
+                )
+            }
+        }
+    } else {
+        None
+    };
+
+    let correlation_id = correlation_id_for_request(&headers);
+    if let Err(_) = sqlx::query(LEAD_WORKFLOW_EVENT_SQL)
+        .bind(Uuid::new_v4())
+        .bind(id)
+        .bind(user.id)
+        .bind(workflow_event_type(&request))
+        .bind(normalize_optional_text(request.reason.as_deref()).unwrap_or_default())
+        .bind(serde_json::to_value(&before).unwrap_or_default())
+        .bind(serde_json::to_value(&after).unwrap_or_default())
+        .bind(follow_up_task_id)
+        .bind(&correlation_id)
+        .execute(db)
+        .await
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_lead_workflow_event_failed",
+        );
+    }
+
+    let audit_filters = lead_workflow_audit_filters(
+        &before,
+        &after,
+        request.reason.as_deref(),
+        request.internal_note.as_deref(),
+        request.create_follow_up_task.unwrap_or(false),
+    );
+    let audit = SearchAuditEvent::new(Some(user.id), None, "saber_admin", audit_filters, 1, 0)
+        .for_company(Some("Saber Tech"))
+        .with_route(LEAD_WORKFLOW_AUDIT_ROUTE)
+        .with_operation("saber_admin_lead_workflow_update")
+        .with_record(Some("saber_admin_lead"), Some(&id.to_string()))
+        .with_source("saber_tms")
+        .with_correlation_id(Some(&correlation_id));
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_lead_workflow_audit_failed",
+        );
+    }
+
+    Json(LeadWorkflowResponse {
+        lead_id: id,
+        lead_owner: after.lead_owner,
+        lead_status: after.lead_status,
+        follow_up_at: after.follow_up_at,
+        lead_contact_state: after.lead_contact_state,
+        converted_at: after.converted_at,
+        note_saved,
+        follow_up_task_id,
+        follow_up_task_route: follow_up_task_id.map(|task_id| format!("/tasks?selected={task_id}")),
+    })
+    .into_response()
+}
+
+async fn fetch_leads(
+    db: &sqlx::PgPool,
+    filters: &LeadListFilters,
+) -> Result<Vec<LeadListRecord>, sqlx::Error> {
+    let limit = filters.limit.unwrap_or(50).clamp(1, 100);
+    sqlx::query_as::<_, LeadListRecord>(LEAD_LIST_SQL)
+        .bind(filters.trial_status.as_deref())
+        .bind(filters.company.as_deref())
+        .bind(filters.owner.as_deref())
+        .bind(filters.date_from.as_deref())
+        .bind(filters.date_to.as_deref())
+        .bind(filters.status.as_deref())
+        .bind(limit)
+        .fetch_all(db)
+        .await
+}
+
+async fn fetch_lead_detail(
+    db: &sqlx::PgPool,
+    id: Uuid,
+) -> Result<Option<LeadDetailResponse>, sqlx::Error> {
+    let Some(record) = sqlx::query_as::<_, LeadListRecord>(LEAD_DETAIL_SQL)
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+    else {
+        return Ok(None);
+    };
+
+    let metadata = sqlx::query_as::<_, LeadMetadataRow>(LEAD_METADATA_SQL)
+        .bind(id)
+        .fetch_one(db)
+        .await?;
+    let notes = sqlx::query_as::<_, LeadNote>(LEAD_NOTES_SQL)
+        .bind(id)
+        .fetch_all(db)
+        .await?;
+    let follow_up_tasks = sqlx::query_as::<_, LeadFollowUpTask>(LEAD_FOLLOW_UP_TASKS_SQL)
+        .bind(id)
+        .fetch_all(db)
+        .await?;
+    let usage_summary = fetch_lead_usage(db, id)
+        .await?
+        .unwrap_or_else(empty_lead_usage_summary);
+
+    Ok(Some(lead_detail_response(
+        record,
+        metadata,
+        usage_summary,
+        notes,
+        follow_up_tasks,
+    )))
+}
+
+async fn fetch_lead_usage(
+    db: &sqlx::PgPool,
+    id: Uuid,
+) -> Result<Option<LeadUsageSummary>, sqlx::Error> {
+    sqlx::query_as::<_, LeadUsageRow>(LEAD_USAGE_SQL)
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map(|row| row.map(|row| lead_usage_summary(row, Utc::now())))
+}
+
+async fn fetch_lead_export_records(
+    db: &sqlx::PgPool,
+    filters: &LeadListFilters,
+) -> Result<Vec<LeadExportRecord>, sqlx::Error> {
+    let limit = filters.limit.unwrap_or(500).clamp(1, 1000);
+    sqlx::query_as::<_, LeadExportRecord>(LEAD_EXPORT_SQL)
+        .bind(filters.trial_status.as_deref())
+        .bind(filters.company.as_deref())
+        .bind(filters.owner.as_deref())
+        .bind(filters.date_from.as_deref())
+        .bind(filters.date_to.as_deref())
+        .bind(filters.status.as_deref())
+        .bind(limit)
+        .fetch_all(db)
+        .await
+}
+
+fn lead_export_response(filters: &LeadListFilters, records: &[LeadExportRecord]) -> Response {
+    let metadata = lead_export_file_metadata(
+        filters.format.as_deref().unwrap_or("csv"),
+        filters.reason.as_deref().unwrap_or("export"),
+    );
+    let body = match metadata.format {
+        "excel" => format!("\u{feff}{}", lead_export_csv(records)),
+        _ => lead_export_csv(records),
+    };
+    let disposition = format!("attachment; filename=\"{}\"", metadata.filename);
+    let mut response = body.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static(metadata.content_type),
+    );
+    if let Ok(value) = header::HeaderValue::from_str(&disposition) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
+}
+
+fn lead_export_file_metadata(format: &str, reason: &str) -> LeadExportFileMetadata {
+    let format = match format.trim().to_ascii_lowercase().as_str() {
+        "excel" | "xls" | "xlsx" => "excel",
+        _ => "csv",
+    };
+    let reason_slug = safe_lead_export_slug(reason);
+    let suffix = if reason_slug.is_empty() {
+        "export".to_string()
+    } else {
+        reason_slug
+    };
+    let extension = if format == "excel" { "xls" } else { "csv" };
+    let content_type = if format == "excel" {
+        "application/vnd.ms-excel; charset=utf-8"
+    } else {
+        "text/csv; charset=utf-8"
+    };
+
+    LeadExportFileMetadata {
+        filename: format!("saber-admin-leads-{suffix}.{extension}"),
+        content_type,
+        format,
+    }
+}
+
+fn safe_lead_export_slug(value: &str) -> String {
+    let mut safe = value
+        .trim()
+        .chars()
+        .filter_map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                Some(ch.to_ascii_lowercase())
+            } else if matches!(ch, '-' | '_' | ' ' | '.') {
+                Some('-')
+            } else {
+                None
+            }
+        })
+        .collect::<String>();
+    while safe.contains("--") {
+        safe = safe.replace("--", "-");
+    }
+    safe.trim_matches('-').chars().take(48).collect()
+}
+
+fn lead_export_headers() -> Vec<&'static str> {
+    vec![
+        "Name",
+        "Email",
+        "Phone",
+        "Company",
+        "Role",
+        "Signup Time",
+        "Trial Status",
+        "Lead Owner",
+        "Follow-up Date",
+        "Usage Summary",
+    ]
+}
+
+fn lead_export_csv(records: &[LeadExportRecord]) -> String {
+    let mut output = vec![lead_export_headers().join(",")];
+    for record in records {
+        output.push(
+            [
+                lead_export_csv_cell(&record.display_name),
+                lead_export_csv_cell(&record.submitted_email),
+                lead_export_csv_cell(record.submitted_phone.as_deref().unwrap_or_default()),
+                lead_export_csv_cell(&record.company_name),
+                lead_export_csv_cell(record.role_title.as_deref().unwrap_or_default()),
+                lead_export_csv_cell(&record.signup_time.to_rfc3339()),
+                lead_export_csv_cell(&record.trial_status),
+                lead_export_csv_cell(record.lead_owner.as_deref().unwrap_or_default()),
+                lead_export_csv_cell(
+                    &record
+                        .follow_up_at
+                        .map(|value| value.to_rfc3339())
+                        .unwrap_or_default(),
+                ),
+                lead_export_csv_cell(&lead_export_usage_summary(record)),
+            ]
+            .join(","),
+        );
+    }
+    output.join("\n") + "\n"
+}
+
+fn lead_export_usage_summary(record: &LeadExportRecord) -> String {
+    format!(
+        "Loads {}; Documents {}; Searches {}; Invites {}",
+        record.load_created_count,
+        record.document_generated_count,
+        record.search_use_count,
+        record.invite_count
+    )
+}
+
+fn lead_export_csv_cell(value: &str) -> String {
+    let mut raw = value.replace("\r\n", "\n").replace('\r', "\n");
+    if matches!(raw.trim_start().chars().next(), Some('=' | '+' | '-' | '@')) {
+        raw = format!("'{raw}");
+    }
+    if raw.contains(',') || raw.contains('"') || raw.contains('\n') {
+        format!("\"{}\"", raw.replace('"', "\"\""))
+    } else {
+        raw
+    }
+}
+
+fn lead_export_audit_filters(filters: &LeadListFilters, reason: &str) -> serde_json::Value {
+    serde_json::json!({
+        "status": normalize_optional_text(filters.status.as_deref()),
+        "trial_status": normalize_optional_text(filters.trial_status.as_deref()),
+        "company_filter_present": filters.company.as_deref().is_some_and(|value| !value.trim().is_empty()),
+        "owner_filter_present": filters.owner.as_deref().is_some_and(|value| !value.trim().is_empty()),
+        "date_from": normalize_optional_text(filters.date_from.as_deref()),
+        "date_to": normalize_optional_text(filters.date_to.as_deref()),
+        "format": normalize_optional_text(filters.format.as_deref()).unwrap_or_else(|| "csv".to_string()),
+        "reason": reason,
+        "row_limit": filters.limit.unwrap_or(500).clamp(1, 1000),
+        "redaction": "saber_admin_lead_export_safe",
+    })
+}
+
+fn lead_detail_response(
+    record: LeadListRecord,
+    metadata: LeadMetadataRow,
+    usage_summary: LeadUsageSummary,
+    notes: Vec<LeadNote>,
+    follow_up_tasks: Vec<LeadFollowUpTask>,
+) -> LeadDetailResponse {
+    LeadDetailResponse {
+        activity: vec![LeadActivityItem {
+            label: "Registered".to_string(),
+            occurred_at: record.signup_time,
+        }],
+        usage_summary,
+        notes,
+        follow_up_tasks,
+        conversion_state: if record.trial_status == "trial_created" {
+            "trial".to_string()
+        } else {
+            "unconverted".to_string()
+        },
+        metadata: LeadDetailMetadata {
+            source_route: metadata.source_route,
+            privacy_policy_version: metadata.privacy_policy_version,
+            marketing_contact_consent: metadata.marketing_contact_consent,
+            phone_contact_consent: metadata.phone_contact_consent,
+            do_not_contact: metadata.do_not_contact,
+            suppression_reason: metadata.suppression_reason,
+            suppressed_at: metadata.suppressed_at,
+            retention_classification: metadata.retention_classification,
+        },
+        record,
+    }
+}
+
+fn empty_lead_usage_summary() -> LeadUsageSummary {
+    LeadUsageSummary {
+        account_created: false,
+        last_login: None,
+        repeated_signup_count: 0,
+        repeated_login_count: 0,
+        modules_visited: Vec::new(),
+        load_created_count: 0,
+        document_generated_count: 0,
+        search_use_count: 0,
+        invite_count: 0,
+        hot_lead_signals: Vec::new(),
+    }
+}
+
+fn lead_usage_summary(row: LeadUsageRow, now: DateTime<Utc>) -> LeadUsageSummary {
+    let mut signals = Vec::new();
+
+    if row
+        .trial_expires_at
+        .is_some_and(|trial_expires_at| trial_expires_at > now)
+    {
+        signals.push("active_trial".to_string());
+    }
+    if row.load_created_count > 0 {
+        signals.push("created_first_load".to_string());
+    }
+    if row.document_generated_count > 0 {
+        signals.push("generated_first_document".to_string());
+    }
+    if row.search_use_count > 0 {
+        signals.push("used_search".to_string());
+    }
+    if row.invite_count > 0 {
+        signals.push("invited_users".to_string());
+    }
+    if row.repeated_login_count > 1 {
+        signals.push("repeated_logins".to_string());
+    }
+
+    LeadUsageSummary {
+        account_created: row.account_created,
+        last_login: row.last_login,
+        repeated_signup_count: row.repeated_signup_count,
+        repeated_login_count: row.repeated_login_count,
+        modules_visited: row.modules_visited,
+        load_created_count: row.load_created_count,
+        document_generated_count: row.document_generated_count,
+        search_use_count: row.search_use_count,
+        invite_count: row.invite_count,
+        hot_lead_signals: signals,
+    }
+}
+
+fn require_saber_admin_csrf(headers: &HeaderMap) -> Result<(), Response> {
+    headers
+        .get(SABER_ADMIN_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| *value == SABER_ADMIN_CSRF_TOKEN)
+        .map(|_| ())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "saber_admin_csrf_required"))
+}
+
+fn validate_lead_workflow_request(request: &LeadWorkflowRequest) -> Result<(), &'static str> {
+    let has_change = request
+        .lead_owner
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+        || request
+            .lead_status
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        || request
+            .follow_up_at
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        || request
+            .internal_note
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        || request.mark_contacted.unwrap_or(false)
+        || request.mark_converted.unwrap_or(false)
+        || request.mark_do_not_contact.unwrap_or(false)
+        || request
+            .suppression_reason
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        || request.create_follow_up_task.unwrap_or(false);
+
+    if !has_change {
+        return Err("saber_admin_lead_workflow_change_required");
+    }
+
+    if request
+        .lead_status
+        .as_deref()
+        .and_then(|value| normalize_lead_status(Some(value)))
+        .is_none()
+        && request
+            .lead_status
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+    {
+        return Err("saber_admin_lead_status_invalid");
+    }
+
+    if normalize_optional_text(request.reason.as_deref()).is_none() {
+        return Err("saber_admin_lead_reason_required");
+    }
+
+    let suppresses = request.mark_do_not_contact.unwrap_or(false)
+        || normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("suppressed");
+    if suppresses && request.create_follow_up_task.unwrap_or(false) {
+        return Err("saber_admin_lead_suppressed_follow_up_blocked");
+    }
+
+    Ok(())
+}
+
+fn normalize_optional_text(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(512).collect())
+}
+
+fn normalize_lead_status(value: Option<&str>) -> Option<String> {
+    let value = value?.trim().to_ascii_lowercase();
+    matches!(
+        value.as_str(),
+        "new" | "contacted" | "qualified" | "disqualified" | "converted" | "suppressed"
+    )
+    .then_some(value)
+}
+
+fn lead_retention_classification(
+    do_not_contact: bool,
+    converted_at: Option<DateTime<Utc>>,
+    created_user_id: Option<Uuid>,
+) -> &'static str {
+    if do_not_contact {
+        "suppressed_lead_retention"
+    } else if converted_at.is_some() {
+        "converted_customer_retention"
+    } else if created_user_id.is_none() {
+        "abandoned_trial_lead_retention"
+    } else {
+        "active_trial_lead_retention"
+    }
+}
+
+fn workflow_event_type(request: &LeadWorkflowRequest) -> &'static str {
+    if request.mark_converted.unwrap_or(false)
+        || normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("converted")
+    {
+        "converted"
+    } else if normalize_lead_status(request.lead_status.as_deref()).as_deref()
+        == Some("disqualified")
+    {
+        "disqualified"
+    } else if request.mark_do_not_contact.unwrap_or(false)
+        || normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("suppressed")
+    {
+        "suppressed"
+    } else if request
+        .lead_owner
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        "owner_assigned"
+    } else if request.create_follow_up_task.unwrap_or(false) {
+        "follow_up_task_created"
+    } else {
+        "updated"
+    }
+}
+
+fn lead_workflow_audit_filters(
+    before: &LeadWorkflowSnapshot,
+    after: &LeadWorkflowSnapshot,
+    reason: Option<&str>,
+    internal_note: Option<&str>,
+    task_requested: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "before": before,
+        "after": after,
+        "reason": normalize_optional_text(reason),
+        "note_present": internal_note
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty()),
+        "task_requested": task_requested,
+    })
+}
+
+#[derive(Debug, FromRow)]
+struct LeadMetadataRow {
+    source_route: String,
+    privacy_policy_version: Option<String>,
+    marketing_contact_consent: bool,
+    phone_contact_consent: bool,
+    do_not_contact: bool,
+    suppression_reason: Option<String>,
+    suppressed_at: Option<DateTime<Utc>>,
+    retention_classification: String,
+}
+
+#[derive(Debug, FromRow)]
+struct LeadUsageRow {
+    account_created: bool,
+    last_login: Option<DateTime<Utc>>,
+    trial_expires_at: Option<DateTime<Utc>>,
+    repeated_signup_count: i64,
+    repeated_login_count: i64,
+    modules_visited: Vec<String>,
+    load_created_count: i64,
+    document_generated_count: i64,
+    search_use_count: i64,
+    invite_count: i64,
+}
+
+const LEAD_LIST_SQL: &str = r#"
+    select
+        leads.id,
+        leads.display_name,
+        leads.submitted_email,
+        leads.submitted_phone,
+        leads.company_name,
+        leads.role_title,
+        leads.created_at as signup_time,
+        leads.trial_status,
+        (
+            select max(user_sessions.created_at)
+            from user_sessions
+            where user_sessions.user_id = leads.created_user_id
+        ) as last_login,
+        case
+            when users.disabled = true then 'disabled'
+            when leads.created_user_id is not null then 'active'
+            else 'lead'
+        end as account_status,
+        leads.lead_owner
+    from saber_admin_trial_leads leads
+    left join users on users.id = leads.created_user_id
+    where ($1::text is null or leads.trial_status = $1)
+      and ($2::text is null or leads.normalized_company_name like '%' || lower(trim($2)) || '%')
+      and ($3::text is null or lower(coalesce(leads.lead_owner, '')) like '%' || lower(trim($3)) || '%')
+      and ($4::text is null or leads.created_at >= $4::timestamptz)
+      and ($5::text is null or leads.created_at < $5::timestamptz)
+      and (
+          $6::text is null
+          or $6::text = 'all'
+          or ($6::text = 'new' and leads.trial_status = 'trial_created')
+          or ($6::text = 'active_trials' and leads.created_user_id is not null)
+          or ($6::text = 'expired_trials' and users.trial_expires_at < now())
+          or ($6::text = 'converted_accounts' and leads.converted_at is not null)
+          or ($6::text = 'contacted' and leads.lead_contact_state = 'contacted')
+          or ($6::text = 'uncontacted' and leads.lead_contact_state = 'uncontacted')
+      )
+    order by leads.created_at desc, leads.id
+    limit $7
+"#;
+
+const LEAD_DETAIL_SQL: &str = r#"
+    select
+        leads.id,
+        leads.display_name,
+        leads.submitted_email,
+        leads.submitted_phone,
+        leads.company_name,
+        leads.role_title,
+        leads.created_at as signup_time,
+        leads.trial_status,
+        (
+            select max(user_sessions.created_at)
+            from user_sessions
+            where user_sessions.user_id = leads.created_user_id
+        ) as last_login,
+        case
+            when users.disabled = true then 'disabled'
+            when leads.created_user_id is not null then 'active'
+            else 'lead'
+        end as account_status,
+        leads.lead_owner
+    from saber_admin_trial_leads leads
+    left join users on users.id = leads.created_user_id
+    where leads.id = $1
+    limit 1
+"#;
+
+const LEAD_EXPORT_SQL: &str = r#"
+    select
+        leads.display_name,
+        leads.submitted_email,
+        leads.submitted_phone,
+        leads.company_name,
+        leads.role_title,
+        leads.created_at as signup_time,
+        leads.trial_status,
+        leads.lead_owner,
+        leads.follow_up_at,
+        coalesce((
+            select count(*)::bigint
+            from loads
+            where loads.company_name = leads.company_name
+              and loads.created_at >= leads.created_at
+        ), 0) as load_created_count,
+        coalesce((
+            select count(*)::bigint
+            from documents
+            where documents.company_name = leads.company_name
+              and documents.created_at >= leads.created_at
+        ), 0) as document_generated_count,
+        coalesce((
+            select count(*)::bigint
+            from search_audit_log
+            where search_audit_log.user_id = leads.created_user_id
+        ), 0) as search_use_count,
+        coalesce((
+            select count(*)::bigint
+            from users company_users
+            where company_users.company_name = leads.company_name
+              and company_users.created_at >= leads.created_at
+              and (leads.created_user_id is null or company_users.id <> leads.created_user_id)
+        ), 0) as invite_count
+    from saber_admin_trial_leads leads
+    left join users on users.id = leads.created_user_id
+    where coalesce(leads.do_not_contact, false) = false
+      and leads.lead_status <> 'suppressed'
+      and ($1::text is null or leads.trial_status = $1)
+      and ($2::text is null or leads.normalized_company_name like '%' || lower(trim($2)) || '%')
+      and ($3::text is null or lower(coalesce(leads.lead_owner, '')) like '%' || lower(trim($3)) || '%')
+      and ($4::text is null or leads.created_at >= $4::timestamptz)
+      and ($5::text is null or leads.created_at < $5::timestamptz)
+      and (
+          $6::text is null
+          or $6::text = 'all'
+          or ($6::text = 'new' and leads.trial_status = 'trial_created')
+          or ($6::text = 'active_trials' and leads.created_user_id is not null)
+          or ($6::text = 'expired_trials' and users.trial_expires_at < now())
+          or ($6::text = 'converted_accounts' and leads.converted_at is not null)
+          or ($6::text = 'contacted' and leads.lead_contact_state = 'contacted')
+          or ($6::text = 'uncontacted' and leads.lead_contact_state = 'uncontacted')
+      )
+    order by leads.created_at desc, leads.id
+    limit $7
+"#;
+
+const LEAD_METADATA_SQL: &str = r#"
+    select
+        source_route,
+        privacy_policy_version,
+        marketing_contact_consent,
+        phone_contact_consent,
+        do_not_contact,
+        suppression_reason,
+        suppressed_at,
+        retention_classification
+    from saber_admin_trial_leads
+    where id = $1
+    limit 1
+"#;
+
+const LEAD_NOTES_SQL: &str = r#"
+    select note_body as body
+    from saber_admin_lead_notes
+    where lead_id = $1
+    order by created_at desc
+    limit 25
+"#;
+
+const LEAD_FOLLOW_UP_TASKS_SQL: &str = r#"
+    select title
+    from tasks
+    where entity_type = 'saber_admin_lead'
+      and source = 'saber_admin'
+      and source_record_ref = $1::text
+      and company_name = 'Saber Tech'
+    order by created_at desc
+    limit 25
+"#;
+
+const LEAD_USAGE_SQL: &str = r#"
+    select
+        leads.created_user_id is not null as account_created,
+        (
+            select max(user_sessions.created_at)
+            from user_sessions
+            where user_sessions.user_id = leads.created_user_id
+        ) as last_login,
+        users.trial_expires_at,
+        count(*) over (partition by leads.duplicate_group_key) as repeated_signup_count,
+        coalesce((
+            select count(*)::bigint
+            from user_sessions
+            where user_sessions.user_id = leads.created_user_id
+        ), 0) as repeated_login_count,
+        coalesce((
+            select array_agg(distinct nullif(search_audit_log.scope, '') order by nullif(search_audit_log.scope, ''))
+            from search_audit_log
+            where search_audit_log.user_id = leads.created_user_id
+              and search_audit_log.scope is not null
+              and search_audit_log.scope <> ''
+        ), array[]::text[]) as modules_visited,
+        coalesce((
+            select count(*)::bigint
+            from loads
+            where loads.company_name = leads.company_name
+              and loads.created_at >= leads.created_at
+        ), 0) as load_created_count,
+        coalesce((
+            select count(*)::bigint
+            from documents
+            where documents.company_name = leads.company_name
+              and documents.created_at >= leads.created_at
+        ), 0) as document_generated_count,
+        coalesce((
+            select count(*)::bigint
+            from search_audit_log
+            where search_audit_log.user_id = leads.created_user_id
+        ), 0) as search_use_count,
+        coalesce((
+            select count(*)::bigint
+            from users company_users
+            where company_users.company_name = leads.company_name
+              and company_users.created_at >= leads.created_at
+              and (leads.created_user_id is null or company_users.id <> leads.created_user_id)
+        ), 0) as invite_count
+    from saber_admin_trial_leads leads
+    left join users on users.id = leads.created_user_id
+    where leads.id = $1
+    limit 1
+"#;
+
+const LEAD_WORKFLOW_SNAPSHOT_SQL: &str = r#"
+    select
+        lead_owner,
+        lead_status,
+        follow_up_at,
+        lead_contact_state,
+        converted_at,
+        do_not_contact,
+        suppression_reason,
+        suppressed_at,
+        retention_classification
+    from saber_admin_trial_leads
+    where id = $1
+    limit 1
+"#;
+
+const LEAD_WORKFLOW_UPDATE_SQL: &str = r#"
+    update saber_admin_trial_leads
+    set lead_owner = $2,
+        lead_status = $3,
+        follow_up_at = $4::timestamptz,
+        lead_contact_state = case
+            when $5::bool then 'contacted'
+            when $6::bool then 'contacted'
+            when $3::text in ('contacted', 'qualified', 'converted') then 'contacted'
+            when $7::bool then 'suppressed'
+            else lead_contact_state
+        end,
+        contacted_at = case
+            when $5::bool or $6::bool or $3::text in ('contacted', 'qualified', 'converted')
+                then coalesce(contacted_at, now())
+            else contacted_at
+        end,
+        converted_at = case
+            when $6::bool or $3::text = 'converted' then coalesce(converted_at, now())
+            else converted_at
+        end,
+        do_not_contact = case
+            when $7::bool then true
+            else do_not_contact
+        end,
+        suppression_reason = case
+            when $7::bool then $8::text
+            else suppression_reason
+        end,
+        suppressed_at = case
+            when $7::bool then coalesce(suppressed_at, now())
+            else suppressed_at
+        end,
+        suppressed_by_user_id = case
+            when $7::bool then $9
+            else suppressed_by_user_id
+        end,
+        retention_classification = case
+            when $7::bool then 'suppressed_lead_retention'
+            when $6::bool or $3::text = 'converted' then 'converted_customer_retention'
+            when created_user_id is null then 'abandoned_trial_lead_retention'
+            else retention_classification
+        end
+    where id = $1
+    returning
+        lead_owner,
+        lead_status,
+        follow_up_at,
+        lead_contact_state,
+        converted_at,
+        do_not_contact,
+        suppression_reason,
+        suppressed_at,
+        retention_classification
+"#;
+
+const LEAD_NOTE_INSERT_SQL: &str = r#"
+    insert into saber_admin_lead_notes (
+        id, lead_id, note_body, created_by_user_id
+    )
+    values ($1, $2, $3, $4)
+"#;
+
+const LEAD_FOLLOW_UP_TASK_SQL: &str = r#"
+    insert into tasks (
+        id,
+        company_name,
+        entity_type,
+        entity_id,
+        source_record_ref,
+        title,
+        status,
+        priority,
+        source,
+        task_type,
+        queue,
+        created_by_user_id,
+        due_at
+    )
+    select
+        $1,
+        $2,
+        'saber_admin_lead',
+        $3,
+        $3::text,
+        'Follow up trial lead',
+        'open',
+        'normal',
+        'saber_admin',
+        'internal_admin',
+        'sales_follow_up',
+        $4,
+        $5
+    where exists (
+        select 1
+        from saber_admin_trial_leads
+        where id = $3
+          and do_not_contact = false
+          and lead_status <> 'suppressed'
+    )
+    returning id
+"#;
+
+const LEAD_WORKFLOW_EVENT_SQL: &str = r#"
+    insert into saber_admin_lead_workflow_events (
+        id,
+        lead_id,
+        actor_user_id,
+        event_type,
+        reason,
+        before_state,
+        after_state,
+        task_id,
+        correlation_id
+    )
+    values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9)
+"#;
+
+const SABER_ADMIN_SYSTEM_HEALTH_SQL: &str = r#"
+    with lead_metrics as (
+        select
+            count(*)::bigint as registration_volume,
+            count(*) filter (where created_user_id is not null)::bigint as trial_activation_count,
+            count(*) filter (
+                where trial_status not in ('trial_created', 'duplicate_account')
+            )::bigint as failed_signup_count,
+            count(*) filter (where converted_at is not null)::bigint as conversion_count
+        from saber_admin_trial_leads
+    ),
+    auth_metrics as (
+        select count(*)::bigint as auth_failure_count
+        from search_audit_log
+        where created_at >= now() - interval '24 hours'
+          and (
+              operation in ('login_failed', 'auth_failed', 'authentication_required')
+              or route in ('POST /api/auth/login', 'GET /api/auth/session')
+          )
+          and success = false
+    )
+    select
+        lead_metrics.registration_volume,
+        lead_metrics.trial_activation_count,
+        lead_metrics.failed_signup_count,
+        auth_metrics.auth_failure_count,
+        lead_metrics.conversion_count
+    from lead_metrics
+    cross join auth_metrics
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn saber_admin_lead_routes_are_permission_owned() {
+        assert!(format!("{:?}", saber_admin_routes()).contains("/leads"));
+        assert!(LEAD_LIST_SQL.contains("from saber_admin_trial_leads leads"));
+        assert!(LEAD_LIST_SQL.contains("left join users"));
+        assert!(LEAD_LIST_SQL.contains("max(user_sessions.created_at)"));
+        assert!(LEAD_DETAIL_SQL.contains("where leads.id = $1"));
+        assert!(LEAD_USAGE_SQL.contains("partition by leads.duplicate_group_key"));
+    }
+
+    #[test]
+    fn saber_admin_lead_filters_cover_required_views() {
+        let sql = LEAD_LIST_SQL.to_ascii_lowercase();
+        for required in [
+            "trial_created",
+            "active_trials",
+            "expired_trials",
+            "converted_accounts",
+            "contacted",
+            "uncontacted",
+            "normalized_company_name",
+            "lead_owner",
+            "created_at >=",
+            "created_at <",
+        ] {
+            assert!(sql.contains(required), "missing {required}");
+        }
+    }
+
+    #[test]
+    fn saber_admin_lead_detail_redacts_restricted_fields() {
+        let created = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+        let record = LeadListRecord {
+            id: Uuid::from_u128(1),
+            display_name: "Lead User".to_string(),
+            submitted_email: "lead@example.com".to_string(),
+            submitted_phone: Some("555-0100".to_string()),
+            company_name: "XYZ Xpress LTD".to_string(),
+            role_title: Some("Dispatcher".to_string()),
+            signup_time: created,
+            trial_status: "trial_created".to_string(),
+            last_login: None,
+            account_status: "active".to_string(),
+            lead_owner: None,
+        };
+        let detail = lead_detail_response(
+            record,
+            LeadMetadataRow {
+                source_route: "/signup".to_string(),
+                privacy_policy_version: Some("2026-06".to_string()),
+                marketing_contact_consent: true,
+                phone_contact_consent: false,
+                do_not_contact: false,
+                suppression_reason: None,
+                suppressed_at: None,
+                retention_classification: "active_trial_lead_retention".to_string(),
+            },
+            lead_usage_summary(
+                LeadUsageRow {
+                    account_created: true,
+                    last_login: None,
+                    trial_expires_at: None,
+                    repeated_signup_count: 2,
+                    repeated_login_count: 0,
+                    modules_visited: Vec::new(),
+                    load_created_count: 0,
+                    document_generated_count: 0,
+                    search_use_count: 0,
+                    invite_count: 0,
+                },
+                Utc.with_ymd_and_hms(2026, 6, 6, 12, 0, 0).unwrap(),
+            ),
+            vec![LeadNote {
+                body: "Call before noon".to_string(),
+            }],
+            vec![LeadFollowUpTask {
+                title: "Follow up trial lead".to_string(),
+            }],
+        );
+        let json = serde_json::to_value(detail).unwrap().to_string();
+
+        assert!(json.contains("Registered"));
+        assert!(json.contains("usage_summary"));
+        assert!(json.contains("Call before noon"));
+        assert!(json.contains("Follow up trial lead"));
+        assert!(!json.contains("password"));
+        assert!(!json.contains("token"));
+        assert!(!json.contains("cookie"));
+        assert!(!json.contains("private_notes"));
+        assert!(!json.contains("margin"));
+    }
+
+    #[test]
+    fn saber_admin_lead_workflow_route_requires_permission_reason_and_audit() {
+        let routes = format!("{:?}", saber_admin_routes());
+
+        assert!(routes.contains("/leads/:id/workflow"));
+        assert!(routes.contains("PATCH"));
+        assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("lead_owner = $2"));
+        assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("lead_status = $3"));
+        assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("follow_up_at = $4::timestamptz"));
+        assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("lead_contact_state"));
+        assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("converted_at"));
+        assert!(LEAD_WORKFLOW_AUDIT_ROUTE.contains("PATCH /api/saber-admin/leads/:id/workflow"));
+        assert_eq!(SABER_ADMIN_CSRF_TOKEN, "saber-admin.v1");
+    }
+
+    #[test]
+    fn saber_admin_lead_workflow_validation_requires_reasons_for_risky_changes() {
+        let missing_owner_reason = LeadWorkflowRequest {
+            lead_owner: Some("ops@saber.test".to_string()),
+            reason: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_workflow_request(&missing_owner_reason),
+            Err("saber_admin_lead_reason_required")
+        );
+
+        let missing_disqualified_reason = LeadWorkflowRequest {
+            lead_status: Some("disqualified".to_string()),
+            reason: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_workflow_request(&missing_disqualified_reason),
+            Err("saber_admin_lead_reason_required")
+        );
+
+        let valid = LeadWorkflowRequest {
+            lead_owner: Some("ops@saber.test".to_string()),
+            lead_status: Some("contacted".to_string()),
+            reason: Some("Assigned for follow up".to_string()),
+            ..Default::default()
+        };
+        assert!(validate_lead_workflow_request(&valid).is_ok());
+    }
+
+    #[test]
+    fn saber_admin_follow_up_task_sql_is_internal_only_and_safe() {
+        assert!(LEAD_FOLLOW_UP_TASK_SQL.contains("'saber_admin_lead'"));
+        assert!(LEAD_FOLLOW_UP_TASK_SQL.contains("'saber_admin'"));
+        assert!(LEAD_FOLLOW_UP_TASK_SQL.contains("'internal_admin'"));
+        assert!(LEAD_FOLLOW_UP_TASK_SQL.contains("company_name"));
+        assert!(LEAD_FOLLOW_UP_TASK_SQL.contains("created_by_user_id"));
+        assert!(!LEAD_FOLLOW_UP_TASK_SQL.contains("submitted_email"));
+        assert!(!LEAD_FOLLOW_UP_TASK_SQL.contains("submitted_phone"));
+    }
+
+    #[test]
+    fn saber_admin_lead_workflow_audit_payload_redacts_private_note_body() {
+        let before = LeadWorkflowSnapshot {
+            lead_owner: None,
+            lead_status: "new".to_string(),
+            follow_up_at: None,
+            lead_contact_state: "uncontacted".to_string(),
+            converted_at: None,
+            do_not_contact: false,
+            suppression_reason: None,
+            suppressed_at: None,
+            retention_classification: "active_trial_lead_retention".to_string(),
+        };
+        let after = LeadWorkflowSnapshot {
+            lead_owner: Some("ops@saber.test".to_string()),
+            lead_status: "contacted".to_string(),
+            follow_up_at: None,
+            lead_contact_state: "contacted".to_string(),
+            converted_at: None,
+            do_not_contact: false,
+            suppression_reason: None,
+            suppressed_at: None,
+            retention_classification: "active_trial_lead_retention".to_string(),
+        };
+        let payload = lead_workflow_audit_filters(
+            &before,
+            &after,
+            Some("Assigned for follow up"),
+            Some("Private note body"),
+            true,
+        );
+        let rendered = payload.to_string();
+
+        assert!(rendered.contains("Assigned for follow up"));
+        assert!(rendered.contains("note_present"));
+        assert!(rendered.contains("task_requested"));
+        assert!(!rendered.contains("Private note body"));
+    }
+
+    #[test]
+    fn saber_admin_usage_route_and_sql_use_safe_aggregates_only() {
+        let routes = format!("{:?}", saber_admin_routes());
+        let sql = LEAD_USAGE_SQL.to_ascii_lowercase();
+
+        assert!(routes.contains("/leads/:id/usage"));
+        assert!(sql.contains("from saber_admin_trial_leads leads"));
+        assert!(sql.contains("user_sessions"));
+        assert!(sql.contains("loads"));
+        assert!(sql.contains("documents"));
+        assert!(sql.contains("search_audit_log"));
+        assert!(sql.contains("load_created_count"));
+        assert!(sql.contains("document_generated_count"));
+        assert!(sql.contains("search_use_count"));
+        assert!(sql.contains("invite_count"));
+        assert!(!sql.contains("margin"));
+        assert!(!sql.contains("token_hash"));
+        assert!(!sql.contains("password_hash"));
+        assert!(!sql.contains("private_notes"));
+        assert!(!sql.contains("precise"));
+        assert!(!sql.contains("coordinates"));
+    }
+
+    #[test]
+    fn saber_admin_usage_summary_is_rule_based_and_redacted() {
+        let expires = Utc.with_ymd_and_hms(2026, 6, 8, 12, 0, 0).unwrap();
+        let row = LeadUsageRow {
+            account_created: true,
+            last_login: Some(Utc.with_ymd_and_hms(2026, 6, 2, 12, 0, 0).unwrap()),
+            trial_expires_at: Some(expires),
+            repeated_signup_count: 1,
+            repeated_login_count: 3,
+            modules_visited: vec!["search".to_string()],
+            load_created_count: 1,
+            document_generated_count: 1,
+            search_use_count: 4,
+            invite_count: 2,
+        };
+        let summary = lead_usage_summary(row, Utc.with_ymd_and_hms(2026, 6, 6, 12, 0, 0).unwrap());
+        let rendered = serde_json::to_value(summary).unwrap().to_string();
+
+        for signal in [
+            "active_trial",
+            "created_first_load",
+            "generated_first_document",
+            "used_search",
+            "invited_users",
+            "repeated_logins",
+        ] {
+            assert!(rendered.contains(signal), "missing {signal}");
+        }
+        assert!(!rendered.contains("score"));
+        assert!(!rendered.contains("password"));
+        assert!(!rendered.contains("token"));
+        assert!(!rendered.contains("margin"));
+        assert!(!rendered.contains("private"));
+    }
+
+    #[test]
+    fn saber_admin_lead_export_route_headers_and_audit_contract_are_owned() {
+        let routes = format!("{:?}", saber_admin_routes());
+        let sql = LEAD_EXPORT_SQL.to_ascii_lowercase();
+
+        assert!(routes.contains("/leads/export"));
+        assert!(routes.contains("GET"));
+        assert!(sql.contains("from saber_admin_trial_leads leads"));
+        assert!(sql.contains("lead_owner"));
+        assert!(LEAD_EXPORT_AUDIT_ROUTE.contains("GET /api/saber-admin/leads/export"));
+        assert_eq!(
+            lead_export_headers(),
+            vec![
+                "Name",
+                "Email",
+                "Phone",
+                "Company",
+                "Role",
+                "Signup Time",
+                "Trial Status",
+                "Lead Owner",
+                "Follow-up Date",
+                "Usage Summary",
+            ]
+        );
+    }
+
+    #[test]
+    fn saber_admin_lead_export_csv_redacts_restricted_values_and_formats_empty_exports() {
+        let empty_csv = lead_export_csv(&[]);
+        assert_eq!(
+            empty_csv.trim_end(),
+            "Name,Email,Phone,Company,Role,Signup Time,Trial Status,Lead Owner,Follow-up Date,Usage Summary"
+        );
+
+        let record = LeadExportRecord {
+            display_name: "Lead User".to_string(),
+            submitted_email: "=lead@example.com".to_string(),
+            submitted_phone: Some("555-0100".to_string()),
+            company_name: "XYZ Xpress LTD".to_string(),
+            role_title: Some("Dispatcher".to_string()),
+            signup_time: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
+            trial_status: "trial_created".to_string(),
+            lead_owner: Some("ops@saber.test".to_string()),
+            follow_up_at: Some(Utc.with_ymd_and_hms(2026, 6, 8, 12, 0, 0).unwrap()),
+            load_created_count: 1,
+            document_generated_count: 2,
+            search_use_count: 3,
+            invite_count: 4,
+        };
+        let csv = lead_export_csv(&[record]);
+
+        assert!(csv.contains("'=lead@example.com"));
+        assert!(csv.contains("Loads 1; Documents 2; Searches 3; Invites 4"));
+        assert!(!csv.contains("password"));
+        assert!(!csv.contains("token"));
+        assert!(!csv.contains("cookie"));
+        assert!(!csv.contains("margin"));
+        assert!(!csv.contains("private_notes"));
+    }
+
+    #[test]
+    fn saber_admin_lead_export_metadata_supports_csv_and_excel_filenames() {
+        let csv = lead_export_file_metadata("csv", "Lead follow up");
+        assert_eq!(csv.filename, "saber-admin-leads-lead-follow-up.csv");
+        assert_eq!(csv.content_type, "text/csv; charset=utf-8");
+
+        let excel = lead_export_file_metadata("excel", "../../Lead follow up");
+        assert_eq!(excel.filename, "saber-admin-leads-lead-follow-up.xls");
+        assert_eq!(
+            excel.content_type,
+            "application/vnd.ms-excel; charset=utf-8"
+        );
+
+        let fallback = lead_export_file_metadata("pdf", "");
+        assert_eq!(fallback.filename, "saber-admin-leads-export.csv");
+        assert_eq!(fallback.content_type, "text/csv; charset=utf-8");
+    }
+
+    #[test]
+    fn saber_admin_privacy_migration_adds_suppression_and_retention_fields() {
+        let migration =
+            include_str!("../../migrations/0281_saber_admin_trial_leads.sql").to_ascii_lowercase();
+
+        for required in [
+            "do_not_contact boolean not null default false",
+            "suppression_reason text",
+            "suppressed_at timestamptz",
+            "suppressed_by_user_id uuid references users(id)",
+            "retention_classification text not null default 'active_trial_lead_retention'",
+            "saber_admin_trial_leads_suppression_idx",
+            "saber_admin_trial_leads_retention_idx",
+        ] {
+            assert!(migration.contains(required), "missing {required}");
+        }
+    }
+
+    #[test]
+    fn saber_admin_privacy_metadata_surfaces_consent_suppression_and_retention() {
+        let metadata = LeadMetadataRow {
+            source_route: "/signup".to_string(),
+            privacy_policy_version: Some("2026-06".to_string()),
+            marketing_contact_consent: false,
+            phone_contact_consent: true,
+            do_not_contact: true,
+            suppression_reason: Some("Requested no contact".to_string()),
+            suppressed_at: Some(Utc.with_ymd_and_hms(2026, 6, 3, 12, 0, 0).unwrap()),
+            retention_classification: "suppressed_lead_retention".to_string(),
+        };
+        let detail = lead_detail_response(
+            LeadListRecord {
+                id: Uuid::from_u128(2),
+                display_name: "Privacy Lead".to_string(),
+                submitted_email: "privacy@example.com".to_string(),
+                submitted_phone: Some("555-0123".to_string()),
+                company_name: "Privacy Co".to_string(),
+                role_title: None,
+                signup_time: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
+                trial_status: "trial_created".to_string(),
+                last_login: None,
+                account_status: "active".to_string(),
+                lead_owner: None,
+            },
+            metadata,
+            empty_lead_usage_summary(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let rendered = serde_json::to_value(detail).unwrap().to_string();
+
+        assert!(rendered.contains("marketing_contact_consent"));
+        assert!(rendered.contains("phone_contact_consent"));
+        assert!(rendered.contains("do_not_contact"));
+        assert!(rendered.contains("Requested no contact"));
+        assert!(rendered.contains("suppressed_lead_retention"));
+        assert!(!rendered.contains("password"));
+        assert!(!rendered.contains("token"));
+        assert!(!rendered.contains("cookie"));
+    }
+
+    #[test]
+    fn saber_admin_suppression_requires_reason_blocks_follow_up_and_exports() {
+        let request = LeadWorkflowRequest {
+            mark_do_not_contact: Some(true),
+            reason: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_workflow_request(&request),
+            Err("saber_admin_lead_reason_required")
+        );
+
+        let suppressed_follow_up = LeadWorkflowRequest {
+            mark_do_not_contact: Some(true),
+            create_follow_up_task: Some(true),
+            reason: Some("Requested no contact".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_workflow_request(&suppressed_follow_up),
+            Err("saber_admin_lead_suppressed_follow_up_blocked")
+        );
+
+        assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("do_not_contact"));
+        assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("suppression_reason"));
+        assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("suppressed_at"));
+        assert!(LEAD_EXPORT_SQL.contains("coalesce(leads.do_not_contact, false) = false"));
+        assert!(LEAD_FOLLOW_UP_TASK_SQL.contains("do_not_contact = false"));
+    }
+
+    #[test]
+    fn saber_admin_retention_classification_is_rule_based() {
+        assert_eq!(
+            lead_retention_classification(true, None, None),
+            "suppressed_lead_retention"
+        );
+        assert_eq!(
+            lead_retention_classification(false, Some(Utc::now()), Some(Uuid::from_u128(1))),
+            "converted_customer_retention"
+        );
+        assert_eq!(
+            lead_retention_classification(false, None, None),
+            "abandoned_trial_lead_retention"
+        );
+        assert_eq!(
+            lead_retention_classification(false, None, Some(Uuid::from_u128(1))),
+            "active_trial_lead_retention"
+        );
+    }
+
+    #[test]
+    fn saber_admin_security_boundary_declares_explicit_permission_matrix() {
+        let policies = saber_admin_route_policies();
+        let rendered = format!("{policies:?}");
+
+        for permission in [
+            SABERTECH_ADMIN_ACCESS,
+            SABERTECH_LEADS_READ,
+            SABERTECH_LEADS_UPDATE,
+            SABERTECH_LEADS_EXPORT,
+            SABERTECH_IMPERSONATION,
+            SABERTECH_SUPPRESSION,
+            SABERTECH_SYSTEM_HEALTH,
+        ] {
+            assert!(
+                rendered.contains(permission),
+                "missing permission {permission}"
+            );
+        }
+        assert!(rendered.contains("GET /api/saber-admin/leads"));
+        assert!(rendered.contains("GET /api/saber-admin/leads/export"));
+        assert!(rendered.contains("PATCH /api/saber-admin/leads/:id/workflow"));
+        assert!(rendered.contains("GET /api/saber-admin/system-health"));
+    }
+
+    #[test]
+    fn saber_admin_security_boundary_requires_route_specific_permissions() {
+        let read_user = AuthUser {
+            id: Uuid::from_u128(10),
+            email: "reader@saber.test".to_string(),
+            display_name: "Reader".to_string(),
+            company_name: Some("Saber Tech".to_string()),
+            permissions: vec![
+                SABERTECH_ADMIN_ACCESS.to_string(),
+                SABERTECH_LEADS_READ.to_string(),
+            ],
+        };
+        let export_user = AuthUser {
+            permissions: vec![
+                SABERTECH_ADMIN_ACCESS.to_string(),
+                SABERTECH_LEADS_EXPORT.to_string(),
+            ],
+            ..read_user.clone()
+        };
+        let update_user = AuthUser {
+            permissions: vec![
+                SABERTECH_ADMIN_ACCESS.to_string(),
+                SABERTECH_LEADS_UPDATE.to_string(),
+            ],
+            ..read_user.clone()
+        };
+
+        assert!(saber_admin_can(&read_user, SaberAdminPermission::LeadRead));
+        assert!(!saber_admin_can(
+            &read_user,
+            SaberAdminPermission::LeadExport
+        ));
+        assert!(!saber_admin_can(
+            &read_user,
+            SaberAdminPermission::LeadUpdate
+        ));
+        assert!(saber_admin_can(
+            &export_user,
+            SaberAdminPermission::LeadExport
+        ));
+        assert!(saber_admin_can(
+            &update_user,
+            SaberAdminPermission::LeadUpdate
+        ));
+        assert!(!saber_admin_can(
+            &update_user,
+            SaberAdminPermission::LeadSuppress
+        ));
+    }
+
+    #[test]
+    fn saber_admin_mutation_security_requires_csrf_idempotency_reason_and_suppression_permission() {
+        assert_eq!(SABER_ADMIN_IDEMPOTENCY_HEADER, "idempotency-key");
+        assert_eq!(
+            saber_admin_idempotency_key(&HeaderMap::new()),
+            Err("saber_admin_idempotency_required")
+        );
+        assert_eq!(
+            validate_saber_admin_mutation_security(
+                &LeadWorkflowRequest {
+                    lead_status: Some("suppressed".to_string()),
+                    mark_do_not_contact: Some(true),
+                    reason: Some("Requested no contact".to_string()),
+                    ..Default::default()
+                },
+                false,
+            ),
+            Err("saber_admin_suppression_permission_required")
+        );
+        assert_eq!(
+            validate_saber_admin_mutation_security(
+                &LeadWorkflowRequest {
+                    lead_status: Some("suppressed".to_string()),
+                    mark_do_not_contact: Some(true),
+                    reason: Some("Requested no contact".to_string()),
+                    ..Default::default()
+                },
+                true,
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn saber_admin_system_health_contract_counts_safe_operational_metrics() {
+        let sql = SABER_ADMIN_SYSTEM_HEALTH_SQL.to_ascii_lowercase();
+
+        for required in [
+            "registration_volume",
+            "trial_activation_count",
+            "failed_signup_count",
+            "auth_failure_count",
+            "conversion_count",
+            "saber_admin_trial_leads",
+            "search_audit_log",
+            "login_failed",
+            "authentication_required",
+            "converted_at is not null",
+        ] {
+            assert!(sql.contains(required), "missing {required}");
+        }
+
+        let response = saber_admin_system_health_response(
+            Some(SaberAdminSystemHealthRow {
+                registration_volume: 5,
+                trial_activation_count: 3,
+                failed_signup_count: 1,
+                auth_failure_count: 2,
+                conversion_count: 1,
+            }),
+            true,
+            Some("rev-20260606-1"),
+        );
+        let rendered = serde_json::to_string(&response).unwrap();
+
+        assert!(rendered.contains("registration_volume"));
+        assert!(rendered.contains("trial_activation_count"));
+        assert!(rendered.contains("failed_signup_count"));
+        assert!(rendered.contains("auth_failure_count"));
+        assert!(rendered.contains("conversion_count"));
+        assert!(rendered.contains("rev-20260606-1"));
+        assert!(!rendered.contains("DATABASE_URL"));
+        assert!(!rendered.contains("password"));
+        assert!(!rendered.contains("token"));
+        assert!(!rendered.contains("cookie"));
+        assert!(!rendered.contains("private"));
+    }
+
+    #[test]
+    fn saber_admin_system_health_empty_and_degraded_states_are_plain_and_safe() {
+        let empty = saber_admin_system_health_response(
+            Some(SaberAdminSystemHealthRow {
+                registration_volume: 0,
+                trial_activation_count: 0,
+                failed_signup_count: 0,
+                auth_failure_count: 0,
+                conversion_count: 0,
+            }),
+            true,
+            None,
+        );
+        assert_eq!(empty.status, "ready");
+        assert_eq!(empty.widgets[0].value, 0);
+        assert_eq!(empty.widgets[0].state, "empty");
+        assert_eq!(empty.recent_deployment_state, "Not reported");
+
+        let degraded = saber_admin_system_health_response(None, false, Some("secret-token-value"));
+        let rendered = serde_json::to_string(&degraded).unwrap();
+
+        assert_eq!(degraded.status, "degraded");
+        assert_eq!(degraded.widgets.len(), 6);
+        assert!(degraded
+            .widgets
+            .iter()
+            .all(|widget| widget.state == "degraded"));
+        assert!(rendered.contains("Metrics unavailable"));
+        assert!(!rendered.contains("secret-token-value"));
+        assert!(!rendered.contains("DATABASE_URL"));
+        assert!(!rendered.contains("password"));
+        assert!(!rendered.contains("cookie"));
+    }
+
+    #[test]
+    fn saber_admin_production_smoke_coverage_is_repeatable_and_route_documented() {
+        let smoke = include_str!("../../../docs/saber-admin-production-smoke-tests.md");
+        let script = include_str!("../../../scripts/saber-admin-production-smoke-check.ps1");
+        let routes = include_str!("../../../apiroutes.md");
+        let smoke_lower = smoke.to_ascii_lowercase();
+        let routes_lower = routes.to_ascii_lowercase();
+
+        for required in [
+            "Saber Tech Admin Production Smoke Tests",
+            "GET /api/auth/session",
+            "/saber-admin",
+            "GET /api/saber-admin/leads",
+            "GET /api/saber-admin/leads/export",
+            "GET /api/saber-admin/leads/:id",
+            "GET /api/saber-admin/leads/:id/usage",
+            "PATCH /api/saber-admin/leads/:id/workflow",
+            "GET /api/saber-admin/system-health",
+            "internal admin login",
+            "lead list",
+            "lead detail",
+            "lead update",
+            "export",
+            "suppression",
+            "forbidden access for a non-admin user",
+            "no panics",
+            "failed-resource loops",
+            "raw 403 spam",
+            "auth redirect loops",
+            "no demo or placeholder lead data",
+            "scripts/saber-admin-production-smoke-check.ps1",
+        ] {
+            assert!(
+                smoke_lower.contains(&required.to_ascii_lowercase())
+                    || routes_lower.contains(&required.to_ascii_lowercase()),
+                "missing Saber admin smoke coverage text {required}"
+            );
+        }
+
+        for required in [
+            "Saber Tech admin production smoke check passed.",
+            "docs/saber-admin-production-smoke-tests.md",
+            "apiroutes.md",
+            "GET /api/saber-admin/leads/export",
+            "PATCH /api/saber-admin/leads/:id/workflow",
+            "raw 403 spam",
+            "placeholder lead data",
+        ] {
+            assert!(
+                script.contains(required),
+                "missing Saber admin smoke script check {required}"
+            );
+        }
+
+        assert!(routes.contains("Saber Tech admin production smoke coverage"));
+        assert!(routes
+            .contains("saber_admin_production_smoke_coverage_is_repeatable_and_route_documented"));
+    }
+}

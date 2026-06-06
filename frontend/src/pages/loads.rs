@@ -1604,6 +1604,7 @@ struct NewLoadGeneratedDocumentRow {
     state: &'static str,
     last_updated: &'static str,
     action: &'static str,
+    disabled_reason: &'static str,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -3293,6 +3294,18 @@ fn new_load_generated_document_action(state: &str) -> &'static str {
     }
 }
 
+fn new_load_generated_document_disabled_reason(state: &str) -> &'static str {
+    match state {
+        "Ready" | "Generated" | "Needs review" => "",
+        "Available after delivery" => "Available after delivery",
+        "Available after billing review" => "Complete billing details first",
+        "Waiting on customer" => "Enter customer and lane details first",
+        "Waiting on carrier" => "Assign a carrier first",
+        "Waiting on stops" => "Complete origin and destination first",
+        _ => "Document is not ready",
+    }
+}
+
 fn new_load_generated_document_rows(
     draft: &NewLoadDraft,
     config: Option<&NewLoadRequirementConfig>,
@@ -3311,6 +3324,7 @@ fn new_load_generated_document_rows(
                 source: new_load_generated_document_source(&kind, &required),
                 last_updated: "Draft",
                 action: new_load_generated_document_action(state),
+                disabled_reason: new_load_generated_document_disabled_reason(state),
                 state,
                 kind,
             }
@@ -15078,8 +15092,14 @@ pub fn NewLoadPage() -> impl IntoView {
                                             let preview_kind_for_status = row.kind.clone();
                                             let preview_action = row.action;
                                             let preview_disabled = row.action != "Preview";
+                                            let preview_disabled_reason = row.disabled_reason;
+                                            let preview_button_label = if preview_disabled_reason.is_empty() {
+                                                format!("{} {}", row.action, row.label)
+                                            } else {
+                                                format!("{} unavailable: {}", row.label, preview_disabled_reason)
+                                            };
                                             view! {
-                                                <div role="row" data-document-kind=row.kind>
+                                                <div role="row" data-document-kind=row.kind data-document-state=row.state>
                                                     <span role="cell">{row.label}</span>
                                                     <span role="cell">{row.source}</span>
                                                     <span role="cell">{row.state}</span>
@@ -15088,6 +15108,8 @@ pub fn NewLoadPage() -> impl IntoView {
                                                         <button
                                                             type="button"
                                                             disabled=preview_disabled
+                                                            title=preview_disabled_reason
+                                                            aria-label=preview_button_label
                                                             on:click=move |_| {
                                                                 let permissions = user_permissions.get_untracked();
                                                                 let config = document_requirement_config.get_untracked();
@@ -16393,6 +16415,64 @@ mod tests {
         assert!(panel.contains("Status"));
         assert!(panel.contains("Last updated"));
         assert!(panel.contains("Actions"));
+    }
+
+    #[test]
+    fn new_load_document_readiness_panel_has_professional_table_layout_and_disabled_reasons() {
+        let blocked = NewLoadDraft {
+            required_documents: "BOL, POD".to_string(),
+            ..Default::default()
+        };
+        let rows = new_load_generated_document_rows(&blocked, None);
+        let bol = rows
+            .iter()
+            .find(|row| row.kind == "bol")
+            .expect("BOL row exists");
+        assert_eq!(bol.action, "Finish customer");
+        assert_eq!(bol.disabled_reason, "Enter customer and lane details first");
+
+        let ready = NewLoadDraft {
+            load_number: "SBR-1001".to_string(),
+            customer: "Atlas Foods".to_string(),
+            customer_contact: "Ops Desk".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Atlanta, GA".to_string(),
+            pickup_window: "2026-06-08T08:00:00-05:00".to_string(),
+            delivery_window: "2026-06-09T13:00:00-04:00".to_string(),
+            equipment_type: "53 Reefer".to_string(),
+            required_documents: "BOL, POD".to_string(),
+            ..Default::default()
+        };
+        let ready_rows = new_load_generated_document_rows(&ready, None);
+        let ready_bol = ready_rows
+            .iter()
+            .find(|row| row.kind == "bol")
+            .expect("ready BOL row exists");
+        assert_eq!(ready_bol.action, "Preview");
+        assert_eq!(ready_bol.disabled_reason, "");
+
+        let source = include_str!("loads.rs");
+        let panel_start = source
+            .find("id=\"new-load-documents\"")
+            .expect("documents panel source exists");
+        let panel_end = source[panel_start..]
+            .find("id=\"new-load-notes\"")
+            .map(|offset| panel_start + offset)
+            .expect("documents panel boundary exists");
+        let panel = &source[panel_start..panel_end];
+        assert!(panel.contains("new-load-generated-documents"));
+        assert!(panel.contains("title=preview_disabled_reason"));
+        assert!(panel.contains("aria-label=preview_button_label"));
+        assert!(panel.contains("data-document-state=row.state"));
+        assert!(!panel.contains("card"));
+
+        let styles = include_str!("../../styles.css");
+        assert!(styles.contains(".new-load-generated-documents div"));
+        assert!(styles.contains("grid-template-columns: minmax(140px, 1.1fr) minmax(130px, 0.9fr) minmax(150px, 1fr) minmax(130px, 0.8fr) minmax(150px, 0.9fr);"));
+        assert!(styles.contains(".new-load-generated-documents span"));
+        assert!(styles.contains("min-height: 38px;"));
+        assert!(styles.contains(".new-load-generated-documents button:disabled"));
+        assert!(styles.contains("@media (max-width: 760px)"));
     }
 
     #[test]
@@ -18339,6 +18419,7 @@ mod tests {
             "new_load_equipment_requirements_capture_validate_and_block_dispatch",
             "new_load_financial_entry_is_permissioned_and_uses_explicit_values_only",
             "new_load_document_readiness_captures_checklist_without_requiring_uploads",
+            "new_load_document_readiness_panel_has_professional_table_layout_and_disabled_reasons",
             "new_load_generated_documents_are_saved_versioned_and_visible_after_create",
             "new_load_generated_document_exports_are_permissioned_formatted_and_redacted",
             "new_load_generated_document_audit_trail_is_redacted_permissioned_and_history_safe",

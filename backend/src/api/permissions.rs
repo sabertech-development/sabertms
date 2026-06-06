@@ -7,6 +7,14 @@ pub const SEARCH_LOADS: &str = "search.loads";
 pub const SEARCH_NETWORK: &str = "search.network";
 pub const SEARCH_DOCUMENTS: &str = "search.documents";
 pub const SEARCH_ACCOUNTING: &str = "search.accounting";
+pub const SABERTECH_ADMIN: &str = "sabertech.admin";
+pub const SABERTECH_ADMIN_ACCESS: &str = "sabertech.admin.access";
+pub const SABERTECH_LEADS_READ: &str = "sabertech.leads.read";
+pub const SABERTECH_LEADS_UPDATE: &str = "sabertech.leads.update";
+pub const SABERTECH_LEADS_EXPORT: &str = "sabertech.leads.export";
+pub const SABERTECH_IMPERSONATION: &str = "sabertech.impersonation";
+pub const SABERTECH_SUPPRESSION: &str = "sabertech.suppression";
+pub const SABERTECH_SYSTEM_HEALTH: &str = "sabertech.system_health";
 
 pub const ASSETS_READ: &str = "assets.read";
 pub const ASSETS_CREATE: &str = "assets.create";

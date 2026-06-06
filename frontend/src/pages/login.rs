@@ -23,6 +23,15 @@ fn post_auth_destination() -> &'static str {
     "/dashboard"
 }
 
+fn signup_privacy_policy_version() -> &'static str {
+    "2026-06"
+}
+
+fn optional_signup_text(value: String) -> Option<String> {
+    let trimmed = value.trim().to_string();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
 #[derive(Serialize)]
 struct LoginPayload {
     email: String,
@@ -35,6 +44,11 @@ struct RegisterPayload {
     display_name: String,
     company_name: String,
     phone: String,
+    role_title: Option<String>,
+    source_route: String,
+    marketing_contact_consent: bool,
+    phone_contact_consent: bool,
+    privacy_policy_version: Option<String>,
     password: String,
 }
 
@@ -53,6 +67,30 @@ mod tests {
     fn successful_auth_lands_on_dashboard_not_splash() {
         assert_eq!(post_auth_destination(), "/dashboard");
     }
+
+    #[test]
+    fn signup_payload_includes_lead_capture_fields() {
+        let payload = RegisterPayload {
+            email: "lead@example.com".to_string(),
+            display_name: "Lead User".to_string(),
+            company_name: "XYZ Xpress LTD".to_string(),
+            phone: "555-0100".to_string(),
+            role_title: Some("Dispatcher".to_string()),
+            source_route: "/signup".to_string(),
+            marketing_contact_consent: true,
+            phone_contact_consent: false,
+            privacy_policy_version: Some("2026-06".to_string()),
+            password: "correct-horse-battery".to_string(),
+        };
+
+        let json = serde_json::to_value(payload).unwrap();
+
+        assert_eq!(json["role_title"], "Dispatcher");
+        assert_eq!(json["source_route"], "/signup");
+        assert_eq!(json["marketing_contact_consent"], true);
+        assert_eq!(json["phone_contact_consent"], false);
+        assert_eq!(json["privacy_policy_version"], "2026-06");
+    }
 }
 
 #[component]
@@ -64,6 +102,9 @@ pub fn LoginPage() -> impl IntoView {
     let display_name = create_rw_signal(String::new());
     let company_name = create_rw_signal(String::new());
     let phone = create_rw_signal(String::new());
+    let role_title = create_rw_signal(String::new());
+    let marketing_contact_consent = create_rw_signal(false);
+    let phone_contact_consent = create_rw_signal(false);
     let loading = create_rw_signal(false);
     let error = create_rw_signal(None::<String>);
     let mode = move || auth_mode_from_path(&location.pathname.get());
@@ -89,6 +130,11 @@ pub fn LoginPage() -> impl IntoView {
                 display_name: display_name.get_untracked(),
                 company_name: company_name.get_untracked(),
                 phone: phone.get_untracked(),
+                role_title: optional_signup_text(role_title.get_untracked()),
+                source_route: location.pathname.get_untracked(),
+                marketing_contact_consent: marketing_contact_consent.get_untracked(),
+                phone_contact_consent: phone_contact_consent.get_untracked(),
+                privacy_policy_version: Some(signup_privacy_policy_version().to_string()),
                 password: password.get_untracked(),
             })
         } else {
@@ -200,6 +246,16 @@ pub fn LoginPage() -> impl IntoView {
                             on:input=move |event| company_name.set(event_target_value(&event))
                         />
                     </label>
+                    <label>
+                        <span>"Role / title"</span>
+                        <input
+                            name="role_title"
+                            type="text"
+                            autocomplete="organization-title"
+                            prop:value=move || role_title.get()
+                            on:input=move |event| role_title.set(event_target_value(&event))
+                        />
+                    </label>
                 })}
 
                 <label>
@@ -224,6 +280,24 @@ pub fn LoginPage() -> impl IntoView {
                             prop:value=move || phone.get()
                             on:input=move |event| phone.set(event_target_value(&event))
                         />
+                    </label>
+                    <label class="auth-check">
+                        <input
+                            name="marketing_contact_consent"
+                            type="checkbox"
+                            prop:checked=move || marketing_contact_consent.get()
+                            on:change=move |event| marketing_contact_consent.set(event_target_checked(&event))
+                        />
+                        <span>"Email updates"</span>
+                    </label>
+                    <label class="auth-check">
+                        <input
+                            name="phone_contact_consent"
+                            type="checkbox"
+                            prop:checked=move || phone_contact_consent.get()
+                            on:change=move |event| phone_contact_consent.set(event_target_checked(&event))
+                        />
+                        <span>"Phone follow-up"</span>
                     </label>
                 })}
 
