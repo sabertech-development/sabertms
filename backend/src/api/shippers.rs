@@ -19631,7 +19631,7 @@ mod tests {
         let source = include_str!("shippers.rs");
         let route_docs = include_str!("../../../apiroutes.md");
         let migration =
-            include_str!("../../../backend/migrations/0258_shipper_needs_review_workflow.sql");
+            include_str!("../../../backend/migrations/0270_shipper_needs_review_workflow.sql");
 
         for expected in [
             "\"/:id/needs-review\"",
@@ -19766,7 +19766,7 @@ mod tests {
         let source = include_str!("shippers.rs");
         let route_docs = include_str!("../../../apiroutes.md");
         let migration =
-            include_str!("../../../backend/migrations/0260_shipper_archive_workflow.sql");
+            include_str!("../../../backend/migrations/0271_shipper_archive_workflow.sql");
 
         for expected in [
             "\"/:id/archive\"",
