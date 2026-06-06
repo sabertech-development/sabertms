@@ -6,6 +6,19 @@ use wasm_bindgen_futures::spawn_local;
 
 const LOCATION_LIST_ROUTE: &str = "/api/locations?q=&limit=25";
 const TABS: &[&str] = &["Directory", "Facilities", "Import"];
+const LOCATION_PERMISSION_READ: &str = "locations.read";
+const LOCATION_PERMISSION_CREATE: &str = "locations.create";
+const LOCATION_PERMISSION_UPDATE: &str = "locations.update";
+const LOCATION_PERMISSION_CONTACT: &str = "locations.contact";
+const LOCATION_PERMISSION_HOURS: &str = "locations.hours";
+const LOCATION_PERMISSION_APPOINTMENT: &str = "locations.appointment";
+const LOCATION_PERMISSION_ACCESS: &str = "locations.access";
+const LOCATION_PERMISSION_GEOFENCE: &str = "locations.geofence";
+const LOCATION_PERMISSION_RESTRICTED_INSTRUCTIONS: &str = "locations.restricted_instructions";
+const LOCATION_PERMISSION_EXPORT: &str = "locations.export";
+const LOCATION_PERMISSION_MERGE: &str = "locations.merge";
+const LOCATION_PERMISSION_ARCHIVE: &str = "locations.archive";
+const LOCATION_PERMISSION_ADMIN: &str = "locations.admin";
 const LOCATION_TYPE_FILTERS: &[(&str, &str)] = &[
     ("", "All types"),
     ("shipper", "Shipper"),
@@ -221,6 +234,7 @@ pub fn LocationsPage() -> impl IntoView {
     let locations = create_rw_signal(Vec::<LocationRow>::new());
     let state = create_rw_signal(LocationShellState::Loading);
     let permissions = create_rw_signal(Vec::<String>::new());
+    let location_refresh_tick = create_rw_signal(0_u64);
     let query = use_query_map();
     let query_for_filters = query.clone();
     let filters = create_memo(move |_| {
@@ -228,6 +242,7 @@ pub fn LocationsPage() -> impl IntoView {
     });
 
     create_effect(move |_| {
+        let _ = location_refresh_tick.get();
         state.set(LocationShellState::Loading);
         locations.set(Vec::new());
         let route = location_list_route(&filters.get());
@@ -287,21 +302,86 @@ pub fn LocationsPage() -> impl IntoView {
                     <p class="eyebrow">"Network"</p>
                     <h1>"Locations"</h1>
                 </div>
-                <button class="primary-action" type="button">"New Location"</button>
+                <div class="header-actions" aria-label="Location command bar">
+                    <button
+                        class="secondary-action"
+                        type="button"
+                        disabled=move || !location_can_read(&permissions.get())
+                        aria-disabled=move || (!location_can_read(&permissions.get())).to_string()
+                        on:click=move |_| {
+                            if location_can_read(&permissions.get_untracked()) {
+                                location_refresh_tick.update(|tick| *tick += 1);
+                            }
+                        }
+                    >
+                        "Refresh"
+                    </button>
+                    <button
+                        class="secondary-action"
+                        type="button"
+                        disabled=move || !location_can_export(&permissions.get())
+                        aria-disabled=move || (!location_can_export(&permissions.get())).to_string()
+                        on:click=move |_| {
+                            if location_can_export(&permissions.get_untracked()) {
+                                if let Some(window) = web_sys::window() {
+                                    let _ = window.location().assign(&location_export_route(&filters.get_untracked()));
+                                }
+                            }
+                        }
+                    >
+                        "Export"
+                    </button>
+                    <button
+                        class="primary-action"
+                        type="button"
+                        disabled=move || !location_can_create(&permissions.get())
+                        aria-disabled=move || (!location_can_create(&permissions.get())).to_string()
+                        on:click={
+                            let navigate = navigate.clone();
+                            move |_| {
+                                if location_can_create(&permissions.get_untracked()) {
+                                    navigate("/locations/new", Default::default());
+                                }
+                            }
+                        }
+                    >
+                        "New Location"
+                    </button>
+                </div>
             </header>
 
             <section class="feature-layout">
                 <section class="work-area">
                     <nav class="queue-tabs" aria-label="Location sections">
                         {TABS.iter().enumerate().map(|(index, tab)| view! {
-                            <button type="button" class:active=move || index == 0>{*tab}</button>
+                            <button
+                                type="button"
+                                class:active=move || index == 0
+                                disabled=move || !location_tab_allowed(*tab, &permissions.get())
+                                aria-disabled=move || (!location_tab_allowed(*tab, &permissions.get())).to_string()
+                            >
+                                {*tab}
+                            </button>
                         }).collect_view()}
                     </nav>
                     <div class="grid-header">
                         <h2>"Location Directory"</h2>
                         <div class="grid-tools">
                             <button type="button">"Columns"</button>
-                            <button type="button">"Export"</button>
+                            <button
+                                type="button"
+                                disabled=move || !location_can_export(&permissions.get())
+                                aria-disabled=move || (!location_can_export(&permissions.get())).to_string()
+                                on:click=move |_| {
+                                    if location_can_export(&permissions.get_untracked()) {
+                                        if let Some(window) = web_sys::window() {
+                                            let _ = window.location().assign(&location_export_route(&filters.get_untracked()));
+                                        }
+                                    }
+                                }
+                            >
+                                "Export"
+                            </button>
                         </div>
                     </div>
                     <div class="filter-bar" aria-label="Location filters">
@@ -760,7 +840,7 @@ fn location_inspector_panel(selected: Option<&LocationRow>, permissions: &[Strin
                 }).collect_view()}
             </dl>
             <div class="related-links">
-                {location_profile_links(location).into_iter().map(|(label, href)| view! {
+                {location_profile_links(location, permissions).into_iter().map(|(label, href)| view! {
                     <a href=href>{label}</a>
                 }).collect_view()}
             </div>
@@ -882,11 +962,12 @@ fn location_profile_address(location: &LocationRow) -> String {
     }
 }
 
-fn location_profile_links(location: &LocationRow) -> Vec<(String, String)> {
-    vec![
+fn location_profile_links(location: &LocationRow, permissions: &[String]) -> Vec<(String, String)> {
+    let mut links = vec![
         (
             "Loads".to_string(),
             format!("/loads?location={}", location_url_component(&location.name)),
+            location_can_read(permissions),
         ),
         (
             "Documents".to_string(),
@@ -894,10 +975,12 @@ fn location_profile_links(location: &LocationRow) -> Vec<(String, String)> {
                 "/documents?location={}",
                 location_url_component(&location.name)
             ),
+            location_can_read(permissions),
         ),
         (
             "Tasks".to_string(),
             format!("/tasks?related_type=location&related={}", location.id),
+            location_can_update(permissions),
         ),
         (
             "Customers".to_string(),
@@ -905,6 +988,7 @@ fn location_profile_links(location: &LocationRow) -> Vec<(String, String)> {
                 "/customers?location={}",
                 location_url_component(&location.name)
             ),
+            location_can_read(permissions),
         ),
         (
             "Carriers".to_string(),
@@ -912,12 +996,58 @@ fn location_profile_links(location: &LocationRow) -> Vec<(String, String)> {
                 "/carriers?location={}",
                 location_url_component(&location.name)
             ),
+            location_can_read(permissions),
         ),
         (
             "Audit".to_string(),
             format!("/locations/{}/audit", location.id),
+            location_can_read(permissions),
         ),
-    ]
+        (
+            "Contacts".to_string(),
+            format!("/locations/{}/contacts", location.id),
+            location_can_contact(permissions),
+        ),
+        (
+            "Hours".to_string(),
+            format!("/locations/{}/hours", location.id),
+            location_can_hours(permissions),
+        ),
+        (
+            "Appointments".to_string(),
+            format!("/locations/{}/appointment-rules", location.id),
+            location_can_appointment(permissions),
+        ),
+        (
+            "Access".to_string(),
+            format!("/locations/{}/access-rules", location.id),
+            location_can_access(permissions),
+        ),
+        (
+            "Geofence".to_string(),
+            format!("/locations/{}/geofence", location.id),
+            location_can_geofence(permissions),
+        ),
+        (
+            "Restricted".to_string(),
+            format!("/locations/{}/restricted-instructions", location.id),
+            location_can_restricted_instructions(permissions),
+        ),
+        (
+            "Merge".to_string(),
+            format!("/locations/{}/duplicate-candidates", location.id),
+            location_can_merge(permissions),
+        ),
+        (
+            "Archive".to_string(),
+            format!("/locations/{}/archive", location.id),
+            location_can_archive(permissions),
+        ),
+    ];
+    links
+        .drain(..)
+        .filter_map(|(label, href, allowed)| allowed.then_some((label, href)))
+        .collect()
 }
 
 fn location_precise_coordinates_value(value: Option<String>, permissions: &[String]) -> String {
@@ -937,21 +1067,78 @@ fn location_restricted_instruction_value(value: Option<String>, permissions: &[S
 }
 
 fn location_can_view_precise_coordinates(permissions: &[String]) -> bool {
-    permissions.iter().any(|permission| {
-        matches!(
-            permission.as_str(),
-            "locations.coordinates" | "locations.admin" | "search.admin"
-        )
-    })
+    location_has_permission(permissions, "locations.coordinates")
+        || location_can_geofence(permissions)
 }
 
 fn location_can_view_restricted_instructions(permissions: &[String]) -> bool {
-    permissions.iter().any(|permission| {
-        matches!(
-            permission.as_str(),
-            "locations.instructions" | "locations.admin" | "search.admin"
-        )
+    location_has_permission(permissions, "locations.instructions")
+        || location_can_restricted_instructions(permissions)
+}
+
+fn location_has_permission(permissions: &[String], permission: &str) -> bool {
+    permissions.iter().any(|candidate| {
+        let candidate = candidate.trim();
+        candidate.eq_ignore_ascii_case(permission)
+            || candidate.eq_ignore_ascii_case(LOCATION_PERMISSION_ADMIN)
+            || candidate.eq_ignore_ascii_case("search.admin")
     })
+}
+
+fn location_can_read(permissions: &[String]) -> bool {
+    location_has_permission(permissions, LOCATION_PERMISSION_READ)
+}
+
+fn location_can_create(permissions: &[String]) -> bool {
+    location_has_permission(permissions, LOCATION_PERMISSION_CREATE)
+}
+
+fn location_can_update(permissions: &[String]) -> bool {
+    location_has_permission(permissions, LOCATION_PERMISSION_UPDATE)
+}
+
+fn location_can_contact(permissions: &[String]) -> bool {
+    location_has_permission(permissions, LOCATION_PERMISSION_CONTACT)
+}
+
+fn location_can_hours(permissions: &[String]) -> bool {
+    location_has_permission(permissions, LOCATION_PERMISSION_HOURS)
+}
+
+fn location_can_appointment(permissions: &[String]) -> bool {
+    location_has_permission(permissions, LOCATION_PERMISSION_APPOINTMENT)
+}
+
+fn location_can_access(permissions: &[String]) -> bool {
+    location_has_permission(permissions, LOCATION_PERMISSION_ACCESS)
+}
+
+fn location_can_geofence(permissions: &[String]) -> bool {
+    location_has_permission(permissions, LOCATION_PERMISSION_GEOFENCE)
+}
+
+fn location_can_restricted_instructions(permissions: &[String]) -> bool {
+    location_has_permission(permissions, LOCATION_PERMISSION_RESTRICTED_INSTRUCTIONS)
+}
+
+fn location_can_export(permissions: &[String]) -> bool {
+    location_has_permission(permissions, LOCATION_PERMISSION_EXPORT)
+}
+
+fn location_can_merge(permissions: &[String]) -> bool {
+    location_has_permission(permissions, LOCATION_PERMISSION_MERGE)
+}
+
+fn location_can_archive(permissions: &[String]) -> bool {
+    location_has_permission(permissions, LOCATION_PERMISSION_ARCHIVE)
+}
+
+fn location_tab_allowed(tab: &str, permissions: &[String]) -> bool {
+    match tab {
+        "Directory" | "Facilities" => location_can_read(permissions),
+        "Import" => location_can_create(permissions),
+        _ => false,
+    }
 }
 
 fn location_url_component(value: &str) -> String {
@@ -1088,6 +1275,26 @@ fn location_list_route(filters: &LocationFilters) -> String {
     }
 
     format!("/api/locations?{}", location_serialize_query_pairs(&pairs))
+}
+
+fn location_export_route(filters: &LocationFilters) -> String {
+    let mut pairs = Vec::new();
+    for (key, value) in [
+        ("location_type", filters.location_type.as_str()),
+        ("status", filters.status.as_str()),
+        ("state", filters.state.as_str()),
+        ("owner", filters.owner.as_str()),
+    ] {
+        if !value.trim().is_empty() {
+            pairs.push((key.to_string(), value.trim().to_string()));
+        }
+    }
+    pairs.push(("limit".to_string(), filters.limit.min(5000).to_string()));
+
+    format!(
+        "/api/locations/export?{}",
+        location_serialize_query_pairs(&pairs)
+    )
 }
 
 fn location_sort_rows(rows: &mut [LocationRow], sort: &str) {
@@ -1644,7 +1851,13 @@ mod tests {
     #[test]
     fn location_profile_links_cover_related_workflows() {
         let location = location_profile_fixture();
-        let links = location_profile_links(&location);
+        let links = location_profile_links(
+            &location,
+            &[
+                LOCATION_PERMISSION_READ.to_string(),
+                LOCATION_PERMISSION_UPDATE.to_string(),
+            ],
+        );
 
         assert!(links.contains(&(
             "Loads".to_string(),
@@ -1662,6 +1875,95 @@ mod tests {
             "Audit".to_string(),
             "/locations/location-1/audit".to_string()
         )));
+        assert!(!links.iter().any(|(label, _)| label == "Contacts"));
+    }
+
+    #[test]
+    fn location_permissions_gate_frontend_controls_and_workflow_links() {
+        let source = include_str!("locations.rs");
+        let location = location_profile_fixture();
+        let restricted = vec![LOCATION_PERMISSION_READ.to_string()];
+        let admin = vec![LOCATION_PERMISSION_ADMIN.to_string()];
+        let full = vec![
+            LOCATION_PERMISSION_READ.to_string(),
+            LOCATION_PERMISSION_CREATE.to_string(),
+            LOCATION_PERMISSION_UPDATE.to_string(),
+            LOCATION_PERMISSION_CONTACT.to_string(),
+            LOCATION_PERMISSION_HOURS.to_string(),
+            LOCATION_PERMISSION_APPOINTMENT.to_string(),
+            LOCATION_PERMISSION_ACCESS.to_string(),
+            LOCATION_PERMISSION_GEOFENCE.to_string(),
+            LOCATION_PERMISSION_RESTRICTED_INSTRUCTIONS.to_string(),
+            LOCATION_PERMISSION_EXPORT.to_string(),
+            LOCATION_PERMISSION_MERGE.to_string(),
+            LOCATION_PERMISSION_ARCHIVE.to_string(),
+        ];
+
+        for expected in [
+            "LOCATION_PERMISSION_READ",
+            "LOCATION_PERMISSION_CREATE",
+            "LOCATION_PERMISSION_UPDATE",
+            "LOCATION_PERMISSION_CONTACT",
+            "LOCATION_PERMISSION_HOURS",
+            "LOCATION_PERMISSION_APPOINTMENT",
+            "LOCATION_PERMISSION_ACCESS",
+            "LOCATION_PERMISSION_GEOFENCE",
+            "LOCATION_PERMISSION_RESTRICTED_INSTRUCTIONS",
+            "LOCATION_PERMISSION_EXPORT",
+            "LOCATION_PERMISSION_MERGE",
+            "LOCATION_PERMISSION_ARCHIVE",
+            "LOCATION_PERMISSION_ADMIN",
+            "location_can_read",
+            "location_can_create",
+            "location_can_export",
+            "location_tab_allowed",
+            "location_export_route",
+            "disabled=move || !location_can_read(&permissions.get())",
+            "disabled=move || !location_can_export(&permissions.get())",
+            "disabled=move || !location_can_create(&permissions.get())",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location frontend permission contract {expected}"
+            );
+        }
+
+        assert!(location_can_read(&restricted));
+        assert!(!location_can_create(&restricted));
+        assert!(!location_can_export(&restricted));
+        assert!(location_can_create(&admin));
+        assert!(location_can_export(&admin));
+        assert!(location_tab_allowed("Directory", &restricted));
+        assert!(!location_tab_allowed("Import", &restricted));
+        assert!(location_tab_allowed("Import", &full));
+
+        let full_links = location_profile_links(&location, &full);
+        for expected in [
+            "Contacts",
+            "Hours",
+            "Appointments",
+            "Access",
+            "Geofence",
+            "Restricted",
+            "Merge",
+            "Archive",
+        ] {
+            assert!(
+                full_links.iter().any(|(label, _)| label == expected),
+                "missing permitted workflow link {expected}"
+            );
+        }
+
+        let route = location_export_route(&location_filters_from_query(
+            "type=warehouse&status=active&state=TX&owner=Ops&limit=50&customer=Acme",
+        ));
+        assert!(route.starts_with("/api/locations/export?"));
+        assert!(route.contains("location_type=warehouse"));
+        assert!(route.contains("status=active"));
+        assert!(route.contains("state=TX"));
+        assert!(route.contains("owner=Ops"));
+        assert!(route.contains("limit=50"));
+        assert!(!route.contains("customer=Acme"));
     }
 
     #[test]

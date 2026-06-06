@@ -1,13 +1,13 @@
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
     Json, Router,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 use std::collections::{HashMap, HashSet};
@@ -15,14 +15,23 @@ use uuid::Uuid;
 
 use crate::{
     api::auth::{api_error, require_user, AuthUser},
-    api::permissions::{has_permission, require_permission, SEARCH_DOCUMENTS, SEARCH_NETWORK},
-    search::audit::{correlation_id_from_headers, write_search_audit, SearchAuditEvent},
+    api::permissions::{
+        has_permission, LOCATIONS_ACCESS, LOCATIONS_ADMIN, LOCATIONS_APPOINTMENT,
+        LOCATIONS_ARCHIVE, LOCATIONS_CONTACT, LOCATIONS_CREATE, LOCATIONS_EXPORT,
+        LOCATIONS_GEOFENCE, LOCATIONS_HOURS, LOCATIONS_MERGE, LOCATIONS_READ,
+        LOCATIONS_RESTRICTED_INSTRUCTIONS, LOCATIONS_UPDATE, SEARCH_DOCUMENTS,
+    },
+    search::audit::{
+        correlation_id_from_headers, write_search_audit, SearchAuditEvent, INSERT_SEARCH_AUDIT_SQL,
+    },
     state::AppState,
 };
 
 pub fn location_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_locations).post(create_location))
+        .route("/export", get(export_locations))
+        .route("/import", post(import_locations))
         .route("/import/validate", post(validate_location_import))
         .route("/:id", get(get_location).patch(update_location))
         .route("/:id/address-correction", patch(correct_location_address))
@@ -126,6 +135,33 @@ pub struct LocationRecord {
 pub struct LocationListQuery {
     pub q: Option<String>,
     pub limit: Option<i64>,
+    pub cursor: Option<i64>,
+    pub sort: Option<String>,
+    pub status: Option<String>,
+    pub location_type: Option<String>,
+    #[serde(rename = "type")]
+    pub type_filter: Option<String>,
+    pub state: Option<String>,
+    pub region: Option<String>,
+    pub customer: Option<String>,
+    pub carrier: Option<String>,
+    pub appointment_required: Option<String>,
+    pub missing_hours: Option<bool>,
+    pub missing_geocode: Option<bool>,
+    pub geofence_missing: Option<bool>,
+    pub blocked: Option<bool>,
+    pub needs_review: Option<bool>,
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationExportQuery {
+    pub q: Option<String>,
+    pub limit: Option<i64>,
+    pub status: Option<String>,
+    pub location_type: Option<String>,
+    pub state: Option<String>,
+    pub owner: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -134,9 +170,57 @@ pub struct LocationTaskListQuery {
     pub include_closed: Option<bool>,
 }
 
+#[derive(Debug, Clone)]
+struct NormalizedLocationListQuery {
+    search: Option<String>,
+    search_pattern: Option<String>,
+    limit: i64,
+    cursor: i64,
+    sort: String,
+    status: Option<String>,
+    location_type: Option<String>,
+    state: Option<String>,
+    region: Option<String>,
+    customer: Option<String>,
+    carrier: Option<String>,
+    appointment_required: Option<bool>,
+    missing_hours: bool,
+    missing_geocode: bool,
+    geofence_missing: bool,
+    blocked: bool,
+    needs_review: bool,
+    owner: Option<String>,
+}
+
+impl NormalizedLocationListQuery {
+    fn filters_json(&self) -> serde_json::Value {
+        json!({
+            "q": self.search,
+            "status": self.status,
+            "location_type": self.location_type,
+            "state": self.state,
+            "region": self.region,
+            "customer": self.customer,
+            "carrier": self.carrier,
+            "appointment_required": self.appointment_required,
+            "missing_hours": self.missing_hours,
+            "missing_geocode": self.missing_geocode,
+            "geofence_missing": self.geofence_missing,
+            "blocked": self.blocked,
+            "needs_review": self.needs_review,
+            "owner": self.owner,
+        })
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct LocationListResponse {
     pub locations: Vec<LocationListRecord>,
+    pub next_cursor: Option<i64>,
+    pub limit: i64,
+    pub cursor: i64,
+    pub sort: String,
+    pub filters: serde_json::Value,
 }
 
 #[derive(Clone, Debug, Serialize, FromRow)]
@@ -165,6 +249,13 @@ pub struct LocationListRecord {
     pub geocode_state: Option<String>,
     pub open_task_count: Option<i64>,
     pub tasks_route: Option<String>,
+    pub can_update: bool,
+    pub can_manage_contacts: bool,
+    pub can_manage_hours: bool,
+    pub can_manage_appointments: bool,
+    pub can_manage_access: bool,
+    pub can_manage_geofence: bool,
+    pub can_export: bool,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -210,6 +301,30 @@ pub struct LocationImportValidateResponse {
     pub rejected_count: usize,
     pub created_count: usize,
     pub headers: Vec<String>,
+    pub errors: Vec<LocationImportValidationError>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LocationImportRequest {
+    pub csv: String,
+    pub validation_token: Option<String>,
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocationImportResponse {
+    pub validation_only: bool,
+    pub imported: bool,
+    pub replayed: bool,
+    pub validation_token: String,
+    pub idempotency_key: String,
+    pub accepted_count: usize,
+    pub rejected_count: usize,
+    pub created_count: usize,
+    pub created_location_ids: Vec<Uuid>,
+    pub created_contact_count: usize,
+    pub created_hours_count: usize,
+    pub created_geofence_count: usize,
     pub errors: Vec<LocationImportValidationError>,
 }
 
@@ -1596,6 +1711,32 @@ pub struct LocationFieldChange {
     pub after: Option<String>,
 }
 
+#[derive(Clone, Debug, FromRow, PartialEq)]
+pub struct LocationExportRecord {
+    pub id: Uuid,
+    pub name: String,
+    pub location_type: Option<String>,
+    pub status: Option<String>,
+    pub status_reason: Option<String>,
+    pub address: Option<String>,
+    pub city: Option<String>,
+    pub state: Option<String>,
+    pub postal_code: Option<String>,
+    pub country: String,
+    pub timezone: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub geofence_radius_meters: Option<i32>,
+    pub geofence_enabled: Option<bool>,
+    pub primary_contact: Option<String>,
+    pub contact_email: Option<String>,
+    pub contact_phone: Option<String>,
+    pub owner: Option<String>,
+    pub restricted_instructions: Option<String>,
+    pub credentials_reference: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
 async fn create_location(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1606,7 +1747,7 @@ async fn create_location(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_CREATE) {
         return response;
     }
 
@@ -1756,7 +1897,7 @@ async fn validate_location_import(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_CREATE) {
         return response;
     }
 
@@ -1783,6 +1924,189 @@ async fn validate_location_import(
     }
 }
 
+async fn import_locations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<LocationImportRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_location_permission(&user, LOCATIONS_CREATE) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let Some(idempotency_key) = location_import_idempotency_key(&headers, &request) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "location_import_idempotency_key_required",
+        );
+    };
+    if !location_import_idempotency_key_valid(&idempotency_key) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_location_import_idempotency_key",
+        );
+    }
+
+    let Some(validation_token) = request
+        .validation_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "location_import_validation_token_required",
+        );
+    };
+
+    let expected_token = location_import_validation_token(&request.csv);
+    if validation_token != expected_token {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "location_import_validation_token_invalid",
+        );
+    }
+
+    let request_hash = location_import_request_hash(&request.csv, validation_token);
+    match fetch_location_import_idempotency_replay(db, company_name, &idempotency_key).await {
+        Ok(Some(replay)) if replay.request_hash == request_hash => {
+            let mut response = replay.response;
+            response.replayed = true;
+            return Json(response).into_response();
+        }
+        Ok(Some(_)) => {
+            return api_error(StatusCode::CONFLICT, "location_import_idempotency_conflict")
+        }
+        Ok(None) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_import_idempotency_lookup_failed",
+            )
+        }
+    }
+
+    let validation = match validate_location_import_csv(db, company_name, &request.csv).await {
+        Ok(response) => response,
+        Err("location_import_duplicate_lookup_failed") => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_import_duplicate_lookup_failed",
+            )
+        }
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    if !validation.valid {
+        return api_error(StatusCode::BAD_REQUEST, "location_import_validation_failed");
+    }
+
+    let rows = match location_import_rows_from_csv(&request.csv) {
+        Ok(rows) => rows,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    match execute_location_import(
+        db,
+        &user,
+        company_name,
+        rows,
+        &validation,
+        validation_token,
+        &idempotency_key,
+        &request_hash,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    {
+        Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
+        Err(LocationImportExecutionError::Import) => {
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_import_failed")
+        }
+        Err(LocationImportExecutionError::Audit) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_import_audit_failed",
+        ),
+    }
+}
+
+async fn export_locations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<LocationExportQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_location_permission(&user, LOCATIONS_EXPORT) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let records = match fetch_location_export_records(db, company_name, &query).await {
+        Ok(records) => records,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_export_query_failed",
+            )
+        }
+    };
+
+    let redacted_fields = location_export_redacted_fields(&user);
+    let included_fields = location_export_included_fields();
+    if write_location_export_audit(
+        db,
+        &user,
+        company_name,
+        records.len(),
+        &included_fields,
+        &redacted_fields,
+        &query,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_export_audit_failed",
+        );
+    }
+
+    location_export_csv_response(locations_export_csv(&records, &user))
+}
+
 async fn update_location(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1794,7 +2118,7 @@ async fn update_location(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_UPDATE) {
         return response;
     }
 
@@ -2015,7 +2339,7 @@ async fn correct_location_address(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_UPDATE) {
         return response;
     }
 
@@ -2152,7 +2476,7 @@ async fn update_location_geocode(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_GEOFENCE) {
         return response;
     }
 
@@ -2274,7 +2598,7 @@ async fn update_location_timezone(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_UPDATE) {
         return response;
     }
 
@@ -2402,7 +2726,7 @@ async fn list_location_duplicate_candidates(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_READ) {
         return response;
     }
 
@@ -2459,7 +2783,7 @@ async fn review_location_duplicate_candidate(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_MERGE) {
         return response;
     }
 
@@ -2586,7 +2910,7 @@ async fn merge_location(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_MERGE) {
         return response;
     }
     if !location_can_merge(&user) {
@@ -2739,7 +3063,7 @@ async fn list_location_customers(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_READ) {
         return response;
     }
 
@@ -2790,7 +3114,7 @@ async fn update_location_customers(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_UPDATE) {
         return response;
     }
 
@@ -2963,7 +3287,7 @@ async fn list_location_carriers(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_READ) {
         return response;
     }
 
@@ -3014,7 +3338,7 @@ async fn update_location_carriers(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_UPDATE) {
         return response;
     }
 
@@ -3186,7 +3510,7 @@ async fn list_location_load_history(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_READ) {
         return response;
     }
 
@@ -3244,7 +3568,7 @@ async fn list_location_open_loads(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_READ) {
         return response;
     }
 
@@ -3307,7 +3631,7 @@ async fn list_location_documents(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_READ) {
         return response;
     }
     if !location_documents_allowed(&user) {
@@ -3357,7 +3681,7 @@ async fn update_location_documents(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_UPDATE) {
         return response;
     }
     if !location_documents_allowed(&user) {
@@ -3568,7 +3892,7 @@ async fn list_location_contacts(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_CONTACT) {
         return response;
     }
 
@@ -3635,7 +3959,7 @@ async fn create_location_contact(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_CONTACT) {
         return response;
     }
 
@@ -3750,7 +4074,7 @@ async fn update_location_contact(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_CONTACT) {
         return response;
     }
 
@@ -3910,7 +4234,7 @@ async fn get_location_hours(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_HOURS) {
         return response;
     }
 
@@ -3962,7 +4286,7 @@ async fn update_location_hours(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_HOURS) {
         return response;
     }
 
@@ -4147,7 +4471,7 @@ async fn get_location_calendar(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_HOURS) {
         return response;
     }
 
@@ -4201,7 +4525,7 @@ async fn update_location_calendar(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_HOURS) {
         return response;
     }
 
@@ -4363,7 +4687,7 @@ async fn get_location_appointment_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_APPOINTMENT) {
         return response;
     }
 
@@ -4418,7 +4742,7 @@ async fn update_location_appointment_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_APPOINTMENT) {
         return response;
     }
 
@@ -4641,7 +4965,7 @@ async fn get_location_access_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_ACCESS) {
         return response;
     }
 
@@ -4696,7 +5020,7 @@ async fn update_location_access_rules(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_ACCESS) {
         return response;
     }
 
@@ -4908,7 +5232,7 @@ async fn get_location_geofence(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_GEOFENCE) {
         return response;
     }
 
@@ -4946,7 +5270,7 @@ async fn update_location_geofence(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_GEOFENCE) {
         return response;
     }
 
@@ -5087,7 +5411,7 @@ async fn get_location_restricted_instructions(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_RESTRICTED_INSTRUCTIONS) {
         return response;
     }
 
@@ -5142,7 +5466,7 @@ async fn update_location_restricted_instructions(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_RESTRICTED_INSTRUCTIONS) {
         return response;
     }
     if !location_restricted_instructions_allowed(&user) {
@@ -5305,7 +5629,7 @@ async fn get_location_instructions(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_RESTRICTED_INSTRUCTIONS) {
         return response;
     }
 
@@ -5352,7 +5676,7 @@ async fn update_location_instructions(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_RESTRICTED_INSTRUCTIONS) {
         return response;
     }
     if request.restricted_instructions.is_some() && !location_restricted_instructions_allowed(&user)
@@ -5522,7 +5846,7 @@ async fn get_location_risk_flags(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_READ) {
         return response;
     }
 
@@ -5571,7 +5895,7 @@ async fn get_location_data_quality(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_READ) {
         return response;
     }
 
@@ -5617,7 +5941,7 @@ async fn get_location_block(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_ARCHIVE) {
         return response;
     }
 
@@ -5668,7 +5992,7 @@ async fn post_location_block(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_ARCHIVE) {
         return response;
     }
 
@@ -5753,7 +6077,7 @@ async fn post_location_block_restore(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_ARCHIVE) {
         return response;
     }
 
@@ -5852,7 +6176,7 @@ async fn get_location_needs_review(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_UPDATE) {
         return response;
     }
 
@@ -5900,7 +6224,7 @@ async fn post_location_needs_review(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_UPDATE) {
         return response;
     }
 
@@ -5984,7 +6308,7 @@ async fn post_location_needs_review_complete(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_UPDATE) {
         return response;
     }
 
@@ -6089,7 +6413,7 @@ async fn get_location_archive(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_ARCHIVE) {
         return response;
     }
 
@@ -6140,7 +6464,7 @@ async fn post_location_archive(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_ARCHIVE) {
         return response;
     }
 
@@ -6222,7 +6546,7 @@ async fn post_location_archive_restore(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_ARCHIVE) {
         return response;
     }
 
@@ -6325,7 +6649,7 @@ async fn list_location_tasks(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_READ) {
         return response;
     }
 
@@ -6389,7 +6713,7 @@ async fn create_location_task(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_UPDATE) {
         return response;
     }
     if !location_task_create_allowed(&user) {
@@ -6525,6 +6849,91 @@ async fn create_location_task(
         .into_response()
 }
 
+fn normalize_location_list_query(query: LocationListQuery) -> NormalizedLocationListQuery {
+    let search = normalize_location_filter_text(query.q).filter(|value| value.chars().count() >= 2);
+    let search_pattern = search.as_deref().map(location_search_pattern);
+    let location_type = normalize_location_filter_text(query.location_type)
+        .or_else(|| normalize_location_filter_text(query.type_filter));
+
+    NormalizedLocationListQuery {
+        search,
+        search_pattern,
+        limit: normalize_location_list_limit(query.limit),
+        cursor: normalize_location_list_cursor(query.cursor),
+        sort: normalize_location_list_sort(query.sort),
+        status: normalize_location_filter_text(query.status),
+        location_type: location_type.map(|value| value.to_ascii_lowercase()),
+        state: normalize_location_filter_text(query.state).map(|value| value.to_ascii_lowercase()),
+        region: normalize_location_filter_text(query.region)
+            .map(|value| value.to_ascii_lowercase()),
+        customer: normalize_location_filter_text(query.customer)
+            .map(|value| value.to_ascii_lowercase()),
+        carrier: normalize_location_filter_text(query.carrier)
+            .map(|value| value.to_ascii_lowercase()),
+        appointment_required: normalize_location_bool_token(query.appointment_required),
+        missing_hours: query.missing_hours.unwrap_or(false),
+        missing_geocode: query.missing_geocode.unwrap_or(false),
+        geofence_missing: query.geofence_missing.unwrap_or(false),
+        blocked: query.blocked.unwrap_or(false),
+        needs_review: query.needs_review.unwrap_or(false),
+        owner: normalize_location_filter_text(query.owner).map(|value| value.to_ascii_lowercase()),
+    }
+}
+
+fn normalize_location_filter_text(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn normalize_location_list_limit(limit: Option<i64>) -> i64 {
+    limit.unwrap_or(25).clamp(1, 100)
+}
+
+fn normalize_location_list_cursor(cursor: Option<i64>) -> i64 {
+    cursor.unwrap_or(0).clamp(0, 10_000)
+}
+
+fn normalize_location_bool_token(value: Option<String>) -> Option<bool> {
+    match value
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("true" | "1" | "yes" | "required") => Some(true),
+        Some("false" | "0" | "no" | "not_required") => Some(false),
+        _ => None,
+    }
+}
+
+fn normalize_location_list_sort(sort: Option<String>) -> String {
+    match sort
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(
+            "name_asc" | "name_desc" | "type_asc" | "type_desc" | "status_asc" | "status_desc"
+            | "city_asc" | "city_desc" | "state_asc" | "state_desc" | "timezone_asc"
+            | "timezone_desc" | "last_load_asc" | "last_load_desc" | "open_loads_asc"
+            | "open_loads_desc" | "owner_asc" | "owner_desc" | "risk_asc" | "risk_desc"
+            | "updated_asc" | "updated_desc",
+        ) => sort.unwrap_or_default().trim().to_string(),
+        _ => "name_asc".to_string(),
+    }
+}
+
+fn location_search_pattern(search: &str) -> String {
+    format!(
+        "%{}%",
+        search
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    )
+}
+
 async fn list_locations(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -6535,7 +6944,7 @@ async fn list_locations(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_READ) {
         return response;
     }
 
@@ -6552,22 +6961,15 @@ async fn list_locations(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    let term = query.q.unwrap_or_default();
-    let search = term.trim();
-    if search.chars().count() < 2 {
-        return Json(LocationListResponse {
-            locations: Vec::new(),
-        })
-        .into_response();
-    }
-    let limit = query.limit.unwrap_or(10).clamp(1, 25);
-    let pattern = format!(
-        "%{}%",
-        search
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    );
+    let normalized = normalize_location_list_query(query);
+    let fetch_limit = normalized.limit + 1;
+    let can_update = location_has_permission(&user, LOCATIONS_UPDATE);
+    let can_manage_contacts = location_has_permission(&user, LOCATIONS_CONTACT);
+    let can_manage_hours = location_has_permission(&user, LOCATIONS_HOURS);
+    let can_manage_appointments = location_has_permission(&user, LOCATIONS_APPOINTMENT);
+    let can_manage_access = location_has_permission(&user, LOCATIONS_ACCESS);
+    let can_manage_geofence = location_has_permission(&user, LOCATIONS_GEOFENCE);
+    let can_export = location_has_permission(&user, LOCATIONS_EXPORT);
 
     match sqlx::query_as::<_, LocationListRecord>(
         r#"
@@ -6576,10 +6978,159 @@ async fn list_locations(
             from locations
             where company_name = $1
               and (
-                  name ilike $2 escape '\'
+                  $2::text is null
+                  or name ilike $2 escape '\'
+                  or coalesce(address, '') ilike $2 escape '\'
+                  or coalesce(normalized_address, '') ilike $2 escape '\'
                   or coalesce(city, '') ilike $2 escape '\'
                   or coalesce(state, '') ilike $2 escape '\'
                   or coalesce(postal_code, '') ilike $2 escape '\'
+                  or exists (
+                      select 1
+                      from contacts
+                      where contacts.company_name = locations.company_name
+                        and contacts.entity_type = 'location'
+                        and contacts.entity_id = locations.id
+                        and (
+                            contacts.name ilike $2 escape '\'
+                            or coalesce(contacts.email, '') ilike $2 escape '\'
+                            or coalesce(contacts.phone, '') ilike $2 escape '\'
+                            or coalesce(contacts.role, '') ilike $2 escape '\'
+                        )
+                  )
+                  or exists (
+                      select 1
+                      from location_customer_links link
+                      join customers
+                        on customers.company_name = locations.company_name
+                       and customers.id = link.customer_id
+                      where link.company_name = locations.company_name
+                        and link.location_id = locations.id
+                        and customers.name ilike $2 escape '\'
+                  )
+                  or exists (
+                      select 1
+                      from location_carrier_links link
+                      join carriers
+                        on carriers.company_name = locations.company_name
+                       and carriers.id = link.carrier_id
+                      where link.company_name = locations.company_name
+                        and link.location_id = locations.id
+                        and carriers.name ilike $2 escape '\'
+                  )
+              )
+              and ($3::text is null or lower(coalesce(locations.location_type, '')) = $3)
+              and ($4::text is null or lower(coalesce(locations.status, '')) = $4)
+              and ($5::text is null or lower(coalesce(locations.state, '')) = $5)
+              and ($6::text is null or lower(coalesce(locations.state, '')) = $6 or lower(coalesce(locations.city, '')) = $6)
+              and ($7::text is null or lower(coalesce(locations.owner, '')) = $7)
+              and (
+                  $8::text is null
+                  or exists (
+                      select 1
+                      from location_customer_links link
+                      join customers
+                        on customers.company_name = locations.company_name
+                       and customers.id = link.customer_id
+                      where link.company_name = locations.company_name
+                        and link.location_id = locations.id
+                        and link.active
+                        and (lower(customers.name) = $8 or lower(customers.id::text) = $8)
+                  )
+                  or exists (
+                      select 1
+                      from unnest(coalesce(locations.linked_customer_ids, '{}'::uuid[])) linked(customer_id)
+                      join customers
+                        on customers.company_name = locations.company_name
+                       and customers.id = linked.customer_id
+                      where lower(customers.name) = $8 or lower(customers.id::text) = $8
+                  )
+              )
+              and (
+                  $9::text is null
+                  or exists (
+                      select 1
+                      from location_carrier_links link
+                      join carriers
+                        on carriers.company_name = locations.company_name
+                       and carriers.id = link.carrier_id
+                      where link.company_name = locations.company_name
+                        and link.location_id = locations.id
+                        and link.active
+                        and (lower(carriers.name) = $9 or lower(carriers.id::text) = $9)
+                  )
+                  or exists (
+                      select 1
+                      from unnest(coalesce(locations.linked_carrier_ids, '{}'::uuid[])) linked(carrier_id)
+                      join carriers
+                        on carriers.company_name = locations.company_name
+                       and carriers.id = linked.carrier_id
+                      where lower(carriers.name) = $9 or lower(carriers.id::text) = $9
+                  )
+              )
+              and (
+                  $10::bool is null
+                  or exists (
+                      select 1
+                      from location_appointment_rules
+                      where location_appointment_rules.company_name = locations.company_name
+                        and location_appointment_rules.location_id = locations.id
+                        and location_appointment_rules.appointment_required = $10
+                  )
+                  or ($10 = false and not exists (
+                      select 1
+                      from location_appointment_rules
+                      where location_appointment_rules.company_name = locations.company_name
+                        and location_appointment_rules.location_id = locations.id
+                  ))
+              )
+              and (
+                  coalesce($11::bool, false) = false
+                  or not exists (
+                      select 1
+                      from location_hours
+                      where location_hours.company_name = locations.company_name
+                        and location_hours.location_id = locations.id
+                  )
+              )
+              and (
+                  coalesce($12::bool, false) = false
+                  or (
+                      coalesce(locations.geocode_required, true)
+                      and (
+                          locations.latitude is null
+                          or locations.longitude is null
+                          or coalesce(locations.geocode_state, 'missing') in ('missing', 'failed', 'invalid')
+                      )
+                  )
+              )
+              and (
+                  coalesce($13::bool, false) = false
+                  or not coalesce(locations.geofence_enabled, false)
+                  or locations.geofence_radius_meters is null
+              )
+              and (
+                  coalesce($14::bool, false) = false
+                  or lower(coalesce(locations.status, '')) = 'blocked'
+                  or exists (
+                      select 1
+                      from location_block_records
+                      where location_block_records.company_name = locations.company_name
+                        and location_block_records.location_id = locations.id
+                        and location_block_records.active
+                  )
+              )
+              and (
+                  coalesce($15::bool, false) = false
+                  or lower(coalesce(locations.status, '')) in ('needs_review', 'geocode_review')
+                  or exists (
+                      select 1
+                      from location_review_records
+                      where location_review_records.company_name = locations.company_name
+                        and location_review_records.location_id = locations.id
+                        and location_review_records.active
+                        and location_review_records.review_state = 'needs_review'
+                  )
               )
         )
         select matched_locations.id,
@@ -6624,6 +7175,13 @@ async fn list_locations(
                matched_locations.geocode_state,
                task_state.open_task_count,
                '/locations/' || matched_locations.id::text || '/tasks' as tasks_route,
+               $19::bool as can_update,
+               $20::bool as can_manage_contacts,
+               $21::bool as can_manage_hours,
+               $22::bool as can_manage_appointments,
+               $23::bool as can_manage_access,
+               $24::bool as can_manage_geofence,
+               $25::bool as can_export,
                matched_locations.updated_at
         from matched_locations
         left join lateral (
@@ -6806,17 +7364,104 @@ async fn list_locations(
                        and not coalesce((select has_restricted_instructions from restricted_instruction_state), false)
                    ) as missing_restrictions
         ) risk_state on true
-        order by lower(matched_locations.name) asc, matched_locations.id asc
-        limit $3
+        order by
+            case when $16 = 'name_asc' then lower(matched_locations.name) end asc nulls last,
+            case when $16 = 'name_desc' then lower(matched_locations.name) end desc nulls last,
+            case when $16 = 'type_asc' then lower(coalesce(matched_locations.location_type, '')) end asc nulls last,
+            case when $16 = 'type_desc' then lower(coalesce(matched_locations.location_type, '')) end desc nulls last,
+            case when $16 = 'status_asc' then lower(coalesce(matched_locations.status, '')) end asc nulls last,
+            case when $16 = 'status_desc' then lower(coalesce(matched_locations.status, '')) end desc nulls last,
+            case when $16 = 'city_asc' then lower(coalesce(matched_locations.city, '')) end asc nulls last,
+            case when $16 = 'city_desc' then lower(coalesce(matched_locations.city, '')) end desc nulls last,
+            case when $16 = 'state_asc' then lower(coalesce(matched_locations.state, '')) end asc nulls last,
+            case when $16 = 'state_desc' then lower(coalesce(matched_locations.state, '')) end desc nulls last,
+            case when $16 = 'timezone_asc' then lower(coalesce(matched_locations.timezone, '')) end asc nulls last,
+            case when $16 = 'timezone_desc' then lower(coalesce(matched_locations.timezone, '')) end desc nulls last,
+            case when $16 = 'last_load_asc' then load_state.last_load end asc nulls last,
+            case when $16 = 'last_load_desc' then load_state.last_load end desc nulls last,
+            case when $16 = 'open_loads_asc' then load_state.open_loads end asc nulls last,
+            case when $16 = 'open_loads_desc' then load_state.open_loads end desc nulls last,
+            case when $16 = 'owner_asc' then lower(coalesce(matched_locations.owner, '')) end asc nulls last,
+            case when $16 = 'owner_desc' then lower(coalesce(matched_locations.owner, '')) end desc nulls last,
+            case when $16 = 'risk_asc' then coalesce(nullif(array_to_string(array_remove(array[
+                   case when risk_state.missing_geocode then 'Missing geocode' end,
+                   case when risk_state.invalid_timezone then 'Invalid timezone' end,
+                   case when risk_state.missing_hours then 'Missing hours' end,
+                   case when risk_state.appointment_required_without_method then 'Appointment method missing' end,
+                   case when risk_state.no_contact then 'No contact' end,
+                   case when risk_state.blocked_status then 'Blocked location' end,
+                   case when risk_state.duplicate_candidate then 'Possible duplicate' end,
+                   case when risk_state.high_detention then 'High detention' end,
+                   case when risk_state.missed_appointments then 'Missed appointments' end,
+                   case when risk_state.low_address_confidence then 'Low address confidence' end,
+                   case when risk_state.missing_restrictions then 'Missing restrictions' end
+               ]::text[], null), ', '), ''), '') end asc nulls last,
+            case when $16 = 'risk_desc' then coalesce(nullif(array_to_string(array_remove(array[
+                   case when risk_state.missing_geocode then 'Missing geocode' end,
+                   case when risk_state.invalid_timezone then 'Invalid timezone' end,
+                   case when risk_state.missing_hours then 'Missing hours' end,
+                   case when risk_state.appointment_required_without_method then 'Appointment method missing' end,
+                   case when risk_state.no_contact then 'No contact' end,
+                   case when risk_state.blocked_status then 'Blocked location' end,
+                   case when risk_state.duplicate_candidate then 'Possible duplicate' end,
+                   case when risk_state.high_detention then 'High detention' end,
+                   case when risk_state.missed_appointments then 'Missed appointments' end,
+                   case when risk_state.low_address_confidence then 'Low address confidence' end,
+                   case when risk_state.missing_restrictions then 'Missing restrictions' end
+               ]::text[], null), ', '), ''), '') end desc nulls last,
+            case when $16 = 'updated_asc' then matched_locations.updated_at end asc nulls last,
+            case when $16 = 'updated_desc' then matched_locations.updated_at end desc nulls last,
+            lower(matched_locations.name) asc,
+            matched_locations.id asc
+        offset $17
+        limit $18
         "#,
     )
     .bind(company_name)
-    .bind(pattern)
-    .bind(limit)
+    .bind(normalized.search_pattern.as_deref())
+    .bind(normalized.location_type.as_deref())
+    .bind(normalized.status.as_deref())
+    .bind(normalized.state.as_deref())
+    .bind(normalized.region.as_deref())
+    .bind(normalized.owner.as_deref())
+    .bind(normalized.customer.as_deref())
+    .bind(normalized.carrier.as_deref())
+    .bind(normalized.appointment_required)
+    .bind(normalized.missing_hours)
+    .bind(normalized.missing_geocode)
+    .bind(normalized.geofence_missing)
+    .bind(normalized.blocked)
+    .bind(normalized.needs_review)
+    .bind(normalized.sort.as_str())
+    .bind(normalized.cursor)
+    .bind(fetch_limit)
+    .bind(can_update)
+    .bind(can_manage_contacts)
+    .bind(can_manage_hours)
+    .bind(can_manage_appointments)
+    .bind(can_manage_access)
+    .bind(can_manage_geofence)
+    .bind(can_export)
     .fetch_all(db)
     .await
     {
-        Ok(locations) => Json(LocationListResponse { locations }).into_response(),
+        Ok(mut locations) => {
+            let next_cursor = if locations.len() as i64 > normalized.limit {
+                locations.truncate(normalized.limit as usize);
+                Some((normalized.cursor + normalized.limit).min(10_000))
+            } else {
+                None
+            };
+            Json(LocationListResponse {
+                locations,
+                next_cursor,
+                limit: normalized.limit,
+                cursor: normalized.cursor,
+                sort: normalized.sort,
+                filters: normalized.filters_json(),
+            })
+            .into_response()
+        }
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
     }
 }
@@ -6831,7 +7476,7 @@ async fn get_location(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+    if let Err(response) = require_location_permission(&user, LOCATIONS_READ) {
         return response;
     }
 
@@ -6916,6 +7561,295 @@ async fn fetch_location_status_record_for_company(
     .bind(id)
     .fetch_optional(db)
     .await
+}
+
+async fn fetch_location_export_records(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    query: &LocationExportQuery,
+) -> Result<Vec<LocationExportRecord>, sqlx::Error> {
+    let limit = query.limit.unwrap_or(1000).clamp(1, 5000);
+    let search = normalize_location_text(query.q.as_deref()).unwrap_or_default();
+    let pattern = format!(
+        "%{}%",
+        search
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    let status = normalize_location_status(query.status.as_deref());
+    let location_type = normalize_location_type(query.location_type.as_deref());
+    let state = query
+        .state
+        .as_deref()
+        .and_then(|value| normalize_location_state(value, "US"))
+        .or_else(|| normalize_location_text(query.state.as_deref()));
+    let owner = normalize_location_text(query.owner.as_deref());
+
+    sqlx::query_as::<_, LocationExportRecord>(
+        r#"
+        select locations.id,
+               locations.name,
+               locations.location_type,
+               locations.status,
+               locations.status_reason,
+               locations.address,
+               locations.city,
+               locations.state,
+               locations.postal_code,
+               locations.country,
+               locations.timezone,
+               locations.latitude,
+               locations.longitude,
+               locations.geofence_radius_meters,
+               locations.geofence_enabled,
+               locations.primary_contact,
+               contact_state.contact_email,
+               contact_state.contact_phone,
+               locations.owner,
+               coalesce(restricted.restricted_instructions, locations.restricted_instructions) as restricted_instructions,
+               appointment.credentials_reference,
+               locations.updated_at
+        from locations
+        left join lateral (
+            select contacts.email as contact_email,
+                   contacts.phone as contact_phone
+            from contacts
+            where contacts.company_name = locations.company_name
+              and contacts.entity_type = 'location'
+              and contacts.entity_id = locations.id
+              and contacts.active
+            order by contacts.created_at asc, contacts.id asc
+            limit 1
+        ) contact_state on true
+        left join lateral (
+            select nullif(
+                       trim(concat_ws(
+                           ' ',
+                           nullif(trim(gate_code), ''),
+                           nullif(trim(security_instructions), ''),
+                           nullif(trim(restricted_routing_notes), ''),
+                           nullif(trim(sensitive_facility_instructions), '')
+                       )),
+                       ''
+                   ) as restricted_instructions
+            from location_restricted_instructions
+            where location_restricted_instructions.company_name = locations.company_name
+              and location_restricted_instructions.location_id = locations.id
+            limit 1
+        ) restricted on true
+        left join lateral (
+            select credentials_reference
+            from location_appointment_rules
+            where location_appointment_rules.company_name = locations.company_name
+              and location_appointment_rules.location_id = locations.id
+            limit 1
+        ) appointment on true
+        where locations.company_name = $1
+          and (
+              $2 = ''
+              or locations.name ilike $3 escape '\'
+              or coalesce(locations.address, '') ilike $3 escape '\'
+              or coalesce(locations.city, '') ilike $3 escape '\'
+              or coalesce(locations.state, '') ilike $3 escape '\'
+              or coalesce(locations.postal_code, '') ilike $3 escape '\'
+          )
+          and ($4::text is null or locations.status = $4)
+          and ($5::text is null or locations.location_type = $5)
+          and ($6::text is null or locations.state = $6)
+          and ($7::text is null or locations.owner = $7)
+        order by lower(locations.name) asc, locations.id asc
+        limit $8
+        "#,
+    )
+    .bind(company_name)
+    .bind(&search)
+    .bind(&pattern)
+    .bind(status.as_deref())
+    .bind(location_type.as_deref())
+    .bind(state.as_deref())
+    .bind(owner.as_deref())
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+fn location_export_included_fields() -> Vec<&'static str> {
+    vec![
+        "id",
+        "name",
+        "location_type",
+        "status",
+        "status_reason",
+        "address",
+        "city",
+        "state",
+        "postal_code",
+        "country",
+        "timezone",
+        "latitude",
+        "longitude",
+        "geofence_radius_meters",
+        "geofence_enabled",
+        "primary_contact",
+        "contact_email",
+        "contact_phone",
+        "owner",
+        "restricted_instructions",
+        "credentials_reference",
+        "updated_at",
+    ]
+}
+
+fn locations_export_csv(records: &[LocationExportRecord], user: &AuthUser) -> String {
+    let headers = location_export_included_fields();
+    let mut csv = headers
+        .iter()
+        .map(|header| location_export_csv_cell(header))
+        .collect::<Vec<_>>()
+        .join(",");
+    csv.push('\n');
+
+    for record in records {
+        let record = redact_location_export_record(record.clone(), user);
+        let row = vec![
+            record.id.to_string(),
+            record.name,
+            record.location_type.unwrap_or_default(),
+            record.status.unwrap_or_default(),
+            record.status_reason.unwrap_or_default(),
+            record.address.unwrap_or_default(),
+            record.city.unwrap_or_default(),
+            record.state.unwrap_or_default(),
+            record.postal_code.unwrap_or_default(),
+            record.country,
+            record.timezone.unwrap_or_default(),
+            record
+                .latitude
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            record
+                .longitude
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            record
+                .geofence_radius_meters
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            record
+                .geofence_enabled
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            record.primary_contact.unwrap_or_default(),
+            record.contact_email.unwrap_or_default(),
+            record.contact_phone.unwrap_or_default(),
+            record.owner.unwrap_or_default(),
+            record.restricted_instructions.unwrap_or_default(),
+            record.credentials_reference.unwrap_or_default(),
+            record.updated_at.to_rfc3339(),
+        ];
+        csv.push_str(
+            &row.iter()
+                .map(|value| location_export_csv_cell(value))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        csv.push('\n');
+    }
+
+    csv
+}
+
+fn redact_location_export_record(
+    mut record: LocationExportRecord,
+    user: &AuthUser,
+) -> LocationExportRecord {
+    if !location_export_coordinates_allowed(user) {
+        if record.latitude.is_some() || record.longitude.is_some() {
+            record.latitude = None;
+            record.longitude = None;
+        }
+    }
+    if !location_restricted_instructions_allowed(user) {
+        record.restricted_instructions = record
+            .restricted_instructions
+            .map(|_| "[redacted]".to_string());
+    }
+    if !location_appointment_credentials_allowed(user) {
+        record.credentials_reference = record
+            .credentials_reference
+            .map(|_| "[redacted]".to_string());
+    }
+    if !location_contact_sensitive_allowed(user) {
+        record.contact_email = record.contact_email.map(|_| "[redacted]".to_string());
+        record.contact_phone = record.contact_phone.map(|_| "[redacted]".to_string());
+    }
+    record
+}
+
+fn location_export_coordinates_allowed(user: &AuthUser) -> bool {
+    has_permission(user, "locations.coordinates")
+        || has_permission(user, "locations.export.sensitive")
+        || has_permission(user, LOCATIONS_EXPORT)
+        || has_permission(user, "search.admin")
+        || has_permission(user, LOCATIONS_ADMIN)
+}
+
+fn location_export_redacted_fields(user: &AuthUser) -> Vec<&'static str> {
+    let mut fields = Vec::new();
+    if !location_export_coordinates_allowed(user) {
+        fields.extend(["latitude", "longitude"]);
+    }
+    if !location_restricted_instructions_allowed(user) {
+        fields.push("restricted_instructions");
+    }
+    if !location_appointment_credentials_allowed(user) {
+        fields.push("credentials_reference");
+    }
+    if !location_contact_sensitive_allowed(user) {
+        fields.extend(["contact_email", "contact_phone"]);
+    }
+    fields
+}
+
+fn location_export_csv_cell(value: &str) -> String {
+    let mut value = value.replace("\r\n", "\n").replace('\r', "\n");
+    if matches!(
+        value.as_bytes().first(),
+        Some(b'=') | Some(b'+') | Some(b'-') | Some(b'@')
+    ) {
+        value.insert(0, '\'');
+    }
+    if value.contains(',') || value.contains('"') || value.contains('\n') {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value
+    }
+}
+
+fn location_export_csv_response(csv: String) -> Response {
+    let mut response = csv.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static(r#"attachment; filename="saber-locations-export.csv""#),
+    );
+    response
+}
+
+fn location_has_permission(user: &AuthUser, permission: &str) -> bool {
+    has_permission(user, permission)
+        || has_permission(user, LOCATIONS_ADMIN)
+        || has_permission(user, "search.admin")
+}
+
+fn require_location_permission(user: &AuthUser, permission: &str) -> Result<(), Response> {
+    location_has_permission(user, permission)
+        .then_some(())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "forbidden"))
 }
 
 async fn fetch_location_tasks(
@@ -9959,6 +10893,546 @@ fn location_import_validation_token(csv: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+#[derive(Debug)]
+struct LocationImportRow {
+    request: LocationCreateRequest,
+    contact: Option<LocationContactCreateRequest>,
+    hours: Option<LocationHoursUpdateRequest>,
+    geofence: Option<LocationGeofenceUpdateRequest>,
+}
+
+#[derive(Clone, Debug)]
+struct LocationImportReplay {
+    request_hash: String,
+    response: LocationImportResponse,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LocationImportExecutionError {
+    Import,
+    Audit,
+}
+
+fn location_import_rows_from_csv(csv: &str) -> Result<Vec<LocationImportRow>, &'static str> {
+    let rows = parse_location_import_csv(csv)?;
+    if rows.len() < 2 {
+        return Err("location_import_rows_required");
+    }
+    let headers = rows[0]
+        .iter()
+        .map(|header| location_import_header_token(header))
+        .collect::<Vec<_>>();
+    let header_map = location_import_header_map(&headers);
+    Ok(rows
+        .iter()
+        .skip(1)
+        .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+        .map(|row| LocationImportRow {
+            request: location_import_create_request(row, &header_map),
+            contact: location_import_contact_request(row, &header_map),
+            hours: location_import_hours_request(row, &header_map),
+            geofence: location_import_geofence_request(row, &header_map),
+        })
+        .collect())
+}
+
+fn location_import_contact_request(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+) -> Option<LocationContactCreateRequest> {
+    let has_contact_fields = [
+        "contact_name",
+        "contact_email",
+        "contact_phone",
+        "contact_role",
+        "preferred_communication_method",
+        "do_not_contact",
+    ]
+    .iter()
+    .any(|field| location_import_cell(row, header_map, field).is_some());
+    has_contact_fields.then(|| LocationContactCreateRequest {
+        name: location_import_cell(row, header_map, "contact_name")
+            .or_else(|| location_import_cell(row, header_map, "primary_contact"))
+            .or_else(|| Some("Imported contact".to_string())),
+        email: location_import_cell(row, header_map, "contact_email"),
+        phone: location_import_cell(row, header_map, "contact_phone"),
+        role: location_import_cell(row, header_map, "contact_role")
+            .or_else(|| Some("shipping".to_string())),
+        preferred_communication_method: location_import_cell(
+            row,
+            header_map,
+            "preferred_communication_method",
+        ),
+        inactive: Some(false),
+        do_not_contact: location_import_bool_cell(row, header_map, "do_not_contact")
+            .ok()
+            .flatten(),
+    })
+}
+
+fn location_import_hours_request(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+) -> Option<LocationHoursUpdateRequest> {
+    let fields = [
+        "hours_timezone",
+        "standard_business_hours",
+        "shipping_hours",
+        "receiving_hours",
+        "appointment_hours",
+        "guard_shack_hours",
+    ];
+    fields
+        .iter()
+        .any(|field| location_import_cell(row, header_map, field).is_some())
+        .then(|| LocationHoursUpdateRequest {
+            timezone: location_import_cell(row, header_map, "hours_timezone")
+                .or_else(|| location_import_cell(row, header_map, "timezone")),
+            standard_business_hours: location_import_json_cell(
+                row,
+                header_map,
+                "standard_business_hours",
+            )
+            .ok()
+            .flatten(),
+            shipping_hours: location_import_json_cell(row, header_map, "shipping_hours")
+                .ok()
+                .flatten(),
+            receiving_hours: location_import_json_cell(row, header_map, "receiving_hours")
+                .ok()
+                .flatten(),
+            appointment_hours: location_import_json_cell(row, header_map, "appointment_hours")
+                .ok()
+                .flatten(),
+            guard_shack_hours: location_import_json_cell(row, header_map, "guard_shack_hours")
+                .ok()
+                .flatten(),
+            lunch_windows: None,
+            weekends: None,
+            holidays: None,
+            blackout_dates: None,
+            temporary_closures: None,
+        })
+}
+
+fn location_import_geofence_request(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+) -> Option<LocationGeofenceUpdateRequest> {
+    let fields = [
+        "geofence_enabled",
+        "geofence_latitude",
+        "geofence_longitude",
+        "geofence_radius_meters",
+        "geofence_confidence",
+        "geofence_source",
+    ];
+    fields
+        .iter()
+        .any(|field| location_import_cell(row, header_map, field).is_some())
+        .then(|| LocationGeofenceUpdateRequest {
+            center_latitude: location_import_f64_cell(row, header_map, "geofence_latitude")
+                .ok()
+                .flatten(),
+            center_longitude: location_import_f64_cell(row, header_map, "geofence_longitude")
+                .ok()
+                .flatten(),
+            radius_meters: location_import_i32_cell(row, header_map, "geofence_radius_meters")
+                .ok()
+                .flatten(),
+            confidence: location_import_f64_cell(row, header_map, "geofence_confidence")
+                .ok()
+                .flatten(),
+            enabled: location_import_bool_cell(row, header_map, "geofence_enabled")
+                .ok()
+                .flatten(),
+            source: location_import_cell(row, header_map, "geofence_source")
+                .or_else(|| Some("import".to_string())),
+        })
+}
+
+async fn execute_location_import(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    rows: Vec<LocationImportRow>,
+    validation: &LocationImportValidateResponse,
+    validation_token: &str,
+    idempotency_key: &str,
+    request_hash: &str,
+    correlation_id: Option<&str>,
+) -> Result<LocationImportResponse, LocationImportExecutionError> {
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|_| LocationImportExecutionError::Import)?;
+    let mut created_location_ids = Vec::new();
+    let mut created_contact_count = 0usize;
+    let mut created_hours_count = 0usize;
+    let mut created_geofence_count = 0usize;
+
+    for row in rows {
+        validate_location_create_request(&row.request)
+            .map_err(|_| LocationImportExecutionError::Import)?;
+        let address = validate_location_address(
+            row.request.address.as_deref(),
+            row.request.city.as_deref(),
+            row.request.state.as_deref(),
+            row.request.postal_code.as_deref(),
+            row.request.country.as_deref(),
+        )
+        .map_err(|_| LocationImportExecutionError::Import)?;
+        let timezone = validate_location_timezone(row.request.timezone.as_deref(), None, None)
+            .map_err(|_| LocationImportExecutionError::Import)?;
+        let location_id = insert_location_import_location(
+            &mut tx,
+            company_name,
+            &row.request,
+            &address,
+            &timezone,
+        )
+        .await
+        .map_err(|_| LocationImportExecutionError::Import)?;
+        if let Some(contact) = row.contact {
+            insert_location_import_contact(&mut tx, company_name, location_id, &contact)
+                .await
+                .map_err(|_| LocationImportExecutionError::Import)?;
+            created_contact_count += 1;
+        }
+        if let Some(hours) = row.hours {
+            let normalized = validate_location_hours_update_request(&hours)
+                .map_err(|_| LocationImportExecutionError::Import)?;
+            insert_location_import_hours(&mut tx, company_name, location_id, &normalized)
+                .await
+                .map_err(|_| LocationImportExecutionError::Import)?;
+            created_hours_count += 1;
+        }
+        if let Some(geofence) = row.geofence {
+            let normalized = validate_location_geofence_update_request(&geofence)
+                .map_err(|_| LocationImportExecutionError::Import)?;
+            update_location_import_geofence(&mut tx, company_name, location_id, &normalized)
+                .await
+                .map_err(|_| LocationImportExecutionError::Import)?;
+            created_geofence_count += 1;
+        }
+        created_location_ids.push(location_id);
+    }
+
+    let response = LocationImportResponse {
+        validation_only: false,
+        imported: true,
+        replayed: false,
+        validation_token: validation_token.to_string(),
+        idempotency_key: idempotency_key.to_string(),
+        accepted_count: validation.accepted_count,
+        rejected_count: 0,
+        created_count: created_location_ids.len(),
+        created_location_ids,
+        created_contact_count,
+        created_hours_count,
+        created_geofence_count,
+        errors: Vec::new(),
+    };
+    let event =
+        location_import_audit_event(actor, company_name, &response, request_hash, correlation_id);
+    write_location_import_audit_in_transaction(&mut tx, event)
+        .await
+        .map_err(|_| LocationImportExecutionError::Audit)?;
+    tx.commit()
+        .await
+        .map_err(|_| LocationImportExecutionError::Import)?;
+
+    Ok(response)
+}
+
+async fn insert_location_import_location(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    request: &LocationCreateRequest,
+    address: &LocationAddressValidation,
+    timezone: &LocationTimezoneValidation,
+) -> Result<Uuid, sqlx::Error> {
+    let location_id = Uuid::new_v4();
+    let facility_name =
+        normalize_location_text(request.facility_name.as_deref()).unwrap_or_default();
+    let location_type =
+        normalize_location_type(request.location_type.as_deref()).unwrap_or_default();
+    let status = normalize_location_status(request.status.as_deref()).unwrap_or_default();
+    let status_reason = normalize_location_text(request.status_reason.as_deref());
+
+    sqlx::query(
+        r#"
+        insert into locations (
+            id, company_name, name, location_type, status, status_reason,
+            address, original_address, normalized_address, address_validation_state,
+            address_correction_required, address_correction_route, address_validation_errors,
+            geocode_state, geocode_required, city, state, postal_code, country,
+            timezone, timezone_source, timezone_state, timezone_required
+        )
+        values (
+            $1, $2, $3, $4, $5, $6,
+            $7, $8, $9, $10,
+            $11, $12, $13,
+            'missing', true, $14, $15, $16, $17,
+            $18, $19, $20, $21
+        )
+        "#,
+    )
+    .bind(location_id)
+    .bind(company_name)
+    .bind(&facility_name)
+    .bind(&location_type)
+    .bind(&status)
+    .bind(&status_reason)
+    .bind(&address.original_address)
+    .bind(&address.original_address)
+    .bind(&address.normalized_address)
+    .bind(address.validation_state)
+    .bind(address.correction_required)
+    .bind(&address.correction_route)
+    .bind(&address.validation_errors)
+    .bind(&address.normalized_city)
+    .bind(&address.normalized_state)
+    .bind(&address.normalized_postal_code)
+    .bind(&address.normalized_country)
+    .bind(&timezone.timezone)
+    .bind(timezone.timezone_source)
+    .bind(timezone.timezone_state)
+    .bind(timezone.timezone_required)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(location_id)
+}
+
+async fn insert_location_import_contact(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    location_id: Uuid,
+    request: &LocationContactCreateRequest,
+) -> Result<(), sqlx::Error> {
+    let email = normalize_location_contact_email(request.email.as_deref());
+    let phone = normalize_location_contact_phone(request.phone.as_deref());
+    let role = normalize_location_contact_role(request.role.as_deref());
+    let preferred_communication_method =
+        normalize_location_contact_method(request.preferred_communication_method.as_deref())
+            .or_else(|| location_contact_default_method(email.as_deref(), phone.as_deref()));
+    sqlx::query(
+        r#"
+        insert into contacts (
+            id, company_name, entity_type, entity_id, name, email, phone, role,
+            preferred_communication_method, active, do_not_contact
+        )
+        values ($1, $2, 'location', $3, $4, $5, $6, $7, $8, true, $9)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(location_id)
+    .bind(normalize_location_text(request.name.as_deref()).unwrap_or_default())
+    .bind(&email)
+    .bind(&phone)
+    .bind(&role)
+    .bind(&preferred_communication_method)
+    .bind(request.do_not_contact.unwrap_or(false))
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+}
+
+async fn insert_location_import_hours(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    location_id: Uuid,
+    normalized: &NormalizedLocationHoursUpdate,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into location_hours (
+            id, company_name, location_id, timezone, standard_business_hours,
+            shipping_hours, receiving_hours, appointment_hours, guard_shack_hours,
+            lunch_windows, weekends, holidays, blackout_dates, temporary_closures
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, '[]', '{}', '[]', '[]', '[]')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(location_id)
+    .bind(&normalized.timezone)
+    .bind(
+        normalized
+            .standard_business_hours
+            .as_deref()
+            .unwrap_or("{}"),
+    )
+    .bind(normalized.shipping_hours.as_deref().unwrap_or("{}"))
+    .bind(normalized.receiving_hours.as_deref().unwrap_or("{}"))
+    .bind(normalized.appointment_hours.as_deref().unwrap_or("{}"))
+    .bind(normalized.guard_shack_hours.as_deref().unwrap_or("{}"))
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+}
+
+async fn update_location_import_geofence(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    location_id: Uuid,
+    normalized: &NormalizedLocationGeofenceUpdate,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update locations
+        set latitude = $3,
+            longitude = $4,
+            geofence_radius_meters = $5,
+            geofence_confidence = $6,
+            geofence_enabled = coalesce($7, false),
+            geofence_source = $8,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(normalized.center_latitude)
+    .bind(normalized.center_longitude)
+    .bind(normalized.radius_meters)
+    .bind(normalized.confidence)
+    .bind(normalized.enabled)
+    .bind(&normalized.source)
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+}
+
+fn location_import_idempotency_key(
+    headers: &HeaderMap,
+    request: &LocationImportRequest,
+) -> Option<String> {
+    headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .or(request.idempotency_key.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn location_import_idempotency_key_valid(value: &str) -> bool {
+    (8..=128).contains(&value.len())
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
+}
+
+async fn fetch_location_import_idempotency_replay(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    idempotency_key: &str,
+) -> Result<Option<LocationImportReplay>, sqlx::Error> {
+    let filters = sqlx::query_scalar::<_, Value>(
+        r#"
+        select filters
+        from search_audit_log
+        where company_name = $1
+          and scope = 'locations'
+          and operation = 'location_import'
+          and filters->>'idempotency_key' = $2
+        order by created_at desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(idempotency_key)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(filters.and_then(location_import_replay_from_audit_filters))
+}
+
+fn location_import_replay_from_audit_filters(filters: Value) -> Option<LocationImportReplay> {
+    let request_hash = filters.get("request_hash")?.as_str()?.to_string();
+    let response = filters.get("response")?.clone();
+    let response = serde_json::from_value::<LocationImportResponse>(response).ok()?;
+    Some(LocationImportReplay {
+        request_hash,
+        response,
+    })
+}
+
+fn location_import_request_hash(csv: &str, validation_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"location-import-request-v1:");
+    hasher.update(validation_token.as_bytes());
+    hasher.update(b":");
+    hasher.update(csv.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn location_import_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    response: &LocationImportResponse,
+    request_hash: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "operation": "location_import",
+            "validation_token": response.validation_token,
+            "idempotency_key": response.idempotency_key,
+            "request_hash": request_hash,
+            "accepted_count": response.accepted_count,
+            "rejected_count": response.rejected_count,
+            "created_count": response.created_count,
+            "created_location_ids": response.created_location_ids,
+            "created_contact_count": response.created_contact_count,
+            "created_hours_count": response.created_hours_count,
+            "created_geofence_count": response.created_geofence_count,
+            "response": response,
+            "changed_fields": ["location_import"],
+        }),
+        response.created_count,
+        1,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/locations/import")
+    .with_operation("location_import")
+    .with_record(Some("location_import"), None)
+    .with_correlation_id(correlation_id)
+}
+
+async fn write_location_import_audit_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: SearchAuditEvent,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(INSERT_SEARCH_AUDIT_SQL)
+        .bind(Uuid::new_v4())
+        .bind(event.user_id)
+        .bind(event.company_name)
+        .bind(event.route)
+        .bind(event.operation)
+        .bind(event.result_type)
+        .bind(event.record_id)
+        .bind(event.source)
+        .bind(event.success)
+        .bind(event.correlation_id)
+        .bind(event.query)
+        .bind(event.scope)
+        .bind(event.filters.to_string())
+        .bind(event.result_count)
+        .bind(event.duration_ms)
+        .execute(&mut **tx)
+        .await
+        .map(|_| ())
+}
+
 fn location_import_error(
     row_number: usize,
     field: &str,
@@ -10024,8 +11498,7 @@ fn location_task_create_allowed(user: &AuthUser) -> bool {
     has_permission(user, "tasks.create")
         || has_permission(user, "tasks.admin")
         || has_permission(user, "locations.tasks")
-        || has_permission(user, "locations.admin")
-        || has_permission(user, "search.admin")
+        || location_has_permission(user, LOCATIONS_UPDATE)
 }
 
 fn location_task_condition_token(value: &str) -> Option<&'static str> {
@@ -10832,8 +12305,7 @@ fn missing_location_geocode_summary() -> LocationGeocodeSummary {
 
 fn location_can_view_precise_coordinates(user: &AuthUser) -> bool {
     has_permission(user, "locations.coordinates")
-        || has_permission(user, "locations.admin")
-        || has_permission(user, "search.admin")
+        || location_has_permission(user, LOCATIONS_GEOFENCE)
 }
 
 fn location_geocode_response(
@@ -12189,21 +13661,17 @@ fn validate_location_contact_update_permission(
 
 fn location_contact_sensitive_allowed(user: &AuthUser) -> bool {
     has_permission(user, "locations.contacts.sensitive")
-        || has_permission(user, "locations.admin")
-        || has_permission(user, "search.admin")
+        || location_has_permission(user, LOCATIONS_CONTACT)
 }
 
 fn location_appointment_credentials_allowed(user: &AuthUser) -> bool {
     has_permission(user, "locations.appointment.credentials")
-        || has_permission(user, "locations.admin")
-        || has_permission(user, "search.admin")
+        || location_has_permission(user, LOCATIONS_APPOINTMENT)
 }
 
 fn location_restricted_instructions_allowed(user: &AuthUser) -> bool {
     has_permission(user, "locations.instructions")
-        || has_permission(user, "locations.restricted_instructions")
-        || has_permission(user, "locations.admin")
-        || has_permission(user, "search.admin")
+        || location_has_permission(user, LOCATIONS_RESTRICTED_INSTRUCTIONS)
 }
 
 fn normalize_location_contact_role(value: Option<&str>) -> Option<String> {
@@ -12256,7 +13724,7 @@ fn location_contact_default_method(email: Option<&str>, phone: Option<&str>) -> 
 }
 
 fn location_can_merge(user: &AuthUser) -> bool {
-    has_permission(user, "locations.admin") || has_permission(user, "search.admin")
+    location_has_permission(user, LOCATIONS_MERGE)
 }
 
 async fn fetch_location_merge_impact(
@@ -12697,6 +14165,87 @@ async fn write_location_task_create_audit(
         .with_correlation_id(correlation_id),
     )
     .await
+}
+
+async fn write_location_export_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    result_count: usize,
+    included_fields: &[&'static str],
+    redacted_fields: &[&'static str],
+    query: &LocationExportQuery,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_export_audit_event(
+            actor,
+            company_name,
+            result_count,
+            included_fields,
+            redacted_fields,
+            query,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+fn location_export_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    result_count: usize,
+    included_fields: &[&'static str],
+    redacted_fields: &[&'static str],
+    query: &LocationExportQuery,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "locations",
+        json!({
+            "route": "GET /api/locations/export",
+            "operation": "location_export",
+            "actor_email": actor.email,
+            "company": company_name,
+            "result_count": result_count,
+            "included_fields": included_fields,
+            "redacted_fields": redacted_fields,
+            "active_filters": location_export_active_filter_values(query),
+        }),
+        result_count,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("GET /api/locations/export")
+    .with_operation("location_export")
+    .with_record(Some("location_export"), None)
+    .with_correlation_id(correlation_id)
+}
+
+fn location_export_active_filter_values(query: &LocationExportQuery) -> Vec<&'static str> {
+    let mut filters = Vec::new();
+    if normalize_location_text(query.q.as_deref()).is_some() {
+        filters.push("q");
+    }
+    if query.limit.is_some() {
+        filters.push("limit");
+    }
+    if normalize_location_status(query.status.as_deref()).is_some() {
+        filters.push("status");
+    }
+    if normalize_location_type(query.location_type.as_deref()).is_some() {
+        filters.push("location_type");
+    }
+    if normalize_location_text(query.state.as_deref()).is_some() {
+        filters.push("state");
+    }
+    if normalize_location_text(query.owner.as_deref()).is_some() {
+        filters.push("owner");
+    }
+    filters
 }
 
 async fn write_location_address_correction_audit(
@@ -15369,8 +16918,7 @@ fn location_documents_allowed(user: &AuthUser) -> bool {
         || has_permission(user, "documents.link")
         || has_permission(user, "documents.admin")
         || has_permission(user, "locations.documents")
-        || has_permission(user, "locations.admin")
-        || has_permission(user, "search.admin")
+        || location_has_permission(user, LOCATIONS_UPDATE)
 }
 
 fn location_load_history_limit(limit: Option<i64>) -> i64 {
@@ -15591,6 +17139,8 @@ fn normalize_location_text(value: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::api::permissions::SEARCH_NETWORK;
+
     use super::*;
     use chrono::TimeZone;
     use uuid::Uuid;
@@ -15618,9 +17168,119 @@ mod tests {
         assert!(source.contains(".route(\"/\", get(list_locations).post(create_location))"));
         assert!(source.contains("where company_name = $1"));
         assert!(source.contains("name ilike"));
+        assert!(source.contains("coalesce(address, '') ilike"));
         assert!(source.contains("city ilike"));
-        assert!(source.contains("limit $3"));
+        assert!(source.contains("offset $17"));
+        assert!(source.contains("limit $18"));
+        assert!(source.contains("next_cursor"));
         let _routes = location_routes();
+    }
+
+    #[test]
+    fn location_list_route_normalizes_filters_sort_and_pagination_contract() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        let normalized = normalize_location_list_query(LocationListQuery {
+            q: Some(" dallas_100% ".to_string()),
+            limit: Some(999),
+            cursor: Some(-50),
+            sort: Some("updated_desc".to_string()),
+            status: Some(" Active ".to_string()),
+            location_type: None,
+            type_filter: Some(" Warehouse ".to_string()),
+            state: Some(" TX ".to_string()),
+            region: Some(" North ".to_string()),
+            customer: Some(" Acme ".to_string()),
+            carrier: Some(" Saber Carrier ".to_string()),
+            appointment_required: Some("required".to_string()),
+            missing_hours: Some(true),
+            missing_geocode: Some(true),
+            geofence_missing: Some(true),
+            blocked: Some(true),
+            needs_review: Some(true),
+            owner: Some(" Ops ".to_string()),
+        });
+
+        assert_eq!(normalized.search.as_deref(), Some("dallas_100%"));
+        assert_eq!(
+            normalized.search_pattern.as_deref(),
+            Some("%dallas\\_100\\%%")
+        );
+        assert_eq!(normalized.limit, 100);
+        assert_eq!(normalized.cursor, 0);
+        assert_eq!(normalized.sort, "updated_desc");
+        assert_eq!(normalized.status.as_deref(), Some("Active"));
+        assert_eq!(normalized.location_type.as_deref(), Some("warehouse"));
+        assert_eq!(normalized.state.as_deref(), Some("tx"));
+        assert_eq!(normalized.customer.as_deref(), Some("acme"));
+        assert_eq!(normalized.carrier.as_deref(), Some("saber carrier"));
+        assert_eq!(normalized.appointment_required, Some(true));
+        assert!(normalized.missing_hours);
+        assert!(normalized.missing_geocode);
+        assert!(normalized.geofence_missing);
+        assert!(normalized.blocked);
+        assert!(normalized.needs_review);
+        assert_eq!(normalized.owner.as_deref(), Some("ops"));
+
+        let fallback = normalize_location_list_query(LocationListQuery {
+            q: Some("x".to_string()),
+            sort: Some("DROP TABLE locations".to_string()),
+            limit: Some(0),
+            cursor: Some(50_000),
+            appointment_required: Some("not_required".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(fallback.search, None);
+        assert_eq!(fallback.search_pattern, None);
+        assert_eq!(fallback.sort, "name_asc");
+        assert_eq!(fallback.limit, 1);
+        assert_eq!(fallback.cursor, 10_000);
+        assert_eq!(fallback.appointment_required, Some(false));
+
+        for expected in [
+            "struct LocationListQuery",
+            "cursor: Option<i64>",
+            "sort: Option<String>",
+            "status: Option<String>",
+            "location_type: Option<String>",
+            "appointment_required: Option<String>",
+            "missing_hours: Option<bool>",
+            "next_cursor: Option<i64>",
+            "filters: serde_json::Value",
+            "can_update",
+            "can_manage_contacts",
+            "can_manage_hours",
+            "can_manage_appointments",
+            "can_manage_access",
+            "can_manage_geofence",
+            "can_export",
+            "location_query_failed",
+            "offset $17",
+            "limit $18",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Location list route contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET /api/locations",
+            "stable response envelope",
+            "next_cursor",
+            "filters",
+            "permission-aware fields",
+            "locations.read",
+            "bounded `limit` and `cursor`",
+            "No STLoads route",
+            "51",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing Location list route doc {expected}"
+            );
+        }
     }
 
     #[test]
@@ -15780,6 +17440,662 @@ mod tests {
             64,
             "validation token should be a sha256 hex digest"
         );
+    }
+
+    #[test]
+    fn location_import_execution_requires_validation_idempotency_and_audits_results() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/import\"",
+            "post(import_locations)",
+            "LocationImportRequest",
+            "LocationImportResponse",
+            "import_locations",
+            "execute_location_import",
+            "location_import_rows_from_csv",
+            "insert_location_import_location",
+            "insert_location_import_contact",
+            "insert_location_import_hours",
+            "update_location_import_geofence",
+            "location_import_idempotency_key",
+            "location_import_idempotency_key_valid",
+            "fetch_location_import_idempotency_replay",
+            "location_import_replay_from_audit_filters",
+            "location_import_request_hash",
+            "location_import_audit_event",
+            "write_location_import_audit_in_transaction",
+            "location_import_validation_token_required",
+            "location_import_validation_token_invalid",
+            "location_import_idempotency_key_required",
+            "invalid_location_import_idempotency_key",
+            "location_import_idempotency_conflict",
+            "location_import_idempotency_lookup_failed",
+            "location_import_validation_failed",
+            "location_import_failed",
+            "location_import_audit_failed",
+            "POST /api/locations/import",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location import execution source contract {expected}"
+            );
+        }
+
+        assert!(super::location_import_idempotency_key_valid(
+            "location-import-45"
+        ));
+        assert!(!super::location_import_idempotency_key_valid("short"));
+        assert_eq!(
+            super::location_import_request_hash("csv", "token"),
+            super::location_import_request_hash("csv", "token")
+        );
+        assert_ne!(
+            super::location_import_request_hash("csv", "token"),
+            super::location_import_request_hash("csv2", "token")
+        );
+
+        let response = LocationImportResponse {
+            validation_only: false,
+            imported: true,
+            replayed: false,
+            validation_token: "token".to_string(),
+            idempotency_key: "location-import-45".to_string(),
+            accepted_count: 1,
+            rejected_count: 0,
+            created_count: 1,
+            created_location_ids: vec![Uuid::from_u128(733)],
+            created_contact_count: 1,
+            created_hours_count: 1,
+            created_geofence_count: 1,
+            errors: Vec::new(),
+        };
+        let filters = json!({
+            "request_hash": "hash-1",
+            "response": response,
+        });
+        let replay = super::location_import_replay_from_audit_filters(filters).unwrap();
+        assert_eq!(replay.request_hash, "hash-1");
+        assert_eq!(replay.response.created_count, 1);
+
+        for expected in [
+            "POST /api/locations/import",
+            "Location import execution",
+            "validation_token",
+            "idempotency-key",
+            "location_import_validation_token_required",
+            "location_import_validation_token_invalid",
+            "location_import_idempotency_key_required",
+            "invalid_location_import_idempotency_key",
+            "location_import_idempotency_conflict",
+            "location_import_validation_failed",
+            "location_import_failed",
+            "location_import_audit_failed",
+            "created_location_ids",
+            "search_audit_log",
+            "browser `/locations/import`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location import execution route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_export_route_respects_filters_permissions_redaction_and_audit() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/export\", get(export_locations)",
+            "LocationExportQuery",
+            "LocationExportRecord",
+            "export_locations",
+            "fetch_location_export_records",
+            "locations_export_csv",
+            "redact_location_export_record",
+            "location_export_csv_cell",
+            "location_export_csv_response",
+            "write_location_export_audit",
+            "location_export_audit_event",
+            "location_export_redacted_fields",
+            "location_export_coordinates_allowed",
+            "location_export_query_failed",
+            "location_export_audit_failed",
+            "GET /api/locations/export",
+            "text/csv; charset=utf-8",
+            "saber-locations-export.csv",
+            "[redacted]",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location export source contract {expected}"
+            );
+        }
+
+        let record = LocationExportRecord {
+            id: Uuid::from_u128(811),
+            name: "Dallas, North".to_string(),
+            location_type: Some("warehouse".to_string()),
+            status: Some("active".to_string()),
+            status_reason: None,
+            address: Some("100 Market St".to_string()),
+            city: Some("Dallas".to_string()),
+            state: Some("TX".to_string()),
+            postal_code: Some("75001".to_string()),
+            country: "US".to_string(),
+            timezone: Some("America/Chicago".to_string()),
+            latitude: Some(32.7767),
+            longitude: Some(-96.7970),
+            geofence_radius_meters: Some(250),
+            geofence_enabled: Some(true),
+            primary_contact: Some("Dock Desk".to_string()),
+            contact_email: Some("dock@example.com".to_string()),
+            contact_phone: Some("2145550100".to_string()),
+            owner: Some("Ops".to_string()),
+            restricted_instructions: Some("Gate code 1234".to_string()),
+            credentials_reference: Some("secret://locations/dallas".to_string()),
+            updated_at: chrono::Utc.with_ymd_and_hms(2026, 6, 6, 1, 0, 0).unwrap(),
+        };
+        let restricted = AuthUser {
+            id: Uuid::from_u128(812),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let permitted = AuthUser {
+            permissions: vec![
+                SEARCH_NETWORK.to_string(),
+                "locations.coordinates".to_string(),
+                "locations.contacts.sensitive".to_string(),
+                "locations.restricted_instructions".to_string(),
+                "locations.appointment.credentials".to_string(),
+            ],
+            ..restricted.clone()
+        };
+
+        let restricted_csv = locations_export_csv(std::slice::from_ref(&record), &restricted);
+        assert!(restricted_csv.contains("[redacted]"));
+        assert!(!restricted_csv.contains("32.7767"));
+        assert!(!restricted_csv.contains("dock@example.com"));
+        assert!(!restricted_csv.contains("Gate code 1234"));
+        assert!(restricted_csv.contains("\"Dallas, North\""));
+
+        let permitted_csv = locations_export_csv(&[record], &permitted);
+        assert!(permitted_csv.contains("32.7767"));
+        assert!(permitted_csv.contains("dock@example.com"));
+        assert!(permitted_csv.contains("Gate code 1234"));
+        assert_eq!(location_export_csv_cell("Line\r\nBreak"), "\"Line\nBreak\"");
+        assert_eq!(location_export_csv_cell("=cmd|calc"), "'=cmd|calc");
+        assert_eq!(location_export_csv_cell("@lookup"), "'@lookup");
+
+        let redacted = location_export_redacted_fields(&restricted);
+        assert!(redacted.contains(&"latitude"));
+        assert!(redacted.contains(&"contact_email"));
+        assert!(redacted.contains(&"restricted_instructions"));
+        assert!(redacted.contains(&"credentials_reference"));
+
+        let query = LocationExportQuery {
+            q: Some("Dallas".to_string()),
+            status: Some("active".to_string()),
+            ..Default::default()
+        };
+        let event = location_export_audit_event(
+            &restricted,
+            "Saber",
+            1,
+            &location_export_included_fields(),
+            &redacted,
+            &query,
+            Some("corr-export"),
+        );
+        assert_eq!(event.route, "GET /api/locations/export");
+        assert_eq!(event.operation, "location_export");
+        assert_eq!(event.filters["result_count"], 1);
+        assert_eq!(event.filters["redacted_fields"], json!(redacted));
+        assert_eq!(event.correlation_id.as_deref(), Some("corr-export"));
+
+        for expected in [
+            "GET  /api/locations/export",
+            "Location export",
+            "text/csv; charset=utf-8",
+            "saber-locations-export.csv",
+            "redacted_fields",
+            "location_export_query_failed",
+            "location_export_audit_failed",
+            "precise coordinates",
+            "restricted instructions",
+            "credentials reference",
+            "sensitive contacts",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location export route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_permissions_define_and_enforce_route_action_matrix() {
+        let source = include_str!("locations.rs");
+        let permissions_source = include_str!("permissions.rs");
+        let migration = include_str!("../../../backend/migrations/0283_location_permissions.sql");
+
+        for expected in [
+            "LOCATIONS_READ",
+            "LOCATIONS_CREATE",
+            "LOCATIONS_UPDATE",
+            "LOCATIONS_CONTACT",
+            "LOCATIONS_HOURS",
+            "LOCATIONS_APPOINTMENT",
+            "LOCATIONS_ACCESS",
+            "LOCATIONS_GEOFENCE",
+            "LOCATIONS_RESTRICTED_INSTRUCTIONS",
+            "LOCATIONS_EXPORT",
+            "LOCATIONS_MERGE",
+            "LOCATIONS_ARCHIVE",
+            "LOCATIONS_ADMIN",
+        ] {
+            assert!(
+                permissions_source.contains(expected),
+                "missing location permission constant {expected}"
+            );
+        }
+
+        for expected in [
+            "locations.read",
+            "locations.create",
+            "locations.update",
+            "locations.contact",
+            "locations.hours",
+            "locations.appointment",
+            "locations.access",
+            "locations.geofence",
+            "locations.restricted_instructions",
+            "locations.export",
+            "locations.merge",
+            "locations.archive",
+            "locations.admin",
+            "search_operator",
+            "search_admin",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing location permission migration seed {expected}"
+            );
+        }
+
+        for expected in [
+            "require_location_permission(&user, LOCATIONS_READ)",
+            "require_location_permission(&user, LOCATIONS_CREATE)",
+            "require_location_permission(&user, LOCATIONS_UPDATE)",
+            "require_location_permission(&user, LOCATIONS_CONTACT)",
+            "require_location_permission(&user, LOCATIONS_HOURS)",
+            "require_location_permission(&user, LOCATIONS_APPOINTMENT)",
+            "require_location_permission(&user, LOCATIONS_ACCESS)",
+            "require_location_permission(&user, LOCATIONS_GEOFENCE)",
+            "require_location_permission(&user, LOCATIONS_RESTRICTED_INSTRUCTIONS)",
+            "require_location_permission(&user, LOCATIONS_EXPORT)",
+            "require_location_permission(&user, LOCATIONS_MERGE)",
+            "require_location_permission(&user, LOCATIONS_ARCHIVE)",
+            "location_has_permission(user, LOCATIONS_UPDATE)",
+            "location_has_permission(user, LOCATIONS_MERGE)",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location route permission gate {expected}"
+            );
+        }
+
+        let read_user = AuthUser {
+            id: Uuid::from_u128(821),
+            email: "read@example.com".to_string(),
+            display_name: "Read".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec![LOCATIONS_READ.to_string()],
+        };
+        let admin_user = AuthUser {
+            permissions: vec![LOCATIONS_ADMIN.to_string()],
+            ..read_user.clone()
+        };
+        let update_user = AuthUser {
+            permissions: vec![LOCATIONS_UPDATE.to_string()],
+            ..read_user.clone()
+        };
+        let contact_user = AuthUser {
+            permissions: vec![LOCATIONS_CONTACT.to_string()],
+            ..read_user.clone()
+        };
+        let appointment_user = AuthUser {
+            permissions: vec![LOCATIONS_APPOINTMENT.to_string()],
+            ..read_user.clone()
+        };
+        let restricted_user = AuthUser {
+            permissions: vec![LOCATIONS_RESTRICTED_INSTRUCTIONS.to_string()],
+            ..read_user.clone()
+        };
+        let geofence_user = AuthUser {
+            permissions: vec![LOCATIONS_GEOFENCE.to_string()],
+            ..read_user
+        };
+
+        assert!(location_has_permission(&admin_user, LOCATIONS_CREATE));
+        assert!(location_has_permission(&admin_user, LOCATIONS_EXPORT));
+        assert!(!location_has_permission(&update_user, LOCATIONS_EXPORT));
+        assert!(location_task_create_allowed(&update_user));
+        assert!(location_documents_allowed(&update_user));
+        assert!(location_contact_sensitive_allowed(&contact_user));
+        assert!(location_appointment_credentials_allowed(&appointment_user));
+        assert!(location_restricted_instructions_allowed(&restricted_user));
+        assert!(location_can_view_precise_coordinates(&geofence_user));
+    }
+
+    #[test]
+    fn location_tenant_isolation_contract_scopes_route_families_and_guessed_ids() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "get_location",
+            "update_location",
+            "fetch_location_for_company",
+            "list_location_contacts",
+            "create_location_contact",
+            "update_location_contact",
+            "fetch_location_contact_for_company",
+            "get_location_hours",
+            "update_location_hours",
+            "fetch_location_hours_for_company",
+            "get_location_appointment_rules",
+            "update_location_appointment_rules",
+            "fetch_location_appointment_rules_for_company",
+            "get_location_access_rules",
+            "update_location_access_rules",
+            "fetch_location_access_rules_for_company",
+            "get_location_geofence",
+            "update_location_geofence",
+            "fetch_location_geofence_for_company",
+            "list_location_documents",
+            "update_location_documents",
+            "fetch_location_documents",
+            "validate_location_document_company_scope",
+            "list_location_customers",
+            "update_location_customers",
+            "validate_location_customer_company_scope",
+            "list_location_carriers",
+            "update_location_carriers",
+            "validate_location_carrier_company_scope",
+            "export_locations",
+            "fetch_location_export_records",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing company-scoped location route family member {expected}"
+            );
+        }
+
+        for expected in [
+            "where id = $1 and company_name = $2",
+            "where locations.company_name = $1",
+            "contacts.company_name = locations.company_name",
+            "location_restricted_instructions.company_name = locations.company_name",
+            "location_appointment_rules.company_name = locations.company_name",
+            "where company_name = $1 and location_id = $2",
+            "delete from location_customer_links where company_name = $1 and location_id = $2",
+            "delete from location_carrier_links where company_name = $1 and location_id = $2",
+            "delete from location_document_links where company_name = $1 and location_id = $2",
+            "where company_name = $1 and id = any($2)",
+            "entity_type = 'location'",
+            "entity_id = $2",
+            "search_audit_log",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing tenant scope or audit guard {expected}"
+            );
+        }
+
+        for expected in [
+            "Ok(None) => return api_error(StatusCode::NOT_FOUND, \"not_found\")",
+            "Ok(None) => api_error(StatusCode::NOT_FOUND, \"not_found\")",
+            "location_customer_not_found",
+            "location_carrier_not_found",
+            "location_document_not_found",
+            "linked_appointment_contact_not_found",
+            "duplicate_candidate_not_found",
+            "duplicate_location_not_found",
+            "missing_company_scope",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing safe negative tenant-isolation error {expected}"
+            );
+        }
+
+        for expected in [
+            "Location tenant isolation",
+            "GET/PATCH /api/locations/:id",
+            "GET/POST/PATCH /api/locations/:id/contacts",
+            "GET/PUT /api/locations/:id/hours",
+            "GET/PUT /api/locations/:id/appointment-rules",
+            "GET/PUT /api/locations/:id/access-rules",
+            "GET/PUT /api/locations/:id/geofence",
+            "GET/PUT /api/locations/:id/documents",
+            "GET/PUT /api/locations/:id/customers",
+            "GET/PUT /api/locations/:id/carriers",
+            "GET /api/locations/export",
+            "cross-company",
+            "guessed",
+            "not_found",
+            "location_tenant_isolation_contract_scopes_route_families_and_guessed_ids",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing location tenant isolation route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_database_table_foundation_covers_company_scoped_storage() {
+        let migration =
+            include_str!("../../../backend/migrations/0284_location_database_table_foundation.sql");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "create table if not exists locations",
+            "create table if not exists contacts",
+            "create table if not exists location_hours",
+            "create table if not exists location_calendars",
+            "create table if not exists location_appointment_rules",
+            "create table if not exists location_access_rules",
+            "create table if not exists location_geofences",
+            "create table if not exists location_geofence_events",
+            "create table if not exists location_customer_links",
+            "create table if not exists location_carrier_links",
+            "create table if not exists location_document_links",
+            "create table if not exists location_notes",
+            "create table if not exists location_audit_events",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing location foundation table {expected}"
+            );
+        }
+
+        for table in [
+            "locations",
+            "contacts",
+            "location_hours",
+            "location_calendars",
+            "location_appointment_rules",
+            "location_access_rules",
+            "location_geofences",
+            "location_geofence_events",
+            "location_customer_links",
+            "location_carrier_links",
+            "location_document_links",
+            "location_notes",
+            "location_audit_events",
+        ] {
+            let table_start = migration
+                .find(&format!("create table if not exists {table}"))
+                .unwrap_or_else(|| panic!("missing create table block for {table}"));
+            let table_slice = &migration[table_start..];
+            assert!(
+                table_slice.contains("company_name text not null"),
+                "missing company_name text not null on {table}"
+            );
+        }
+
+        for expected in [
+            "foreign key (company_name, location_id) references locations(company_name, id)",
+            "not valid",
+            "location_hours_location_company_fk",
+            "location_calendars_location_company_fk",
+            "location_appointment_rules_location_company_fk",
+            "location_access_rules_location_company_fk",
+            "location_geofences_location_company_fk",
+            "location_geofence_events_location_company_fk",
+            "location_customer_links_location_company_fk",
+            "location_carrier_links_location_company_fk",
+            "location_document_links_location_company_fk",
+            "location_notes_location_company_fk",
+            "location_audit_events_location_company_fk",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing safe Location foundation FK detail {expected}"
+            );
+        }
+
+        for expected in [
+            "Rollback notes:",
+            "export durable audit and note evidence",
+            "Do not drop shared locations or contacts",
+            "Foreign keys are created as NOT VALID",
+            "validate them after tenant cleanup",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing Location foundation rollback note {expected}"
+            );
+        }
+
+        for expected in [
+            "Location database table foundation",
+            "0284_location_database_table_foundation.sql",
+            "locations",
+            "contacts",
+            "location_hours",
+            "location_calendars",
+            "location_appointment_rules",
+            "location_access_rules",
+            "location_geofences",
+            "location_geofence_events",
+            "location_customer_links",
+            "location_carrier_links",
+            "location_document_links",
+            "location_notes",
+            "location_audit_events",
+            "company_name text not null",
+            "NOT VALID",
+            "Rollback notes",
+            "51",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing Location foundation API route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_query_indexes_cover_filters_search_and_pagination_plans() {
+        let migration = include_str!("../../../backend/migrations/0285_location_query_indexes.sql");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "locations_query_company_updated_idx",
+            "locations_query_company_name_idx",
+            "locations_query_company_type_idx",
+            "locations_query_company_status_idx",
+            "locations_query_company_city_state_idx",
+            "locations_query_company_state_idx",
+            "locations_query_company_postal_code_idx",
+            "locations_query_company_timezone_idx",
+            "locations_query_company_owner_idx",
+            "locations_query_company_geocode_state_idx",
+            "locations_query_company_geofence_missing_idx",
+            "locations_query_linked_customer_ids_gin",
+            "locations_query_linked_carrier_ids_gin",
+            "contacts_location_company_entity_idx",
+            "location_customer_links_query_location_idx",
+            "location_customer_links_query_customer_idx",
+            "location_carrier_links_query_location_idx",
+            "location_carrier_links_query_carrier_idx",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing Location query index {expected}"
+            );
+        }
+
+        for expected in [
+            "locations_search_name_trgm_idx",
+            "locations_search_address_trgm_idx",
+            "locations_search_city_trgm_idx",
+            "locations_search_state_trgm_idx",
+            "locations_search_postal_code_trgm_idx",
+            "contacts_location_search_trgm_idx",
+            "customers_location_search_name_trgm_idx",
+            "carriers_location_search_name_trgm_idx",
+            "gin_trgm_ops",
+            "create extension if not exists pg_trgm",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing Location search index {expected}"
+            );
+        }
+
+        for expected in [
+            "company_name, updated_at desc, id",
+            "company_name, lower(name), id",
+            "company_name, status, updated_at desc, id",
+            "company_name, location_type, updated_at desc, id",
+            "company_name, lower(owner), updated_at desc, id",
+            "company_name, geocode_state, geocode_required, updated_at desc, id",
+            "route limit and",
+            "cursor",
+            "Expected query plans:",
+            "Rollback notes:",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing Location query plan or pagination detail {expected}"
+            );
+        }
+
+        for expected in [
+            "Location query indexes",
+            "0285_location_query_indexes.sql",
+            "company, name, type, status, city, state, postal code, timezone, owner, customer link, carrier link, geocode state, and updated date",
+            "facility name, address, city, state, postal code, contact, customer, and carrier",
+            "Expected query plans",
+            "Pagination performance",
+            "GET /api/locations",
+            "GET /api/locations/export",
+            "51",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing Location query index API route doc {expected}"
+            );
+        }
     }
 
     #[test]

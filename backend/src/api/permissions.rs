@@ -29,6 +29,20 @@ pub const ASSETS_EXPORT: &str = "assets.export";
 pub const ASSETS_RETIRE: &str = "assets.retire";
 pub const ASSETS_ADMIN: &str = "assets.admin";
 
+pub const LOCATIONS_READ: &str = "locations.read";
+pub const LOCATIONS_CREATE: &str = "locations.create";
+pub const LOCATIONS_UPDATE: &str = "locations.update";
+pub const LOCATIONS_CONTACT: &str = "locations.contact";
+pub const LOCATIONS_HOURS: &str = "locations.hours";
+pub const LOCATIONS_APPOINTMENT: &str = "locations.appointment";
+pub const LOCATIONS_ACCESS: &str = "locations.access";
+pub const LOCATIONS_GEOFENCE: &str = "locations.geofence";
+pub const LOCATIONS_RESTRICTED_INSTRUCTIONS: &str = "locations.restricted_instructions";
+pub const LOCATIONS_EXPORT: &str = "locations.export";
+pub const LOCATIONS_MERGE: &str = "locations.merge";
+pub const LOCATIONS_ARCHIVE: &str = "locations.archive";
+pub const LOCATIONS_ADMIN: &str = "locations.admin";
+
 pub fn has_permission(user: &AuthUser, permission: &str) -> bool {
     let permission = permission.trim();
     !permission.is_empty()

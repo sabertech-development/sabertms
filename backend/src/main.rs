@@ -11,7 +11,7 @@ mod state;
 
 use axum::{
     body::Body,
-    http::{header, HeaderValue, Response, StatusCode, Uri},
+    http::{header, HeaderMap, HeaderValue, Response, StatusCode, Uri},
     Router,
 };
 use config::AppConfig;
@@ -76,7 +76,7 @@ async fn main() {
     axum::serve(listener, app).await.expect("run server");
 }
 
-async fn spa_or_asset(uri: Uri) -> Response<Body> {
+async fn spa_or_asset(headers: HeaderMap, uri: Uri) -> Response<Body> {
     let dist = Path::new("frontend/dist");
     let requested = uri.path().trim_start_matches('/');
     let file_path = if requested.is_empty() {
@@ -85,24 +85,65 @@ async fn spa_or_asset(uri: Uri) -> Response<Body> {
         dist.join(requested)
     };
 
+    let accepts_gzip = accepts_gzip(&headers);
     if file_path.is_file() {
-        file_response(file_path).await
+        file_response(file_path, accepts_gzip).await
     } else {
-        file_response(dist.join("index.html")).await
+        file_response(dist.join("index.html"), accepts_gzip).await
     }
 }
 
-async fn file_response(path: PathBuf) -> Response<Body> {
-    match tokio::fs::read(&path).await {
+async fn file_response(path: PathBuf, accepts_gzip: bool) -> Response<Body> {
+    let gzip_path = gzip_path(&path);
+    let serve_gzip = accepts_gzip && gzip_path.is_file();
+    let read_path = if serve_gzip { &gzip_path } else { &path };
+
+    match tokio::fs::read(read_path).await {
         Ok(bytes) => Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, content_type(&path))
+            .header(header::CACHE_CONTROL, cache_control(&path))
+            .header(header::VARY, HeaderValue::from_static("Accept-Encoding"))
+            .header(
+                header::CONTENT_ENCODING,
+                if serve_gzip {
+                    HeaderValue::from_static("gzip")
+                } else {
+                    HeaderValue::from_static("identity")
+                },
+            )
             .body(Body::from(bytes))
             .expect("build file response"),
         Err(_) => Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(Body::from("not found"))
             .expect("build not found response"),
+    }
+}
+
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .split(',')
+                .any(|encoding| encoding.trim().eq_ignore_ascii_case("gzip"))
+        })
+        .unwrap_or(false)
+}
+
+fn gzip_path(path: &Path) -> PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(".gz");
+    PathBuf::from(value)
+}
+
+fn cache_control(path: &Path) -> HeaderValue {
+    if path.file_name().and_then(|name| name.to_str()) == Some("index.html") {
+        HeaderValue::from_static("no-cache")
+    } else {
+        HeaderValue::from_static("public, max-age=31536000, immutable")
     }
 }
 
@@ -114,5 +155,41 @@ fn content_type(path: &Path) -> HeaderValue {
         Some("wasm") => HeaderValue::from_static("application/wasm"),
         Some("svg") => HeaderValue::from_static("image/svg+xml"),
         _ => HeaderValue::from_static("application/octet-stream"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_gzip_detects_browser_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("br, gzip, deflate"),
+        );
+
+        assert!(accepts_gzip(&headers));
+    }
+
+    #[test]
+    fn gzip_path_appends_without_losing_asset_extension() {
+        assert_eq!(
+            gzip_path(Path::new("frontend/dist/app_bg.wasm")),
+            PathBuf::from("frontend/dist/app_bg.wasm.gz")
+        );
+    }
+
+    #[test]
+    fn cache_control_keeps_index_fresh_and_assets_immutable() {
+        assert_eq!(
+            cache_control(Path::new("frontend/dist/index.html")),
+            HeaderValue::from_static("no-cache")
+        );
+        assert_eq!(
+            cache_control(Path::new("frontend/dist/app_bg.wasm")),
+            HeaderValue::from_static("public, max-age=31536000, immutable")
+        );
     }
 }
