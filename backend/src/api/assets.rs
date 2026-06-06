@@ -18712,7 +18712,7 @@ mod tests {
     #[test]
     fn asset_inspection_route_and_migration_contracts_are_registered() {
         let source = include_str!("assets.rs");
-        let migration = include_str!("../../migrations/0258_asset_inspection_workflow.sql")
+        let migration = include_str!("../../migrations/0273_asset_inspection_workflow.sql")
             .to_ascii_lowercase();
 
         assert!(source.contains(r#""/:id/inspections""#));
