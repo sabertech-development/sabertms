@@ -21906,6 +21906,168 @@ mod tests {
     }
 
     #[test]
+    fn shipper_tenant_isolation_tests_cover_company_scoped_access_and_negative_cases() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "where shippers.company_name = $1",
+            "where id = $1 and company_name = $2",
+            "where company_name = $1 and shipper_id = $2",
+            "entity_type = 'shipper'",
+            "linked_customer_not_found",
+            "linked_location_not_found",
+            "shipper_document_not_found",
+            "missing_company_scope",
+            "not_found",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper tenant isolation source contract {expected}"
+            );
+        }
+
+        for route in [
+            "GET /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers",
+            "POST /api/shippers/import/validate",
+            "POST /api/shippers/import",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing shipper tenant isolation route inventory {route}"
+            );
+        }
+
+        for expected in [
+            "Shipper tenant isolation tests",
+            "company-scoped Shipper access",
+            "cross-company profile",
+            "cross-company contact",
+            "cross-company pickup location",
+            "cross-company customer link",
+            "cross-company pickup rule",
+            "cross-company access rule",
+            "cross-company commodity rule",
+            "cross-company document requirement",
+            "cross-company load default",
+            "cross-company export",
+            "guessed ids fail safely",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper tenant isolation route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_database_table_foundation_migration_covers_owned_storage_and_rollbacks() {
+        let profile_migration =
+            include_str!("../../../backend/migrations/0175_shippers_create_profile.sql");
+        let operations_migration =
+            include_str!("../../../backend/migrations/0198_shipper_operational_extensions.sql");
+        let followup_migration =
+            include_str!("../../../backend/migrations/0269_shipper_operational_followup.sql");
+        let foundation_migration =
+            include_str!("../../../backend/migrations/0274_shipper_database_table_foundation.sql");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "create table if not exists shippers",
+            "company_name text not null",
+            "create unique index if not exists shippers_company_lower_name_uidx",
+        ] {
+            assert!(
+                profile_migration.contains(expected),
+                "missing base shipper table contract {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists shipper_customer_links",
+            "create table if not exists shipper_pickup_locations",
+            "create table if not exists shipper_pickup_rules",
+            "create table if not exists shipper_appointment_rules",
+            "create table if not exists shipper_access_rules",
+        ] {
+            assert!(
+                operations_migration.contains(expected),
+                "missing operational table contract {expected}"
+            );
+        }
+
+        for expected in [
+            "create table if not exists shipper_restricted_facility_instructions",
+            "create table if not exists shipper_commodity_rules",
+            "create table if not exists shipper_document_requirements",
+            "create table if not exists shipper_document_links",
+            "create table if not exists shipper_load_defaults",
+        ] {
+            assert!(
+                followup_migration.contains(expected),
+                "missing followup table contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Shipper database table foundation",
+            "alter table contacts add column if not exists company_name text",
+            "create index if not exists contacts_shipper_company_entity_idx",
+            "create table if not exists shipper_notes",
+            "create table if not exists shipper_performance_snapshots",
+            "create table if not exists shipper_audit_events",
+            "company_name text not null",
+            "shipper_id uuid not null references shippers(id) on delete cascade",
+            "shipper_id uuid references shippers(id) on delete set null",
+            "constraint shipper_notes_body_not_blank",
+            "constraint shipper_performance_snapshot_rates_check",
+            "constraint shipper_audit_events_operation_not_blank",
+            "Rollback:",
+            "drop shipper_audit_events, shipper_notes, and shipper_performance_snapshots",
+        ] {
+            assert!(
+                foundation_migration.contains(expected),
+                "missing foundation migration contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Shipper database table foundation",
+            "backend/migrations/0274_shipper_database_table_foundation.sql",
+            "shipper notes",
+            "shipper performance snapshots",
+            "shipper audit events",
+            "shared `contacts`",
+            "company-scoped indexes",
+            "Rollback notes",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper database table route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn shipper_contacts_routes_are_company_scoped_and_use_shared_contacts_table() {
         let source = include_str!("shippers.rs");
 
