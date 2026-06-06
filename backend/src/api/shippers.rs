@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     extract::{Path, Query, State},
@@ -10,6 +10,7 @@ use axum::{
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 use uuid::Uuid;
 
@@ -23,6 +24,7 @@ use crate::{
 pub fn shipper_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_shippers).post(create_shipper))
+        .route("/import/validate", post(validate_shipper_import))
         .route("/:id", patch(update_shipper))
         .route(
             "/:id/locations",
@@ -221,6 +223,30 @@ pub struct ShipperCreateRequest {
 #[derive(Debug, Serialize)]
 pub struct ShipperCreateResponse {
     pub shipper: ShipperRecord,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ShipperImportValidateRequest {
+    pub csv: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShipperImportValidationError {
+    pub row_number: usize,
+    pub field: String,
+    pub code: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShipperImportValidateResponse {
+    pub validation_only: bool,
+    pub valid: bool,
+    pub validation_token: Option<String>,
+    pub accepted_count: usize,
+    pub rejected_count: usize,
+    pub created_count: usize,
+    pub headers: Vec<String>,
+    pub errors: Vec<ShipperImportValidationError>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1992,6 +2018,47 @@ async fn create_shipper(
     }
 
     (StatusCode::CREATED, Json(ShipperCreateResponse { shipper })).into_response()
+}
+
+async fn validate_shipper_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ShipperImportValidateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_permission(&user, SEARCH_NETWORK) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match validate_shipper_import_csv(db, company_name, &request.csv).await {
+        Ok(response) => Json(response).into_response(),
+        Err("shipper_import_duplicate_lookup_failed") => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_import_duplicate_lookup_failed",
+        ),
+        Err("shipper_import_reference_lookup_failed") => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "shipper_import_reference_lookup_failed",
+        ),
+        Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+    }
 }
 
 async fn update_shipper(
@@ -6544,6 +6611,612 @@ fn validate_shipper_create_request(request: &ShipperCreateRequest) -> Result<(),
     )?;
 
     Ok(())
+}
+
+const SHIPPER_IMPORT_MAX_ROWS: usize = 1_000;
+const SHIPPER_IMPORT_REQUIRED_HEADERS: &[&str] =
+    &["name", "status", "shipper_type", "owner", "primary_contact"];
+const SHIPPER_IMPORT_ALLOWED_HEADERS: &[&str] = &[
+    "name",
+    "legal_name",
+    "dba_name",
+    "status",
+    "status_reason",
+    "shipper_type",
+    "owner",
+    "primary_contact",
+    "primary_pickup_location",
+    "pickup_location",
+    "approved_pending_setup",
+    "linked_customer",
+    "linked_customers",
+    "contact_name",
+    "contact_email",
+    "contact_phone",
+    "contact_role",
+    "pickup_location_name",
+    "location_id",
+    "pickup_location_role",
+    "appointment_required",
+    "pickup_window_start",
+    "pickup_window_end",
+    "appointment_method",
+    "dock_count",
+    "default_customer",
+    "default_customer_id",
+    "default_origin",
+    "default_mode",
+    "notes",
+];
+
+async fn validate_shipper_import_csv(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    csv: &str,
+) -> Result<ShipperImportValidateResponse, &'static str> {
+    let rows = parse_shipper_import_csv(csv)?;
+    if rows.is_empty() {
+        return Err("shipper_import_csv_required");
+    }
+    if rows.len() == 1 {
+        return Err("shipper_import_rows_required");
+    }
+    if rows.len() - 1 > SHIPPER_IMPORT_MAX_ROWS {
+        return Err("shipper_import_row_limit_exceeded");
+    }
+
+    let headers = rows[0]
+        .iter()
+        .map(|header| shipper_import_header_token(header))
+        .collect::<Vec<_>>();
+    let header_map = shipper_import_header_map(&headers);
+    let mut errors = validate_shipper_import_headers(&headers, &header_map);
+    let mut normalized_names = Vec::new();
+    let mut linked_customer_refs = Vec::new();
+    let mut linked_location_ids = Vec::new();
+
+    for (index, row) in rows.iter().enumerate().skip(1) {
+        let row_number = index + 1;
+        if row.iter().all(|cell| cell.trim().is_empty()) {
+            continue;
+        }
+        validate_shipper_import_row(
+            row_number,
+            row,
+            &header_map,
+            &mut normalized_names,
+            &mut linked_customer_refs,
+            &mut linked_location_ids,
+            &mut errors,
+        );
+    }
+
+    let existing_names = shipper_import_existing_names(db, company_name, &normalized_names)
+        .await
+        .map_err(|_| "shipper_import_duplicate_lookup_failed")?;
+    for (row_number, name) in &normalized_names {
+        if existing_names.contains(name) {
+            errors.push(shipper_import_error(
+                *row_number,
+                "name",
+                "duplicate_shipper_name",
+            ));
+        }
+    }
+
+    let existing_customers =
+        shipper_import_existing_customers(db, company_name, &linked_customer_refs)
+            .await
+            .map_err(|_| "shipper_import_reference_lookup_failed")?;
+    for (row_number, customer_ref) in &linked_customer_refs {
+        if !existing_customers.contains(customer_ref) {
+            errors.push(shipper_import_error(
+                *row_number,
+                "linked_customers",
+                "invalid_shipper_import_linked_customer",
+            ));
+        }
+    }
+
+    let existing_locations =
+        shipper_import_existing_locations(db, company_name, &linked_location_ids)
+            .await
+            .map_err(|_| "shipper_import_reference_lookup_failed")?;
+    for (row_number, location_id) in &linked_location_ids {
+        if !existing_locations.contains(location_id) {
+            errors.push(shipper_import_error(
+                *row_number,
+                "location_id",
+                "invalid_shipper_import_location",
+            ));
+        }
+    }
+
+    let rejected_count = shipper_import_rejected_rows(&errors);
+    let data_rows = rows
+        .iter()
+        .skip(1)
+        .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+        .count();
+    let accepted_count = data_rows.saturating_sub(rejected_count);
+    let valid = errors.is_empty();
+
+    Ok(ShipperImportValidateResponse {
+        validation_only: true,
+        valid,
+        validation_token: valid.then(|| shipper_import_validation_token(csv)),
+        accepted_count,
+        rejected_count,
+        created_count: 0,
+        headers,
+        errors,
+    })
+}
+
+fn validate_shipper_import_headers(
+    headers: &[String],
+    header_map: &HashMap<String, usize>,
+) -> Vec<ShipperImportValidationError> {
+    let mut errors = Vec::new();
+    for required in SHIPPER_IMPORT_REQUIRED_HEADERS {
+        if !header_map.contains_key(*required) {
+            errors.push(shipper_import_error(
+                1,
+                required,
+                "shipper_import_missing_required_column",
+            ));
+        }
+    }
+    for header in headers {
+        if header.is_empty() {
+            errors.push(shipper_import_error(
+                1,
+                "header",
+                "shipper_import_blank_column",
+            ));
+        } else if !SHIPPER_IMPORT_ALLOWED_HEADERS.contains(&header.as_str()) {
+            errors.push(shipper_import_error(
+                1,
+                header,
+                "shipper_import_unknown_column",
+            ));
+        }
+    }
+    errors
+}
+
+fn validate_shipper_import_row(
+    row_number: usize,
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    normalized_names: &mut Vec<(usize, String)>,
+    linked_customer_refs: &mut Vec<(usize, String)>,
+    linked_location_ids: &mut Vec<(usize, Uuid)>,
+    errors: &mut Vec<ShipperImportValidationError>,
+) {
+    let request = shipper_import_create_request(row, header_map);
+    if let Err(error) = validate_shipper_create_request(&request) {
+        errors.push(shipper_import_error(
+            row_number,
+            shipper_import_error_field(error),
+            error,
+        ));
+    }
+
+    if let Some(name) = normalize_shipper_text(request.name.as_deref()) {
+        let normalized_name = name.trim().to_ascii_lowercase();
+        if normalized_names
+            .iter()
+            .any(|(_, existing)| existing == &normalized_name)
+        {
+            errors.push(shipper_import_error(
+                row_number,
+                "name",
+                "duplicate_import_shipper_name",
+            ));
+        }
+        normalized_names.push((row_number, normalized_name));
+    }
+
+    if let Some(email) = shipper_import_cell(row, header_map, "contact_email") {
+        if normalize_shipper_email(Some(&email)).is_err() {
+            errors.push(shipper_import_error(
+                row_number,
+                "contact_email",
+                "invalid_shipper_contact_email",
+            ));
+        }
+    }
+    if let Some(phone) = shipper_import_cell(row, header_map, "contact_phone") {
+        if normalize_shipper_phone(Some(&phone)).is_err() {
+            errors.push(shipper_import_error(
+                row_number,
+                "contact_phone",
+                "invalid_shipper_contact_phone",
+            ));
+        }
+    }
+    if let Some(role) = shipper_import_cell(row, header_map, "contact_role") {
+        if normalize_shipper_contact_role(Some(&role)).is_none() {
+            errors.push(shipper_import_error(
+                row_number,
+                "contact_role",
+                "invalid_shipper_contact_role",
+            ));
+        }
+    }
+
+    if let Some(role) = shipper_import_cell(row, header_map, "pickup_location_role") {
+        if normalize_shipper_pickup_location_role(Some(&role)).is_none() {
+            errors.push(shipper_import_error(
+                row_number,
+                "pickup_location_role",
+                "invalid_shipper_location_role",
+            ));
+        }
+    }
+    if let Some(appointment_required) = shipper_import_cell(row, header_map, "appointment_required")
+    {
+        if shipper_import_bool_value(&appointment_required).is_none() {
+            errors.push(shipper_import_error(
+                row_number,
+                "appointment_required",
+                "invalid_shipper_import_bool",
+            ));
+        }
+    }
+
+    let pickup_window_start = shipper_import_cell(row, header_map, "pickup_window_start");
+    let pickup_window_end = shipper_import_cell(row, header_map, "pickup_window_end");
+    let parsed_start = match pickup_window_start.as_deref() {
+        Some(value) => match normalize_shipper_rule_time(Some(value)) {
+            Ok(value) => value,
+            Err(error) => {
+                errors.push(shipper_import_error(
+                    row_number,
+                    "pickup_window_start",
+                    error,
+                ));
+                None
+            }
+        },
+        None => None,
+    };
+    let parsed_end = match pickup_window_end.as_deref() {
+        Some(value) => match normalize_shipper_rule_time(Some(value)) {
+            Ok(value) => value,
+            Err(error) => {
+                errors.push(shipper_import_error(row_number, "pickup_window_end", error));
+                None
+            }
+        },
+        None => None,
+    };
+    if let (Some(start), Some(end)) = (&parsed_start, &parsed_end) {
+        if shipper_rule_minutes(start) >= shipper_rule_minutes(end) {
+            errors.push(shipper_import_error(
+                row_number,
+                "pickup_window_end",
+                "invalid_shipper_pickup_rule_window",
+            ));
+        }
+    }
+
+    if let Some(method) = shipper_import_cell(row, header_map, "appointment_method") {
+        if normalize_shipper_appointment_method(Some(&method)).is_none() {
+            errors.push(shipper_import_error(
+                row_number,
+                "appointment_method",
+                "invalid_shipper_appointment_method",
+            ));
+        }
+    }
+    if let Some(dock_count) = shipper_import_cell(row, header_map, "dock_count") {
+        match dock_count.parse::<i32>() {
+            Ok(value) if (0..=999).contains(&value) => {}
+            _ => errors.push(shipper_import_error(
+                row_number,
+                "dock_count",
+                "invalid_shipper_access_dock_count",
+            )),
+        }
+    }
+    if let Some(default_mode) = shipper_import_cell(row, header_map, "default_mode") {
+        if normalize_shipper_load_default_mode(Some(&default_mode)).is_none() {
+            errors.push(shipper_import_error(
+                row_number,
+                "default_mode",
+                "invalid_shipper_load_default_mode",
+            ));
+        }
+    }
+    if let Some(default_customer_id) = shipper_import_cell(row, header_map, "default_customer_id") {
+        match Uuid::parse_str(&default_customer_id) {
+            Ok(id) if id != Uuid::nil() => {
+                linked_customer_refs.push((row_number, id.to_string().to_ascii_lowercase()));
+            }
+            _ => errors.push(shipper_import_error(
+                row_number,
+                "default_customer_id",
+                "invalid_shipper_import_linked_customer",
+            )),
+        }
+    }
+    if let Some(location_id) = shipper_import_cell(row, header_map, "location_id") {
+        match Uuid::parse_str(&location_id) {
+            Ok(id) if id != Uuid::nil() => linked_location_ids.push((row_number, id)),
+            _ => errors.push(shipper_import_error(
+                row_number,
+                "location_id",
+                "invalid_shipper_import_location",
+            )),
+        }
+    }
+
+    if let Ok(links) = normalize_shipper_customer_links(
+        request.linked_customer.as_deref(),
+        request.linked_customers.as_deref(),
+    ) {
+        for link in links {
+            linked_customer_refs.push((row_number, link.trim().to_ascii_lowercase()));
+        }
+    }
+    if let Some(default_customer) = shipper_import_cell(row, header_map, "default_customer") {
+        linked_customer_refs.push((row_number, default_customer.trim().to_ascii_lowercase()));
+    }
+}
+
+fn shipper_import_create_request(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+) -> ShipperCreateRequest {
+    ShipperCreateRequest {
+        name: shipper_import_cell(row, header_map, "name"),
+        legal_name: shipper_import_cell(row, header_map, "legal_name"),
+        dba_name: shipper_import_cell(row, header_map, "dba_name"),
+        status: shipper_import_cell(row, header_map, "status"),
+        status_reason: shipper_import_cell(row, header_map, "status_reason"),
+        shipper_type: shipper_import_cell(row, header_map, "shipper_type"),
+        owner: shipper_import_cell(row, header_map, "owner"),
+        primary_contact: shipper_import_cell(row, header_map, "primary_contact"),
+        primary_pickup_location: shipper_import_cell(row, header_map, "primary_pickup_location")
+            .or_else(|| shipper_import_cell(row, header_map, "pickup_location_name")),
+        pickup_location: shipper_import_cell(row, header_map, "pickup_location"),
+        approved_pending_setup: shipper_import_bool_cell(row, header_map, "approved_pending_setup"),
+        linked_customer: shipper_import_cell(row, header_map, "linked_customer"),
+        linked_customers: shipper_import_cell(row, header_map, "linked_customers"),
+        after_hours_contact: None,
+        pickup_instructions: None,
+        driver_facing_instructions: None,
+        internal_notes: shipper_import_cell(row, header_map, "notes"),
+    }
+}
+
+fn parse_shipper_import_csv(csv: &str) -> Result<Vec<Vec<String>>, &'static str> {
+    if csv.trim().is_empty() {
+        return Err("shipper_import_csv_required");
+    }
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut cell = String::new();
+    let mut chars = csv.chars().peekable();
+    let mut in_quotes = false;
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if in_quotes && chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => {
+                row.push(cell.trim().to_string());
+                cell.clear();
+            }
+            '\n' if !in_quotes => {
+                row.push(cell.trim_end_matches('\r').trim().to_string());
+                cell.clear();
+                rows.push(row);
+                row = Vec::new();
+            }
+            _ => cell.push(ch),
+        }
+    }
+    if in_quotes {
+        return Err("shipper_import_csv_quote_unclosed");
+    }
+    row.push(cell.trim_end_matches('\r').trim().to_string());
+    if row.iter().any(|cell| !cell.is_empty()) {
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn shipper_import_header_map(headers: &[String]) -> HashMap<String, usize> {
+    headers
+        .iter()
+        .enumerate()
+        .map(|(index, header)| (header.clone(), index))
+        .collect()
+}
+
+fn shipper_import_header_token(value: &str) -> String {
+    value
+        .trim()
+        .trim_start_matches('\u{feff}')
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+}
+
+fn shipper_import_cell(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    field: &str,
+) -> Option<String> {
+    header_map
+        .get(field)
+        .and_then(|index| row.get(*index))
+        .and_then(|value| normalize_shipper_text(Some(value)))
+}
+
+fn shipper_import_bool_cell(
+    row: &[String],
+    header_map: &HashMap<String, usize>,
+    field: &str,
+) -> bool {
+    shipper_import_cell(row, header_map, field)
+        .as_deref()
+        .and_then(shipper_import_bool_value)
+        .unwrap_or(false)
+}
+
+fn shipper_import_bool_value(value: &str) -> Option<bool> {
+    match normalize_shipper_token(Some(value))?.as_str() {
+        "true" | "yes" | "y" | "1" => Some(true),
+        "false" | "no" | "n" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn shipper_import_error(
+    row_number: usize,
+    field: &str,
+    code: &str,
+) -> ShipperImportValidationError {
+    ShipperImportValidationError {
+        row_number,
+        field: field.to_string(),
+        code: code.to_string(),
+    }
+}
+
+fn shipper_import_error_field(code: &str) -> &'static str {
+    match code {
+        "missing_shipper_name" | "duplicate_shipper_name" => "name",
+        "invalid_shipper_status" | "missing_shipper_status_reason" => "status",
+        "invalid_shipper_type" => "shipper_type",
+        "missing_shipper_owner" => "owner",
+        "missing_shipper_primary_contact" => "primary_contact",
+        "missing_shipper_pickup_location" => "primary_pickup_location",
+        "invalid_linked_customer" | "too_many_linked_customers" => "linked_customers",
+        _ => "row",
+    }
+}
+
+fn shipper_import_rejected_rows(errors: &[ShipperImportValidationError]) -> usize {
+    let mut rows = Vec::new();
+    for error in errors {
+        if error.row_number > 1 && !rows.contains(&error.row_number) {
+            rows.push(error.row_number);
+        }
+    }
+    rows.len()
+}
+
+fn shipper_import_validation_token(csv: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"shipper-import-v1:");
+    hasher.update(csv.as_bytes());
+    let digest = hasher.finalize();
+    hex::encode(digest)[..32].to_string()
+}
+
+async fn shipper_import_existing_names(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    normalized_names: &[(usize, String)],
+) -> Result<HashSet<String>, sqlx::Error> {
+    let names = normalized_names
+        .iter()
+        .map(|(_, name)| name.clone())
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return Ok(HashSet::new());
+    }
+
+    let rows = sqlx::query_scalar::<_, String>(
+        r#"
+        select lower(trim(name))
+        from shippers
+        where company_name = $1
+          and lower(trim(name)) = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(&names)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows.into_iter().collect())
+}
+
+async fn shipper_import_existing_customers(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    requested_refs: &[(usize, String)],
+) -> Result<HashSet<String>, sqlx::Error> {
+    let refs = requested_refs
+        .iter()
+        .map(|(_, value)| value.clone())
+        .collect::<Vec<_>>();
+    if refs.is_empty() {
+        return Ok(HashSet::new());
+    }
+
+    let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
+        r#"
+        select id::text as id,
+               lower(trim(name)) as name,
+               nullif(lower(trim(coalesce(external_ref, ''))), '') as external_ref
+        from customers
+        where company_name = $1
+          and (
+              lower(id::text) = any($2)
+              or lower(trim(name)) = any($2)
+              or lower(trim(coalesce(external_ref, ''))) = any($2)
+          )
+        "#,
+    )
+    .bind(company_name)
+    .bind(&refs)
+    .fetch_all(db)
+    .await?;
+
+    let mut resolved = HashSet::new();
+    for (id, name, external_ref) in rows {
+        resolved.insert(id.to_ascii_lowercase());
+        resolved.insert(name);
+        if let Some(external_ref) = external_ref {
+            resolved.insert(external_ref);
+        }
+    }
+    Ok(resolved)
+}
+
+async fn shipper_import_existing_locations(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    requested_ids: &[(usize, Uuid)],
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    let ids = requested_ids.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+
+    let rows = sqlx::query_scalar::<_, Uuid>(
+        r#"
+        select id
+        from locations
+        where company_name = $1
+          and id = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(&ids)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows.into_iter().collect())
 }
 
 fn normalize_shipper_update_request(
@@ -20130,6 +20803,117 @@ mod tests {
                 "missing shipper tasks route doc {expected}"
             );
         }
+    }
+
+    #[test]
+    fn shipper_import_validation_route_contract_is_validation_only_and_documented() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "\"/import/validate\"",
+            "post(validate_shipper_import)",
+            "ShipperImportValidateRequest",
+            "ShipperImportValidateResponse",
+            "ShipperImportValidationError",
+            "validate_shipper_import",
+            "validate_shipper_import_csv",
+            "parse_shipper_import_csv",
+            "shipper_import_existing_names",
+            "shipper_import_existing_customers",
+            "shipper_import_existing_locations",
+            "validation_only: true",
+            "created_count: 0",
+            "shipper_import_duplicate_lookup_failed",
+            "shipper_import_reference_lookup_failed",
+            "duplicate_import_shipper_name",
+            "duplicate_shipper_name",
+            "invalid_shipper_import_linked_customer",
+            "invalid_shipper_import_location",
+            "invalid_shipper_contact_email",
+            "invalid_shipper_pickup_rule_time",
+            "invalid_shipper_appointment_method",
+            "invalid_shipper_access_dock_count",
+            "invalid_shipper_load_default_mode",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing shipper import validation source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "GET  /api/shippers/:id/tasks",
+            "POST /api/shippers/import/validate",
+            "Shipper import validation",
+            "validation_only=true",
+            "created_count=0",
+            "row-level errors",
+            "duplicate_import_shipper_name",
+            "invalid_shipper_import_linked_customer",
+            "invalid_shipper_import_location",
+            "invalid_shipper_contact_email",
+            "invalid_shipper_pickup_rule_time",
+            "invalid_shipper_appointment_method",
+            "invalid_shipper_access_dock_count",
+            "invalid_shipper_load_default_mode",
+            "shipper_import_duplicate_lookup_failed",
+            "shipper_import_reference_lookup_failed",
+            "browser `/shippers/import`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing shipper import validation route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_import_csv_parser_handles_quotes_and_row_errors_without_creation() {
+        let csv = "name,status,shipper_type,owner,primary_contact,primary_pickup_location,linked_customers,contact_email,pickup_window_start,pickup_window_end,appointment_method,dock_count,default_mode\n\"Acme, Foods\",active,customer shipper,Ops,Dock Desk,Dallas Dock,Acme Customer,bad-email,25:00,08:00,unsupported,1000,ocean\n\"Acme, Foods\",active,customer shipper,Ops,Dock Desk,Dallas Dock,Acme Customer,ops@saber.test,07:00,08:00,email,4,truckload\n";
+        let rows = super::parse_shipper_import_csv(csv).unwrap();
+        assert_eq!(rows[1][0], "Acme, Foods");
+
+        let headers = rows[0]
+            .iter()
+            .map(|header| super::shipper_import_header_token(header))
+            .collect::<Vec<_>>();
+        let header_map = super::shipper_import_header_map(&headers);
+        let mut errors = super::validate_shipper_import_headers(&headers, &header_map);
+        let mut names = Vec::new();
+        let mut customer_refs = Vec::new();
+        let mut location_ids = Vec::new();
+        for (index, row) in rows.iter().enumerate().skip(1) {
+            super::validate_shipper_import_row(
+                index + 1,
+                row,
+                &header_map,
+                &mut names,
+                &mut customer_refs,
+                &mut location_ids,
+                &mut errors,
+            );
+        }
+
+        assert!(errors
+            .iter()
+            .any(|error| error.code == "invalid_shipper_contact_email"));
+        assert!(errors
+            .iter()
+            .any(|error| error.code == "invalid_shipper_pickup_rule_time"));
+        assert!(errors
+            .iter()
+            .any(|error| error.code == "invalid_shipper_appointment_method"));
+        assert!(errors
+            .iter()
+            .any(|error| error.code == "invalid_shipper_access_dock_count"));
+        assert!(errors
+            .iter()
+            .any(|error| error.code == "invalid_shipper_load_default_mode"));
+        assert!(errors
+            .iter()
+            .any(|error| error.code == "duplicate_import_shipper_name"));
+        assert_eq!(super::shipper_import_rejected_rows(&errors), 2);
     }
 
     #[test]
