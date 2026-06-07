@@ -7,6 +7,17 @@ pub const SEARCH_LOADS: &str = "search.loads";
 pub const SEARCH_NETWORK: &str = "search.network";
 pub const SEARCH_DOCUMENTS: &str = "search.documents";
 pub const SEARCH_ACCOUNTING: &str = "search.accounting";
+pub const FINANCE_ADMIN_FOUNDATION_CONTRACT_NAME: &str = "finance_admin_foundation_contract";
+pub const FINANCE_FOUNDATION_READ: &str = "finance.foundation.read";
+pub const FINANCE_FOUNDATION_WRITE: &str = "finance.foundation.write";
+pub const FINANCE_FOUNDATION_EXPORT: &str = "finance.foundation.export";
+pub const FINANCE_FOUNDATION_ADMIN: &str = "finance.foundation.admin";
+pub const FINANCE_FOUNDATION_CSRF_SCOPE: &str = "finance.v1";
+pub const ADMIN_FOUNDATION_READ: &str = "admin.foundation.read";
+pub const ADMIN_FOUNDATION_WRITE: &str = "admin.foundation.write";
+pub const ADMIN_FOUNDATION_EXPORT: &str = "admin.foundation.export";
+pub const ADMIN_FOUNDATION_ADMIN: &str = "admin.foundation.admin";
+pub const ADMIN_FOUNDATION_CSRF_SCOPE: &str = "admin.v1";
 pub const SABERTECH_ADMIN: &str = "sabertech.admin";
 pub const SABERTECH_ADMIN_ACCESS: &str = "sabertech.admin.access";
 pub const SABERTECH_LEADS_READ: &str = "sabertech.leads.read";
@@ -78,5 +89,34 @@ mod tests {
         assert!(has_permission(&user, SEARCH_LOADS));
         assert!(!has_permission(&user, SEARCH_NETWORK));
         assert!(!has_permission(&user, ""));
+    }
+
+    #[test]
+    fn finance_admin_foundation_permissions_are_declared_before_routes_ship() {
+        let source = include_str!("permissions.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            FINANCE_FOUNDATION_READ,
+            FINANCE_FOUNDATION_WRITE,
+            FINANCE_FOUNDATION_EXPORT,
+            FINANCE_FOUNDATION_ADMIN,
+            ADMIN_FOUNDATION_READ,
+            ADMIN_FOUNDATION_WRITE,
+            ADMIN_FOUNDATION_EXPORT,
+            ADMIN_FOUNDATION_ADMIN,
+            "finance.v1",
+            "admin.v1",
+            "finance_admin_foundation_contract",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing finance/admin foundation permission source {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing finance/admin foundation route docs {required}"
+            );
+        }
     }
 }

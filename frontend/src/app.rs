@@ -197,7 +197,9 @@ mod tests {
         assert!(is_public_route("/"));
         assert!(is_public_route("/login"));
         assert!(is_public_route("/signup"));
+        assert!(is_public_route("/saber-admin/login"));
         assert!(!is_public_route("/dashboard"));
+        assert!(!is_public_route("/saber-admin"));
         assert!(!is_public_route("/search"));
         assert!(!is_public_route("/loads/123"));
     }
@@ -207,6 +209,10 @@ mod tests {
         assert_eq!(protected_auth_redirect_target("/dashboard"), "/login");
         assert_eq!(protected_auth_redirect_target("/search?q=SBR"), "/login");
         assert_eq!(
+            protected_auth_redirect_target("/saber-admin"),
+            "/saber-admin/login"
+        );
+        assert_eq!(
             protected_auth_redirect_target("//evil.example/login"),
             "/login"
         );
@@ -215,11 +221,16 @@ mod tests {
 
 fn is_public_route(path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
-    matches!(path, "/" | "/login" | "/signup")
+    matches!(path, "/" | "/login" | "/signup" | "/saber-admin/login")
 }
 
-fn protected_auth_redirect_target(_path: &str) -> &'static str {
-    "/login"
+fn protected_auth_redirect_target(path: &str) -> &'static str {
+    let path = path.split('?').next().unwrap_or(path);
+    if path == "/saber-admin" || path.starts_with("/saber-admin/") {
+        "/saber-admin/login"
+    } else {
+        "/login"
+    }
 }
 
 #[allow(dead_code)]
@@ -285,6 +296,7 @@ fn ShellRoutes() -> impl IntoView {
                             <Route path="/" view=splash::SplashPage/>
                             <Route path="/login" view=login::LoginPage/>
                             <Route path="/signup" view=login::LoginPage/>
+                            <Route path="/saber-admin/login" view=login::LoginPage/>
                         </Routes>
                     </main>
                 }

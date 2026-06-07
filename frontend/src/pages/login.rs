@@ -8,23 +8,75 @@ use wasm_bindgen_futures::spawn_local;
 enum AuthMode {
     Login,
     Signup,
+    SaberAdmin,
 }
 
 fn auth_mode_from_path(path: &str) -> AuthMode {
     let path = path.split('?').next().unwrap_or(path);
-    if path == "/signup" {
-        AuthMode::Signup
-    } else {
-        AuthMode::Login
+    match path {
+        "/signup" => AuthMode::Signup,
+        "/saber-admin/login" => AuthMode::SaberAdmin,
+        _ => AuthMode::Login,
     }
 }
 
-fn post_auth_destination() -> &'static str {
-    "/dashboard"
+fn post_auth_destination(mode: AuthMode) -> &'static str {
+    match mode {
+        AuthMode::SaberAdmin => "/saber-admin",
+        AuthMode::Login | AuthMode::Signup => "/dashboard",
+    }
 }
 
 fn signup_privacy_policy_version() -> &'static str {
     "2026-06"
+}
+
+fn auth_access_links(mode: AuthMode) -> Vec<(&'static str, &'static str, bool)> {
+    vec![
+        ("Sign in", "/login", mode == AuthMode::Login),
+        ("Start trial", "/signup", mode == AuthMode::Signup),
+        (
+            "Saber Tech Admin",
+            "/saber-admin/login",
+            mode == AuthMode::SaberAdmin,
+        ),
+    ]
+}
+
+fn auth_eyebrow(mode: AuthMode) -> &'static str {
+    match mode {
+        AuthMode::Signup => "7 day free trial",
+        AuthMode::SaberAdmin => "Saber Tech access",
+        AuthMode::Login => "Secure access",
+    }
+}
+
+fn auth_heading(mode: AuthMode) -> &'static str {
+    match mode {
+        AuthMode::Signup => "Create account",
+        AuthMode::SaberAdmin => "Admin sign in",
+        AuthMode::Login => "Sign in",
+    }
+}
+
+fn auth_email_label(mode: AuthMode) -> &'static str {
+    match mode {
+        AuthMode::Signup => "Work email",
+        AuthMode::SaberAdmin => "Saber Tech email or username",
+        AuthMode::Login => "Email or username",
+    }
+}
+
+fn auth_submit_label(mode: AuthMode, loading: bool) -> &'static str {
+    if loading {
+        return "Working";
+    }
+
+    match mode {
+        AuthMode::Signup => "Start trial",
+        AuthMode::SaberAdmin => "Enter admin portal",
+        AuthMode::Login => "Sign in",
+    }
 }
 
 fn optional_signup_text(value: String) -> Option<String> {
@@ -61,11 +113,40 @@ mod tests {
         assert_eq!(auth_mode_from_path("/login"), AuthMode::Login);
         assert_eq!(auth_mode_from_path("/signup"), AuthMode::Signup);
         assert_eq!(auth_mode_from_path("/signup?plan=trial"), AuthMode::Signup);
+        assert_eq!(
+            auth_mode_from_path("/saber-admin/login"),
+            AuthMode::SaberAdmin
+        );
+        assert_eq!(
+            auth_mode_from_path("/saber-admin/login?source=auth"),
+            AuthMode::SaberAdmin
+        );
     }
 
     #[test]
-    fn successful_auth_lands_on_dashboard_not_splash() {
-        assert_eq!(post_auth_destination(), "/dashboard");
+    fn successful_auth_destinations_are_separate_for_operator_and_saber_admin() {
+        assert_eq!(post_auth_destination(AuthMode::Login), "/dashboard");
+        assert_eq!(post_auth_destination(AuthMode::Signup), "/dashboard");
+        assert_eq!(post_auth_destination(AuthMode::SaberAdmin), "/saber-admin");
+    }
+
+    #[test]
+    fn public_auth_screen_exposes_separate_saber_tech_admin_entry() {
+        let login_links = auth_access_links(AuthMode::Login);
+        assert!(login_links.contains(&("Saber Tech Admin", "/saber-admin/login", false)));
+
+        let admin_links = auth_access_links(AuthMode::SaberAdmin);
+        assert!(admin_links.contains(&("Saber Tech Admin", "/saber-admin/login", true)));
+        assert_eq!(auth_eyebrow(AuthMode::SaberAdmin), "Saber Tech access");
+        assert_eq!(auth_heading(AuthMode::SaberAdmin), "Admin sign in");
+        assert_eq!(
+            auth_email_label(AuthMode::SaberAdmin),
+            "Saber Tech email or username"
+        );
+        assert_eq!(
+            auth_submit_label(AuthMode::SaberAdmin, false),
+            "Enter admin portal"
+        );
     }
 
     #[test]
@@ -169,15 +250,16 @@ pub fn LoginPage() -> impl IntoView {
             match request.send().await {
                 Ok(response) if response.ok() => {
                     loading.set(false);
+                    let destination = post_auth_destination(current_mode);
                     #[cfg(target_arch = "wasm32")]
                     {
                         if let Some(window) = web_sys::window() {
-                            if window.location().assign(post_auth_destination()).is_ok() {
+                            if window.location().assign(destination).is_ok() {
                                 return;
                             }
                         }
                     }
-                    navigate(post_auth_destination(), Default::default());
+                    navigate(destination, Default::default());
                     return;
                 }
                 Ok(response) if response.status() == 409 => {
@@ -202,25 +284,21 @@ pub fn LoginPage() -> impl IntoView {
 
             <form class="login-panel" on:submit=submit>
                 <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
-                    <a
-                        class:active=move || mode() == AuthMode::Login
-                        href="/login"
-                        aria-selected=move || (mode() == AuthMode::Login).to_string()
-                    >
-                        "Sign in"
-                    </a>
-                    <a
-                        class:active=move || mode() == AuthMode::Signup
-                        href="/signup"
-                        aria-selected=move || (mode() == AuthMode::Signup).to_string()
-                    >
-                        "Start trial"
-                    </a>
+                    {move || auth_access_links(mode()).into_iter().map(|(label, href, active)| view! {
+                        <a
+                            class:active=active
+                            class:admin-access=href == "/saber-admin/login"
+                            href=href
+                            aria-selected=active.to_string()
+                        >
+                            {label}
+                        </a>
+                    }).collect_view()}
                 </div>
 
                 <div>
-                    <p class="eyebrow">{move || if mode() == AuthMode::Signup { "7 day free trial" } else { "Secure access" }}</p>
-                    <h1>{move || if mode() == AuthMode::Signup { "Create account" } else { "Sign in" }}</h1>
+                    <p class="eyebrow">{move || auth_eyebrow(mode())}</p>
+                    <h1>{move || auth_heading(mode())}</h1>
                 </div>
 
                 {move || (mode() == AuthMode::Signup).then(|| view! {
@@ -259,7 +337,7 @@ pub fn LoginPage() -> impl IntoView {
                 })}
 
                 <label>
-                    <span>{move || if mode() == AuthMode::Signup { "Work email" } else { "Email or username" }}</span>
+                    <span>{move || auth_email_label(mode())}</span>
                     <input
                         name="email"
                         type="text"
@@ -319,15 +397,7 @@ pub fn LoginPage() -> impl IntoView {
                 })}
 
                 <button class="primary-action" type="submit" disabled=move || loading.get()>
-                    {move || {
-                        if loading.get() {
-                            "Working"
-                        } else if mode() == AuthMode::Signup {
-                            "Start trial"
-                        } else {
-                            "Sign in"
-                        }
-                    }}
+                    {move || auth_submit_label(mode(), loading.get())}
                 </button>
             </form>
         </section>

@@ -26,7 +26,10 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), MigrateError> {
     MIGRATOR.run(pool).await
 }
 
-pub async fn activate_developer_admin(pool: &PgPool, password: &str) -> Result<(), sqlx::Error> {
+pub async fn activate_seeded_sabertech_admin(
+    pool: &PgPool,
+    password: &str,
+) -> Result<(), sqlx::Error> {
     let password_hash = hash_password(password).map_err(sqlx::Error::Decode)?;
 
     sqlx::query(
@@ -421,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn auth_registration_migration_seeds_disabled_developer_admin() {
+    fn auth_registration_migration_seeds_disabled_sabertech_admin() {
         let migration =
             include_str!("../migrations/0009_auth_registration.sql").to_ascii_lowercase();
 
@@ -429,8 +432,38 @@ mod tests {
         assert!(migration.contains("add column if not exists phone"));
         assert!(migration.contains("add column if not exists trial_expires_at"));
         assert!(migration.contains("'admin'"));
-        assert!(migration.contains("true"));
-        assert!(migration.contains("search_admin"));
+        assert!(migration.contains("'saber tech internal'"));
+        assert!(migration.contains("disabled = true"));
+        assert!(migration.contains("$argon2id$"));
+        assert!(!migration.contains("search_admin"));
+        assert!(!migration.contains("sabertech_admin_password"));
+    }
+
+    #[test]
+    fn sabertech_admin_seed_contract_uses_internal_role_hash_and_route_docs() {
+        let auth_migration =
+            include_str!("../migrations/0009_auth_registration.sql").to_ascii_lowercase();
+        let permission_migration =
+            include_str!("../migrations/0282_saber_admin_security_permissions.sql")
+                .to_ascii_lowercase();
+        let route_docs = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        assert!(auth_migration.contains("'admin'"));
+        assert!(auth_migration.contains("'saber tech internal'"));
+        assert!(auth_migration.contains("disabled = true"));
+        assert!(auth_migration.contains("$argon2id$"));
+        assert!(!auth_migration.contains("sabertech_admin_password"));
+        assert!(!auth_migration.contains("dev_admin_password"));
+
+        assert!(permission_migration.contains("'sabertech_admin'"));
+        assert!(permission_migration.contains("sabertech.admin.access"));
+        assert!(permission_migration.contains("sabertech.leads.read"));
+        assert!(permission_migration.contains("where users.email = 'admin'"));
+        assert!(!permission_migration.contains("where roles.name = 'search_admin'"));
+
+        assert!(route_docs.contains("sabertech_admin_password"));
+        assert!(route_docs.contains("seeded admin password"));
+        assert!(route_docs.contains("no plaintext"));
     }
 
     #[test]

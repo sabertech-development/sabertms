@@ -1873,6 +1873,7 @@ mod tests {
                 code_engine_app_name: None,
                 code_engine_project: None,
                 code_engine_region: None,
+                sabertech_admin_password: None,
                 dev_admin_password: None,
             },
             db: None,

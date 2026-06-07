@@ -14968,12 +14968,30 @@ pub fn LtlOrdersPage() -> impl IntoView {
                     <p class="eyebrow">"Operations"</p>
                     <h1>"LTL Orders"</h1>
                 </div>
-                <a class="primary-action" href=LTL_ORDER_INTAKE_BROWSER_ROUTE>"New Order"</a>
+                <div class="ltl-orders-page-actions" aria-label="LTL page actions">
+                    <a class="secondary-action" href="/ltl-orders">"Refresh"</a>
+                    <a class="secondary-action" href=ltl_order_bulk_export_route()>"Export"</a>
+                    <a class="primary-action" href=LTL_ORDER_INTAKE_BROWSER_ROUTE>"New Order"</a>
+                </div>
             </header>
 
             <section class="feature-layout ltl-orders-layout">
                 <section class="work-area ltl-orders-work-area">
-                    <nav class="queue-tabs" aria-label="LTL order queues">
+                    <div class="ltl-orders-command-header">
+                        <div>
+                            <p class="eyebrow">"Queue"</p>
+                            <h2>"Order Desk"</h2>
+                            <p>"Manage LTL orders, pickups, exceptions, documents, and billing holds."</p>
+                        </div>
+                        <div class="ltl-orders-command-summary" aria-label="LTL order summary">
+                            <span>"Orders"</span>
+                            <strong>"0"</strong>
+                            <span>"Open exceptions"</span>
+                            <strong>"0"</strong>
+                        </div>
+                    </div>
+
+                    <nav class="ltl-primary-tabs" aria-label="LTL order queues">
                         {TABS.iter().enumerate().map(|(index, tab)| view! {
                             <button type="button" class:active=move || index == 0>{*tab}</button>
                         }).collect_view()}
@@ -14983,25 +15001,27 @@ pub fn LtlOrdersPage() -> impl IntoView {
                         {ltl_order_default_saved_views().into_iter().map(|saved_view| {
                             let href = ltl_order_saved_view_href(&saved_view);
                             view! {
-                                <a href=href>{saved_view.label}</a>
+                                <a class="ltl-view-chip" href=href>{saved_view.label}</a>
                             }
                         }).collect_view()}
                     </nav>
 
-                    <div class="ltl-bulk-actions" aria-label="LTL bulk actions">
-                        <span>{format!("Bulk route: {}", ltl_order_bulk_actions_route())}</span>
-                        <button type="button" data-bulk-action="assign_owner">"Assign Owner"</button>
-                        <button type="button" data-bulk-action="request_tracking">"Request Tracking"</button>
-                        <a href=ltl_order_bulk_export_route() data-bulk-action="export">"Export"</a>
-                        <a href=ltl_order_bulk_print_route() data-bulk-action="print_labels_bol">"Print Labels/BOL"</a>
-                        <button type="button" data-bulk-action="update_status">"Update Status"</button>
-                        <button type="button" data-bulk-action="archive">"Archive"</button>
+                    <div class="ltl-bulk-toolbar" aria-label="LTL bulk actions">
+                        <span>"0 selected"</span>
+                        <div>
+                            <button type="button" data-bulk-action="assign_owner">"Assign Owner"</button>
+                            <button type="button" data-bulk-action="request_tracking">"Request Tracking"</button>
+                            <a href=ltl_order_bulk_export_route() data-bulk-action="export">"Export"</a>
+                            <a href=ltl_order_bulk_print_route() data-bulk-action="print_labels_bol">"Print Labels/BOL"</a>
+                            <button type="button" data-bulk-action="update_status">"Update Status"</button>
+                            <button type="button" data-bulk-action="archive">"Archive"</button>
+                        </div>
                     </div>
 
                     <div class="grid-header">
                         <div>
                             <h2>"LTL Orders"</h2>
-                            <p class="ltl-orders-route-note">{move || format!("Data route: {}", ltl_order_search_route(&current_filters.get()))}</p>
+                            <p class="ltl-orders-section-note">"Orders matching the current view and filters."</p>
                         </div>
                         <div class="grid-tools">
                             <button type="button">"Columns"</button>
@@ -15053,7 +15073,7 @@ pub fn LtlOrdersPage() -> impl IntoView {
                             <tbody>
                                 <tr>
                                     <td colspan=LTL_ORDER_COLUMNS.len().to_string() class="empty-row ltl-orders-empty-row">
-                                        "No LTL orders returned"
+                                        "No LTL orders match this view."
                                     </td>
                                 </tr>
                             </tbody>
@@ -15061,7 +15081,11 @@ pub fn LtlOrdersPage() -> impl IntoView {
                     </div>
                 </section>
 
-                <aside class="inspector ltl-orders-inspector" aria-label="LTL order inspector"></aside>
+                <aside class="inspector ltl-orders-inspector" aria-label="LTL order inspector">
+                    <p class="eyebrow">"Inspector"</p>
+                    <h2>"No selection"</h2>
+                    <p>"Select an LTL order to review shipment details, documents, tracking, claims, and billing readiness."</p>
+                </aside>
             </section>
         </section>
     }
@@ -15821,6 +15845,23 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ltl_orders_visual_shell_keeps_operator_view_clean() {
+        let source = include_str!("ltl_orders.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(!source.contains(&format!("{} route:", "Data")));
+        assert!(!source.contains(&format!("{} route:", "Bulk")));
+        assert!(source.contains("ltl-orders-command-header"));
+        assert!(source.contains("ltl-view-chip"));
+        assert!(source.contains("ltl-bulk-toolbar"));
+        assert!(source.contains("Select an LTL order"));
+        assert!(styles.contains(".ltl-orders-command-header"));
+        assert!(styles.contains(".ltl-view-chip"));
+        assert!(styles.contains(".ltl-bulk-toolbar"));
+        assert!(styles.contains(".ltl-orders-inspector"));
+    }
 
     #[test]
     fn ltl_order_table_contract_covers_task_one_columns_and_sorts() {

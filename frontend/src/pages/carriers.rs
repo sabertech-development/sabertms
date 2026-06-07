@@ -219,6 +219,21 @@ struct CarrierLifecycleBlockedTransition {
     recovery_route: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierApprovalMatrixRule {
+    rule_key: &'static str,
+    carrier_type: &'static str,
+    risk_level: &'static str,
+    compliance_state: &'static str,
+    insurance_state: &'static str,
+    customer_restriction: &'static str,
+    payment_profile_state: &'static str,
+    approver_role: &'static str,
+    owner_queue: &'static str,
+    unauthorized_error: &'static str,
+    audit_operation: &'static str,
+}
+
 fn carrier_browser_support_checks() -> &'static [CarrierBrowserSupportCheck] {
     &[
         CarrierBrowserSupportCheck {
@@ -1661,6 +1676,141 @@ fn carrier_lifecycle_blocked_transitions() -> &'static [CarrierLifecycleBlockedT
             stable_error: "carrier_lifecycle_active_prerequisites_missing",
             reason: "inactive carriers need restore reason plus clear compliance, insurance, authority, and approval evidence",
             recovery_route: "POST /api/carriers/:id/restore",
+        },
+    ]
+}
+
+fn carrier_approval_matrix_rules() -> &'static [CarrierApprovalMatrixRule] {
+    &[
+        CarrierApprovalMatrixRule {
+            rule_key: "standard_low_risk_clear",
+            carrier_type: "standard",
+            risk_level: "low",
+            compliance_state: "clear",
+            insurance_state: "clear",
+            customer_restriction: "none",
+            payment_profile_state: "verified",
+            approver_role: "carrier operations owner",
+            owner_queue: "carrier-operations-approval",
+            unauthorized_error: "carrier_approval_matrix_unauthorized_approval",
+            audit_operation: "carrier_approval_matrix_decision",
+        },
+        CarrierApprovalMatrixRule {
+            rule_key: "new_carrier_medium_risk",
+            carrier_type: "new",
+            risk_level: "medium",
+            compliance_state: "clear",
+            insurance_state: "clear",
+            customer_restriction: "none",
+            payment_profile_state: "verified",
+            approver_role: "carrier sales manager",
+            owner_queue: "carrier-sales-approval",
+            unauthorized_error: "carrier_approval_matrix_unauthorized_approval",
+            audit_operation: "carrier_approval_matrix_decision",
+        },
+        CarrierApprovalMatrixRule {
+            rule_key: "compliance_review_required",
+            carrier_type: "any",
+            risk_level: "any",
+            compliance_state: "review",
+            insurance_state: "clear",
+            customer_restriction: "none",
+            payment_profile_state: "verified",
+            approver_role: "compliance owner",
+            owner_queue: "carrier-compliance-approval",
+            unauthorized_error: "carrier_approval_matrix_compliance_approval_required",
+            audit_operation: "carrier_approval_matrix_compliance_decision",
+        },
+        CarrierApprovalMatrixRule {
+            rule_key: "compliance_hold_blocked",
+            carrier_type: "any",
+            risk_level: "any",
+            compliance_state: "hold",
+            insurance_state: "any",
+            customer_restriction: "any",
+            payment_profile_state: "any",
+            approver_role: "compliance owner",
+            owner_queue: "carrier-compliance-approval",
+            unauthorized_error: "carrier_approval_matrix_compliance_hold_blocks_approval",
+            audit_operation: "carrier_approval_matrix_blocked_decision",
+        },
+        CarrierApprovalMatrixRule {
+            rule_key: "insurance_review_required",
+            carrier_type: "any",
+            risk_level: "any",
+            compliance_state: "clear",
+            insurance_state: "review",
+            customer_restriction: "none",
+            payment_profile_state: "verified",
+            approver_role: "insurance owner",
+            owner_queue: "carrier-insurance-approval",
+            unauthorized_error: "carrier_approval_matrix_insurance_approval_required",
+            audit_operation: "carrier_approval_matrix_insurance_decision",
+        },
+        CarrierApprovalMatrixRule {
+            rule_key: "insurance_hold_blocked",
+            carrier_type: "any",
+            risk_level: "any",
+            compliance_state: "any",
+            insurance_state: "hold",
+            customer_restriction: "any",
+            payment_profile_state: "any",
+            approver_role: "insurance owner",
+            owner_queue: "carrier-insurance-approval",
+            unauthorized_error: "carrier_approval_matrix_insurance_hold_blocks_approval",
+            audit_operation: "carrier_approval_matrix_blocked_decision",
+        },
+        CarrierApprovalMatrixRule {
+            rule_key: "customer_restricted_carrier",
+            carrier_type: "any",
+            risk_level: "medium",
+            compliance_state: "clear",
+            insurance_state: "clear",
+            customer_restriction: "restricted",
+            payment_profile_state: "verified",
+            approver_role: "customer operations owner",
+            owner_queue: "customer-carrier-restriction-approval",
+            unauthorized_error: "carrier_approval_matrix_customer_restriction_approval_required",
+            audit_operation: "carrier_approval_matrix_customer_restriction_decision",
+        },
+        CarrierApprovalMatrixRule {
+            rule_key: "payment_profile_unverified",
+            carrier_type: "any",
+            risk_level: "any",
+            compliance_state: "clear",
+            insurance_state: "clear",
+            customer_restriction: "none",
+            payment_profile_state: "unverified",
+            approver_role: "accounting owner",
+            owner_queue: "carrier-accounting-approval",
+            unauthorized_error: "carrier_approval_matrix_payment_profile_approval_required",
+            audit_operation: "carrier_approval_matrix_payment_decision",
+        },
+        CarrierApprovalMatrixRule {
+            rule_key: "high_risk_or_claims",
+            carrier_type: "any",
+            risk_level: "high",
+            compliance_state: "clear",
+            insurance_state: "clear",
+            customer_restriction: "none",
+            payment_profile_state: "verified",
+            approver_role: "risk owner",
+            owner_queue: "carrier-risk-approval",
+            unauthorized_error: "carrier_approval_matrix_risk_approval_required",
+            audit_operation: "carrier_approval_matrix_risk_decision",
+        },
+        CarrierApprovalMatrixRule {
+            rule_key: "do_not_use_reactivation",
+            carrier_type: "any",
+            risk_level: "critical",
+            compliance_state: "review",
+            insurance_state: "review",
+            customer_restriction: "restricted",
+            payment_profile_state: "review",
+            approver_role: "executive approver",
+            owner_queue: "carrier-executive-approval",
+            unauthorized_error: "carrier_approval_matrix_executive_approval_required",
+            audit_operation: "carrier_approval_matrix_executive_decision",
         },
     ]
 }
@@ -5856,6 +6006,87 @@ mod tests {
             assert!(transition.stable_error.starts_with("carrier_lifecycle_"));
             assert!(!transition.reason.trim().is_empty());
             assert!(!transition.recovery_route.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn carrier_approval_matrix_contract_routes_approvals_prevents_unauthorized_and_audits_changes()
+    {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let rules = carrier_approval_matrix_rules();
+
+        for required in [
+            "standard_low_risk_clear",
+            "new_carrier_medium_risk",
+            "compliance_review_required",
+            "compliance_hold_blocked",
+            "insurance_review_required",
+            "insurance_hold_blocked",
+            "customer_restricted_carrier",
+            "payment_profile_unverified",
+            "high_risk_or_claims",
+            "do_not_use_reactivation",
+        ] {
+            assert!(
+                rules.iter().any(|rule| rule.rule_key == required),
+                "missing carrier approval matrix rule {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing carrier approval matrix source token {required}"
+            );
+        }
+
+        for required in [
+            "CarrierApprovalMatrixRule",
+            "carrier_approval_matrix_rules",
+            "carrier_type",
+            "risk_level",
+            "compliance_state",
+            "insurance_state",
+            "customer_restriction",
+            "payment_profile_state",
+            "approver_role",
+            "owner_queue",
+            "unauthorized_error",
+            "audit_operation",
+            "carrier_approval_matrix_unauthorized_approval",
+            "carrier_approval_matrix_compliance_approval_required",
+            "carrier_approval_matrix_insurance_approval_required",
+            "carrier_approval_matrix_customer_restriction_approval_required",
+            "carrier_approval_matrix_payment_profile_approval_required",
+            "carrier_approval_matrix_risk_approval_required",
+            "carrier_approval_matrix_executive_approval_required",
+            "carrier_approval_matrix_decision",
+            "docs/carriers-approval-matrix.md",
+            "scripts/carriers-approval-matrix-check.ps1",
+            "GET /api/carriers/:id/approval",
+            "POST /api/carriers/:id/approval",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier approval matrix source contract {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier approval matrix route contract {required}"
+            );
+        }
+
+        for rule in rules {
+            assert!(!rule.carrier_type.trim().is_empty());
+            assert!(!rule.risk_level.trim().is_empty());
+            assert!(!rule.compliance_state.trim().is_empty());
+            assert!(!rule.insurance_state.trim().is_empty());
+            assert!(!rule.customer_restriction.trim().is_empty());
+            assert!(!rule.payment_profile_state.trim().is_empty());
+            assert!(!rule.approver_role.trim().is_empty());
+            assert!(!rule.owner_queue.trim().is_empty());
+            assert!(rule
+                .unauthorized_error
+                .starts_with("carrier_approval_matrix_"));
+            assert!(rule.audit_operation.starts_with("carrier_approval_matrix_"));
         }
     }
 

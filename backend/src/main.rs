@@ -49,10 +49,10 @@ async fn main() {
                 .expect("run configured database migrations");
         }
     }
-    if let (Some(pool), Some(password)) = (&db, config.dev_admin_password.as_deref()) {
-        db::activate_developer_admin(pool, password)
+    if let (Some(pool), Some(password)) = (&db, config.seeded_sabertech_admin_password()) {
+        db::activate_seeded_sabertech_admin(pool, password)
             .await
-            .expect("activate developer admin account");
+            .expect("activate seeded Saber Tech admin account");
     }
 
     let state = AppState {

@@ -10,6 +10,20 @@ pub struct PageSpec {
     pub inspector: &'static [&'static str],
 }
 
+pub const FINANCE_ADMIN_SHELL_CONTRACT_POINTS: &[&str] = &[
+    "command header",
+    "search/filter bar",
+    "saved views",
+    "route-backed table",
+    "right inspector",
+    "loading state",
+    "empty state",
+    "error state",
+    "permission state",
+    "export controls",
+    "no visible raw route/debug text",
+];
+
 #[component]
 pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
     view! {
@@ -68,5 +82,35 @@ pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
                 </aside>
             </section>
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finance_admin_shared_shell_contract_is_documented_and_safe() {
+        let route_docs = include_str!("../../apiroutes.md");
+
+        for required in FINANCE_ADMIN_SHELL_CONTRACT_POINTS {
+            assert!(
+                route_docs.contains(required),
+                "missing Finance/Admin shell contract point {required}"
+            );
+        }
+
+        let source = include_str!("page_frame.rs");
+        for forbidden in [
+            format!("{} route:", "Data"),
+            format!("{} route:", "Bulk"),
+            format!("{} route:", "Create"),
+            format!("{}{}", "api", "/"),
+        ] {
+            assert!(
+                !source.contains(&forbidden),
+                "shared Finance/Admin shell must not expose {forbidden}"
+            );
+        }
     }
 }

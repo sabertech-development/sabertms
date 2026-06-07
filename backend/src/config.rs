@@ -20,6 +20,7 @@ pub struct AppConfig {
     pub code_engine_app_name: Option<String>,
     pub code_engine_project: Option<String>,
     pub code_engine_region: Option<String>,
+    pub sabertech_admin_password: Option<String>,
     pub dev_admin_password: Option<String>,
 }
 
@@ -96,10 +97,19 @@ impl AppConfig {
             code_engine_region: env::var("CODE_ENGINE_REGION")
                 .ok()
                 .and_then(optional_env_value),
+            sabertech_admin_password: env::var("SABERTECH_ADMIN_PASSWORD")
+                .ok()
+                .and_then(optional_env_value),
             dev_admin_password: env::var("DEV_ADMIN_PASSWORD")
                 .ok()
                 .and_then(optional_env_value),
         }
+    }
+
+    pub fn seeded_sabertech_admin_password(&self) -> Option<&str> {
+        self.sabertech_admin_password
+            .as_deref()
+            .or(self.dev_admin_password.as_deref())
     }
 
     pub fn validate_dashboard_startup(&self) -> Result<(), Vec<ConfigValidationError>> {
@@ -152,11 +162,20 @@ impl AppConfig {
             });
         }
 
+        if let Some(password) = self.sabertech_admin_password.as_deref() {
+            if password.trim().len() < 12 {
+                errors.push(ConfigValidationError {
+                    key: "SABERTECH_ADMIN_PASSWORD",
+                    message: "Saber Tech admin bootstrap password must be at least 12 characters",
+                });
+            }
+        }
+
         if let Some(password) = self.dev_admin_password.as_deref() {
             if password.trim().len() < 8 {
                 errors.push(ConfigValidationError {
                     key: "DEV_ADMIN_PASSWORD",
-                    message: "developer admin bootstrap password must be at least 8 characters",
+                    message: "legacy admin bootstrap password must be at least 8 characters",
                 });
             }
         }
@@ -254,6 +273,18 @@ impl AppConfig {
             });
         }
 
+        match self.sabertech_admin_password.as_deref().map(str::trim) {
+            Some(password) if password.len() >= 12 => {}
+            Some(_) => errors.push(ConfigValidationError {
+                key: "SABERTECH_ADMIN_PASSWORD",
+                message: "Saber Tech admin bootstrap password must be at least 12 characters",
+            }),
+            None => errors.push(ConfigValidationError {
+                key: "SABERTECH_ADMIN_PASSWORD",
+                message: "Saber Tech admin bootstrap password is required",
+            }),
+        }
+
         for (key, value) in [
             ("CODE_ENGINE_APP_NAME", self.code_engine_app_name.as_deref()),
             ("CODE_ENGINE_PROJECT", self.code_engine_project.as_deref()),
@@ -347,6 +378,7 @@ mod tests {
             code_engine_app_name: None,
             code_engine_project: None,
             code_engine_region: None,
+            sabertech_admin_password: None,
             dev_admin_password: None,
         };
 
@@ -386,6 +418,26 @@ mod tests {
         env::remove_var("DEV_ADMIN_PASSWORD");
 
         assert_eq!(config.dev_admin_password.as_deref(), Some("dev-secret"));
+    }
+
+    #[test]
+    fn reads_sabertech_admin_password_before_legacy_developer_password() {
+        env::set_var("SABERTECH_ADMIN_PASSWORD", "sabertech-secret");
+        env::set_var("DEV_ADMIN_PASSWORD", "legacy-secret");
+
+        let config = AppConfig::from_env();
+
+        env::remove_var("SABERTECH_ADMIN_PASSWORD");
+        env::remove_var("DEV_ADMIN_PASSWORD");
+
+        assert_eq!(
+            config.sabertech_admin_password.as_deref(),
+            Some("sabertech-secret")
+        );
+        assert_eq!(
+            config.seeded_sabertech_admin_password(),
+            Some("sabertech-secret")
+        );
     }
 
     #[test]
@@ -429,6 +481,7 @@ mod tests {
             code_engine_app_name: Some("sabertms".to_string()),
             code_engine_project: Some("atmp-os".to_string()),
             code_engine_region: Some("us-south".to_string()),
+            sabertech_admin_password: Some("strong-admin-password".to_string()),
             dev_admin_password: Some("strong-password".to_string()),
         };
 
@@ -454,6 +507,7 @@ mod tests {
             code_engine_app_name: None,
             code_engine_project: None,
             code_engine_region: None,
+            sabertech_admin_password: Some("short".to_string()),
             dev_admin_password: Some("short".to_string()),
         };
 
@@ -468,6 +522,7 @@ mod tests {
                 "RUN_MIGRATIONS",
                 "COOKIE_SECURE",
                 "LOADBOARD_BASE_URL",
+                "SABERTECH_ADMIN_PASSWORD",
                 "DEV_ADMIN_PASSWORD"
             ]
         );
@@ -497,6 +552,7 @@ mod tests {
             code_engine_app_name: Some("sabertms".to_string()),
             code_engine_project: Some("atmp-os".to_string()),
             code_engine_region: Some("us-south".to_string()),
+            sabertech_admin_password: Some("strong-admin-password".to_string()),
             dev_admin_password: None,
         };
 
@@ -522,6 +578,7 @@ mod tests {
             code_engine_app_name: None,
             code_engine_project: None,
             code_engine_region: None,
+            sabertech_admin_password: None,
             dev_admin_password: None,
         };
 
@@ -540,6 +597,7 @@ mod tests {
                 "DATABASE_SECRET_REF",
                 "SESSION_SECRET_REF",
                 "STLOADS_SECRET_REF",
+                "SABERTECH_ADMIN_PASSWORD",
                 "CODE_ENGINE_APP_NAME",
                 "CODE_ENGINE_PROJECT",
                 "CODE_ENGINE_REGION"
@@ -570,6 +628,7 @@ mod tests {
             code_engine_app_name: Some("sabertms".to_string()),
             code_engine_project: Some("atmp-os".to_string()),
             code_engine_region: Some("us-south".to_string()),
+            sabertech_admin_password: Some("strong-admin-password".to_string()),
             dev_admin_password: None,
         };
 

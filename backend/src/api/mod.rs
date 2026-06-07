@@ -24,6 +24,7 @@ pub mod dashboard;
 pub mod dashboard_types;
 pub mod document_templates;
 pub mod documents;
+pub mod finance_admin_foundation;
 pub mod invoices;
 pub mod loadboard;
 pub mod locations;
@@ -1495,6 +1496,7 @@ mod route_integration_tests {
                 code_engine_app_name: None,
                 code_engine_project: None,
                 code_engine_region: None,
+                sabertech_admin_password: None,
                 dev_admin_password: None,
             },
             db: None,
