@@ -7,13 +7,19 @@ insert into users (id, email, display_name, password_hash, disabled, company_nam
 values (
     '00000000-0000-0000-0000-000000000001',
     'admin',
-    'Saber Tech Admin',
+    'Developer Admin',
     '$argon2id$v=19$m=19456,t=2,p=1$disableddeveloperadmin$invaliddeveloperadminhash',
     true,
-    'Saber Tech Internal'
+    'Saber TMS Development'
 )
 on conflict (email) do update
 set display_name = excluded.display_name,
     company_name = excluded.company_name,
-    disabled = true,
     updated_at = now();
+
+insert into user_roles (user_id, role_id)
+select users.id, roles.id
+from users
+join roles on roles.name = 'search_admin'
+where users.email = 'admin'
+on conflict (user_id, role_id) do nothing;

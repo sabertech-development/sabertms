@@ -30,7 +30,7 @@ Session gate: GET /api/auth/session
 Sign-in separation: /saber-admin/login uses the public auth shell and sends successful Saber Tech employee sign-in to /saber-admin, while /login and /signup continue to send ordinary TMS users to /dashboard
 Visibility: hidden from ordinary customer, carrier, operator, and trial users unless the session includes sabertech.admin.access
 Direct-route denial: non-admin users receive a generic Page unavailable state without admin route details
-Bootstrap migration: backend/migrations/0282_saber_admin_security_permissions.sql creates the dedicated sabertech_admin role, grants explicit Saber Tech permissions, and assigns the disabled seeded admin account to that role
+Bootstrap migration: backend/migrations/0288_sabertech_admin_role_boundary.sql creates the dedicated sabertech_admin role, grants explicit Saber Tech permissions, removes Saber Tech permissions from the legacy search_admin role, and assigns the disabled seeded admin account to the dedicated role
 ```
 
 Implemented Saber Tech admin API route ownership:
