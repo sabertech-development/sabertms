@@ -11,7 +11,7 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 use uuid::Uuid;
 
 use crate::{
@@ -32,6 +32,7 @@ const ASSET_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
 const ASSET_IDEMPOTENCY_TTL_HOURS: i32 = 24;
 const ASSET_CSRF_HEADER: &str = "x-sabertms-csrf";
 const ASSET_CSRF_TOKEN: &str = "assets.v1";
+const ASSET_METRICS_LOG_TARGET: &str = "saber_tms.assets.metrics";
 const ASSET_AUDIT_MUTATION_ROUTES: &[&str] = &[
     "GET /api/assets/export",
     "POST /api/assets",
@@ -61,6 +62,76 @@ const ASSET_AUDIT_MUTATION_ROUTES: &[&str] = &[
 
 tokio::task_local! {
     static ASSET_AUDIT_IDEMPOTENCY_KEY: Option<String>;
+}
+
+struct AssetMetricContract {
+    name: &'static str,
+    description: &'static str,
+    unit: &'static str,
+    threshold: &'static str,
+    runbook_anchor: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct AssetMetricSample {
+    name: String,
+    route: String,
+    operation: String,
+    company: Option<String>,
+    value: i64,
+    unit: String,
+    tags: Value,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct AssetMonitoringAlertPolicy {
+    signal: &'static str,
+    metric: &'static str,
+    owner: &'static str,
+    severity: &'static str,
+    threshold: &'static str,
+    response_steps: &'static [&'static str],
+    routes: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AssetPerformanceBudget {
+    budget_key: &'static str,
+    route: &'static str,
+    operation: &'static str,
+    surface: &'static str,
+    p95_ms: u16,
+    p99_ms: u16,
+    expected_record_volume: &'static str,
+    query_plan_required: bool,
+    block_release_when_budget_missed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AssetQueryPlanVerification {
+    budget_key: &'static str,
+    route: &'static str,
+    verification: &'static str,
+    expected_plan: &'static str,
+    required_indexes: &'static [&'static str],
+    max_rows_examined: &'static str,
+    explain_required: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AssetPerformanceReleaseBlocker {
+    budget_key: &'static str,
+    owner: &'static str,
+    condition: &'static str,
+    response: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AssetPerformanceBudgetEvidence {
+    budget_key: &'static str,
+    measured_p95_ms: u16,
+    measured_p99_ms: u16,
+    query_plan_verified: bool,
 }
 
 pub fn asset_routes(state: AppState) -> Router<AppState> {
@@ -182,6 +253,888 @@ fn asset_api_error(headers: &HeaderMap, status: StatusCode, code: &'static str) 
     api_error_with_correlation(status, code, correlation_id.as_deref())
 }
 
+fn asset_metric_contract() -> &'static [AssetMetricContract] {
+    &[
+        AssetMetricContract {
+            name: "assets_list_query_latency_ms",
+            description: "Asset directory query latency by route and company-safe label.",
+            unit: "milliseconds",
+            threshold: "warn at p95 > 750ms for 10 minutes; critical at p95 > 1500ms for 5 minutes",
+            runbook_anchor: "slow-asset-list-queries",
+        },
+        AssetMetricContract {
+            name: "assets_detail_query_latency_ms",
+            description: "Asset detail, inspector section, and child-read hydration latency.",
+            unit: "milliseconds",
+            threshold: "warn at p95 > 1000ms for 10 minutes; critical at p95 > 2000ms for 5 minutes",
+            runbook_anchor: "slow-asset-detail-queries",
+        },
+        AssetMetricContract {
+            name: "assets_mutation_failures_total",
+            description: "Failed Asset create, edit, workflow, import, export, hold, compliance, document, and telematics mutations.",
+            unit: "count",
+            threshold: "warn at 5 failed Asset mutations in 10 minutes; critical at 15 in 10 minutes or 5xx over 2% for 5 minutes",
+            runbook_anchor: "asset-mutation-failures",
+        },
+        AssetMetricContract {
+            name: "assets_export_rows_total",
+            description: "Rows returned by successful Asset exports.",
+            unit: "count",
+            threshold: "warn when repeated exports exceed 10000 rows in 30 minutes; critical when export volume saturates API resources",
+            runbook_anchor: "asset-export-volume",
+        },
+        AssetMetricContract {
+            name: "assets_export_failures_total",
+            description: "Failed Asset export query, CSV, audit, idempotency, or permission attempts.",
+            unit: "count",
+            threshold: "warn at 2 failed exports in 15 minutes; critical at 5 failed exports in 30 minutes or repeated operator impact",
+            runbook_anchor: "asset-export-failures",
+        },
+        AssetMetricContract {
+            name: "assets_import_failures_total",
+            description: "Failed Asset import validation and execution attempts.",
+            unit: "count",
+            threshold: "warn at 3 failed imports in 30 minutes; critical at 10 failed imports in 30 minutes",
+            runbook_anchor: "asset-import-failures",
+        },
+        AssetMetricContract {
+            name: "assets_assignment_conflicts_total",
+            description: "Asset assignment and unassignment conflicts or validation blockers.",
+            unit: "count",
+            threshold: "warn at 10 assignment conflicts in 15 minutes; critical at 25 or when dispatch assignment is blocked",
+            runbook_anchor: "asset-assignment-conflicts",
+        },
+        AssetMetricContract {
+            name: "assets_maintenance_holds_total",
+            description: "Maintenance holds visible in list, detail, or hold workflow evidence.",
+            unit: "count",
+            threshold: "warn when maintenance holds increase by 10 in 15 minutes; critical when dispatch capacity is impacted",
+            runbook_anchor: "asset-maintenance-hold-spike",
+        },
+        AssetMetricContract {
+            name: "assets_compliance_holds_total",
+            description: "Compliance holds and compliance alert blockers visible in list, detail, or workflow evidence.",
+            unit: "count",
+            threshold: "warn when compliance holds increase by 10 in 15 minutes or expired compliance spikes; critical when dispatch capacity is impacted",
+            runbook_anchor: "asset-compliance-hold-spike",
+        },
+        AssetMetricContract {
+            name: "assets_telematics_failures_total",
+            description: "Failed Asset tracking-provider and telematics hydration or update attempts.",
+            unit: "count",
+            threshold: "warn at 5 telematics failures in 15 minutes; critical at 15 or when stale tracking affects dispatch",
+            runbook_anchor: "asset-telematics-failures",
+        },
+    ]
+}
+
+fn asset_monitoring_alert_policy() -> &'static [AssetMonitoringAlertPolicy] {
+    &[
+        AssetMonitoringAlertPolicy {
+            signal: "high_error_rate",
+            metric: "assets_mutation_failures_total",
+            owner: "backend owner",
+            severity: "critical",
+            threshold: "15 failed Asset mutations in 10 minutes or Assets route 5xx over 2% for 5 minutes",
+            response_steps: &[
+                "Check Asset create, edit, assignment, maintenance, compliance, hold, document, telematics, idempotency, CSRF, permission, and audit-write failures by route and company.",
+                "Confirm database availability, recent migrations, route-level stable errors, and whether idempotent retries are safe before operators repeat mutations.",
+                "Open an incident when failures affect dispatch assignment, compliance readiness, imports, exports, or tracking-provider updates.",
+            ],
+            routes: &[
+                "POST /api/assets",
+                "PATCH /api/assets/:id",
+                "POST /api/assets/:id/assignments",
+                "PATCH /api/assets/:id/assignments/:assignment_id",
+                "POST /api/assets/:id/maintenance",
+                "PATCH /api/assets/:id/maintenance/:maintenance_id",
+                "PUT /api/assets/:id/maintenance-hold",
+                "PUT /api/assets/:id/compliance-hold",
+                "PUT /api/assets/:id/dispatch-hold",
+                "PUT /api/assets/:id/tracking-provider",
+                "POST /api/assets/compliance/alerts/sync",
+            ],
+        },
+        AssetMonitoringAlertPolicy {
+            signal: "slow_queries",
+            metric: "assets_list_query_latency_ms",
+            owner: "database owner",
+            severity: "high",
+            threshold: "list p95 over 750ms for 10 minutes, detail p95 over 1000ms for 10 minutes, or either critical threshold for 5 minutes",
+            response_steps: &[
+                "Review Asset list, detail, child-section, export, import validation, maintenance, compliance, and telematics latency by company-safe label and route.",
+                "Check broad filters, pagination, query plans, missing indexes, database locks, Code Engine CPU, and detail hydration fan-out.",
+                "Ask operators to narrow exports or filters while database remediation is in progress.",
+            ],
+            routes: &[
+                "GET /api/assets",
+                "GET /api/assets/:id",
+                "GET /api/assets/export",
+                "POST /api/assets/import/validate",
+                "GET /api/assets/:id/maintenance",
+                "GET /api/assets/:id/compliance",
+                "GET /api/assets/:id/tracking-provider",
+                "GET /api/assets/:id/telematics",
+                "GET /api/assets/:id/location-history",
+            ],
+        },
+        AssetMonitoringAlertPolicy {
+            signal: "failed_imports",
+            metric: "assets_import_failures_total",
+            owner: "operations owner",
+            severity: "high",
+            threshold: "3 failed imports in 30 minutes warns; 10 failed imports in 30 minutes is critical",
+            response_steps: &[
+                "Check import validation errors, duplicate unit numbers, validation token reuse, idempotency conflicts, created-row transaction state, and import audit writes.",
+                "Compare CSV headers and row-level validation evidence before asking operators to retry import execution.",
+            ],
+            routes: &["POST /api/assets/import/validate", "POST /api/assets/import"],
+        },
+        AssetMonitoringAlertPolicy {
+            signal: "failed_exports",
+            metric: "assets_export_failures_total",
+            owner: "operations owner",
+            severity: "medium",
+            threshold: "2 failed exports in 15 minutes or 5 failed exports in 30 minutes",
+            response_steps: &[
+                "Check export permissions, filters, row volume, CSV generation, redaction policy, browser download behavior, idempotency replay, and export audit writes.",
+                "Confirm cost, precise location, and telematics redaction before advising operators to rerun broad exports.",
+            ],
+            routes: &["GET /api/assets/export"],
+        },
+        AssetMonitoringAlertPolicy {
+            signal: "assignment_conflict_spike",
+            metric: "assets_assignment_conflicts_total",
+            owner: "operations owner",
+            severity: "high",
+            threshold: "10 assignment conflicts in 15 minutes warns; 25 in 15 minutes or dispatch impact is critical",
+            response_steps: &[
+                "Review assignment and unassignment errors, active assignments, load links, dispatch blocked status, maintenance/compliance/dispatch holds, and setup completeness.",
+                "Confirm affected assets are not selected for new dispatch until the blocker source is resolved or waived by policy.",
+            ],
+            routes: &[
+                "GET /api/assets/:id/assignments",
+                "POST /api/assets/:id/assignments",
+                "PATCH /api/assets/:id/assignments/:assignment_id",
+                "GET /api/assets/:id/setup-completeness",
+                "GET /api/assets/:id/risk-flags",
+            ],
+        },
+        AssetMonitoringAlertPolicy {
+            signal: "maintenance_hold_spike",
+            metric: "assets_maintenance_holds_total",
+            owner: "maintenance owner",
+            severity: "high",
+            threshold: "maintenance holds increase by 10 in 15 minutes or dispatch capacity is impacted",
+            response_steps: &[
+                "Review maintenance hold changes, open maintenance issues, PM schedule reminders, out-of-service state, maintenance documents, and affected dispatch capacity.",
+                "Coordinate maintenance owner triage before releasing holds or reassigning assets to loads.",
+            ],
+            routes: &[
+                "GET /api/assets",
+                "GET /api/assets/:id/maintenance",
+                "POST /api/assets/:id/maintenance",
+                "PATCH /api/assets/:id/maintenance/:maintenance_id",
+                "PUT /api/assets/:id/maintenance-schedule",
+                "GET /api/assets/:id/maintenance-hold",
+                "PUT /api/assets/:id/maintenance-hold",
+                "GET /api/assets/:id/out-of-service",
+                "PUT /api/assets/:id/out-of-service",
+            ],
+        },
+        AssetMonitoringAlertPolicy {
+            signal: "compliance_hold_spike",
+            metric: "assets_compliance_holds_total",
+            owner: "compliance owner",
+            severity: "high",
+            threshold: "compliance holds increase by 10 in 15 minutes or compliance alert blockers affect dispatch capacity",
+            response_steps: &[
+                "Review compliance hold changes, compliance summary updates, registration/insurance/inspection expirations, document evidence, and compliance alert sync results.",
+                "Keep release blocked for affected dispatch workflows until compliance owner confirms remediation or approved exception handling.",
+            ],
+            routes: &[
+                "GET /api/assets",
+                "GET /api/assets/:id/compliance",
+                "PUT /api/assets/:id/compliance",
+                "GET /api/assets/:id/compliance-hold",
+                "PUT /api/assets/:id/compliance-hold",
+                "GET /api/assets/:id/documents",
+                "POST /api/assets/:id/documents",
+                "POST /api/assets/compliance/alerts/sync",
+            ],
+        },
+        AssetMonitoringAlertPolicy {
+            signal: "expired_compliance",
+            metric: "assets_compliance_holds_total",
+            owner: "compliance owner",
+            severity: "critical",
+            threshold: "any expired compliance spike affecting active or dispatchable assets, or 5 expired compliance blockers in 15 minutes",
+            response_steps: &[
+                "Review expired registration, insurance, inspection, and compliance alert evidence by company-safe label, asset id, and route.",
+                "Block dispatch use for affected assets until compliance documents or approved exception evidence is present.",
+            ],
+            routes: &[
+                "GET /api/assets",
+                "GET /api/assets/:id/compliance",
+                "PUT /api/assets/:id/compliance",
+                "GET /api/assets/:id/compliance-hold",
+                "PUT /api/assets/:id/compliance-hold",
+                "GET /api/assets/:id/risk-flags",
+                "POST /api/assets/compliance/alerts/sync",
+            ],
+        },
+        AssetMonitoringAlertPolicy {
+            signal: "telematics_failure_spike",
+            metric: "assets_telematics_failures_total",
+            owner: "integration owner",
+            severity: "high",
+            threshold: "5 telematics failures in 15 minutes warns; 15 failures or stale tracking dispatch impact is critical",
+            response_steps: &[
+                "Review tracking-provider profile failures, telematics read-model failures, stale location confidence, provider credentials, webhook state, and latest location-history writes.",
+                "Move affected assets to manual tracking or city/state visibility until integration owner confirms provider recovery.",
+            ],
+            routes: &[
+                "GET /api/assets/:id/tracking-provider",
+                "PUT /api/assets/:id/tracking-provider",
+                "GET /api/assets/:id/telematics",
+                "GET /api/assets/:id/location-history",
+                "POST /api/assets/:id/location-history",
+            ],
+        },
+    ]
+}
+
+fn asset_monitoring_alerts_release_blocker(
+    policies: &[AssetMonitoringAlertPolicy],
+) -> Option<String> {
+    for policy in policies {
+        if policy.owner.trim().is_empty() {
+            return Some("missing Asset alert owner".to_string());
+        }
+        if policy.severity.trim().is_empty() {
+            return Some("missing Asset alert severity".to_string());
+        }
+        if policy.threshold.trim().is_empty() {
+            return Some("missing Asset alert threshold".to_string());
+        }
+        if policy.response_steps.is_empty()
+            || policy
+                .response_steps
+                .iter()
+                .any(|step| step.trim().is_empty())
+        {
+            return Some("missing Asset alert response steps".to_string());
+        }
+        if policy.routes.is_empty() {
+            return Some("missing Asset alert route coverage".to_string());
+        }
+    }
+
+    None
+}
+
+fn asset_performance_budgets() -> &'static [AssetPerformanceBudget] {
+    &[
+        AssetPerformanceBudget {
+            budget_key: "list_assets_budget",
+            route: "GET /api/assets",
+            operation: "asset_list",
+            surface: "Asset directory default page",
+            p95_ms: 750,
+            p99_ms: 1500,
+            expected_record_volume:
+                "100,000 Assets per company with 100-row pages and bounded hold/risk summaries",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        AssetPerformanceBudget {
+            budget_key: "detail_asset_budget",
+            route: "GET /api/assets/:id",
+            operation: "asset_detail",
+            surface: "Asset detail and inspector hydration",
+            p95_ms: 1000,
+            p99_ms: 2000,
+            expected_record_volume: "100,000 Assets per company with bounded assignments, maintenance, compliance, documents, tracking, location history, utilization, load history, risk, and audit sections",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        AssetPerformanceBudget {
+            budget_key: "filter_assets_budget",
+            route: "GET /api/assets?asset_type=&status=&equipment_type=&terminal=&operating_region=&ownership_type=&assigned_state=&maintenance_due=&expired_compliance=&available_now=&hold_state=&location_confidence=&sort=",
+            operation: "asset_list",
+            surface: "Asset filtered list, sorting, and search predicates",
+            p95_ms: 850,
+            p99_ms: 1700,
+            expected_record_volume: "100,000 Assets per company with asset type, status, equipment, terminal, region, ownership, assignment, maintenance, compliance, capability, hold, location-confidence, and sort predicates",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        AssetPerformanceBudget {
+            budget_key: "assignment_workflow_budget",
+            route: "POST /api/assets/:id/assignments",
+            operation: "asset_assignment_create",
+            surface: "Asset assignment and unassignment workflow",
+            p95_ms: 1200,
+            p99_ms: 2500,
+            expected_record_volume: "single Asset assignment with company-scoped asset lookup, active assignment checks, capability checks, hold blockers, idempotency, CSRF, and audit writes",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        AssetPerformanceBudget {
+            budget_key: "export_assets_budget",
+            route: "GET /api/assets/export",
+            operation: "asset_export",
+            surface: "Asset export",
+            p95_ms: 3000,
+            p99_ms: 6000,
+            expected_record_volume:
+                "10,000 exported Asset rows per approved export request with redaction and audit",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        AssetPerformanceBudget {
+            budget_key: "import_validation_budget",
+            route: "POST /api/assets/import/validate",
+            operation: "asset_import_validate",
+            surface: "Asset import validation",
+            p95_ms: 2500,
+            p99_ms: 5000,
+            expected_record_volume:
+                "5,000 CSV rows per validation request with duplicate unit, VIN, serial, and plate lookups",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        AssetPerformanceBudget {
+            budget_key: "maintenance_hydration_budget",
+            route: "GET /api/assets/:id/maintenance",
+            operation: "asset_maintenance_detail",
+            surface: "Asset maintenance hydration and updates",
+            p95_ms: 1200,
+            p99_ms: 2500,
+            expected_record_volume: "single Asset with bounded maintenance summary, open issues, PM schedule, maintenance documents, hold state, reminder tasks, and audit evidence",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        AssetPerformanceBudget {
+            budget_key: "compliance_hydration_budget",
+            route: "GET /api/assets/:id/compliance",
+            operation: "asset_compliance_detail",
+            surface: "Asset compliance hydration and updates",
+            p95_ms: 1200,
+            p99_ms: 2500,
+            expected_record_volume: "single Asset with bounded compliance summary, compliance hold, required documents, expiration alert evidence, and audit writes",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        AssetPerformanceBudget {
+            budget_key: "telematics_hydration_budget",
+            route: "GET /api/assets/:id/telematics",
+            operation: "asset_telematics_detail",
+            surface: "Asset tracking-provider, telematics, and location-history hydration",
+            p95_ms: 1200,
+            p99_ms: 2500,
+            expected_record_volume: "single Asset with one tracking-provider profile, one latest telematics read model, and 25 newest location-history rows",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+    ]
+}
+
+fn asset_query_plan_verifications() -> &'static [AssetQueryPlanVerification] {
+    &[
+        AssetQueryPlanVerification {
+            budget_key: "list_assets_budget",
+            route: "GET /api/assets",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for default Asset list with cursor pagination",
+            expected_plan: "company-scoped Assets index scan with bounded 100-row page, status/hold summaries, and no full tenant scan",
+            required_indexes: &[
+                "assets_company_updated_idx",
+                "assets_company_status_idx",
+                "assets_company_type_idx",
+                "assets_company_terminal_idx",
+                "asset_assignments_company_asset_active_idx",
+            ],
+            max_rows_examined: "page size plus indexed child summaries, not full company tables",
+            explain_required: true,
+        },
+        AssetQueryPlanVerification {
+            budget_key: "detail_asset_budget",
+            route: "GET /api/assets/:id",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for Asset detail and inspector section hydration",
+            expected_plan: "Asset id plus company point lookup and company-first child indexes for every bounded section",
+            required_indexes: &[
+                "assets_pkey",
+                "asset_assignments_company_asset_active_idx",
+                "asset_maintenance_summaries_company_asset_uidx",
+                "asset_compliance_summaries_company_asset_uidx",
+                "asset_audit_events_company_asset_idx",
+            ],
+            max_rows_examined: "one Asset row plus bounded child sections",
+            explain_required: true,
+        },
+        AssetQueryPlanVerification {
+            budget_key: "filter_assets_budget",
+            route: "GET /api/assets?asset_type=&status=&equipment_type=&terminal=&operating_region=&ownership_type=&assigned_state=&maintenance_due=&expired_compliance=&available_now=&hold_state=&location_confidence=&sort=",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for every supported Asset filter, capability, hold, compliance, location-confidence, and sort shape",
+            expected_plan: "company-scoped filter indexes or selective child indexes before residual filtering and stable sort",
+            required_indexes: &[
+                "assets_company_status_idx",
+                "assets_company_type_idx",
+                "assets_company_equipment_class_idx",
+                "assets_company_terminal_idx",
+                "assets_company_location_confidence_idx",
+                "asset_compliance_summaries_company_status_idx",
+            ],
+            max_rows_examined: "selective company-scoped rows only, with bounded pagination",
+            explain_required: true,
+        },
+        AssetQueryPlanVerification {
+            budget_key: "assignment_workflow_budget",
+            route: "POST /api/assets/:id/assignments",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for assignment preflight, active assignment lookup, hold checks, idempotency, and audit writes",
+            expected_plan: "company-scoped Asset point lookup, active assignment index probe, hold point lookups, idempotency lookup, and append-only audit insert",
+            required_indexes: &[
+                "assets_pkey",
+                "asset_assignments_company_asset_active_idx",
+                "asset_maintenance_holds_company_asset_active_idx",
+                "asset_compliance_holds_company_asset_active_idx",
+                "dashboard_idempotency_keys_unique_key_idx",
+            ],
+            max_rows_examined: "single Asset target plus active assignment and hold probes",
+            explain_required: true,
+        },
+        AssetQueryPlanVerification {
+            budget_key: "export_assets_budget",
+            route: "GET /api/assets/export",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for approved export filters and ordering",
+            expected_plan: "company-scoped export query using Asset filter and ordering indexes with bounded memory and redaction-safe projection",
+            required_indexes: &[
+                "assets_company_updated_idx",
+                "assets_company_status_idx",
+                "assets_company_type_idx",
+                "assets_company_terminal_idx",
+                "assets_company_owner_idx",
+            ],
+            max_rows_examined: "approved export row limit with no cross-company scan",
+            explain_required: true,
+        },
+        AssetQueryPlanVerification {
+            budget_key: "import_validation_budget",
+            route: "POST /api/assets/import/validate",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for duplicate unit, VIN/serial, plate, and same-company reference lookup during import validation",
+            expected_plan: "company-scoped duplicate and reference lookups using normalized Asset identity keys",
+            required_indexes: &[
+                "assets_company_unit_number_uidx",
+                "assets_company_vin_or_serial_idx",
+                "assets_company_plate_idx",
+                "assets_company_terminal_idx",
+            ],
+            max_rows_examined: "incoming row keys plus indexed duplicate/reference candidates",
+            explain_required: true,
+        },
+        AssetQueryPlanVerification {
+            budget_key: "maintenance_hydration_budget",
+            route: "GET /api/assets/:id/maintenance",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for maintenance summary, issue, PM schedule, document, hold, reminder, and audit evidence",
+            expected_plan: "company and Asset point lookups with bounded open maintenance issue and document sections",
+            required_indexes: &[
+                "asset_maintenance_summaries_company_asset_uidx",
+                "asset_maintenance_issues_company_asset_status_idx",
+                "asset_preventive_maintenance_schedules_company_asset_uidx",
+                "asset_maintenance_holds_company_asset_active_idx",
+                "asset_maintenance_documents_company_asset_idx",
+            ],
+            max_rows_examined: "single Asset maintenance state plus bounded open issue/document evidence",
+            explain_required: true,
+        },
+        AssetQueryPlanVerification {
+            budget_key: "compliance_hydration_budget",
+            route: "GET /api/assets/:id/compliance",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for compliance summary, hold, document, alert sync, and audit evidence",
+            expected_plan: "company and Asset point lookups with bounded compliance summary, hold, document, and alert evidence",
+            required_indexes: &[
+                "asset_compliance_summaries_company_asset_uidx",
+                "asset_compliance_summaries_company_status_idx",
+                "asset_compliance_holds_company_asset_active_idx",
+                "asset_documents_company_asset_idx",
+                "asset_audit_events_company_asset_idx",
+            ],
+            max_rows_examined: "single Asset compliance state plus bounded document and alert evidence",
+            explain_required: true,
+        },
+        AssetQueryPlanVerification {
+            budget_key: "telematics_hydration_budget",
+            route: "GET /api/assets/:id/telematics",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for tracking-provider profile, latest telematics read model, and newest location-history rows",
+            expected_plan: "company and Asset point lookups with latest telematics row and bounded location-history order",
+            required_indexes: &[
+                "asset_tracking_provider_profiles_company_asset_uidx",
+                "asset_telematics_read_model_company_asset_uidx",
+                "asset_location_history_company_asset_time_idx",
+                "assets_pkey",
+            ],
+            max_rows_examined: "single Asset telematics state plus 25 newest location-history rows",
+            explain_required: true,
+        },
+    ]
+}
+
+fn asset_performance_release_blockers() -> &'static [AssetPerformanceReleaseBlocker] {
+    &[
+        AssetPerformanceReleaseBlocker {
+            budget_key: "list_assets_budget",
+            owner: "database owner",
+            condition: "list p95_ms or p99_ms exceeds budget, default page scans too many rows, or query-plan verification is missing",
+            response: "keep release blocked, inspect Asset list query plan, and fix pagination, hold summaries, or indexes",
+        },
+        AssetPerformanceReleaseBlocker {
+            budget_key: "detail_asset_budget",
+            owner: "backend owner",
+            condition: "detail p95_ms or p99_ms exceeds budget or any inspector section bypasses company-scoped bounded lookup",
+            response: "keep release blocked, isolate slow detail section, and fix query shape before signoff",
+        },
+        AssetPerformanceReleaseBlocker {
+            budget_key: "filter_assets_budget",
+            owner: "database owner",
+            condition: "filter p95_ms or p99_ms exceeds budget or any filter falls back to unbounded scan",
+            response: "keep release blocked, verify selectivity, and add or tune the required index",
+        },
+        AssetPerformanceReleaseBlocker {
+            budget_key: "assignment_workflow_budget",
+            owner: "operations owner",
+            condition: "assignment p95_ms or p99_ms exceeds budget or active assignment/hold preflight is unbounded",
+            response: "keep release blocked, bound assignment preflight and verify active assignment plus hold indexes",
+        },
+        AssetPerformanceReleaseBlocker {
+            budget_key: "export_assets_budget",
+            owner: "operations owner",
+            condition: "export p95_ms or p99_ms exceeds budget, row volume is unapproved, or export query-plan verification is missing",
+            response: "keep release blocked, cap export shape, and verify redaction and audit dependencies",
+        },
+        AssetPerformanceReleaseBlocker {
+            budget_key: "import_validation_budget",
+            owner: "operations owner",
+            condition: "import validation p95_ms or p99_ms exceeds budget or duplicate identity lookups are unbounded",
+            response: "keep release blocked, reduce batch size or fix duplicate/reference lookup plans before production import",
+        },
+        AssetPerformanceReleaseBlocker {
+            budget_key: "maintenance_hydration_budget",
+            owner: "maintenance owner",
+            condition: "maintenance p95_ms or p99_ms exceeds budget or open issue/document/hold evidence scans are unbounded",
+            response: "keep release blocked, bound maintenance inputs and verify summary, issue, hold, and document query plans",
+        },
+        AssetPerformanceReleaseBlocker {
+            budget_key: "compliance_hydration_budget",
+            owner: "compliance owner",
+            condition: "compliance p95_ms or p99_ms exceeds budget or summary/document/alert evidence scans are unbounded",
+            response: "keep release blocked, bound compliance inputs and verify summary, document, hold, and alert query plans",
+        },
+        AssetPerformanceReleaseBlocker {
+            budget_key: "telematics_hydration_budget",
+            owner: "integration owner",
+            condition: "telematics p95_ms or p99_ms exceeds budget or latest telematics/location-history hydration is unbounded",
+            response: "keep release blocked, bound telematics inputs and verify tracking-provider, latest-state, and location-history query plans",
+        },
+    ]
+}
+
+fn asset_performance_budget_missed(
+    budget: &AssetPerformanceBudget,
+    evidence: &AssetPerformanceBudgetEvidence,
+) -> bool {
+    evidence.budget_key == budget.budget_key
+        && budget.block_release_when_budget_missed
+        && (evidence.measured_p95_ms > budget.p95_ms
+            || evidence.measured_p99_ms > budget.p99_ms
+            || (budget.query_plan_required && !evidence.query_plan_verified))
+}
+
+fn asset_performance_release_blocked(
+    budgets: &[AssetPerformanceBudget],
+    evidence: &[AssetPerformanceBudgetEvidence],
+) -> bool {
+    budgets.iter().any(|budget| {
+        budget.block_release_when_budget_missed
+            && evidence
+                .iter()
+                .find(|item| item.budget_key == budget.budget_key)
+                .map(|item| asset_performance_budget_missed(budget, item))
+                .unwrap_or(true)
+    })
+}
+
+fn asset_operation_for_route(route: &str) -> &'static str {
+    match route {
+        "GET /api/assets" => "asset_list",
+        "GET /api/assets/:id" => "asset_detail",
+        "GET /api/assets/export" => "asset_export",
+        "POST /api/assets" => "asset_create",
+        "POST /api/assets/import/validate" => "asset_import_validate",
+        "POST /api/assets/import" => "asset_import",
+        "PATCH /api/assets/:id" => "asset_update",
+        "POST /api/assets/:id/duplicate-review" => "asset_duplicate_review",
+        "POST /api/assets/:id/assignments" => "asset_assignment_create",
+        "PATCH /api/assets/:id/assignments/:assignment_id" => "asset_assignment_end",
+        "POST /api/assets/:id/maintenance" => "asset_maintenance_create",
+        "PATCH /api/assets/:id/maintenance/:maintenance_id" => "asset_maintenance_update",
+        "PUT /api/assets/:id/maintenance-schedule" => "asset_maintenance_schedule_update",
+        "PUT /api/assets/:id/maintenance-documents" => "asset_maintenance_documents_update",
+        "PUT /api/assets/:id/maintenance-hold" => "asset_maintenance_hold_update",
+        "PUT /api/assets/:id/compliance-hold" => "asset_compliance_hold_update",
+        "PUT /api/assets/:id/dispatch-hold" => "asset_dispatch_hold_update",
+        "PUT /api/assets/:id/retirement" => "asset_retirement",
+        "POST /api/assets/:id/retirement/restore" => "asset_retirement_restore",
+        "POST /api/assets/:id/inspections" => "asset_inspection_create",
+        "PUT /api/assets/:id/out-of-service" => "asset_out_of_service_update",
+        "POST /api/assets/:id/documents" => "asset_document_upload",
+        "GET /api/assets/:id/tracking-provider" => "asset_tracking_provider_detail",
+        "PUT /api/assets/:id/tracking-provider" => "asset_tracking_provider_update",
+        "GET /api/assets/:id/telematics" => "asset_telematics_detail",
+        "POST /api/assets/:id/location-history" => "asset_location_history_create",
+        "PUT /api/assets/:id/costs" => "asset_cost_update",
+        "PUT /api/assets/:id/compliance" => "asset_compliance_update",
+        "POST /api/assets/compliance/alerts/sync" => "asset_compliance_alert_sync",
+        _ => "asset_route",
+    }
+}
+
+fn asset_company_metric_label(company_name: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"asset_metric_company_label_v1");
+    hasher.update(company_name.trim().to_ascii_lowercase().as_bytes());
+    let hash = hex::encode(hasher.finalize());
+    format!("asset_company_{}", &hash[..12])
+}
+
+fn asset_metric_sample(
+    name: &str,
+    route: &str,
+    operation: &str,
+    company_name: Option<&str>,
+    value: i64,
+    unit: &str,
+    tags: Value,
+) -> AssetMetricSample {
+    AssetMetricSample {
+        name: name.to_string(),
+        route: route.to_string(),
+        operation: operation.to_string(),
+        company: company_name.map(asset_company_metric_label),
+        value,
+        unit: unit.to_string(),
+        tags,
+    }
+}
+
+fn asset_route_metric_samples(
+    route: &str,
+    operation: &str,
+    company_name: Option<&str>,
+    success: bool,
+    duration_ms: i64,
+    _result_count: i64,
+    tags: Value,
+) -> Vec<AssetMetricSample> {
+    let mut samples = Vec::new();
+    let latency_metric = match route {
+        "GET /api/assets" => Some("assets_list_query_latency_ms"),
+        "GET /api/assets/:id" | "GET /api/assets/:id/telematics" => {
+            Some("assets_detail_query_latency_ms")
+        }
+        route if route.starts_with("GET /api/assets/:id/") => {
+            Some("assets_detail_query_latency_ms")
+        }
+        _ => None,
+    };
+    if let Some(metric) = latency_metric {
+        samples.push(asset_metric_sample(
+            metric,
+            route,
+            operation,
+            company_name,
+            duration_ms,
+            "milliseconds",
+            tags.clone(),
+        ));
+    }
+
+    if !success && route.contains("/import") {
+        samples.push(asset_metric_sample(
+            "assets_import_failures_total",
+            route,
+            operation,
+            company_name,
+            1,
+            "count",
+            tags.clone(),
+        ));
+    }
+    if !success && route == "GET /api/assets/export" {
+        samples.push(asset_metric_sample(
+            "assets_export_failures_total",
+            route,
+            operation,
+            company_name,
+            1,
+            "count",
+            tags.clone(),
+        ));
+    }
+    if !success && !route.starts_with("GET ") {
+        samples.push(asset_metric_sample(
+            "assets_mutation_failures_total",
+            route,
+            operation,
+            company_name,
+            1,
+            "count",
+            tags.clone(),
+        ));
+    }
+    if !success && route.contains("/assignments") {
+        samples.push(asset_metric_sample(
+            "assets_assignment_conflicts_total",
+            route,
+            operation,
+            company_name,
+            1,
+            "count",
+            tags.clone(),
+        ));
+    }
+    if success && route == "PUT /api/assets/:id/maintenance-hold" {
+        samples.push(asset_metric_sample(
+            "assets_maintenance_holds_total",
+            route,
+            operation,
+            company_name,
+            1,
+            "count",
+            tags.clone(),
+        ));
+    }
+    if success
+        && (route == "PUT /api/assets/:id/compliance-hold"
+            || route == "POST /api/assets/compliance/alerts/sync")
+    {
+        samples.push(asset_metric_sample(
+            "assets_compliance_holds_total",
+            route,
+            operation,
+            company_name,
+            1,
+            "count",
+            tags.clone(),
+        ));
+    }
+    if !success && (route.contains("telematics") || route.contains("tracking-provider")) {
+        samples.push(asset_metric_sample(
+            "assets_telematics_failures_total",
+            route,
+            operation,
+            company_name,
+            1,
+            "count",
+            tags,
+        ));
+    }
+
+    samples
+}
+
+fn asset_operational_metric_samples(
+    assets: &[AssetRecord],
+    route: &str,
+    company_name: Option<&str>,
+) -> Vec<AssetMetricSample> {
+    let maintenance_holds = assets
+        .iter()
+        .filter(|asset| asset.maintenance_hold == Some(true))
+        .count() as i64;
+    let compliance_holds = assets
+        .iter()
+        .filter(|asset| asset.compliance_hold == Some(true))
+        .count() as i64;
+    let assignment_conflicts = assets
+        .iter()
+        .filter(|asset| {
+            asset
+                .risk_flags
+                .as_deref()
+                .is_some_and(|value| value.to_ascii_lowercase().contains("assignment"))
+        })
+        .count() as i64;
+    let telematics_failures = assets
+        .iter()
+        .filter(|asset| {
+            asset
+                .location_confidence
+                .as_deref()
+                .is_some_and(|value| value.eq_ignore_ascii_case("stale"))
+                || asset
+                    .risk_flags
+                    .as_deref()
+                    .is_some_and(|value| value.to_ascii_lowercase().contains("tracking"))
+        })
+        .count() as i64;
+
+    [
+        ("assets_maintenance_holds_total", maintenance_holds),
+        ("assets_compliance_holds_total", compliance_holds),
+        ("assets_assignment_conflicts_total", assignment_conflicts),
+        ("assets_telematics_failures_total", telematics_failures),
+    ]
+    .into_iter()
+    .filter(|(_, value)| *value > 0)
+    .map(|(metric, value)| {
+        asset_metric_sample(
+            metric,
+            route,
+            asset_operation_for_route(route),
+            company_name,
+            value,
+            "count",
+            serde_json::json!({
+                "source": "asset_list_evidence",
+                "result_count": assets.len()
+            }),
+        )
+    })
+    .collect()
+}
+
+fn emit_asset_metric_sample(sample: &AssetMetricSample) {
+    let contract = asset_metric_contract()
+        .iter()
+        .find(|metric| metric.name == sample.name);
+    let threshold = contract.map(|metric| metric.threshold).unwrap_or("");
+    let runbook = contract.map(|metric| metric.runbook_anchor).unwrap_or("");
+    let description = contract.map(|metric| metric.description).unwrap_or("");
+    let contract_unit = contract.map(|metric| metric.unit).unwrap_or("");
+    let payload = serde_json::to_string(sample).unwrap_or_else(|_| "{}".to_string());
+    tracing::info!(
+        target: ASSET_METRICS_LOG_TARGET,
+        metric = %sample.name,
+        route = %sample.route,
+        operation = %sample.operation,
+        company = sample.company.as_deref().unwrap_or(""),
+        value = sample.value,
+        unit = %sample.unit,
+        contract_unit = %contract_unit,
+        threshold = %threshold,
+        runbook = %runbook,
+        description = %description,
+        payload = %payload,
+        "asset metric sample"
+    );
+}
+
+fn emit_asset_metric_samples(samples: Vec<AssetMetricSample>) {
+    for sample in samples {
+        emit_asset_metric_sample(&sample);
+    }
+}
+
 fn asset_require_csrf(headers: &HeaderMap) -> Result<(), Response> {
     headers
         .get(ASSET_CSRF_HEADER)
@@ -217,6 +1170,7 @@ async fn asset_idempotency_middleware(
     request: Request,
     next: Next,
 ) -> Response {
+    let started = Instant::now();
     let Some(route) = asset_idempotency_route(request.method(), request.uri().path()) else {
         return next.run(request).await;
     };
@@ -285,6 +1239,19 @@ async fn asset_idempotency_middleware(
     let response = ASSET_AUDIT_IDEMPOTENCY_KEY
         .scope(Some(idempotency.key.clone()), next.run(request))
         .await;
+    let status = response.status();
+    emit_asset_metric_samples(asset_route_metric_samples(
+        route,
+        asset_operation_for_route(route),
+        Some(company_name),
+        status.is_success(),
+        started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+        0,
+        serde_json::json!({
+            "status": status.as_u16(),
+            "idempotent": true
+        }),
+    ));
     asset_store_idempotent_response(db, &idempotency, response, &headers).await
 }
 
@@ -2394,6 +3361,7 @@ async fn list_assets(
     headers: HeaderMap,
     Query(query): Query<AssetListQuery>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -2423,14 +3391,44 @@ async fn list_assets(
     let filters = AssetDirectoryFilters::from_query(query);
     match asset_list_records(db, company_name, &filters).await {
         Ok(mut assets) => {
+            emit_asset_metric_samples(asset_route_metric_samples(
+                "GET /api/assets",
+                "asset_list",
+                Some(company_name),
+                true,
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                assets.len() as i64,
+                serde_json::json!({
+                    "result_count": assets.len(),
+                    "limit": filters.limit,
+                    "cursor": filters.cursor,
+                    "sort": filters.sort
+                }),
+            ));
+            emit_asset_metric_samples(asset_operational_metric_samples(
+                &assets,
+                "GET /api/assets",
+                Some(company_name),
+            ));
             redact_asset_list_records(&mut assets, &user);
             Json(AssetListResponse { assets }).into_response()
         }
-        Err(_) => asset_api_error(
-            &headers,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "asset_list_query_failed",
-        ),
+        Err(_) => {
+            emit_asset_metric_samples(asset_route_metric_samples(
+                "GET /api/assets",
+                "asset_list",
+                Some(company_name),
+                false,
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                0,
+                serde_json::json!({ "error": "asset_list_query_failed" }),
+            ));
+            asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_list_query_failed",
+            )
+        }
     }
 }
 
@@ -2439,6 +3437,7 @@ async fn get_asset_detail(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Response {
+    let started = Instant::now();
     // GET /api/assets/:id
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
@@ -2467,13 +3466,46 @@ async fn get_asset_detail(
     };
 
     match asset_detail_response(db, company_name, id, &user, Utc::now()).await {
-        Ok(Some(response)) => Json(response).into_response(),
-        Ok(None) => asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => asset_api_error(
-            &headers,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "asset_detail_query_failed",
-        ),
+        Ok(Some(response)) => {
+            emit_asset_metric_samples(asset_route_metric_samples(
+                "GET /api/assets/:id",
+                "asset_detail",
+                Some(company_name),
+                true,
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                1,
+                serde_json::json!({ "asset_id": id }),
+            ));
+            Json(response).into_response()
+        }
+        Ok(None) => {
+            emit_asset_metric_samples(asset_route_metric_samples(
+                "GET /api/assets/:id",
+                "asset_detail",
+                Some(company_name),
+                false,
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                0,
+                serde_json::json!({ "asset_id": id, "status": 404 }),
+            ));
+            asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found")
+        }
+        Err(_) => {
+            emit_asset_metric_samples(asset_route_metric_samples(
+                "GET /api/assets/:id",
+                "asset_detail",
+                Some(company_name),
+                false,
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                0,
+                serde_json::json!({ "asset_id": id, "error": "asset_detail_query_failed" }),
+            ));
+            asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_detail_query_failed",
+            )
+        }
     }
 }
 
@@ -2519,6 +3551,15 @@ async fn export_assets(
             );
         }
     };
+    emit_asset_metric_sample(&asset_metric_sample(
+        "assets_export_rows_total",
+        "GET /api/assets/export",
+        "asset_export",
+        Some(company_name),
+        records.len() as i64,
+        "count",
+        serde_json::json!({ "result_count": records.len() }),
+    ));
 
     let included_fields = asset_export_included_fields();
     let redacted_fields = asset_export_redacted_fields(&user);
@@ -5863,6 +6904,7 @@ async fn get_asset_telematics_read_model(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Response {
+    let started = Instant::now();
     // GET /api/assets/:id/telematics
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
@@ -5903,22 +6945,58 @@ async fn get_asset_telematics_read_model(
     }
 
     match fetch_asset_telematics_read_model(db, company_name, id).await {
-        Ok(Some(telematics)) => Json(asset_telematics_read_model_response(
-            telematics,
-            &user,
-            Utc::now(),
-        ))
-        .into_response(),
-        Ok(None) => asset_api_error(
-            &headers,
-            StatusCode::NOT_FOUND,
-            "asset_telematics_read_model_not_found",
-        ),
-        Err(_) => asset_api_error(
-            &headers,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "asset_telematics_read_model_query_failed",
-        ),
+        Ok(Some(telematics)) => {
+            emit_asset_metric_samples(asset_route_metric_samples(
+                "GET /api/assets/:id/telematics",
+                "asset_telematics_detail",
+                Some(company_name),
+                true,
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                1,
+                serde_json::json!({ "asset_id": id }),
+            ));
+            Json(asset_telematics_read_model_response(
+                telematics,
+                &user,
+                Utc::now(),
+            ))
+            .into_response()
+        }
+        Ok(None) => {
+            emit_asset_metric_samples(asset_route_metric_samples(
+                "GET /api/assets/:id/telematics",
+                "asset_telematics_detail",
+                Some(company_name),
+                false,
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                0,
+                serde_json::json!({ "asset_id": id, "status": 404 }),
+            ));
+            asset_api_error(
+                &headers,
+                StatusCode::NOT_FOUND,
+                "asset_telematics_read_model_not_found",
+            )
+        }
+        Err(_) => {
+            emit_asset_metric_samples(asset_route_metric_samples(
+                "GET /api/assets/:id/telematics",
+                "asset_telematics_detail",
+                Some(company_name),
+                false,
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                0,
+                serde_json::json!({
+                    "asset_id": id,
+                    "error": "asset_telematics_read_model_query_failed"
+                }),
+            ));
+            asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_telematics_read_model_query_failed",
+            )
+        }
     }
 }
 
@@ -20156,6 +21234,421 @@ mod tests {
             assert!(
                 route_docs.contains(expected),
                 "missing asset audit route docs contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_monitoring_metrics_define_thresholds_logs_labels_and_route_inventory() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let metric_names = super::asset_metric_contract()
+            .iter()
+            .map(|metric| metric.name)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "assets_list_query_latency_ms",
+            "assets_detail_query_latency_ms",
+            "assets_mutation_failures_total",
+            "assets_export_rows_total",
+            "assets_import_failures_total",
+            "assets_assignment_conflicts_total",
+            "assets_maintenance_holds_total",
+            "assets_compliance_holds_total",
+            "assets_telematics_failures_total",
+        ] {
+            assert!(
+                metric_names.contains(&required),
+                "missing Asset monitoring metric {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Asset monitoring docs for metric {required}"
+            );
+        }
+
+        for metric in super::asset_metric_contract() {
+            assert!(!metric.threshold.is_empty(), "missing threshold");
+            assert!(!metric.runbook_anchor.is_empty(), "missing runbook anchor");
+            assert!(!metric.description.is_empty(), "missing description");
+            assert!(!metric.unit.is_empty(), "missing unit");
+        }
+
+        for expected in [
+            "ASSET_METRICS_LOG_TARGET",
+            "saber_tms.assets.metrics",
+            "asset_company_metric_label",
+            "asset_route_metric_samples",
+            "asset_operational_metric_samples",
+            "emit_asset_metric_sample",
+            "emit_asset_metric_samples",
+            "target: ASSET_METRICS_LOG_TARGET",
+            "Instant::now()",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Asset monitoring source contract {expected}"
+            );
+        }
+
+        let label = super::asset_company_metric_label("Saber Logistics");
+        assert!(label.starts_with("asset_company_"));
+        assert!(!label.contains("Saber"));
+        assert_eq!(
+            label,
+            super::asset_company_metric_label(" saber logistics ")
+        );
+
+        let list_samples = super::asset_route_metric_samples(
+            "GET /api/assets",
+            "asset_list",
+            Some("Saber Logistics"),
+            true,
+            42,
+            3,
+            serde_json::json!({ "result_count": 3 }),
+        );
+        assert!(list_samples
+            .iter()
+            .any(|sample| sample.name == "assets_list_query_latency_ms"
+                && sample.value == 42
+                && sample
+                    .company
+                    .as_deref()
+                    .is_some_and(|value| value.starts_with("asset_company_"))));
+
+        let failed_assignment = super::asset_route_metric_samples(
+            "POST /api/assets/:id/assignments",
+            "asset_assignment_create",
+            Some("Saber Logistics"),
+            false,
+            17,
+            0,
+            serde_json::json!({ "error": "asset_assignment_maintenance_hold" }),
+        );
+        assert!(failed_assignment
+            .iter()
+            .any(|sample| sample.name == "assets_mutation_failures_total"));
+        assert!(failed_assignment
+            .iter()
+            .any(|sample| sample.name == "assets_assignment_conflicts_total"));
+
+        let operational = super::asset_operational_metric_samples(
+            &[
+                AssetRecord {
+                    id: "asset-metric-1".to_string(),
+                    unit_number: "MET-1".to_string(),
+                    maintenance_hold: Some(true),
+                    risk_flags: Some("Assignment conflict".to_string()),
+                    ..Default::default()
+                },
+                AssetRecord {
+                    id: "asset-metric-2".to_string(),
+                    unit_number: "MET-2".to_string(),
+                    compliance_hold: Some(true),
+                    location_confidence: Some("stale".to_string()),
+                    ..Default::default()
+                },
+            ],
+            "GET /api/assets",
+            Some("Saber Logistics"),
+        );
+        for expected in [
+            "assets_maintenance_holds_total",
+            "assets_compliance_holds_total",
+            "assets_assignment_conflicts_total",
+            "assets_telematics_failures_total",
+        ] {
+            assert!(
+                operational.iter().any(|sample| sample.name == expected),
+                "missing operational Asset metric {expected}"
+            );
+        }
+
+        for route in [
+            "GET /api/assets",
+            "GET /api/assets/:id",
+            "GET /api/assets/export",
+            "POST /api/assets",
+            "POST /api/assets/import/validate",
+            "POST /api/assets/import",
+            "PATCH /api/assets/:id",
+            "GET /api/assets/:id/assignments",
+            "POST /api/assets/:id/assignments",
+            "PATCH /api/assets/:id/assignments/:assignment_id",
+            "GET /api/assets/:id/maintenance",
+            "POST /api/assets/:id/maintenance",
+            "PATCH /api/assets/:id/maintenance/:maintenance_id",
+            "GET /api/assets/:id/maintenance-hold",
+            "PUT /api/assets/:id/maintenance-hold",
+            "GET /api/assets/:id/compliance-hold",
+            "PUT /api/assets/:id/compliance-hold",
+            "GET /api/assets/:id/tracking-provider",
+            "PUT /api/assets/:id/tracking-provider",
+            "GET /api/assets/:id/telematics",
+            "POST /api/assets/compliance/alerts/sync",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Asset monitoring route docs {route}"
+            );
+        }
+
+        for expected in [
+            "Asset monitoring metrics",
+            "company-safe labels",
+            "threshold",
+            "log target",
+            "saber_tms.assets.metrics",
+            "slow-asset-list-queries",
+            "asset-telematics-failures",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing Asset monitoring docs contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_monitoring_alerts_have_owners_severity_routes_response_steps_and_blockers() {
+        let source = include_str!("assets.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        let policies = super::asset_monitoring_alert_policy();
+        let signals = policies
+            .iter()
+            .map(|policy| policy.signal)
+            .collect::<Vec<_>>();
+        for required in [
+            "high_error_rate",
+            "slow_queries",
+            "failed_imports",
+            "failed_exports",
+            "assignment_conflict_spike",
+            "maintenance_hold_spike",
+            "compliance_hold_spike",
+            "expired_compliance",
+            "telematics_failure_spike",
+        ] {
+            assert!(
+                signals.contains(&required),
+                "missing Asset monitoring alert {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Asset monitoring alert docs for {required}"
+            );
+        }
+
+        let metric_names = super::asset_metric_contract()
+            .iter()
+            .map(|metric| metric.name)
+            .collect::<Vec<_>>();
+        for policy in policies {
+            assert!(!policy.owner.trim().is_empty(), "missing owner");
+            assert!(!policy.severity.trim().is_empty(), "missing severity");
+            assert!(!policy.threshold.trim().is_empty(), "missing threshold");
+            assert!(
+                policy.response_steps.len() >= 2,
+                "missing response steps for {}",
+                policy.signal
+            );
+            assert!(
+                !policy.routes.is_empty(),
+                "missing route coverage for {}",
+                policy.signal
+            );
+            assert!(
+                metric_names.contains(&policy.metric),
+                "alert policy metric missing from contract {}",
+                policy.metric
+            );
+            for route in policy.routes {
+                assert!(
+                    route_docs.contains(route),
+                    "missing Asset alert route docs {route}"
+                );
+            }
+        }
+
+        for expected in [
+            "struct AssetMonitoringAlertPolicy",
+            "fn asset_monitoring_alert_policy()",
+            "fn asset_monitoring_alerts_release_blocker",
+            "missing Asset alert owner",
+            "Asset monitoring alerts",
+            "Release is blocked",
+            "owner",
+            "severity",
+            "response steps",
+            "assets_export_failures_total",
+        ] {
+            assert!(
+                production.contains(expected) || route_docs.contains(expected),
+                "missing Asset alert contract {expected}"
+            );
+        }
+
+        assert_eq!(
+            super::asset_monitoring_alerts_release_blocker(policies),
+            None
+        );
+        let missing_owner = [super::AssetMonitoringAlertPolicy {
+            signal: "missing_owner",
+            metric: "assets_mutation_failures_total",
+            owner: "",
+            severity: "critical",
+            threshold: "any missing owner blocks release",
+            response_steps: &["Assign an owner.", "Re-run alert policy validation."],
+            routes: &["POST /api/assets"],
+        }];
+        assert_eq!(
+            super::asset_monitoring_alerts_release_blocker(&missing_owner).as_deref(),
+            Some("missing Asset alert owner")
+        );
+    }
+
+    #[test]
+    fn asset_performance_budgets_cover_latency_volume_query_plans_and_release_blockers() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let budgets = super::asset_performance_budgets();
+        let budget_keys = budgets
+            .iter()
+            .map(|budget| budget.budget_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "list_assets_budget",
+            "detail_asset_budget",
+            "filter_assets_budget",
+            "assignment_workflow_budget",
+            "export_assets_budget",
+            "import_validation_budget",
+            "maintenance_hydration_budget",
+            "compliance_hydration_budget",
+            "telematics_hydration_budget",
+        ] {
+            assert!(
+                budget_keys.contains(&required),
+                "missing Asset performance budget {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing Asset performance source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Asset performance route doc token {required}"
+            );
+        }
+
+        for budget in budgets {
+            assert!(budget.p95_ms > 0, "missing p95 for {}", budget.budget_key);
+            assert!(
+                budget.p99_ms >= budget.p95_ms,
+                "p99 must be >= p95 for {}",
+                budget.budget_key
+            );
+            assert!(
+                !budget.expected_record_volume.trim().is_empty(),
+                "missing expected volume for {}",
+                budget.budget_key
+            );
+            assert!(
+                budget.query_plan_required,
+                "query plan must be required for {}",
+                budget.budget_key
+            );
+            assert!(
+                budget.block_release_when_budget_missed,
+                "budget miss must block release for {}",
+                budget.budget_key
+            );
+        }
+
+        let query_plans = super::asset_query_plan_verifications();
+        for budget in budgets {
+            let plan = query_plans
+                .iter()
+                .find(|plan| plan.budget_key == budget.budget_key)
+                .unwrap_or_else(|| {
+                    panic!("missing query-plan verification for {}", budget.budget_key)
+                });
+            assert!(plan.explain_required);
+            assert!(!plan.expected_plan.trim().is_empty());
+            assert!(!plan.required_indexes.is_empty());
+            assert!(!plan.max_rows_examined.trim().is_empty());
+        }
+
+        let blockers = super::asset_performance_release_blockers();
+        for budget in budgets {
+            let blocker = blockers
+                .iter()
+                .find(|blocker| blocker.budget_key == budget.budget_key)
+                .unwrap_or_else(|| panic!("missing release blocker for {}", budget.budget_key));
+            assert!(!blocker.owner.trim().is_empty());
+            assert!(!blocker.condition.trim().is_empty());
+            assert!(!blocker.response.trim().is_empty());
+        }
+
+        let passing_evidence = budgets
+            .iter()
+            .map(|budget| super::AssetPerformanceBudgetEvidence {
+                budget_key: budget.budget_key,
+                measured_p95_ms: budget.p95_ms,
+                measured_p99_ms: budget.p99_ms,
+                query_plan_verified: true,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            !super::asset_performance_release_blocked(budgets, &passing_evidence),
+            "Asset performance budgets within limits must not block release"
+        );
+
+        let mut failing_evidence = passing_evidence;
+        failing_evidence[0].measured_p95_ms = budgets[0].p95_ms + 1;
+        assert!(
+            super::asset_performance_release_blocked(budgets, &failing_evidence),
+            "Asset performance p95 misses must block release"
+        );
+
+        let missing_query_plan = [super::AssetPerformanceBudgetEvidence {
+            budget_key: budgets[0].budget_key,
+            measured_p95_ms: budgets[0].p95_ms,
+            measured_p99_ms: budgets[0].p99_ms,
+            query_plan_verified: false,
+        }];
+        assert!(
+            super::asset_performance_release_blocked(&[budgets[0]], &missing_query_plan),
+            "missing Asset query-plan verification must block release"
+        );
+
+        for required in [
+            "Asset performance budgets",
+            "p95",
+            "p99",
+            "expected record volume",
+            "query-plan verification",
+            "Block release",
+            "GET /api/assets",
+            "GET /api/assets/:id",
+            "POST /api/assets/:id/assignments",
+            "GET /api/assets/export",
+            "POST /api/assets/import/validate",
+            "GET /api/assets/:id/maintenance",
+            "GET /api/assets/:id/compliance",
+            "GET /api/assets/:id/telematics",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Asset performance route documentation {required}"
             );
         }
     }

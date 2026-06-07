@@ -6,6 +6,55 @@ use serde_json::Value;
 use wasm_bindgen_futures::spawn_local;
 
 const LOCATION_LIST_ROUTE: &str = "/api/locations?q=&limit=25";
+const LOCATION_CSRF_HEADER: &str = "x-sabertms-csrf";
+const LOCATION_CSRF_TOKEN: &str = "locations.v1";
+const LOCATION_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const LOCATION_VALIDATION_ERROR_MESSAGES: &[(&str, &str)] = &[
+    (
+        "missing_location_facility_name",
+        "Location name is required.",
+    ),
+    ("invalid_location_type", "Choose a supported location type."),
+    (
+        "invalid_location_status",
+        "Choose a supported location status.",
+    ),
+    (
+        "invalid_location_address",
+        "Enter a complete supported address.",
+    ),
+    (
+        "invalid_location_timezone",
+        "Choose a supported location timezone.",
+    ),
+    ("duplicate_location", "A matching location already exists."),
+    (
+        "invalid_location_contact",
+        "Enter a reachable location contact.",
+    ),
+    (
+        "invalid_location_hours_payload",
+        "Enter valid location hours.",
+    ),
+    (
+        "invalid_location_appointment_rule_payload",
+        "Enter valid appointment rules.",
+    ),
+    (
+        "invalid_location_access_rules_payload",
+        "Enter valid access rules.",
+    ),
+    ("invalid_location_geofence", "Enter a valid geofence."),
+    (
+        "location_blocked",
+        "This location is blocked for operational use.",
+    ),
+    ("forbidden", "Location access denied."),
+    (
+        "location_cross_company_forbidden",
+        "The requested location is unavailable.",
+    ),
+];
 const TABS: &[&str] = &["Directory", "Facilities", "Import"];
 const LOCATION_PERMISSION_READ: &str = "locations.read";
 const LOCATION_PERMISSION_CREATE: &str = "locations.create";
@@ -764,6 +813,9 @@ pub fn LocationsPage() -> impl IntoView {
                     </button>
                 </div>
             </header>
+            <p class="location-browser-support-notice" role="status">
+                "Use a current supported browser for the Locations workspace."
+            </p>
 
             <section class="feature-layout">
                 <section class="work-area">
@@ -1185,7 +1237,11 @@ fn detail_error_message_with_api_error(
     label: &str,
     error: Option<&LocationApiError>,
 ) -> String {
-    let message = if status == 404 || error.map(|error| error.error.as_str()) == Some("not_found") {
+    let message = if let Some(message) =
+        error.and_then(|error| location_validation_error_message(&error.error))
+    {
+        message.to_string()
+    } else if status == 404 || error.map(|error| error.error.as_str()) == Some("not_found") {
         format!("{label} not found")
     } else {
         format!("{label} unavailable")
@@ -1195,7 +1251,11 @@ fn detail_error_message_with_api_error(
 }
 
 fn location_list_error_message(status: u16, error: Option<&LocationApiError>) -> String {
-    let message = if status == 404 || error.map(|error| error.error.as_str()) == Some("not_found") {
+    let message = if let Some(message) =
+        error.and_then(|error| location_validation_error_message(&error.error))
+    {
+        message.to_string()
+    } else if status == 404 || error.map(|error| error.error.as_str()) == Some("not_found") {
         "Locations not found.".to_string()
     } else if status == 401 || status == 403 {
         "Location access denied.".to_string()
@@ -1204,6 +1264,13 @@ fn location_list_error_message(status: u16, error: Option<&LocationApiError>) ->
     };
 
     location_error_with_reference(message, error)
+}
+
+fn location_validation_error_message(code: &str) -> Option<&'static str> {
+    LOCATION_VALIDATION_ERROR_MESSAGES
+        .iter()
+        .find(|(candidate, _)| *candidate == code)
+        .map(|(_, message)| *message)
 }
 
 fn location_error_with_reference(message: String, error: Option<&LocationApiError>) -> String {
@@ -2306,6 +2373,16 @@ fn location_query_value(query: &str, key: &str) -> String {
         .unwrap_or_default()
 }
 
+fn location_mutation_headers(idempotency_key: &str) -> [(&'static str, String); 2] {
+    [
+        (LOCATION_CSRF_HEADER, LOCATION_CSRF_TOKEN.to_string()),
+        (
+            LOCATION_IDEMPOTENCY_HEADER,
+            idempotency_key.trim().to_string(),
+        ),
+    ]
+}
+
 fn location_bool_query_value(query: &str, key: &str) -> bool {
     matches!(
         location_query_value(query, key).trim(),
@@ -2357,6 +2434,22 @@ mod tests {
         assert!(source.contains("No locations returned."));
         assert!(!source.contains(&demo_marker));
         assert!(!source.contains(&sample_marker));
+    }
+
+    #[test]
+    fn location_mutation_header_contract_sends_csrf_and_idempotency() {
+        let headers = location_mutation_headers(" location-key-123 ");
+
+        assert_eq!(LOCATION_CSRF_HEADER, "x-sabertms-csrf");
+        assert_eq!(LOCATION_CSRF_TOKEN, "locations.v1");
+        assert_eq!(LOCATION_IDEMPOTENCY_HEADER, "idempotency-key");
+        assert_eq!(
+            headers,
+            [
+                ("x-sabertms-csrf", "locations.v1".to_string()),
+                ("idempotency-key", "location-key-123".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -3202,6 +3295,76 @@ mod tests {
         assert!(!location_safe_error_reference("password-reset-1"));
         assert!(!location_safe_error_reference("authorization-header"));
         assert!(location_safe_error_reference("ops-correlation-1"));
+    }
+
+    #[test]
+    fn location_validation_errors_use_stable_operator_messages() {
+        let required = [
+            (
+                "missing_location_facility_name",
+                "Location name is required.",
+            ),
+            ("invalid_location_type", "Choose a supported location type."),
+            (
+                "invalid_location_status",
+                "Choose a supported location status.",
+            ),
+            (
+                "invalid_location_address",
+                "Enter a complete supported address.",
+            ),
+            (
+                "invalid_location_timezone",
+                "Choose a supported location timezone.",
+            ),
+            ("duplicate_location", "A matching location already exists."),
+            (
+                "invalid_location_contact",
+                "Enter a reachable location contact.",
+            ),
+            (
+                "invalid_location_hours_payload",
+                "Enter valid location hours.",
+            ),
+            (
+                "invalid_location_appointment_rule_payload",
+                "Enter valid appointment rules.",
+            ),
+            (
+                "invalid_location_access_rules_payload",
+                "Enter valid access rules.",
+            ),
+            ("invalid_location_geofence", "Enter a valid geofence."),
+            (
+                "location_blocked",
+                "This location is blocked for operational use.",
+            ),
+            ("forbidden", "Location access denied."),
+            (
+                "location_cross_company_forbidden",
+                "The requested location is unavailable.",
+            ),
+        ];
+
+        for (code, message) in required {
+            assert_eq!(location_validation_error_message(code), Some(message));
+        }
+        assert_eq!(location_validation_error_message("sql_failed"), None);
+
+        let error = LocationApiError {
+            error: "invalid_location_type".to_string(),
+            message: None,
+            correlation_id: Some("corr-123".to_string()),
+            retryable: Some(false),
+        };
+        assert_eq!(
+            detail_error_message_with_api_error(400, "Location", Some(&error)),
+            "Choose a supported location type. Ref corr-123"
+        );
+        assert_eq!(
+            location_list_error_message(400, Some(&error)),
+            "Choose a supported location type. Ref corr-123"
+        );
     }
 
     fn location_profile_fixture() -> LocationRow {

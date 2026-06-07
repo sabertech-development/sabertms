@@ -5603,6 +5603,11 @@ tr:focus-visible td {
   min-width: 0;
 }
 
+.shipper-filter-bar label span {
+  color: #d8e4ec;
+  font-weight: 760;
+}
+
 .shipper-pagination-bar {
   align-items: center;
   justify-content: space-between;
@@ -5628,6 +5633,22 @@ tr:focus-visible td {
   white-space: nowrap;
 }
 
+.shippers-page :is(button, a, input, select, [tabindex]):focus-visible {
+  outline: 2px solid #8ed7ff;
+  outline-offset: 2px;
+}
+
+.shipper-table-scroll:focus-visible {
+  border-color: #8ed7ff;
+  box-shadow: 0 0 0 3px rgba(142, 215, 255, 0.18);
+}
+
+.shipper-data-table tbody tr:focus-visible td,
+.shipper-data-table tbody tr[aria-selected="true"] td {
+  background: #152734;
+  color: #f2f8fb;
+}
+
 .shipper-inspector-panel {
   max-height: calc(100dvh - 132px);
   overflow-y: auto;
@@ -5646,6 +5667,11 @@ tr:focus-visible td {
   word-break: break-word;
 }
 
+.shipper-inspector-section:focus-visible {
+  border-color: #8ed7ff;
+  box-shadow: 0 0 0 3px rgba(142, 215, 255, 0.16);
+}
+
 .shipper-browser-support-notice {
   display: none;
   margin: 0 0 12px;
@@ -5658,8 +5684,21 @@ tr:focus-visible td {
   font-weight: 760;
 }
 
+.location-browser-support-notice {
+  display: none;
+  margin: 0 0 12px;
+  border: 1px solid var(--ops-border-warning);
+  border-radius: var(--ops-control-radius);
+  background: var(--ops-control-warning-bg);
+  color: var(--ops-text-primary);
+  padding: 10px 12px;
+  font-size: 0.82rem;
+  font-weight: 760;
+}
+
 @supports not (display: grid) {
-  .shipper-browser-support-notice {
+  .shipper-browser-support-notice,
+  .location-browser-support-notice {
     display: block;
   }
 }

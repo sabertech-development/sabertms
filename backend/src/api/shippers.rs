@@ -23014,6 +23014,47 @@ mod tests {
     }
 
     #[test]
+    fn shipper_production_runbook_covers_failures_diagnosis_recovery_and_smoke_checks() {
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "Shipper production runbook",
+            "shipper route failures",
+            "pickup rule failures",
+            "data quality failures",
+            "import failures",
+            "export failures",
+            "duplicate merge issues",
+            "blocked shipper issues",
+            "performance hydration failures",
+            "Diagnosis steps",
+            "Rollback or forward-fix steps",
+            "Smoke checks",
+            "correlation id",
+            "company scope",
+            "search_audit_log",
+            "shipper_audit_events",
+            "saber_tms.shippers.metrics",
+            "no destructive Shipper data change",
+            "authenticated session",
+            "permission-gated restricted instructions",
+            "Release is blocked",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Shipper production runbook documentation {required}"
+            );
+        }
+
+        for route in super::SHIPPER_MONITORING_ROUTES {
+            assert!(
+                route_docs.contains(route),
+                "missing Shipper production runbook route doc {route}"
+            );
+        }
+    }
+
+    #[test]
     fn shipper_performance_budgets_cover_latency_volume_query_plans_and_release_blockers() {
         let source = include_str!("shippers.rs");
         let route_docs = include_str!("../../../apiroutes.md");

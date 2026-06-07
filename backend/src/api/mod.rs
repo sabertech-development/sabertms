@@ -6,9 +6,9 @@ use crate::{
         contacts::contact_routes, customers::customer_routes, dashboard::dashboard_routes,
         document_templates::document_template_routes, documents::document_routes,
         invoices::invoice_routes, loadboard::loadboard_routes, locations::location_routes,
-        messages::message_routes, operations::operations_routes, places::place_routes,
-        recent_searches::recent_search_routes, saber_admin::saber_admin_routes,
-        search::search_routes, search_alerts::search_alert_routes,
+        ltl_orders::ltl_order_routes, messages::message_routes, operations::operations_routes,
+        places::place_routes, recent_searches::recent_search_routes,
+        saber_admin::saber_admin_routes, search::search_routes, search_alerts::search_alert_routes,
         search_quality::search_quality_routes, search_views::search_view_routes,
         shippers::shipper_routes, tasks::task_routes,
     },
@@ -27,6 +27,7 @@ pub mod documents;
 pub mod invoices;
 pub mod loadboard;
 pub mod locations;
+pub mod ltl_orders;
 pub mod messages;
 pub mod operations;
 pub mod permissions;
@@ -50,6 +51,7 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
         .nest("/carriers", carrier_routes())
         .nest("/shippers", shipper_routes(state.clone()))
         .nest("/locations", location_routes(state))
+        .nest("/ltl", ltl_order_routes())
         .nest("/contacts", contact_routes())
         .nest("/documents", document_routes())
         .nest("/document-templates", document_template_routes())
@@ -144,6 +146,32 @@ mod route_integration_tests {
             (Method::POST, "/api/search/alerts/run-due".to_string(), None),
             (Method::DELETE, format!("/api/search/alerts/{id}"), None),
             (Method::GET, "/api/search/quality".to_string(), None),
+            (
+                Method::GET,
+                "/api/ltl/orders?limit=25&sort=updated_desc".to_string(),
+                None,
+            ),
+            (
+                Method::POST,
+                "/api/ltl/orders".to_string(),
+                Some(
+                    r#"{"customer":{"name":"Atlas Foods"},"shipper":{"name":"Dallas Cold Storage"},"consignee":{"name":"Atlanta Grocery DC"},"pickup_date":"2026-06-08","delivery_date":"2026-06-10","origin":{"name":"Dallas Cold Storage"},"destination":{"name":"Atlanta Grocery DC"},"freight_lines":[],"references":[],"billing_terms":"prepaid"}"#,
+                ),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/ltl/orders/{id}"),
+                Some(
+                    r#"{"expected_updated_at":"2026-06-07T12:00:00Z","reason":"Customer corrected appointment","load_number":"LOAD-2002"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/ltl/orders/{id}/replay-runs"),
+                Some(
+                    r#"{"operation":"tender","provider_reference":"PROVIDER-123","failed_correlation_id":"corr-123","reason":"Provider outage recovery","dry_run":true}"#,
+                ),
+            ),
             (Method::GET, "/api/dashboard".to_string(), None),
             (Method::GET, "/api/dashboard/summary".to_string(), None),
             (Method::GET, "/api/dashboard/loads".to_string(), None),

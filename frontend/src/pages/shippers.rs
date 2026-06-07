@@ -841,17 +841,18 @@ pub fn ShippersPage() -> impl IntoView {
     });
 
     view! {
-        <section class="feature-page shippers-page">
+        <section class="feature-page shippers-page" aria-labelledby="shippers-page-title">
             <p class="shipper-browser-support-notice" role="status">
                 "Unsupported browser: use current Chrome, Edge, Firefox, or Safari for Shippers."
             </p>
             <div class="feature-heading">
                 <div>
                     <p class="eyebrow">"Network"</p>
-                    <h1>"Shippers"</h1>
+                    <h1 id="shippers-page-title">"Shippers"</h1>
                 </div>
                 <div class="header-actions">
                     <button
+                        aria-label="Refresh Shippers"
                         class="secondary-action"
                         type="button"
                         disabled=move || !shipper_can_read(&permissions.get())
@@ -863,6 +864,7 @@ pub fn ShippersPage() -> impl IntoView {
                         "Refresh"
                     </button>
                     <button
+                        aria-label="Export Shippers"
                         aria-disabled=move || (!shipper_can_export(&permissions.get())).to_string()
                         class="secondary-action"
                         disabled=move || !shipper_can_export(&permissions.get())
@@ -878,6 +880,7 @@ pub fn ShippersPage() -> impl IntoView {
                         "Export"
                     </button>
                     <button
+                        aria-label="Create Shipper"
                         class="primary-action"
                         type="button"
                         disabled=move || !shipper_can_create(&permissions.get())
@@ -899,7 +902,7 @@ pub fn ShippersPage() -> impl IntoView {
             </div>
 
             <div class="feature-layout shippers-layout">
-                <main class="work-area shippers-work-area">
+                <main class="work-area shippers-work-area" id="shippers-directory-panel">
                     <div class="tab-strip" role="tablist" aria-label="Shipper views">
                         {TABS.iter().map(|tab| {
                             view! {
@@ -909,6 +912,7 @@ pub fn ShippersPage() -> impl IntoView {
                                     type="button"
                                     role="tab"
                                     aria-selected=(*tab == "Directory").to_string()
+                                    aria-controls="shippers-directory-panel"
                                     disabled=move || !shipper_tab_allowed(*tab, &permissions.get())
                                     aria-disabled=move || (!shipper_tab_allowed(*tab, &permissions.get())).to_string()
                                 >
@@ -1181,12 +1185,12 @@ pub fn ShippersPage() -> impl IntoView {
                                 </button>
                             </div>
                         </div>
-                        <div class="table-scroll shipper-table-scroll">
-                            <table class="data-table shipper-data-table">
+                        <div class="table-scroll shipper-table-scroll" tabindex="0" aria-label="Shipper directory scroll area">
+                            <table class="data-table shipper-data-table" role="grid" aria-label="Shipper directory">
                                 <thead>
                                     <tr>
                                         {COLUMNS.iter().map(|column| {
-                                            view! { <th>{*column}</th> }
+                                            view! { <th scope="col">{*column}</th> }
                                         }).collect_view()}
                                     </tr>
                                 </thead>
@@ -1201,7 +1205,7 @@ pub fn ShippersPage() -> impl IntoView {
                     </div>
                 </main>
 
-                <aside class="inspector-panel shipper-inspector-panel">
+                <aside class="inspector-panel shipper-inspector-panel" aria-label="Shipper inspector">
                     <p class="eyebrow">"Inspector"</p>
                     {move || match selected() {
                         Some(shipper) => view! {
@@ -1233,17 +1237,15 @@ pub fn ShippersPage() -> impl IntoView {
 
 fn shipper_table_body(state: ShipperShellState, shippers: Vec<ShipperRow>) -> View {
     match state {
-        ShipperShellState::Loading => table_message("Loading"),
-        ShipperShellState::Empty => table_message("No shippers returned."),
-        ShipperShellState::PermissionDenied => table_message("Access denied."),
-        ShipperShellState::Error(message) => table_message(&message),
         ShipperShellState::Ready => shippers
             .into_iter()
             .map(|shipper| {
                 let cells = shipper_directory_cells(&shipper);
                 let href = shipper_selected_url(&shipper.id);
+                let row_id = shipper.id.clone();
+                let row_label = shipper_row_accessible_label(&shipper);
                 view! {
-                    <tr data-shipper-id=shipper.id>
+                    <tr data-shipper-id=row_id tabindex="0" aria-selected="false" aria-label=row_label>
                         <td><a class="table-link" href=href>{cells[0].clone()}</a></td>
                         {cells.into_iter().skip(1).map(|cell| {
                             view! { <td>{cell}</td> }
@@ -1252,16 +1254,46 @@ fn shipper_table_body(state: ShipperShellState, shippers: Vec<ShipperRow>) -> Vi
                 }
             })
             .collect_view(),
+        other => table_message(other),
     }
 }
 
-fn table_message(message: &str) -> View {
+fn table_message(state: ShipperShellState) -> View {
+    let message = table_message_text(&state);
     view! {
         <tr>
-            <td colspan=COLUMNS.len().to_string() class="empty-cell">{message.to_string()}</td>
+            <td colspan=COLUMNS.len().to_string() class="empty-cell" role=table_message_role(&state) aria-live="polite">{message}</td>
         </tr>
     }
     .into_view()
+}
+
+fn table_message_text(state: &ShipperShellState) -> String {
+    match state {
+        ShipperShellState::Loading => "Loading".to_string(),
+        ShipperShellState::Empty => "No shippers returned.".to_string(),
+        ShipperShellState::PermissionDenied => "Access denied.".to_string(),
+        ShipperShellState::Error(message) => message.clone(),
+        ShipperShellState::Ready => String::new(),
+    }
+}
+
+fn table_message_role(state: &ShipperShellState) -> &'static str {
+    match state {
+        ShipperShellState::Error(_) | ShipperShellState::PermissionDenied => "alert",
+        _ => "status",
+    }
+}
+
+fn shipper_row_accessible_label(shipper: &ShipperRow) -> String {
+    format!(
+        "{} shipper, status {}, customer {}, pickup {}, owner {}",
+        shipper.name,
+        shipper.status,
+        optional_value(shipper.linked_customer.clone()),
+        optional_value(shipper.primary_pickup_location.clone()),
+        optional_value(shipper.owner.clone())
+    )
 }
 
 fn shipper_visible_state(state: ShipperShellState, visible_count: usize) -> ShipperShellState {
@@ -1808,7 +1840,7 @@ fn shipper_inspector_sections(
 
 fn shipper_inspector_section_view(section: ShipperInspectorSection) -> View {
     view! {
-        <section class="inspector-section">
+        <section class="inspector-section shipper-inspector-section" tabindex="0" aria-label=section.title.clone()>
             <h3>{section.title}</h3>
             <dl class="detail-list">
                 {section.rows.into_iter().map(|(label, value)| view! {
@@ -2784,6 +2816,187 @@ mod tests {
     }
 
     #[test]
+    fn shipper_accessibility_checks_cover_wcag_keyboard_focus_labels_and_errors() {
+        let source = include_str!("shippers.rs");
+        let styles = include_str!("../../styles.css");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "aria-labelledby=\"shippers-page-title\"",
+            "id=\"shippers-page-title\"",
+            "aria-label=\"Refresh Shippers\"",
+            "aria-label=\"Export Shippers\"",
+            "aria-label=\"Create Shipper\"",
+            "aria-controls=\"shippers-directory-panel\"",
+            "id=\"shippers-directory-panel\"",
+            "aria-label=\"Shipper command bar\"",
+            "aria-label=\"Shipper sorting and pagination\"",
+            "role=\"grid\"",
+            "aria-label=\"Shipper directory\"",
+            "scope=\"col\"",
+            "tabindex=\"0\"",
+            "let row_label = shipper_row_accessible_label(&shipper);",
+            "aria-label=row_label",
+            "role=table_message_role(&state)",
+            "aria-live=\"polite\"",
+            "aria-label=\"Shipper inspector\"",
+            "aria-label=section.title.clone()",
+            "class=\"inspector-section shipper-inspector-section\"",
+            "carrier-profile-links",
+            "Shipper profile links",
+            "shipper_validation_error_message",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Shipper accessibility source contract {required}"
+            );
+        }
+
+        for required in [
+            ".shippers-page :is(button, a, input, select, [tabindex]):focus-visible",
+            "outline: 2px solid #8ed7ff",
+            ".shipper-table-scroll:focus-visible",
+            ".shipper-data-table tbody tr:focus-visible td",
+            ".shipper-data-table tbody tr[aria-selected=\"true\"] td",
+            ".shipper-inspector-section:focus-visible",
+            ".shipper-filter-bar label span",
+            "color: #d8e4ec",
+            "background: #152734",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing Shipper accessibility style contract {required}"
+            );
+        }
+
+        for required in [
+            "Shipper accessibility checks",
+            "WCAG AA",
+            "/shippers",
+            "GET /api/shippers",
+            "GET /api/shippers/:id",
+            "GET /api/shippers/export",
+            "POST /api/shippers",
+            "POST /api/shippers/import/validate",
+            "keyboard navigation",
+            "table",
+            "filters",
+            "inspector sections",
+            "forms",
+            "modals",
+            "visible focus states",
+            "screen-reader",
+            "labels and errors",
+            "role=grid",
+            "aria-live",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing Shipper accessibility route documentation {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_post_deploy_smoke_test_covers_core_routes_permissions_and_evidence() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let smoke_docs = include_str!("../../../docs/shippers-post-deploy-smoke.md");
+        let smoke_script = include_str!("../../../scripts/shippers-post-deploy-smoke.ps1");
+
+        for required in [
+            "Shippers Post-Deploy Smoke",
+            "authenticated session",
+            "shipper list",
+            "shipper detail",
+            "contacts",
+            "pickup locations",
+            "pickup rules",
+            "access rules",
+            "commodity rules",
+            "document requirements",
+            "load defaults",
+            "pickup history",
+            "performance sections",
+            "permission-gated restricted instructions",
+            "credential references",
+            "environment-provided credentials",
+            "no demo records",
+            "no placeholder records",
+            "release is blocked",
+        ] {
+            assert!(
+                smoke_docs.contains(required),
+                "missing Shipper post-deploy smoke docs {required}"
+            );
+        }
+
+        for required in [
+            "Shipper post-deploy smoke is documented in `docs/shippers-post-deploy-smoke.md`",
+            "scripts/shippers-post-deploy-smoke.ps1",
+            "authenticated session, shipper list, shipper detail, contacts, pickup locations, pickup rules, access rules, commodity rules, document requirements, load defaults, pickup history, performance sections, permission-gated restricted instructions, and credential references",
+            "GET /api/auth/session",
+            "/shippers",
+            "release is blocked",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Shipper post-deploy smoke route docs {required}"
+            );
+        }
+
+        for required in [
+            "SHIPPERS_PUBLIC_BASE_URL",
+            "SHIPPERS_SMOKE_EMAIL",
+            "SHIPPERS_SMOKE_SHIPPER_ID",
+            "SHIPPERS_SMOKE_REDACTED_ROLE",
+            "docs/shippers-post-deploy-smoke.md",
+            "apiroutes.md",
+            "Shippers post-deploy smoke contract passed.",
+        ] {
+            assert!(
+                smoke_script.contains(required),
+                "missing Shipper post-deploy smoke script {required}"
+            );
+        }
+
+        for route in [
+            "GET /api/auth/session",
+            "GET /api/shippers",
+            "GET /api/shippers/:id",
+            "GET /api/shippers/:id/contacts",
+            "GET /api/shippers/:id/locations",
+            "GET /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/restricted-instructions",
+        ] {
+            assert!(
+                smoke_docs.contains(route)
+                    && route_docs.contains(route)
+                    && smoke_script.contains(route),
+                "missing Shipper post-deploy smoke route {route}"
+            );
+        }
+
+        for forbidden in [
+            "password=",
+            "secret=",
+            "token=",
+            "authorization:",
+            "postgres://actual",
+        ] {
+            assert!(
+                !smoke_docs.to_lowercase().contains(forbidden),
+                "forbidden Shipper smoke evidence term {forbidden}"
+            );
+        }
+    }
+
+    #[test]
     fn shipper_profile_rows_gate_restricted_fields_and_include_profile() {
         let shipper = ShipperRow {
             id: "shipper-1".to_string(),
@@ -2913,14 +3126,14 @@ mod tests {
             "shipper_inspector_sections",
             "shipper_inspector_section_view",
             "data-preserve-scroll=\"shipper-inspector\"",
-            "class=\"inspector-section\"",
+            "class=\"inspector-section shipper-inspector-section\"",
         ] {
             assert!(
                 source.contains(required),
                 "missing shipper inspector source contract {required}"
             );
         }
-        assert!(source.contains("<section class=\"inspector-section\">"));
+        assert!(source.contains("<section class=\"inspector-section shipper-inspector-section\""));
 
         for required in [
             "Shipper inspector sections use",

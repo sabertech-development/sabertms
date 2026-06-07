@@ -163,6 +163,59 @@ mod tests {
     }
 
     #[test]
+    fn ltl_order_database_foundation_migration_covers_owned_storage_and_route_docs() {
+        let migration = include_str!("../migrations/0286_ltl_order_database_foundation.sql")
+            .to_ascii_lowercase();
+        let route_docs = include_str!("../../apiroutes.md").to_ascii_lowercase();
+
+        for expected in [
+            "create table if not exists ltl_orders",
+            "create table if not exists ltl_order_freight_lines",
+            "create table if not exists ltl_order_handling_units",
+            "create table if not exists ltl_order_references",
+            "create table if not exists ltl_order_accessorials",
+            "create table if not exists ltl_order_appointments",
+            "create table if not exists ltl_order_rating_state",
+            "create table if not exists ltl_order_tender_state",
+            "create table if not exists ltl_order_document_links",
+            "create table if not exists ltl_order_tracking_state",
+            "create table if not exists ltl_order_billing_state",
+            "create table if not exists ltl_order_claims_state",
+            "create table if not exists ltl_order_lifecycle_state",
+            "create table if not exists ltl_order_audit_events",
+            "company_name text not null",
+            "ltl_orders_company_order_number_idx",
+            "ltl_orders_company_customer_idx",
+            "ltl_orders_company_carrier_idx",
+            "ltl_orders_company_pro_idx",
+            "ltl_orders_company_bol_idx",
+            "ltl_orders_company_po_idx",
+            "ltl_orders_company_status_pickup_idx",
+            "ltl_orders_company_exception_billing_idx",
+            "rollback:",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing LTL foundation migration token {expected}"
+            );
+        }
+
+        for expected in [
+            "LTL Orders database foundation:",
+            "backend/migrations/0286_ltl_order_database_foundation.sql",
+            "ltl_orders",
+            "ltl_order_freight_lines",
+            "ltl_order_audit_events",
+            "tenant-scoped",
+        ] {
+            assert!(
+                route_docs.contains(&expected.to_ascii_lowercase()),
+                "missing LTL foundation route documentation token {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn search_indexes_cover_normalized_provider_predicates() {
         let migration =
             include_str!("../migrations/0015_normalized_search_indexes.sql").to_ascii_lowercase();

@@ -131,6 +131,94 @@ struct CarrierBrowserSupportReleaseBlocker {
     response: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierAccessibilityCheck {
+    check_key: &'static str,
+    wcag_target: &'static str,
+    surface: &'static str,
+    keyboard_expectation: &'static str,
+    focus_expectation: &'static str,
+    screen_reader_expectation: &'static str,
+    release_blocker: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierAccessibilityReleaseBlocker {
+    check_key: &'static str,
+    owner: &'static str,
+    condition: &'static str,
+    response: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierProductionRunbookSection {
+    incident_key: &'static str,
+    title: &'static str,
+    owner: &'static str,
+    diagnosis_steps: &'static [&'static str],
+    rollback_or_forward_fix_steps: &'static [&'static str],
+    smoke_checks: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierPostDeploySmokeCheck {
+    check_key: &'static str,
+    route: &'static str,
+    owner: &'static str,
+    expectation: &'static str,
+    evidence: &'static str,
+    release_blocker: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierReleaseBlocker {
+    blocker_key: &'static str,
+    owner: &'static str,
+    condition: &'static str,
+    required_evidence: &'static str,
+    signoff_role: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierRouteDocumentationEntry {
+    route: &'static str,
+    route_kind: &'static str,
+    request_fields: &'static str,
+    response_fields: &'static str,
+    permissions: &'static str,
+    stable_errors: &'static str,
+    audit_requirement: &'static str,
+    dependencies: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierAcceptanceCriterion {
+    area: &'static str,
+    done_criteria: &'static str,
+    measurable_evidence: &'static str,
+    linked_tests: &'static str,
+    production_review: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierLifecycleTransition {
+    from_state: &'static str,
+    to_state: &'static str,
+    route: &'static str,
+    required_permission: &'static str,
+    required_evidence: &'static str,
+    side_effects: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierLifecycleBlockedTransition {
+    from_state: &'static str,
+    to_state: &'static str,
+    stable_error: &'static str,
+    reason: &'static str,
+    recovery_route: &'static str,
+}
+
 fn carrier_browser_support_checks() -> &'static [CarrierBrowserSupportCheck] {
     &[
         CarrierBrowserSupportCheck {
@@ -299,6 +387,1280 @@ fn carrier_browser_support_release_blockers() -> &'static [CarrierBrowserSupport
             owner: "security owner",
             condition: "unsupported browser fallback exposes unsafe carrier data, stack traces, credentials, or hidden mutations",
             response: "block release until fallback behavior fails closed",
+        },
+    ]
+}
+
+fn carrier_accessibility_checks() -> &'static [CarrierAccessibilityCheck] {
+    &[
+        CarrierAccessibilityCheck {
+            check_key: "wcag_aa",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Carriers workspace",
+            keyboard_expectation:
+                "All route-owned carrier controls are reachable without pointer input",
+            focus_expectation:
+                "Visible focus states are required for tabs, filters, table rows, links, buttons, forms, and modals",
+            screen_reader_expectation:
+                "Page regions, table, inspector, errors, and disabled controls expose accessible names or text",
+            release_blocker: true,
+        },
+        CarrierAccessibilityCheck {
+            check_key: "keyboard_table_navigation",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Carrier directory table",
+            keyboard_expectation:
+                "Rows expose grid semantics and focusable selected-row navigation through the carrier link",
+            focus_expectation: "Focused rows and table links must have visible focus states",
+            screen_reader_expectation:
+                "Table has an accessible name, column headers, selected state, and empty/error row text",
+            release_blocker: true,
+        },
+        CarrierAccessibilityCheck {
+            check_key: "keyboard_filter_navigation",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Carrier filters and pagination",
+            keyboard_expectation:
+                "Filter inputs, selects, clear, previous, next, sort, and rows controls follow DOM order",
+            focus_expectation:
+                "Each filter, select, and pagination button keeps a visible focus state",
+            screen_reader_expectation:
+                "Each filter control has visible label text and preserves route-backed state",
+            release_blocker: true,
+        },
+        CarrierAccessibilityCheck {
+            check_key: "keyboard_inspector_tabs",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Carrier inspector sections and related links",
+            keyboard_expectation:
+                "Inspector section links and related workflow links are keyboard reachable anchors with stable targets",
+            focus_expectation: "Focused inspector and related-record links remain visible",
+            screen_reader_expectation:
+                "Inspector navigation has an aria-label and section headings describe content",
+            release_blocker: true,
+        },
+        CarrierAccessibilityCheck {
+            check_key: "keyboard_forms",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Carrier forms",
+            keyboard_expectation:
+                "Create, import, contact, compliance, insurance, authority, lane, rate, packet, onboarding, approval, and block forms remain keyboard reachable",
+            focus_expectation:
+                "Focused form controls and disabled controls have visible states and plain-English reasons",
+            screen_reader_expectation:
+                "Form labels, validation errors, permission errors, CSRF errors, and idempotency errors are screen-reader usable",
+            release_blocker: true,
+        },
+        CarrierAccessibilityCheck {
+            check_key: "keyboard_modals",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Carrier confirmations and modal-style flows",
+            keyboard_expectation:
+                "Modal controls are reachable in order and destructive actions are not hidden from keyboard users",
+            focus_expectation: "Modal focus states remain visible in scroll-contained bodies",
+            screen_reader_expectation:
+                "Modal title, body, error, and action labels are available without relying on color alone",
+            release_blocker: true,
+        },
+        CarrierAccessibilityCheck {
+            check_key: "visible_focus_states",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Carriers visual controls",
+            keyboard_expectation:
+                "Keyboard focus must be testable on tabs, filters, table rows, links, buttons, forms, and modals",
+            focus_expectation: "Focus rings must be visible and not depend on subtle color shifts alone",
+            screen_reader_expectation: "Focused controls must retain accessible names",
+            release_blocker: true,
+        },
+        CarrierAccessibilityCheck {
+            check_key: "screen_reader_labels",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Carrier labels",
+            keyboard_expectation:
+                "Labels stay associated with inputs, selects, table headers, tabs, and inspector sections",
+            focus_expectation: "Label focus context remains visible near the active control",
+            screen_reader_expectation:
+                "Labels are visible text or aria labels, not placeholder-only names",
+            release_blocker: true,
+        },
+        CarrierAccessibilityCheck {
+            check_key: "screen_reader_errors",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Carrier errors and validation",
+            keyboard_expectation:
+                "Errors remain reachable after failed detail, import, export, compliance, onboarding, and mutation workflows",
+            focus_expectation: "Error surfaces do not hide the focused control or next action",
+            screen_reader_expectation:
+                "Errors use plain English, stable labels, status text, and route-safe correlation context",
+            release_blocker: true,
+        },
+    ]
+}
+
+fn carrier_accessibility_release_blockers() -> &'static [CarrierAccessibilityReleaseBlocker] {
+    &[
+        CarrierAccessibilityReleaseBlocker {
+            check_key: "wcag_aa",
+            owner: "frontend owner",
+            condition: "Carriers workspace misses WCAG AA target evidence",
+            response: "block release until WCAG AA evidence is recorded or the failing workflow is removed from production scope",
+        },
+        CarrierAccessibilityReleaseBlocker {
+            check_key: "keyboard_table_navigation",
+            owner: "frontend owner",
+            condition: "carrier table rows, links, selected state, or empty/error rows are not keyboard or screen-reader usable",
+            response: "block release until table semantics and focus behavior are verified",
+        },
+        CarrierAccessibilityReleaseBlocker {
+            check_key: "keyboard_filter_navigation",
+            owner: "frontend owner",
+            condition: "carrier filters, sort, pagination, or clear controls are unreachable or lose accessible labels",
+            response: "block release until filters preserve keyboard order and labels",
+        },
+        CarrierAccessibilityReleaseBlocker {
+            check_key: "keyboard_inspector_tabs",
+            owner: "frontend owner",
+            condition: "carrier inspector sections, anchors, or related links are unreachable or unlabeled",
+            response: "block release until inspector navigation is keyboard and screen-reader usable",
+        },
+        CarrierAccessibilityReleaseBlocker {
+            check_key: "keyboard_forms",
+            owner: "frontend owner",
+            condition: "carrier forms, permission errors, validation errors, disabled reasons, CSRF, or idempotency flows are not accessible",
+            response: "block release until form labels and errors are verified",
+        },
+        CarrierAccessibilityReleaseBlocker {
+            check_key: "keyboard_modals",
+            owner: "frontend owner",
+            condition: "carrier modal-style flows trap focus, hide actions, or omit accessible title/error text",
+            response: "block release until modal controls and focus behavior are verified",
+        },
+        CarrierAccessibilityReleaseBlocker {
+            check_key: "visible_focus_states",
+            owner: "frontend owner",
+            condition: "focus states are missing or too subtle on carrier route-owned controls",
+            response: "block release until visible focus states are restored",
+        },
+        CarrierAccessibilityReleaseBlocker {
+            check_key: "screen_reader_labels",
+            owner: "frontend owner",
+            condition: "carrier labels rely on placeholders only or controls lack accessible names",
+            response: "block release until labels are screen-reader usable",
+        },
+        CarrierAccessibilityReleaseBlocker {
+            check_key: "screen_reader_errors",
+            owner: "frontend owner",
+            condition: "carrier errors are not plain-English, reachable, or screen-reader usable",
+            response: "block release until error surfaces expose accessible text",
+        },
+    ]
+}
+
+fn carrier_production_runbook_sections() -> &'static [CarrierProductionRunbookSection] {
+    &[
+        CarrierProductionRunbookSection {
+            incident_key: "carrier_route_failures",
+            title: "Carrier route failures",
+            owner: "backend owner",
+            diagnosis_steps: &[
+                "Check authentication, company scope, permissions, CSRF, idempotency, stable error codes, and route documentation",
+                "Group carrier route observations by route, operation, correlation id, status, and company-safe label",
+                "Confirm whether list, detail, contacts, documents, lanes, compliance, insurance, authority, rates, onboarding, approval, block, restore, import, export, duplicate, merge, claims, or performance routes are affected",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Prefer forward-fix for isolated validation, permission, redaction, or query-shape regressions",
+                "Rollback only to a schema-compatible revision after confirming carrier migrations and audit tables remain compatible",
+                "Keep carrier mutation actions disabled until auth, company scope, permissions, idempotency, CSRF, and audit evidence recover",
+            ],
+            smoke_checks: &[
+                "GET /api/auth/session returns an authenticated operator with carrier permissions",
+                "GET /api/carriers returns company-scoped rows or an empty carrier list without demo data",
+                "GET /api/carriers/:id returns detail for an in-company carrier and not_found for a guessed id",
+            ],
+        },
+        CarrierProductionRunbookSection {
+            incident_key: "onboarding_failures",
+            title: "Carrier onboarding failures",
+            owner: "carrier operations owner",
+            diagnosis_steps: &[
+                "Review carrier_onboarding_blockers_total, packet state, approval state, task links, document links, and onboarding audit evidence",
+                "Confirm onboarding actions preserve CSRF, idempotency, company scope, permission, changed fields, and correlation id",
+                "Check whether blockers are isolated to packet, compliance, payment, tracking, owner assignment, or approval prerequisites",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Do not approve carrier go-live until packet, compliance, approval, and task blockers are resolved",
+                "Forward-fix packet, task, document, approval, or audit regressions before retrying onboarding actions",
+                "Rollback only when the current revision causes repeatable onboarding failures and schema compatibility is confirmed",
+            ],
+            smoke_checks: &[
+                "GET /api/carriers/:id/onboarding returns checklist, blockers, documents, approvals, and tasks",
+                "POST /api/carriers/:id/onboarding/actions rejects invalid actions with stable errors",
+                "Successful onboarding action writes audit evidence and preserves assignment blockers when prerequisites fail",
+            ],
+        },
+        CarrierProductionRunbookSection {
+            incident_key: "compliance_hold_issues",
+            title: "Compliance hold issues",
+            owner: "compliance owner",
+            diagnosis_steps: &[
+                "Review carrier_compliance_holds_total, compliance state, authority state, safety state, document links, hold reason, and audit evidence",
+                "Confirm compliance reads and writes are company-scoped and permission-gated",
+                "Check whether compliance hold spike correlates with authority verification, onboarding action, block restore, document link, or status update changes",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Do not clear compliance hold without authorized compliance approval and audit reason",
+                "Forward-fix compliance validation, document link, authority, assignment, or audit regressions before re-enabling dispatch",
+                "Rollback only after confirming no incompatible compliance or authority migration is involved",
+            ],
+            smoke_checks: &[
+                "GET /api/carriers/:id/compliance returns compliance summary and blockers",
+                "PUT /api/carriers/:id/compliance rejects invalid state and missing hold reason with stable errors",
+                "Compliance update writes before/after audit evidence and keeps assignment eligibility accurate",
+            ],
+        },
+        CarrierProductionRunbookSection {
+            incident_key: "insurance_hold_issues",
+            title: "Insurance hold issues",
+            owner: "compliance owner",
+            diagnosis_steps: &[
+                "Review carrier_insurance_holds_total, policy rows, expiration dates, certificate document ids, hold reason, and verification audit evidence",
+                "Confirm restricted insurance and document fields are not exposed to unpermissioned operators",
+                "Check whether expired insurance spike comes from stale source data, failed document upload, or verification validation changes",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Do not clear insurance hold without current insurance evidence or approved override",
+                "Forward-fix insurance validation, certificate links, redaction, or audit evidence before re-enabling assignment",
+                "Rollback only when the failure is revision-specific and insurance table compatibility is confirmed",
+            ],
+            smoke_checks: &[
+                "GET /api/carriers/:id/insurance returns policies, missing, expired, expiring, and hold state",
+                "PUT /api/carriers/:id/insurance rejects invalid policy type, date, coverage, and missing hold reason",
+                "Insurance verification writes audit evidence and blocks assignment when required evidence is missing",
+            ],
+        },
+        CarrierProductionRunbookSection {
+            incident_key: "assignment_eligibility_failures",
+            title: "Assignment eligibility failures",
+            owner: "dispatch owner",
+            diagnosis_steps: &[
+                "Review carrier_assignment_eligibility_failures_total, status, approval, insurance, authority, compliance, setup state, and assignment blockers",
+                "Confirm blocked carriers cannot be selected by dispatch without approved override evidence",
+                "Check whether eligibility failures changed after restore, compliance, insurance, authority, onboarding, lane, or status updates",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Keep dispatch assignment blocked until eligibility blockers are explained and owned",
+                "Forward-fix status mapping, approval, insurance, authority, compliance, setup, or override regressions before manual overrides",
+                "Rollback only after confirming assignment blocker semantics remain compatible with current load workflows",
+            ],
+            smoke_checks: &[
+                "GET /api/carriers lists assignment state and blockers for active and blocked carriers",
+                "GET /api/carriers/:id exposes assignment eligibility in the inspector profile",
+                "Restore, block, compliance, insurance, and authority workflows recompute assignment eligibility correctly",
+            ],
+        },
+        CarrierProductionRunbookSection {
+            incident_key: "import_failures",
+            title: "Carrier import failures",
+            owner: "operations owner",
+            diagnosis_steps: &[
+                "Review carrier_import_failures_total, validation errors, parser errors, duplicate MC/DOT/SCAC/name checks, idempotency conflicts, and audit failures",
+                "Confirm input format, row count, required fields, duplicate keys, validation token, CSRF token, idempotency key, and company scope",
+                "Check that validation-only routes report created_count zero before any approved import execution",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Do not retry bulk imports until validation-only smoke passes with the corrected file",
+                "Forward-fix parser, duplicate lookup, validation-token, idempotency, or audit regressions before accepting another batch",
+                "Rollback only when the current revision causes repeatable import failures and schema compatibility is confirmed",
+            ],
+            smoke_checks: &[
+                "POST /api/carriers/import/validate rejects malformed rows with stable errors",
+                "POST /api/carriers/import/validate accepts a minimal valid row set without creating records",
+                "POST /api/carriers/import creates only approved valid rows and writes import audit evidence",
+            ],
+        },
+        CarrierProductionRunbookSection {
+            incident_key: "export_failures",
+            title: "Carrier export failures",
+            owner: "operations owner",
+            diagnosis_steps: &[
+                "Review carrier_export_rows_total, export row counts, permission state, idempotency replay, redaction policy, and audit errors",
+                "Confirm export filters are company-scoped and row volume is approved",
+                "Verify tax id, banking profile, rate, claim, risk note, and restricted carrier fields remain redacted when permission is missing",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Disable or permission-gate export while redaction, audit, idempotency, or volume controls are suspect",
+                "Forward-fix export filters, redaction, idempotency, or audit dependencies before retrying",
+                "Rollback only when export failures are revision-specific and current schema remains compatible",
+            ],
+            smoke_checks: &[
+                "GET /api/carriers/export returns scoped CSV for a permitted operator",
+                "GET /api/carriers/export is denied or redacted for an operator without export or restricted-field permission",
+                "Export audit evidence records actor, filters, row count, redacted fields, idempotency key, and correlation id",
+            ],
+        },
+        CarrierProductionRunbookSection {
+            incident_key: "performance_hydration_failures",
+            title: "Performance hydration failures",
+            owner: "backend owner",
+            diagnosis_steps: &[
+                "Review carrier_detail_query_latency_ms, carrier performance budgets, query-plan verification, scorecard inputs, and financial permission state",
+                "Confirm performance hydration stays company-scoped and bounded for loads, tenders, tracking, rates, claims, and lanes",
+                "Check whether failures are isolated to scorecard calculation, financial redaction, history joins, or route permissions",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Forward-fix slow or failing scorecard sections by bounding query windows and preserving redaction",
+                "Disable permissioned performance links until hydration and financial redaction recover",
+                "Rollback only when the failure is revision-specific and performance evidence tables remain compatible",
+            ],
+            smoke_checks: &[
+                "GET /api/carriers/:id/performance returns scorecard sections for an in-company carrier",
+                "Unpermissioned operators receive restricted financial metrics without raw rates, margin, or costs",
+                "Performance route rejects guessed or cross-company carrier ids with not_found",
+            ],
+        },
+    ]
+}
+
+fn carrier_post_deploy_smoke_checks() -> &'static [CarrierPostDeploySmokeCheck] {
+    &[
+        CarrierPostDeploySmokeCheck {
+            check_key: "authenticated_session",
+            route: "GET /api/auth/session",
+            owner: "qa owner",
+            expectation: "authenticated operator session returns company scope and carrier permissions",
+            evidence: "status, company-safe label, permission summary, and correlation id only",
+            release_blocker: true,
+        },
+        CarrierPostDeploySmokeCheck {
+            check_key: "carrier_list",
+            route: "GET /api/carriers",
+            owner: "qa owner",
+            expectation:
+                "carrier list returns company-scoped rows or empty list without demo records or stack traces",
+            evidence: "status, row count, filters, next cursor state, and no-placeholder confirmation",
+            release_blocker: true,
+        },
+        CarrierPostDeploySmokeCheck {
+            check_key: "carrier_detail",
+            route: "GET /api/carriers/:id",
+            owner: "qa owner",
+            expectation:
+                "carrier detail hydrates an in-company carrier and rejects guessed or cross-company ids",
+            evidence:
+                "status, selected carrier id, visible section names, stable not_found or forbidden result, and correlation id",
+            release_blocker: true,
+        },
+        CarrierPostDeploySmokeCheck {
+            check_key: "carrier_operational_sections",
+            route: "GET /api/carriers/:id/contacts, GET /api/carriers/:id/compliance, GET /api/carriers/:id/insurance, GET /api/carriers/:id/documents, GET /api/carriers/:id/lanes, GET /api/carriers/:id/onboarding, GET /api/carriers/:id/performance",
+            owner: "qa owner",
+            expectation:
+                "contacts, compliance, insurance, documents, lanes, onboarding, and performance sections hydrate company-scoped arrays or safe empty states without fallback rows",
+            evidence:
+                "section status, item counts, blocker counts, selected carrier id, route list, and correlation id",
+            release_blocker: true,
+        },
+        CarrierPostDeploySmokeCheck {
+            check_key: "permission_gated_rate_tax_banking_and_risk_note_fields",
+            route: "GET /api/carriers/:id, GET /api/carriers/:id/rates, GET /api/carriers/export",
+            owner: "finance owner",
+            expectation:
+                "rate, tax, banking, and risk-note fields are visible only to permissioned operators and redacted otherwise",
+            evidence:
+                "permission set, redacted-field list, route, status, export redaction state, docs/carriers-post-deploy-smoke.md, scripts/carriers-post-deploy-smoke.ps1, and no restricted values in unpermissioned evidence",
+            release_blocker: true,
+        },
+    ]
+}
+
+fn carrier_release_blockers() -> &'static [CarrierReleaseBlocker] {
+    &[
+        CarrierReleaseBlocker {
+            blocker_key: "failed_tests",
+            owner: "engineering owner",
+            condition:
+                "carrier unit, contract, formatting, smoke, accessibility, browser support, performance, or production readiness checks fail",
+            required_evidence:
+                "failing command, route or workflow, owner, remediation plan, rerun evidence, and correlation id when available",
+            signoff_role: "engineering owner",
+        },
+        CarrierReleaseBlocker {
+            blocker_key: "missing_route_docs",
+            owner: "engineering owner",
+            condition:
+                "implemented carrier browser or API route is missing from apiroutes.md with permissions, stable errors, audit requirements, and route dependencies",
+            required_evidence:
+                "updated apiroutes.md entry, source route reference, docs/carriers-release-blockers.md, and scripts/carriers-release-blockers-check.ps1 rerun",
+            signoff_role: "engineering owner",
+        },
+        CarrierReleaseBlocker {
+            blocker_key: "broken_auth",
+            owner: "security owner",
+            condition:
+                "authenticated session, CSRF, idempotency, permission, or stable authorization error behavior fails",
+            required_evidence:
+                "GET /api/auth/session result, affected route, status, stable error code, and sanitized correlation evidence",
+            signoff_role: "security owner",
+        },
+        CarrierReleaseBlocker {
+            blocker_key: "tenant_isolation_failure",
+            owner: "security owner",
+            condition:
+                "carrier list, detail, contacts, documents, compliance, insurance, lanes, import, export, merge, audit, or performance route leaks cross-company data",
+            required_evidence:
+                "company-scope check, attempted cross-company id or filter, stable error, and sanitized correlation evidence",
+            signoff_role: "security owner",
+        },
+        CarrierReleaseBlocker {
+            blocker_key: "unsafe_migrations",
+            owner: "database owner",
+            condition:
+                "carrier migration lacks manifest coverage, rollback classification, restore-point evidence, or schema compatibility review",
+            required_evidence:
+                "migration manifest, rollback classification, restore-point note, and schema compatibility signoff",
+            signoff_role: "database owner",
+        },
+        CarrierReleaseBlocker {
+            blocker_key: "demo_data",
+            owner: "qa owner",
+            condition:
+                "carrier screens, API responses, imports, exports, performance evidence, or smoke evidence contain demo records, placeholder rows, or fake fallback rows",
+            required_evidence:
+                "affected route, row count, no-placeholder rerun evidence, and owner remediation note",
+            signoff_role: "qa owner",
+        },
+        CarrierReleaseBlocker {
+            blocker_key: "missing_audit",
+            owner: "compliance owner",
+            condition:
+                "carrier create, update, contact, document, compliance, insurance, authority, lane, rate, onboarding, approval, block, restore, import, export, duplicate review, merge, or claims action lacks audit evidence",
+            required_evidence:
+                "route, actor, company-safe label, before/after state where allowed, reason, idempotency key when applicable, and correlation id",
+            signoff_role: "compliance owner",
+        },
+        CarrierReleaseBlocker {
+            blocker_key: "broken_permissions",
+            owner: "security owner",
+            condition:
+                "carrier controls, API routes, rate fields, tax fields, banking fields, risk notes, export, merge, restore, block, onboarding, compliance, insurance, or profile actions ignore permissions",
+            required_evidence:
+                "permission matrix row, visible control state, API status, stable error, and redaction evidence",
+            signoff_role: "security owner",
+        },
+        CarrierReleaseBlocker {
+            blocker_key: "broken_export_redaction",
+            owner: "finance owner",
+            condition:
+                "carrier export, detail, rates, tax, banking, risk-note, claim, or performance evidence exposes restricted values without permission",
+            required_evidence:
+                "permission set, redacted-field list, export route, row count, and no restricted values in sanitized evidence",
+            signoff_role: "finance owner",
+        },
+        CarrierReleaseBlocker {
+            blocker_key: "broken_assignment_eligibility",
+            owner: "dispatch owner",
+            condition:
+                "carrier assignment eligibility allows blocked, compliance-hold, insurance-hold, unapproved, inactive, do-not-use, or setup-incomplete carrier assignment without approved override evidence",
+            required_evidence:
+                "carrier id, assignment state, blocker list, related status/compliance/insurance/authority/onboarding evidence, override evidence when allowed, route, and correlation id",
+            signoff_role: "dispatch owner",
+        },
+        CarrierReleaseBlocker {
+            blocker_key: "failed_smoke_checks",
+            owner: "qa owner",
+            condition:
+                "post-deploy smoke fails authenticated session, carrier list, carrier detail, contacts, compliance, insurance, documents, lanes, onboarding, performance, or permission-gated restricted field checks",
+            required_evidence:
+                "scripts/carriers-post-deploy-smoke.ps1 result, failed check key, route, status, role, redaction state, and correlation evidence",
+            signoff_role: "qa owner",
+        },
+    ]
+}
+
+fn carrier_route_documentation_entries() -> &'static [CarrierRouteDocumentationEntry] {
+    &[
+        CarrierRouteDocumentationEntry {
+            route: "/carriers",
+            route_kind: "browser",
+            request_fields: "q, status, equipment, region, safety, compliance, insurance, owner, flag, risk, limit, cursor, sort, selected_id",
+            response_fields: "carrier directory rows, filters, pagination, selected inspector, safe empty/loading/error states",
+            permissions: "authenticated session with carrier read permissions from GET /api/auth/session",
+            stable_errors: "API errors render carrier_operator_error_message labels without stack traces",
+            audit_requirement: "read-only browser navigation; no audit required",
+            dependencies: "GET /api/auth/session, GET /api/carriers, GET /api/carriers/:id, GET /api/carriers/export",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "/carriers/:carrier_id",
+            route_kind: "browser",
+            request_fields: "carrier_id path parameter",
+            response_fields: "carrier profile, contacts, documents, compliance, insurance, authority, lanes, rates, onboarding, performance, tasks, duplicate, merge, claims, audit links",
+            permissions: "authenticated session with carrier read permissions; restricted rate, tax, banking, and risk-note fields require field permissions",
+            stable_errors: "not_found, forbidden, missing_company_scope, carrier_query_failed",
+            audit_requirement: "read-only browser selection; mutations inside linked workflows audit their API route",
+            dependencies: "GET /api/auth/session, GET /api/carriers/:id and section-specific carrier routes",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "/carriers/:carrier_id/performance",
+            route_kind: "browser",
+            request_fields: "carrier_id path parameter",
+            response_fields: "carrier scorecard, lane performance, tracking quality, tender/load/claim/rate metrics, permission-redacted financial metrics",
+            permissions: "authenticated session with carrier read permissions; financial metrics require rate or finance permissions",
+            stable_errors: "not_found, forbidden, missing_company_scope, carrier_performance_query_failed",
+            audit_requirement: "read-only browser navigation; no audit required",
+            dependencies: "GET /api/auth/session, GET /api/carriers/:id/performance",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers",
+            route_kind: "api",
+            request_fields: "q, status, equipment, region, safety, compliance, insurance, owner, flag, risk, limit, cursor, sort",
+            response_fields: "carriers[], next_cursor, limit, sort, assignment state, compliance/insurance summaries, redacted restricted fields",
+            permissions: "authenticated session, company scope, search.network or carrier read permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, carrier_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carriers, contacts, carrier_compliance, carrier_insurance, carrier_authority, carrier_lanes, carrier_performance, carrier_audit_events",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/export",
+            route_kind: "api",
+            request_fields: "q, status, equipment, region, safety, compliance, insurance, owner, flag, risk, limit, cursor, sort, idempotency key",
+            response_fields: "CSV export with scoped carrier rows and redacted restricted fields",
+            permissions: "authenticated session, company scope, carrier export permission, restricted field permissions for unredacted values",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, carrier_export_query_failed, carrier_export_audit_failed",
+            audit_requirement: "carrier_export audit with actor, filters, row count, redacted fields, idempotency key, and correlation id",
+            dependencies: "GET /api/carriers, search_audit_log, carrier redaction policy, idempotency store",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers",
+            route_kind: "api",
+            request_fields: "profile fields, identifiers, contacts, owner, status, equipment, service profile, idempotency key, CSRF",
+            response_fields: "created carrier, changed_fields, assignment state, audit evidence",
+            permissions: "carrier create/admin permission with company scope and CSRF",
+            stable_errors: "missing_carrier_name, missing_carrier_identifier_or_exemption, duplicate_carrier_identifier, forbidden, carrier_create_failed, carrier_create_audit_failed",
+            audit_requirement: "carrier_create audit with before/after-safe profile, actor, company, idempotency key, and correlation id",
+            dependencies: "carriers, duplicate lookup, carrier_audit_events, CSRF, idempotency store",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers/import",
+            route_kind: "api",
+            request_fields: "validated import token, rows, duplicate policy, idempotency key, CSRF",
+            response_fields: "created_carrier_ids, accepted_count, rejected_count, warning_count, audit result",
+            permissions: "carrier import/admin permission with company scope and CSRF",
+            stable_errors: "carrier_import_validation_required, carrier_import_duplicate, carrier_import_failed, carrier_import_audit_failed",
+            audit_requirement: "carrier_import audit with row counts, duplicate policy, validation token, and idempotency key",
+            dependencies: "POST /api/carriers/import/validate, carriers, duplicate lookup, carrier_audit_events, idempotency store",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers/import/validate",
+            route_kind: "api",
+            request_fields: "CSV rows, header map, validation options",
+            response_fields: "validation_token, accepted_count, rejected_count, warning_count, row_errors, created_count=0",
+            permissions: "carrier import/admin permission with company scope",
+            stable_errors: "carrier_import_invalid_header, carrier_import_invalid_row, carrier_import_validation_failed",
+            audit_requirement: "validation-only route; no mutation audit required",
+            dependencies: "carrier parser, duplicate lookup, validation token store",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id",
+            route_kind: "api",
+            request_fields: "carrier id path parameter",
+            response_fields: "carrier detail with contacts, documents, compliance, insurance, authority, lanes, packet, performance, rates, tasks, history, duplicates, claims, redaction state",
+            permissions: "carrier read permission; restricted rate, tax, banking, and risk-note fields require field permissions",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carriers plus all carrier section read models",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "PATCH /api/carriers/:id",
+            route_kind: "api",
+            request_fields: "profile, status, owner, identifiers, service fields, expected updated timestamp, idempotency key, CSRF",
+            response_fields: "updated carrier, changed_fields, assignment eligibility summary",
+            permissions: "carrier update/admin permission with company scope and CSRF",
+            stable_errors: "not_found, carrier_update_no_changes, invalid_carrier_status, carrier_permission_denied, carrier_update_failed, carrier_update_audit_failed",
+            audit_requirement: "carrier_update audit with changed fields, before/after-safe values, idempotency key, and correlation id",
+            dependencies: "carriers, carrier_audit_events, CSRF, idempotency store, assignment eligibility recalculation",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/contacts",
+            route_kind: "api",
+            request_fields: "carrier id path parameter",
+            response_fields: "contacts[] with dispatch, billing, after-hours, inactive, and preference flags",
+            permissions: "carrier read permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_contacts_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carrier existence check, carrier_contacts",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers/:id/contacts",
+            route_kind: "api",
+            request_fields: "name, email, phone, role, preferred method, inactive flag, idempotency key, CSRF",
+            response_fields: "created contact",
+            permissions: "carrier update/admin permission with CSRF",
+            stable_errors: "not_found, invalid_carrier_contact, carrier_permission_denied, carrier_contact_create_failed, carrier_contact_create_audit_failed",
+            audit_requirement: "carrier_contact_create audit",
+            dependencies: "carrier existence check, carrier_contacts, carrier_audit_events, idempotency store",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "PATCH /api/carriers/:id/contacts/:contact_id",
+            route_kind: "api",
+            request_fields: "contact id, contact fields, inactive flag, idempotency key, CSRF",
+            response_fields: "updated contact and changed_fields",
+            permissions: "carrier update/admin permission with CSRF",
+            stable_errors: "not_found, invalid_carrier_contact, carrier_permission_denied, carrier_contact_update_failed, carrier_contact_update_audit_failed",
+            audit_requirement: "carrier_contact_update audit",
+            dependencies: "carrier existence check, carrier_contacts, carrier_audit_events, idempotency store",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/documents",
+            route_kind: "api",
+            request_fields: "carrier id path parameter",
+            response_fields: "documents[] with type, status, expiration, verification, permission-safe links",
+            permissions: "carrier read permission; sensitive document links require document permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_documents_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carrier_documents, documents, carrier existence check",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers/:id/documents",
+            route_kind: "api",
+            request_fields: "document id, type, status, expiration, verification state, notes, idempotency key, CSRF",
+            response_fields: "document link",
+            permissions: "carrier document/update permission with CSRF",
+            stable_errors: "not_found, invalid_carrier_document, carrier_document_create_failed, carrier_document_create_audit_failed",
+            audit_requirement: "carrier_document_create audit",
+            dependencies: "carrier_documents, documents, carrier_audit_events, idempotency store",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/compliance",
+            route_kind: "api",
+            request_fields: "carrier id path parameter",
+            response_fields: "compliance state, blockers, authority links, document evidence, hold reason",
+            permissions: "carrier read or compliance permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_compliance_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carrier_compliance, carrier_authority, carrier_documents, carrier_audit_events",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "PUT /api/carriers/:id/compliance",
+            route_kind: "api",
+            request_fields: "compliance state, hold reason, authority evidence, notes, idempotency key, CSRF",
+            response_fields: "updated compliance summary and assignment eligibility",
+            permissions: "carrier compliance/admin permission with CSRF",
+            stable_errors: "not_found, invalid_carrier_compliance_state, missing_carrier_compliance_hold_reason, carrier_compliance_update_failed, carrier_compliance_audit_failed",
+            audit_requirement: "carrier_compliance_update audit with before/after compliance state",
+            dependencies: "carrier_compliance, carrier_authority, carrier_documents, carrier_audit_events, assignment eligibility recalculation",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/insurance",
+            route_kind: "api",
+            request_fields: "carrier id path parameter",
+            response_fields: "insurance policies, missing/expired/expiring state, certificate links, hold reason",
+            permissions: "carrier read or insurance permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_insurance_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carrier_insurance, carrier_documents, carrier_audit_events",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "PUT /api/carriers/:id/insurance",
+            route_kind: "api",
+            request_fields: "policy rows, coverage, dates, certificate ids, hold reason, idempotency key, CSRF",
+            response_fields: "updated insurance summary and assignment eligibility",
+            permissions: "carrier insurance/admin permission with CSRF",
+            stable_errors: "not_found, invalid_carrier_insurance_policy, missing_carrier_insurance_hold_reason, carrier_insurance_update_failed, carrier_insurance_audit_failed",
+            audit_requirement: "carrier_insurance_update audit",
+            dependencies: "carrier_insurance, carrier_documents, carrier_audit_events, assignment eligibility recalculation",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/authority",
+            route_kind: "api",
+            request_fields: "carrier id path parameter",
+            response_fields: "authority status, MC/DOT evidence, safety state, revocation state",
+            permissions: "carrier read or compliance permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_authority_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carrier_authority, carrier_compliance, carrier_documents",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "PUT /api/carriers/:id/authority",
+            route_kind: "api",
+            request_fields: "authority status, identifiers, safety evidence, document links, idempotency key, CSRF",
+            response_fields: "updated authority summary and compliance state",
+            permissions: "carrier compliance/admin permission with CSRF",
+            stable_errors: "not_found, invalid_carrier_authority_state, carrier_authority_update_failed, carrier_authority_audit_failed",
+            audit_requirement: "carrier_authority_update audit",
+            dependencies: "carrier_authority, carrier_compliance, carrier_audit_events, idempotency store",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/lanes",
+            route_kind: "api",
+            request_fields: "carrier id path parameter",
+            response_fields: "lanes[] with origin, destination, equipment, preference, rate and assignment state",
+            permissions: "carrier read permission; restricted rates require rate permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_lanes_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carrier_lanes, locations, carrier_rate_agreements",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers/:id/lanes",
+            route_kind: "api",
+            request_fields: "origin, destination, equipment, preference, rate summary, notes, idempotency key, CSRF",
+            response_fields: "created lane",
+            permissions: "carrier update/admin permission with CSRF; rate fields require rate permission",
+            stable_errors: "not_found, invalid_carrier_lane, duplicate_carrier_lane, carrier_lane_create_failed, carrier_lane_create_audit_failed",
+            audit_requirement: "carrier_lane_create audit",
+            dependencies: "carrier_lanes, carrier_audit_events, idempotency store",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "PATCH /api/carriers/:id/lanes/:lane_id",
+            route_kind: "api",
+            request_fields: "lane id, lane fields, inactive flag, idempotency key, CSRF",
+            response_fields: "updated lane and changed_fields",
+            permissions: "carrier update/admin permission with CSRF; rate fields require rate permission",
+            stable_errors: "not_found, invalid_carrier_lane, carrier_lane_update_failed, carrier_lane_update_audit_failed",
+            audit_requirement: "carrier_lane_update audit",
+            dependencies: "carrier_lanes, carrier_audit_events, idempotency store",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/performance",
+            route_kind: "api",
+            request_fields: "carrier id path parameter, optional period/window",
+            response_fields: "scorecard, loads, tenders, tracking, claims, lane metrics, financial redaction state",
+            permissions: "carrier read permission; financial metrics require rate or finance permissions",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_performance_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "loads, tenders, tracking, claims, carrier_rate_agreements, carrier_performance_snapshots",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/rates",
+            route_kind: "api",
+            request_fields: "carrier id path parameter",
+            response_fields: "rate agreements, lane rates, accessorials, permission-redacted financial fields",
+            permissions: "carrier read plus rate permission for restricted values",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_rates_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carrier_rate_agreements, carrier_lanes, rate redaction policy",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "PUT /api/carriers/:id/rates",
+            route_kind: "api",
+            request_fields: "rate agreements, effective dates, accessorials, notes, idempotency key, CSRF",
+            response_fields: "updated rates and changed_fields",
+            permissions: "carrier rate/admin permission with CSRF",
+            stable_errors: "not_found, invalid_carrier_rate, carrier_rate_financial_forbidden, carrier_rates_update_failed, carrier_rates_audit_failed",
+            audit_requirement: "carrier_rates_update audit with restricted values redacted when required",
+            dependencies: "carrier_rate_agreements, carrier_audit_events, idempotency store",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/packet",
+            route_kind: "api",
+            request_fields: "carrier id path parameter",
+            response_fields: "packet checklist, required documents, payment setup, tracking setup, blockers",
+            permissions: "carrier read or onboarding permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_packet_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carrier_packet, carrier_documents, carrier_onboarding, tasks",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "PUT /api/carriers/:id/packet",
+            route_kind: "api",
+            request_fields: "packet checklist fields, payment/tracking setup flags, document links, idempotency key, CSRF",
+            response_fields: "updated packet summary and onboarding blockers",
+            permissions: "carrier onboarding/admin permission with CSRF",
+            stable_errors: "not_found, invalid_carrier_packet, carrier_packet_update_failed, carrier_packet_audit_failed",
+            audit_requirement: "carrier_packet_update audit",
+            dependencies: "carrier_packet, carrier_documents, carrier_onboarding, carrier_audit_events",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/onboarding",
+            route_kind: "api",
+            request_fields: "carrier id path parameter",
+            response_fields: "onboarding checklist, blockers, approvals, documents, tasks",
+            permissions: "carrier read or onboarding permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_onboarding_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carrier_onboarding, carrier_packet, carrier_documents, carrier_tasks, carrier_approval",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers/:id/onboarding/actions",
+            route_kind: "api",
+            request_fields: "action key, reason, owner, due date, idempotency key, CSRF",
+            response_fields: "updated onboarding state, blockers, audit evidence",
+            permissions: "carrier onboarding/admin permission with CSRF",
+            stable_errors: "not_found, invalid_carrier_onboarding_action, carrier_onboarding_action_failed, carrier_onboarding_audit_failed",
+            audit_requirement: "carrier_onboarding_action audit",
+            dependencies: "carrier_onboarding, carrier_packet, carrier_approval, carrier_tasks, carrier_audit_events",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/approval",
+            route_kind: "api",
+            request_fields: "carrier id path parameter",
+            response_fields: "approval state, approver, decision, prerequisites, blocker summary",
+            permissions: "carrier read or approval permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_approval_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carrier_approval, carrier_onboarding, carrier_compliance, carrier_insurance",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers/:id/approval",
+            route_kind: "api",
+            request_fields: "decision, reason, approver, conditions, idempotency key, CSRF",
+            response_fields: "updated approval and assignment eligibility",
+            permissions: "carrier approval/admin permission with CSRF",
+            stable_errors: "not_found, invalid_carrier_approval_decision, carrier_approval_failed, carrier_approval_audit_failed",
+            audit_requirement: "carrier_approval_decision audit",
+            dependencies: "carrier_approval, carrier_onboarding, carrier_audit_events, assignment eligibility recalculation",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/block",
+            route_kind: "api",
+            request_fields: "carrier id path parameter",
+            response_fields: "block state, reason, owner, assignment impact, restore eligibility",
+            permissions: "carrier read or block permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_block_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carrier_blocks, carrier status, assignment eligibility",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers/:id/block",
+            route_kind: "api",
+            request_fields: "reason, owner, effective date, review date, idempotency key, CSRF",
+            response_fields: "blocked carrier state and assignment blockers",
+            permissions: "carrier block/admin permission with CSRF",
+            stable_errors: "not_found, missing_carrier_block_reason, carrier_block_failed, carrier_block_audit_failed",
+            audit_requirement: "carrier_block audit",
+            dependencies: "carrier_blocks, carriers, carrier_audit_events, assignment eligibility recalculation",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers/:id/block/restore",
+            route_kind: "api",
+            request_fields: "restore reason, approval evidence, idempotency key, CSRF",
+            response_fields: "restored block state and assignment eligibility",
+            permissions: "carrier block/admin permission with CSRF",
+            stable_errors: "not_found, missing_carrier_restore_reason, carrier_block_restore_failed, carrier_block_restore_audit_failed",
+            audit_requirement: "carrier_block_restore audit",
+            dependencies: "carrier_blocks, carriers, carrier_audit_events, assignment eligibility recalculation",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers/:id/restore",
+            route_kind: "api",
+            request_fields: "restore reason, status target, idempotency key, CSRF",
+            response_fields: "restored carrier state and assignment blockers",
+            permissions: "carrier restore/admin permission with CSRF",
+            stable_errors: "not_found, missing_carrier_restore_reason, carrier_restore_failed, carrier_restore_audit_failed",
+            audit_requirement: "carrier_restore audit",
+            dependencies: "carriers, carrier_blocks, carrier_audit_events, assignment eligibility recalculation",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/load-history",
+            route_kind: "api",
+            request_fields: "carrier id, limit, cursor, date window",
+            response_fields: "load history rows, counts, next cursor, redacted financial fields",
+            permissions: "carrier read permission; restricted financial fields require finance permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_load_history_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "loads, load events, carrier id links, redaction policy",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/tender-history",
+            route_kind: "api",
+            request_fields: "carrier id, limit, cursor, date window",
+            response_fields: "tender history rows, accept/reject metrics, next cursor",
+            permissions: "carrier read permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_tender_history_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "tenders, loads, carrier id links",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/communication-history",
+            route_kind: "api",
+            request_fields: "carrier id, limit, cursor, type filter",
+            response_fields: "communication rows with channel, timestamp, owner, task/document links",
+            permissions: "carrier read permission; sensitive notes require permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_communication_history_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carrier communications, tasks, documents, redaction policy",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/tasks",
+            route_kind: "api",
+            request_fields: "carrier id, status, owner, limit, cursor",
+            response_fields: "tasks[] linked to carrier conditions and onboarding blockers",
+            permissions: "carrier read or tasks read permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_tasks_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "tasks, carrier_onboarding, carrier compliance/insurance/block state",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers/:id/tasks",
+            route_kind: "api",
+            request_fields: "title, owner, due date, source condition, notes, idempotency key, CSRF",
+            response_fields: "created task linked to carrier",
+            permissions: "carrier update or tasks create permission with CSRF",
+            stable_errors: "not_found, missing_carrier_task_title, carrier_task_create_failed, carrier_task_audit_failed",
+            audit_requirement: "carrier_task_create audit",
+            dependencies: "tasks, carrier_tasks, carrier_audit_events, idempotency store",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/duplicate-candidates",
+            route_kind: "api",
+            request_fields: "carrier id, match threshold",
+            response_fields: "duplicate candidates with MC/DOT/SCAC/name match reasons and merge risk",
+            permissions: "carrier read or duplicate review permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_duplicate_candidates_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carriers, duplicate lookup indexes, carrier_audit_events",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers/:id/duplicate-review",
+            route_kind: "api",
+            request_fields: "duplicate carrier id, decision, reason, idempotency key, CSRF",
+            response_fields: "duplicate review decision and audit evidence",
+            permissions: "carrier duplicate review/admin permission with CSRF",
+            stable_errors: "not_found, invalid_carrier_duplicate_review, carrier_duplicate_review_failed, carrier_duplicate_review_audit_failed",
+            audit_requirement: "carrier_duplicate_review audit",
+            dependencies: "duplicate lookup, carrier_duplicate_reviews, carrier_audit_events, idempotency store",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "POST /api/carriers/:id/merge",
+            route_kind: "api",
+            request_fields: "survivor id, duplicate id, merge confirmation, reason, idempotency key, CSRF",
+            response_fields: "merge result, survivor carrier id, moved sections, audit evidence",
+            permissions: "carrier merge/admin permission with CSRF",
+            stable_errors: "not_found, invalid_carrier_merge, carrier_merge_failed, carrier_merge_audit_failed",
+            audit_requirement: "carrier_merge audit with irreversible marker and moved section summary",
+            dependencies: "carriers, contacts, documents, lanes, rates, tasks, claims, duplicate reviews, carrier_audit_events",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "GET /api/carriers/:id/claims-incidents",
+            route_kind: "api",
+            request_fields: "carrier id, status, limit, cursor",
+            response_fields: "claims and incidents with owner, status, dates, permission-redacted financial values",
+            permissions: "carrier read; claim amount requires claims or finance permission",
+            stable_errors: "authentication_required, forbidden, missing_company_scope, database_unconfigured, not_found, carrier_claims_incidents_query_failed",
+            audit_requirement: "read-only route; no audit required",
+            dependencies: "carrier_claims_incidents, loads, documents, tasks, redaction policy",
+        },
+        CarrierRouteDocumentationEntry {
+            route: "PUT /api/carriers/:id/claims-incidents",
+            route_kind: "api",
+            request_fields: "claim/incident rows, status, owner, amount, dates, linked records, notes, idempotency key, CSRF",
+            response_fields: "updated claims/incidents and changed_fields",
+            permissions: "carrier claims/admin permission with CSRF; amount fields require finance permission",
+            stable_errors: "not_found, invalid_carrier_claim_incident, carrier_claim_financial_forbidden, carrier_claims_incidents_update_failed, carrier_claims_incidents_audit_failed",
+            audit_requirement: "carrier_claims_incidents_update audit with redacted financial values when required",
+            dependencies: "carrier_claims_incidents, loads, documents, tasks, carrier_audit_events, idempotency store",
+        },
+    ]
+}
+
+fn carrier_acceptance_criteria() -> &'static [CarrierAcceptanceCriterion] {
+    &[
+        CarrierAcceptanceCriterion {
+            area: "directory",
+            done_criteria: "Carrier directory renders real company-scoped rows, route-backed filters, pagination, sort order, safe empty states, assignment blockers, and no demo records",
+            measurable_evidence: "GET /api/carriers status, row count, active filters, selected page limit, no-placeholder confirmation, assignment blocker sample, accessibility evidence, and browser support evidence",
+            linked_tests: "carrier_route_documentation_contract_covers_browser_and_api_routes; carrier_browser_support_contract_covers_scroll_forms_modals_filters_exports_mobile_and_unsupported_browsers; scripts/carriers-route-documentation-check.ps1",
+            production_review: "QA owner reviews directory evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "profile",
+            done_criteria: "Carrier profile detail hydrates the selected company-scoped carrier and rejects missing, guessed, or cross-company ids",
+            measurable_evidence: "GET /api/carriers/:id status, selected carrier id, visible profile fields, stable not_found evidence, restricted-field redaction evidence, and correlation id",
+            linked_tests: "carrier_inspector_exposes_required_flat_sections_and_routes; carrier_post_deploy_smoke_contract_verifies_session_list_detail_sections_and_permissioned_fields",
+            production_review: "Engineering owner reviews profile evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "contacts",
+            done_criteria: "Carrier contacts list, create, and update workflows validate contact fields, respect inactive and after-hours routing flags, and write audit evidence for mutations",
+            measurable_evidence: "GET /api/carriers/:id/contacts, POST /api/carriers/:id/contacts, PATCH /api/carriers/:id/contacts/:contact_id, contact count, validation sample, changed_fields, idempotency key, and audit evidence",
+            linked_tests: "carrier_route_documentation_contract_covers_browser_and_api_routes; carrier_release_blocker_contract_covers_required_blockers_checklist_and_signoff",
+            production_review: "Operations owner reviews contact evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "compliance",
+            done_criteria: "Carrier compliance state loads and saves authority, safety, document, and hold evidence while preserving assignment blockers",
+            measurable_evidence: "GET /api/carriers/:id/compliance, PUT /api/carriers/:id/compliance, hold reason sample, blocker count, changed_fields, carrier_compliance_update audit evidence, and assignment eligibility result",
+            linked_tests: "carrier_production_runbook_contract_covers_failures_diagnosis_fix_paths_and_smoke_checks; carrier_route_documentation_contract_covers_browser_and_api_routes",
+            production_review: "Compliance owner reviews compliance evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "insurance",
+            done_criteria: "Carrier insurance policies load and save coverage, expiration, certificate, and hold state while blocking assignment when evidence is missing or expired",
+            measurable_evidence: "GET /api/carriers/:id/insurance, PUT /api/carriers/:id/insurance, policy count, expired/missing count, certificate link evidence, changed_fields, carrier_insurance_update audit evidence, and assignment eligibility result",
+            linked_tests: "carrier_production_runbook_contract_covers_failures_diagnosis_fix_paths_and_smoke_checks; carrier_route_documentation_contract_covers_browser_and_api_routes",
+            production_review: "Compliance owner reviews insurance evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "documents",
+            done_criteria: "Carrier document routes load and create required document links, status, verification, expiration, and permission-safe document references without cross-company data",
+            measurable_evidence: "GET /api/carriers/:id/documents, POST /api/carriers/:id/documents, document count, required/expired count, changed_fields, carrier_document_create audit evidence, and redacted link evidence",
+            linked_tests: "carrier_route_documentation_contract_covers_browser_and_api_routes; carrier_accessibility_contract_targets_wcag_aa_keyboard_focus_labels_and_screen_reader_errors",
+            production_review: "Compliance owner reviews document evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "lanes",
+            done_criteria: "Carrier lanes load, create, and update lane coverage, equipment, preference, and rate summaries while keeping rate fields permission-gated",
+            measurable_evidence: "GET /api/carriers/:id/lanes, POST /api/carriers/:id/lanes, PATCH /api/carriers/:id/lanes/:lane_id, lane count, duplicate validation sample, changed_fields, audit evidence, and rate redaction evidence",
+            linked_tests: "carrier_route_documentation_contract_covers_browser_and_api_routes; carrier_release_blocker_contract_covers_required_blockers_checklist_and_signoff",
+            production_review: "Operations owner reviews lane evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "equipment",
+            done_criteria: "Carrier equipment coverage is visible in directory, profile, lane, assignment, compliance, and onboarding evidence with canonical equipment codes and no free-text assignment bypass",
+            measurable_evidence: "GET /api/carriers, GET /api/carriers/:id, GET /api/carriers/:id/lanes, equipment code list, lane equipment count, assignment eligibility evidence, and validation sample",
+            linked_tests: "carrier_route_documentation_contract_covers_browser_and_api_routes; carrier_post_deploy_smoke_contract_verifies_session_list_detail_sections_and_permissioned_fields",
+            production_review: "Operations owner reviews equipment evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "performance",
+            done_criteria: "Carrier performance hydrates bounded scorecard sections for loads, tenders, tracking, claims, lanes, and rates with financial values redacted without permission",
+            measurable_evidence: "GET /api/carriers/:id/performance status, scorecard section count, p95/p99 budget evidence, query-plan evidence, restricted financial redaction evidence, and not_found sample",
+            linked_tests: "carrier_performance_budget_contract_covers_all_routes_and_query_plans; carrier_route_documentation_contract_covers_browser_and_api_routes",
+            production_review: "Engineering owner reviews performance evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "rates",
+            done_criteria: "Carrier rate agreements load and save effective rates, lane rates, accessorials, and notes with restricted financial values permission-gated and audited",
+            measurable_evidence: "GET /api/carriers/:id/rates, PUT /api/carriers/:id/rates, agreement count, permission set, redacted_fields, changed_fields, and carrier_rates_update audit evidence",
+            linked_tests: "carrier_release_blocker_contract_covers_required_blockers_checklist_and_signoff; carrier_route_documentation_contract_covers_browser_and_api_routes",
+            production_review: "Finance owner reviews rates and redaction evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "onboarding",
+            done_criteria: "Carrier onboarding checklist, packet, approval, actions, documents, tasks, and blockers load and update without approving carriers that fail prerequisites",
+            measurable_evidence: "GET /api/carriers/:id/onboarding, POST /api/carriers/:id/onboarding/actions, GET /api/carriers/:id/packet, PUT /api/carriers/:id/packet, GET /api/carriers/:id/approval, POST /api/carriers/:id/approval, blocker count, task count, audit evidence, and assignment eligibility result",
+            linked_tests: "carrier_production_runbook_contract_covers_failures_diagnosis_fix_paths_and_smoke_checks; carrier_post_deploy_smoke_contract_verifies_session_list_detail_sections_and_permissioned_fields",
+            production_review: "Carrier operations owner reviews onboarding evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "permissions",
+            done_criteria: "Carrier browser controls and API routes enforce read, create, update, export, compliance, insurance, rate, finance, claims, merge, block, restore, onboarding, and admin permissions consistently",
+            measurable_evidence: "permission matrix row, visible control state, API status, stable error code, denied-action evidence, redacted field list, export redaction state, and no restricted values in unpermissioned evidence",
+            linked_tests: "carrier_release_blocker_contract_covers_required_blockers_checklist_and_signoff; carrier_post_deploy_smoke_contract_verifies_session_list_detail_sections_and_permissioned_fields",
+            production_review: "Security owner reviews permission evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "import",
+            done_criteria: "Carrier import validation reports accepted, rejected, warning, parser, duplicate, and error counts without creating records, and import execution requires a validated token",
+            measurable_evidence: "POST /api/carriers/import/validate result, created_count=0, validation token state, duplicate MC/DOT/SCAC/name evidence, POST /api/carriers/import result, idempotency evidence, and carrier_import audit evidence",
+            linked_tests: "carrier_production_runbook_contract_covers_failures_diagnosis_fix_paths_and_smoke_checks; carrier_route_documentation_contract_covers_browser_and_api_routes",
+            production_review: "Engineering owner reviews import evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "export",
+            done_criteria: "Carrier export returns scoped CSV for permitted operators, redacts rate, tax, banking, risk-note, claim, and restricted profile fields, caps row volume, and audits filters and row counts",
+            measurable_evidence: "GET /api/carriers/export status, row count, active filters, redacted_fields, permission set, idempotency key, carrier_export audit evidence, and no restricted values in sanitized evidence",
+            linked_tests: "carrier_release_blocker_contract_covers_required_blockers_checklist_and_signoff; carrier_route_documentation_contract_covers_browser_and_api_routes",
+            production_review: "Finance owner and security owner review export evidence before production release",
+        },
+        CarrierAcceptanceCriterion {
+            area: "monitoring",
+            done_criteria: "Carrier production metrics, alerts, runbook, post-deploy smoke, route docs, release blockers, acceptance criteria, browser support, accessibility, and performance gates exist and have owners",
+            measurable_evidence: "monitoring alert owner, runbook section, smoke script result, release blocker result, route documentation result, docs/carriers-acceptance-criteria.md result, performance budget result, accessibility/browser support result, and correlation-safe evidence",
+            linked_tests: "carrier_production_runbook_contract_covers_failures_diagnosis_fix_paths_and_smoke_checks; carrier_post_deploy_smoke_contract_verifies_session_list_detail_sections_and_permissioned_fields; scripts/carriers-acceptance-criteria-check.ps1",
+            production_review: "Engineering owner and QA owner review monitoring evidence before production release",
+        },
+    ]
+}
+
+fn carrier_lifecycle_allowed_transitions() -> &'static [CarrierLifecycleTransition] {
+    &[
+        CarrierLifecycleTransition {
+            from_state: "onboarding",
+            to_state: "active",
+            route: "POST /api/carriers/:id/approval",
+            required_permission: "carrier approval/admin permission",
+            required_evidence:
+                "approved packet, compliance clear, insurance clear, authority valid, payment/tracking setup, and no assignment blockers",
+            side_effects:
+                "set approved status, clear onboarding blockers, recalculate assignment eligibility, emit carrier_approval_decision audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "onboarding",
+            to_state: "inactive",
+            route: "PATCH /api/carriers/:id",
+            required_permission: "carrier update/admin permission",
+            required_evidence: "operator reason and no active dispatch assignment",
+            side_effects:
+                "set inactive status, block assignment, preserve onboarding evidence, emit carrier_update audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "active",
+            to_state: "inactive",
+            route: "PATCH /api/carriers/:id",
+            required_permission: "carrier update/admin permission",
+            required_evidence: "operator reason and open-load impact review",
+            side_effects:
+                "set inactive status, remove from default assignment pools, emit carrier_update audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "inactive",
+            to_state: "active",
+            route: "POST /api/carriers/:id/restore",
+            required_permission: "carrier restore/admin permission",
+            required_evidence:
+                "restore reason, compliance clear, insurance clear, authority valid, and approval evidence",
+            side_effects:
+                "restore active status, recalculate assignment eligibility, emit carrier_restore audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "active",
+            to_state: "blocked",
+            route: "POST /api/carriers/:id/block",
+            required_permission: "carrier block/admin permission",
+            required_evidence: "block reason, owner, effective date, and review date",
+            side_effects:
+                "set blocked status, block assignment, create blocker evidence, emit carrier_block audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "blocked",
+            to_state: "restored",
+            route: "POST /api/carriers/:id/block/restore",
+            required_permission: "carrier block/admin permission",
+            required_evidence: "restore reason, approval evidence, and blocker resolution evidence",
+            side_effects:
+                "clear block state, preserve block history, recalculate assignment eligibility, emit carrier_block_restore audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "restored",
+            to_state: "active",
+            route: "POST /api/carriers/:id/restore",
+            required_permission: "carrier restore/admin permission",
+            required_evidence: "final restore reason and clear compliance, insurance, authority, and onboarding evidence",
+            side_effects:
+                "set active status, reopen default assignment eligibility, emit carrier_restore audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "active",
+            to_state: "compliance hold",
+            route: "PUT /api/carriers/:id/compliance",
+            required_permission: "carrier compliance/admin permission",
+            required_evidence: "hold reason and compliance owner",
+            side_effects:
+                "set compliance hold, block assignment, emit carrier_compliance_update audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "compliance hold",
+            to_state: "active",
+            route: "PUT /api/carriers/:id/compliance",
+            required_permission: "carrier compliance/admin permission",
+            required_evidence: "resolved compliance evidence and authorized approval reason",
+            side_effects:
+                "clear compliance hold, recalculate assignment eligibility, emit carrier_compliance_update audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "active",
+            to_state: "insurance hold",
+            route: "PUT /api/carriers/:id/insurance",
+            required_permission: "carrier insurance/admin permission",
+            required_evidence: "hold reason, expired or missing policy evidence, and insurance owner",
+            side_effects:
+                "set insurance hold, block assignment, emit carrier_insurance_update audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "insurance hold",
+            to_state: "active",
+            route: "PUT /api/carriers/:id/insurance",
+            required_permission: "carrier insurance/admin permission",
+            required_evidence: "current policy evidence, certificate evidence, and authorized approval reason",
+            side_effects:
+                "clear insurance hold, recalculate assignment eligibility, emit carrier_insurance_update audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "active",
+            to_state: "do-not-use",
+            route: "POST /api/carriers/:id/block",
+            required_permission: "carrier block/admin permission",
+            required_evidence: "do-not-use reason, executive or compliance approval, and review owner",
+            side_effects:
+                "set do-not-use status, permanently block assignment until reviewed, emit carrier_block audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "do-not-use",
+            to_state: "restored",
+            route: "POST /api/carriers/:id/block/restore",
+            required_permission: "carrier block/admin permission",
+            required_evidence: "do-not-use restore approval, risk review, and compliance/insurance clearance",
+            side_effects:
+                "clear do-not-use state into restored review, keep assignment blocked until final restore, emit carrier_block_restore audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "inactive",
+            to_state: "archived",
+            route: "PATCH /api/carriers/:id",
+            required_permission: "carrier archive/admin permission",
+            required_evidence: "archive reason, no active loads, no open claims, and retention review",
+            side_effects:
+                "set archived status, remove from active views, block assignment, emit carrier_update audit",
+        },
+        CarrierLifecycleTransition {
+            from_state: "archived",
+            to_state: "restored",
+            route: "POST /api/carriers/:id/restore",
+            required_permission: "carrier restore/admin permission",
+            required_evidence: "restore reason, retention review, compliance/insurance recheck, docs/carriers-lifecycle-state-machine.md, and scripts/carriers-lifecycle-state-machine-check.ps1",
+            side_effects:
+                "set restored status, keep assignment blocked pending active transition, emit carrier_restore audit",
+        },
+    ]
+}
+
+fn carrier_lifecycle_blocked_transitions() -> &'static [CarrierLifecycleBlockedTransition] {
+    &[
+        CarrierLifecycleBlockedTransition {
+            from_state: "onboarding",
+            to_state: "active",
+            stable_error: "carrier_lifecycle_onboarding_incomplete",
+            reason: "packet, approval, compliance, insurance, authority, payment, or tracking prerequisite is incomplete",
+            recovery_route: "GET /api/carriers/:id/onboarding",
+        },
+        CarrierLifecycleBlockedTransition {
+            from_state: "blocked",
+            to_state: "active",
+            stable_error: "carrier_lifecycle_restore_review_required",
+            reason: "blocked carriers must enter restored review before active assignment",
+            recovery_route: "POST /api/carriers/:id/block/restore",
+        },
+        CarrierLifecycleBlockedTransition {
+            from_state: "do-not-use",
+            to_state: "active",
+            stable_error: "carrier_lifecycle_do_not_use_review_required",
+            reason: "do-not-use carriers require risk review and restored state before active assignment",
+            recovery_route: "POST /api/carriers/:id/block/restore",
+        },
+        CarrierLifecycleBlockedTransition {
+            from_state: "archived",
+            to_state: "active",
+            stable_error: "carrier_lifecycle_archived_restore_required",
+            reason: "archived carriers must be restored and rechecked before active assignment",
+            recovery_route: "POST /api/carriers/:id/restore",
+        },
+        CarrierLifecycleBlockedTransition {
+            from_state: "compliance hold",
+            to_state: "active",
+            stable_error: "carrier_lifecycle_compliance_hold_unresolved",
+            reason: "compliance hold cannot clear without resolved compliance evidence and audit reason",
+            recovery_route: "PUT /api/carriers/:id/compliance",
+        },
+        CarrierLifecycleBlockedTransition {
+            from_state: "insurance hold",
+            to_state: "active",
+            stable_error: "carrier_lifecycle_insurance_hold_unresolved",
+            reason: "insurance hold cannot clear without current policy and certificate evidence",
+            recovery_route: "PUT /api/carriers/:id/insurance",
+        },
+        CarrierLifecycleBlockedTransition {
+            from_state: "active",
+            to_state: "archived",
+            stable_error: "carrier_lifecycle_archive_requires_inactive",
+            reason: "active carriers must be made inactive and checked for open loads or claims before archive",
+            recovery_route: "PATCH /api/carriers/:id",
+        },
+        CarrierLifecycleBlockedTransition {
+            from_state: "inactive",
+            to_state: "active",
+            stable_error: "carrier_lifecycle_active_prerequisites_missing",
+            reason: "inactive carriers need restore reason plus clear compliance, insurance, authority, and approval evidence",
+            recovery_route: "POST /api/carriers/:id/restore",
         },
     ]
 }
@@ -1469,10 +2831,10 @@ pub fn CarriersPage() -> impl IntoView {
                         </div>
                     </div>
                     <div class="table-wrap">
-                        <table>
+                        <table aria-label="Carriers directory" role="grid">
                             <thead>
                                 <tr>
-                                    {COLUMNS.iter().map(|column| view! { <th>{*column}</th> }).collect_view()}
+                                    {COLUMNS.iter().map(|column| view! { <th scope="col">{*column}</th> }).collect_view()}
                                 </tr>
                             </thead>
                             <tbody>
@@ -1875,7 +3237,7 @@ fn carrier_table_body(state: CarrierShellState, rows: Vec<CarrierRow>) -> impl I
                 let mut cells = carrier_directory_cells(&row).into_iter();
                 let carrier_name = cells.next().unwrap_or_else(|| "-".to_string());
                 view! {
-                    <tr>
+                    <tr tabindex="0" aria-selected="false">
                         <td><a href=href>{carrier_name}</a></td>
                         {cells.map(|cell| view! { <td>{cell}</td> }).collect_view()}
                     </tr>
@@ -3868,6 +5230,633 @@ mod tests {
         assert!(CARRIER_SUPPORTED_BROWSERS.contains(&"Safari current"));
         assert!(CARRIER_SUPPORTED_BROWSERS.contains(&"iOS Safari current"));
         assert!(CARRIER_SUPPORTED_BROWSERS.contains(&"Android Chrome stable"));
+    }
+
+    #[test]
+    fn carrier_accessibility_contract_targets_wcag_aa_keyboard_focus_labels_and_screen_reader_errors(
+    ) {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let checks = carrier_accessibility_checks();
+        let check_keys = checks
+            .iter()
+            .map(|check| check.check_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "wcag_aa",
+            "keyboard_table_navigation",
+            "keyboard_filter_navigation",
+            "keyboard_inspector_tabs",
+            "keyboard_forms",
+            "keyboard_modals",
+            "visible_focus_states",
+            "screen_reader_labels",
+            "screen_reader_errors",
+        ] {
+            assert!(
+                check_keys.contains(&required),
+                "missing carrier accessibility check {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing carrier accessibility source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier accessibility route doc token {required}"
+            );
+        }
+
+        for required in [
+            "CarrierAccessibilityCheck",
+            "carrier_accessibility_checks",
+            "CarrierAccessibilityReleaseBlocker",
+            "carrier_accessibility_release_blockers",
+            "WCAG 2.2 AA",
+            "aria-label=\"Carriers directory\"",
+            "role=\"grid\"",
+            "scope=\"col\"",
+            "tabindex=\"0\"",
+            "aria-selected",
+            "aria-label=\"Carrier filters\"",
+            "aria-label=\"Carrier sorting and pagination\"",
+            "aria-label=\"Carrier sections\"",
+            "aria-label=\"Carrier profile links\"",
+            "carrier_api_error_message",
+            "carrier_validation_error_copy",
+            "carrier_permissioned_href",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier accessibility contract {required}"
+            );
+        }
+
+        let blockers = carrier_accessibility_release_blockers();
+        for check in checks {
+            assert_eq!(check.wcag_target, "WCAG 2.2 AA");
+            assert!(!check.surface.trim().is_empty());
+            assert!(!check.keyboard_expectation.trim().is_empty());
+            assert!(!check.focus_expectation.trim().is_empty());
+            assert!(!check.screen_reader_expectation.trim().is_empty());
+            assert!(check.release_blocker);
+            assert!(
+                blockers.iter().any(|blocker| {
+                    blocker.check_key == check.check_key
+                        && !blocker.owner.trim().is_empty()
+                        && !blocker.condition.trim().is_empty()
+                        && !blocker.response.trim().is_empty()
+                }),
+                "missing accessibility release blocker for {}",
+                check.check_key
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_production_runbook_contract_covers_failures_diagnosis_fix_paths_and_smoke_checks() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let sections = carrier_production_runbook_sections();
+        let incident_keys = sections
+            .iter()
+            .map(|section| section.incident_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "carrier_route_failures",
+            "onboarding_failures",
+            "compliance_hold_issues",
+            "insurance_hold_issues",
+            "assignment_eligibility_failures",
+            "import_failures",
+            "export_failures",
+            "performance_hydration_failures",
+        ] {
+            assert!(
+                incident_keys.contains(&required),
+                "missing carrier production runbook incident {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing carrier production runbook source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier production runbook route doc token {required}"
+            );
+        }
+
+        for required in [
+            "CarrierProductionRunbookSection",
+            "carrier_production_runbook_sections",
+            "diagnosis_steps",
+            "rollback_or_forward_fix_steps",
+            "smoke_checks",
+            "GET /api/auth/session",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "GET /api/carriers/:id/onboarding",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/performance",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/export",
+            "carrier_import_failures_total",
+            "carrier_export_rows_total",
+            "carrier_onboarding_blockers_total",
+            "carrier_compliance_holds_total",
+            "carrier_insurance_holds_total",
+            "carrier_assignment_eligibility_failures_total",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier production runbook contract {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier production runbook doc contract {required}"
+            );
+        }
+
+        for section in sections {
+            assert!(!section.title.trim().is_empty());
+            assert!(!section.owner.trim().is_empty());
+            assert!(!section.diagnosis_steps.is_empty());
+            assert!(!section.rollback_or_forward_fix_steps.is_empty());
+            assert!(!section.smoke_checks.is_empty());
+
+            for step in section.diagnosis_steps {
+                assert!(!step.trim().is_empty());
+            }
+
+            for step in section.rollback_or_forward_fix_steps {
+                assert!(!step.trim().is_empty());
+            }
+
+            for smoke_check in section.smoke_checks {
+                assert!(!smoke_check.trim().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn carrier_post_deploy_smoke_contract_verifies_session_list_detail_sections_and_permissioned_fields(
+    ) {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let checks = carrier_post_deploy_smoke_checks();
+        let check_keys = checks
+            .iter()
+            .map(|check| check.check_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "authenticated_session",
+            "carrier_list",
+            "carrier_detail",
+            "carrier_operational_sections",
+            "permission_gated_rate_tax_banking_and_risk_note_fields",
+        ] {
+            assert!(
+                check_keys.contains(&required),
+                "missing carrier post-deploy smoke check {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing carrier post-deploy smoke source token {required}"
+            );
+        }
+
+        for required in [
+            "CarrierPostDeploySmokeCheck",
+            "carrier_post_deploy_smoke_checks",
+            "GET /api/auth/session",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "GET /api/carriers/:id/contacts",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/lanes",
+            "GET /api/carriers/:id/onboarding",
+            "GET /api/carriers/:id/performance",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/export",
+            "contacts",
+            "compliance",
+            "insurance",
+            "documents",
+            "lanes",
+            "onboarding",
+            "performance",
+            "rate",
+            "tax",
+            "banking",
+            "risk-note",
+            "redacted",
+            "release_blocker",
+            "docs/carriers-post-deploy-smoke.md",
+            "scripts/carriers-post-deploy-smoke.ps1",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier post-deploy smoke contract {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier post-deploy smoke route doc {required}"
+            );
+        }
+
+        for check in checks {
+            assert!(!check.route.trim().is_empty());
+            assert!(!check.owner.trim().is_empty());
+            assert!(!check.expectation.trim().is_empty());
+            assert!(!check.evidence.trim().is_empty());
+            assert!(check.release_blocker);
+        }
+    }
+
+    #[test]
+    fn carrier_release_blocker_contract_covers_required_blockers_checklist_and_signoff() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let blockers = carrier_release_blockers();
+        let blocker_keys = blockers
+            .iter()
+            .map(|blocker| blocker.blocker_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "failed_tests",
+            "missing_route_docs",
+            "broken_auth",
+            "tenant_isolation_failure",
+            "unsafe_migrations",
+            "demo_data",
+            "missing_audit",
+            "broken_permissions",
+            "broken_export_redaction",
+            "broken_assignment_eligibility",
+            "failed_smoke_checks",
+        ] {
+            assert!(
+                blocker_keys.contains(&required),
+                "missing carrier release blocker {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing carrier release blocker source token {required}"
+            );
+        }
+
+        for required in [
+            "CarrierReleaseBlocker",
+            "carrier_release_blockers",
+            "docs/carriers-release-blockers.md",
+            "scripts/carriers-release-blockers-check.ps1",
+            "apiroutes.md",
+            "GET /api/auth/session",
+            "scripts/carriers-post-deploy-smoke.ps1",
+            "CSRF",
+            "idempotency",
+            "tenant",
+            "redaction",
+            "audit",
+            "assignment",
+            "signoff_role",
+            "engineering owner",
+            "security owner",
+            "database owner",
+            "compliance owner",
+            "finance owner",
+            "dispatch owner",
+            "qa owner",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier release blocker contract {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier release blocker route doc {required}"
+            );
+        }
+
+        for blocker in blockers {
+            assert!(!blocker.owner.trim().is_empty());
+            assert!(!blocker.condition.trim().is_empty());
+            assert!(!blocker.required_evidence.trim().is_empty());
+            assert!(!blocker.signoff_role.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn carrier_route_documentation_contract_covers_browser_and_api_routes() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let entries = carrier_route_documentation_entries();
+        let routes = entries.iter().map(|entry| entry.route).collect::<Vec<_>>();
+
+        for required in [
+            "/carriers",
+            "/carriers/:carrier_id",
+            "/carriers/:carrier_id/performance",
+            "GET /api/carriers",
+            "GET /api/carriers/export",
+            "POST /api/carriers",
+            "POST /api/carriers/import",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/:id/contacts",
+            "POST /api/carriers/:id/contacts",
+            "PATCH /api/carriers/:id/contacts/:contact_id",
+            "GET /api/carriers/:id/documents",
+            "POST /api/carriers/:id/documents",
+            "GET /api/carriers/:id/compliance",
+            "PUT /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "PUT /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/authority",
+            "PUT /api/carriers/:id/authority",
+            "GET /api/carriers/:id/lanes",
+            "POST /api/carriers/:id/lanes",
+            "PATCH /api/carriers/:id/lanes/:lane_id",
+            "GET /api/carriers/:id/performance",
+            "GET /api/carriers/:id/rates",
+            "PUT /api/carriers/:id/rates",
+            "GET /api/carriers/:id/packet",
+            "PUT /api/carriers/:id/packet",
+            "GET /api/carriers/:id/onboarding",
+            "POST /api/carriers/:id/onboarding/actions",
+            "GET /api/carriers/:id/approval",
+            "POST /api/carriers/:id/approval",
+            "GET /api/carriers/:id/block",
+            "POST /api/carriers/:id/block",
+            "POST /api/carriers/:id/block/restore",
+            "POST /api/carriers/:id/restore",
+            "GET /api/carriers/:id/load-history",
+            "GET /api/carriers/:id/tender-history",
+            "GET /api/carriers/:id/communication-history",
+            "GET /api/carriers/:id/tasks",
+            "POST /api/carriers/:id/tasks",
+            "GET /api/carriers/:id/duplicate-candidates",
+            "POST /api/carriers/:id/duplicate-review",
+            "POST /api/carriers/:id/merge",
+            "GET /api/carriers/:id/claims-incidents",
+            "PUT /api/carriers/:id/claims-incidents",
+        ] {
+            assert!(
+                routes.contains(&required),
+                "missing carrier route documentation entry {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing carrier route documentation source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier route documentation apiroutes token {required}"
+            );
+        }
+
+        for required in [
+            "CarrierRouteDocumentationEntry",
+            "carrier_route_documentation_entries",
+            "request_fields",
+            "response_fields",
+            "permissions",
+            "stable_errors",
+            "audit_requirement",
+            "dependencies",
+            "docs/carriers-route-documentation.md",
+            "scripts/carriers-route-documentation-check.ps1",
+            "docs/carriers-release-blockers.md",
+            "missing route documentation",
+            "production blocker",
+            "CSRF",
+            "idempotency",
+            "company scope",
+            "redaction",
+            "audit",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier route documentation source contract {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier route documentation route contract {required}"
+            );
+        }
+
+        assert_eq!(entries.len(), 47);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.route_kind == "browser")
+                .count(),
+            3
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.route_kind == "api")
+                .count(),
+            44
+        );
+
+        for entry in entries {
+            assert!(!entry.route.trim().is_empty());
+            assert!(!entry.route_kind.trim().is_empty());
+            assert!(!entry.request_fields.trim().is_empty());
+            assert!(!entry.response_fields.trim().is_empty());
+            assert!(!entry.permissions.trim().is_empty());
+            assert!(!entry.stable_errors.trim().is_empty());
+            assert!(!entry.audit_requirement.trim().is_empty());
+            assert!(!entry.dependencies.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn carrier_acceptance_criteria_contract_covers_required_done_areas() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let criteria = carrier_acceptance_criteria();
+        let areas = criteria
+            .iter()
+            .map(|criterion| criterion.area)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "directory",
+            "profile",
+            "contacts",
+            "compliance",
+            "insurance",
+            "documents",
+            "lanes",
+            "equipment",
+            "performance",
+            "rates",
+            "onboarding",
+            "permissions",
+            "import",
+            "export",
+            "monitoring",
+        ] {
+            assert!(
+                areas.contains(&required),
+                "missing carrier acceptance criterion {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing carrier acceptance criteria source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier acceptance criteria route doc token {required}"
+            );
+        }
+
+        for required in [
+            "CarrierAcceptanceCriterion",
+            "carrier_acceptance_criteria",
+            "done_criteria",
+            "measurable_evidence",
+            "linked_tests",
+            "production_review",
+            "docs/carriers-acceptance-criteria.md",
+            "scripts/carriers-acceptance-criteria-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "GET /api/carriers/:id/performance",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/export",
+            "carrier_export",
+            "carrier_import",
+            "redacted_fields",
+            "assignment eligibility",
+            "production release",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier acceptance criteria contract {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier acceptance criteria route contract {required}"
+            );
+        }
+
+        for criterion in criteria {
+            assert!(!criterion.area.trim().is_empty());
+            assert!(!criterion.done_criteria.trim().is_empty());
+            assert!(!criterion.measurable_evidence.trim().is_empty());
+            assert!(!criterion.linked_tests.trim().is_empty());
+            assert!(!criterion.production_review.trim().is_empty());
+            assert!(
+                criterion
+                    .production_review
+                    .contains("before production release"),
+                "acceptance criterion {} must require review before production release",
+                criterion.area
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_lifecycle_state_machine_contract_covers_allowed_blocked_transitions_and_side_effects(
+    ) {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let allowed = carrier_lifecycle_allowed_transitions();
+        let blocked = carrier_lifecycle_blocked_transitions();
+
+        for required in [
+            "onboarding",
+            "active",
+            "inactive",
+            "blocked",
+            "compliance hold",
+            "insurance hold",
+            "do-not-use",
+            "archived",
+            "restored",
+        ] {
+            assert!(
+                allowed
+                    .iter()
+                    .any(|transition| transition.from_state == required
+                        || transition.to_state == required),
+                "missing carrier lifecycle state {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing carrier lifecycle source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier lifecycle route doc token {required}"
+            );
+        }
+
+        for required in [
+            "CarrierLifecycleTransition",
+            "CarrierLifecycleBlockedTransition",
+            "carrier_lifecycle_allowed_transitions",
+            "carrier_lifecycle_blocked_transitions",
+            "carrier_lifecycle_state_machine_contract_covers_allowed_blocked_transitions_and_side_effects",
+            "allowed transitions",
+            "blocked transitions",
+            "stable_error",
+            "side_effects",
+            "assignment eligibility",
+            "carrier_lifecycle_onboarding_incomplete",
+            "carrier_lifecycle_restore_review_required",
+            "carrier_lifecycle_do_not_use_review_required",
+            "carrier_lifecycle_archived_restore_required",
+            "carrier_lifecycle_compliance_hold_unresolved",
+            "carrier_lifecycle_insurance_hold_unresolved",
+            "carrier_lifecycle_archive_requires_inactive",
+            "carrier_lifecycle_active_prerequisites_missing",
+            "docs/carriers-lifecycle-state-machine.md",
+            "scripts/carriers-lifecycle-state-machine-check.ps1",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier lifecycle source contract {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier lifecycle route contract {required}"
+            );
+        }
+
+        for transition in allowed {
+            assert!(!transition.from_state.trim().is_empty());
+            assert!(!transition.to_state.trim().is_empty());
+            assert!(!transition.route.trim().is_empty());
+            assert!(!transition.required_permission.trim().is_empty());
+            assert!(!transition.required_evidence.trim().is_empty());
+            assert!(!transition.side_effects.trim().is_empty());
+            assert!(
+                transition.side_effects.contains("audit")
+                    || transition.side_effects.contains("assignment"),
+                "transition side effects must mention audit or assignment behavior"
+            );
+        }
+
+        for transition in blocked {
+            assert!(!transition.from_state.trim().is_empty());
+            assert!(!transition.to_state.trim().is_empty());
+            assert!(transition.stable_error.starts_with("carrier_lifecycle_"));
+            assert!(!transition.reason.trim().is_empty());
+            assert!(!transition.recovery_route.trim().is_empty());
+        }
     }
 
     #[test]

@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -40,6 +43,80 @@ fn location_api_error(headers: &HeaderMap, status: StatusCode, code: &'static st
 const LOCATION_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const LOCATION_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
 const LOCATION_IDEMPOTENCY_TTL_HOURS: i32 = 24;
+const LOCATION_CSRF_HEADER: &str = "x-sabertms-csrf";
+const LOCATION_CSRF_TOKEN: &str = "locations.v1";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationValidationErrorSpec {
+    code: &'static str,
+    message: &'static str,
+}
+
+const LOCATION_VALIDATION_ERRORS: &[LocationValidationErrorSpec] = &[
+    LocationValidationErrorSpec {
+        code: "missing_location_facility_name",
+        message: "Location name is required.",
+    },
+    LocationValidationErrorSpec {
+        code: "invalid_location_type",
+        message: "Choose a supported location type.",
+    },
+    LocationValidationErrorSpec {
+        code: "invalid_location_status",
+        message: "Choose a supported location status.",
+    },
+    LocationValidationErrorSpec {
+        code: "invalid_location_address",
+        message: "Enter a complete supported address.",
+    },
+    LocationValidationErrorSpec {
+        code: "invalid_location_timezone",
+        message: "Choose a supported location timezone.",
+    },
+    LocationValidationErrorSpec {
+        code: "duplicate_location",
+        message: "A matching location already exists.",
+    },
+    LocationValidationErrorSpec {
+        code: "invalid_location_contact",
+        message: "Enter a reachable location contact.",
+    },
+    LocationValidationErrorSpec {
+        code: "invalid_location_hours_payload",
+        message: "Enter valid location hours.",
+    },
+    LocationValidationErrorSpec {
+        code: "invalid_location_appointment_rule_payload",
+        message: "Enter valid appointment rules.",
+    },
+    LocationValidationErrorSpec {
+        code: "invalid_location_access_rules_payload",
+        message: "Enter valid access rules.",
+    },
+    LocationValidationErrorSpec {
+        code: "invalid_location_geofence",
+        message: "Enter a valid geofence.",
+    },
+    LocationValidationErrorSpec {
+        code: "location_blocked",
+        message: "This location is blocked for operational use.",
+    },
+    LocationValidationErrorSpec {
+        code: "forbidden",
+        message: "Location permission is required.",
+    },
+    LocationValidationErrorSpec {
+        code: "location_cross_company_forbidden",
+        message: "The requested location is unavailable.",
+    },
+];
+
+fn location_validation_error_message(code: &str) -> Option<&'static str> {
+    LOCATION_VALIDATION_ERRORS
+        .iter()
+        .find(|error| error.code == code)
+        .map(|error| error.message)
+}
 
 pub fn location_routes(state: AppState) -> Router<AppState> {
     Router::new()
@@ -135,10 +212,1082 @@ pub fn location_routes(state: AppState) -> Router<AppState> {
             state,
             location_idempotency_middleware,
         ))
+        .route_layer(middleware::from_fn(location_metrics_middleware))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationMetricContract {
+    name: &'static str,
+    description: &'static str,
+    unit: &'static str,
+    threshold: &'static str,
+    log_target: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationMetricSample {
+    name: &'static str,
+    value: i64,
+    route: &'static str,
+    company_label: String,
+    result: &'static str,
+    log_target: &'static str,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct LocationMonitoringAlertPolicy {
+    signal: &'static str,
+    metric: &'static str,
+    owner: &'static str,
+    severity: &'static str,
+    threshold: &'static str,
+    response_steps: &'static [&'static str],
+    routes: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LocationPerformanceBudget {
+    budget_key: &'static str,
+    route: &'static str,
+    operation: &'static str,
+    surface: &'static str,
+    p95_ms: u16,
+    p99_ms: u16,
+    expected_record_volume: &'static str,
+    query_plan_required: bool,
+    block_release_when_budget_missed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LocationQueryPlanVerification {
+    budget_key: &'static str,
+    route: &'static str,
+    verification: &'static str,
+    expected_plan: &'static str,
+    required_indexes: &'static [&'static str],
+    max_rows_examined: &'static str,
+    explain_required: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LocationPerformanceReleaseBlocker {
+    budget_key: &'static str,
+    owner: &'static str,
+    condition: &'static str,
+    response: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LocationPerformanceBudgetEvidence {
+    budget_key: &'static str,
+    measured_p95_ms: u16,
+    measured_p99_ms: u16,
+    query_plan_verified: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LocationBrowserSupportCheck {
+    check_key: &'static str,
+    surface: &'static str,
+    supported_browsers: &'static [&'static str],
+    required_evidence: &'static [&'static str],
+    route_coverage: &'static [&'static str],
+    release_blocker: bool,
+}
+
+fn location_metric_contract() -> &'static [LocationMetricContract] {
+    &[
+        LocationMetricContract {
+            name: "location_list_query_latency_ms",
+            description: "Location directory list query and handler latency in milliseconds.",
+            unit: "milliseconds",
+            threshold: "warn at p95 > 750ms for 10 minutes; critical at p95 > 1500ms for 5 minutes",
+            log_target: "saber_tms.locations.metrics",
+        },
+        LocationMetricContract {
+            name: "location_detail_query_latency_ms",
+            description: "Location detail and child read route latency in milliseconds.",
+            unit: "milliseconds",
+            threshold: "warn at p95 > 900ms for 10 minutes; critical at p95 > 1800ms for 5 minutes",
+            log_target: "saber_tms.locations.metrics",
+        },
+        LocationMetricContract {
+            name: "location_mutation_failures_total",
+            description: "Failed Location create, update, workflow, link, contact, rules, import, merge, and document mutations.",
+            unit: "count",
+            threshold: "warn at 5 failures in 10 minutes; critical at 15 failures in 10 minutes",
+            log_target: "saber_tms.locations.metrics",
+        },
+        LocationMetricContract {
+            name: "location_export_rows_total",
+            description: "Rows emitted by Location exports.",
+            unit: "rows",
+            threshold: "warn when a single export returns more than 8000 rows; critical when capped exports repeat 3 times in 30 minutes",
+            log_target: "saber_tms.locations.metrics",
+        },
+        LocationMetricContract {
+            name: "location_export_failures_total",
+            description: "Failed Location export query, CSV generation, idempotency, or audit attempts.",
+            unit: "count",
+            threshold: "warn at 2 failed exports in 15 minutes; critical at 5 failed exports in 30 minutes",
+            log_target: "saber_tms.locations.metrics",
+        },
+        LocationMetricContract {
+            name: "location_import_failures_total",
+            description: "Failed Location import validation or execution attempts.",
+            unit: "count",
+            threshold: "warn at 3 failures in 10 minutes; critical at 10 failures in 10 minutes",
+            log_target: "saber_tms.locations.metrics",
+        },
+        LocationMetricContract {
+            name: "location_geocode_failures_total",
+            description: "Failed Location geocode update attempts.",
+            unit: "count",
+            threshold: "warn at 5 failures in 15 minutes; critical at 15 failures in 15 minutes",
+            log_target: "saber_tms.locations.metrics",
+        },
+        LocationMetricContract {
+            name: "location_duplicate_detections_total",
+            description: "Duplicate Location candidates detected for operator review.",
+            unit: "candidates",
+            threshold: "warn when count exceeds 25 in 30 minutes; critical when count exceeds 75 in 30 minutes",
+            log_target: "saber_tms.locations.metrics",
+        },
+        LocationMetricContract {
+            name: "location_blocked_locations_total",
+            description: "Location reads showing blocked or archive-blocked operational use.",
+            unit: "locations",
+            threshold: "warn when count exceeds 10 for 30 minutes; critical when count exceeds 25 for 30 minutes",
+            log_target: "saber_tms.locations.metrics",
+        },
+        LocationMetricContract {
+            name: "location_data_quality_issues_total",
+            description: "Data-quality issues returned by Location quality checks.",
+            unit: "issues",
+            threshold: "warn when count exceeds 25 for 30 minutes; critical when count exceeds 75 for 30 minutes",
+            log_target: "saber_tms.locations.metrics",
+        },
+    ]
+}
+
+fn location_monitoring_alert_policy() -> &'static [LocationMonitoringAlertPolicy] {
+    &[
+        LocationMonitoringAlertPolicy {
+            signal: "high_error_rate",
+            metric: "location_mutation_failures_total",
+            owner: "backend owner",
+            severity: "critical",
+            threshold: "15 failed Location mutations in 10 minutes or Location route 5xx over 2% for 5 minutes",
+            response_steps: &[
+                "Check create, update, workflow, contact, hours, calendar, appointment, access, geofence, link, document, import, merge, idempotency, CSRF, permission, and audit failures by route and company-safe label.",
+                "Confirm database availability, route-level stable errors, recent migrations, and whether idempotent retries are safe before operators repeat mutations.",
+                "Open an incident when failures affect dispatch location selection, imports, exports, duplicate merges, blocked-location workflows, or restricted instructions.",
+            ],
+            routes: &[
+                "POST /api/locations",
+                "PATCH /api/locations/:id",
+                "PATCH /api/locations/:id/address-correction",
+                "POST /api/locations/:id/geocode",
+                "POST /api/locations/:id/timezone",
+                "POST /api/locations/:id/block",
+                "POST /api/locations/:id/block/restore",
+                "POST /api/locations/:id/needs-review",
+                "POST /api/locations/:id/archive",
+                "POST /api/locations/:id/tasks",
+                "POST /api/locations/:id/duplicate-review",
+                "POST /api/locations/:id/merge",
+                "PUT /api/locations/:id/customers",
+                "PUT /api/locations/:id/carriers",
+                "PUT /api/locations/:id/documents",
+                "POST /api/locations/:id/contacts",
+                "PATCH /api/locations/:id/contacts/:contact_id",
+                "PUT /api/locations/:id/hours",
+                "PUT /api/locations/:id/calendar",
+                "PUT /api/locations/:id/appointment-rules",
+                "PUT /api/locations/:id/access-rules",
+                "PUT /api/locations/:id/geofence",
+                "PUT /api/locations/:id/restricted-instructions",
+            ],
+        },
+        LocationMonitoringAlertPolicy {
+            signal: "slow_queries",
+            metric: "location_list_query_latency_ms",
+            owner: "database owner",
+            severity: "high",
+            threshold: "list p95 over 750ms for 10 minutes, detail p95 over 900ms for 10 minutes, or either critical threshold for 5 minutes",
+            response_steps: &[
+                "Review Location list, detail, child-section, export, duplicate-candidate, data-quality, and block latency by route and company-safe label.",
+                "Check broad filters, pagination, query plans, missing indexes, database locks, Code Engine CPU, and detail hydration fan-out.",
+                "Ask operators to narrow filters, exports, or duplicate review scope while database remediation is in progress.",
+            ],
+            routes: &[
+                "GET /api/locations?q={query}&limit={limit}",
+                "GET /api/locations/:id",
+                "GET /api/locations/export",
+                "GET /api/locations/:id/risk-flags",
+                "GET /api/locations/:id/data-quality",
+                "GET /api/locations/:id/block",
+                "GET /api/locations/:id/duplicate-candidates",
+                "GET /api/locations/:id/customers",
+                "GET /api/locations/:id/carriers",
+                "GET /api/locations/:id/load-history",
+                "GET /api/locations/:id/open-loads",
+                "GET /api/locations/:id/documents",
+                "GET /api/locations/:id/contacts",
+                "GET /api/locations/:id/hours",
+                "GET /api/locations/:id/calendar",
+                "GET /api/locations/:id/appointment-rules",
+                "GET /api/locations/:id/access-rules",
+                "GET /api/locations/:id/geofence",
+                "GET /api/locations/:id/restricted-instructions",
+            ],
+        },
+        LocationMonitoringAlertPolicy {
+            signal: "failed_imports",
+            metric: "location_import_failures_total",
+            owner: "operations owner",
+            severity: "high",
+            threshold: "3 failed imports in 10 minutes warns; 10 failed imports in 10 minutes is critical",
+            response_steps: &[
+                "Check import validation errors, duplicate locations, linked customer or carrier ids, address validation, validation token reuse, idempotency conflicts, and import audit writes.",
+                "Compare CSV headers, row-level validation evidence, and replay state before asking operators to retry import execution.",
+            ],
+            routes: &["POST /api/locations/import/validate", "POST /api/locations/import"],
+        },
+        LocationMonitoringAlertPolicy {
+            signal: "failed_exports",
+            metric: "location_export_failures_total",
+            owner: "operations owner",
+            severity: "medium",
+            threshold: "2 failed exports in 15 minutes warns; 5 failed exports in 30 minutes is critical",
+            response_steps: &[
+                "Check export permissions, filters, row volume, CSV generation, redaction policy, browser download behavior, idempotency replay, and export audit writes.",
+                "Confirm restricted instructions, contact values, precise coordinates, and credential references stay redacted before advising operators to rerun broad exports.",
+            ],
+            routes: &["GET /api/locations/export"],
+        },
+        LocationMonitoringAlertPolicy {
+            signal: "geocode_failure_spike",
+            metric: "location_geocode_failures_total",
+            owner: "integration owner",
+            severity: "high",
+            threshold: "5 geocode failures in 15 minutes warns; 15 failures in 15 minutes or address-correction backlog impact is critical",
+            response_steps: &[
+                "Review geocode provider state, address validation errors, manual correction attempts, timezone update failures, and affected load-routing workflows.",
+                "Move affected Locations to manual address review before relying on coordinates, geofences, or timezone-derived appointment windows.",
+            ],
+            routes: &[
+                "POST /api/locations/:id/geocode",
+                "PATCH /api/locations/:id/address-correction",
+                "POST /api/locations/:id/timezone",
+                "GET /api/locations/:id/geofence",
+                "PUT /api/locations/:id/geofence",
+            ],
+        },
+        LocationMonitoringAlertPolicy {
+            signal: "duplicate_spike",
+            metric: "location_duplicate_detections_total",
+            owner: "data stewardship owner",
+            severity: "medium",
+            threshold: "25 duplicate candidates in 30 minutes warns; 75 duplicate candidates in 30 minutes is critical",
+            response_steps: &[
+                "Review duplicate candidates, duplicate-review actions, merge attempts, imports, address normalization, customer and carrier links, and name matching behavior.",
+                "Pause bulk merge or import activity when duplicates may come from upstream master-data drift.",
+            ],
+            routes: &[
+                "GET /api/locations/:id/duplicate-candidates",
+                "POST /api/locations/:id/duplicate-review",
+                "POST /api/locations/:id/merge",
+                "POST /api/locations/import",
+            ],
+        },
+        LocationMonitoringAlertPolicy {
+            signal: "blocked_location_spike",
+            metric: "location_blocked_locations_total",
+            owner: "operations owner",
+            severity: "high",
+            threshold: "10 blocked Location reads for 30 minutes warns; 25 blocked Location reads or active operational use impact is critical",
+            response_steps: &[
+                "Review block reasons, archive state, restore attempts, active open loads, linked customers and carriers, task ownership, and route selection impacts.",
+                "Confirm blocked or archived Locations are not selected for new pickup, delivery, appointment, or geofence workflows until the owner approves remediation.",
+            ],
+            routes: &[
+                "GET /api/locations/:id/block",
+                "POST /api/locations/:id/block",
+                "POST /api/locations/:id/block/restore",
+                "GET /api/locations/:id/archive",
+                "POST /api/locations/:id/archive",
+                "POST /api/locations/:id/archive/restore",
+                "GET /api/locations/:id/open-loads",
+                "GET /api/locations/:id/tasks",
+            ],
+        },
+        LocationMonitoringAlertPolicy {
+            signal: "cross_company_access_attempts",
+            metric: "location_mutation_failures_total",
+            owner: "security owner",
+            severity: "critical",
+            threshold: "5 unexpected not_found, forbidden, missing_company_scope, or cross-company validation failures per Location route in 10 minutes",
+            response_steps: &[
+                "Check auth session company scope, route permission checks, guessed ids, import linked-record ids, customer/carrier link ids, CSRF headers, and suspicious repeated 403/404 patterns.",
+                "Preserve correlation ids and audit evidence, then revoke or rotate access if tenant-boundary probing is suspected.",
+            ],
+            routes: &[
+                "GET /api/locations/:id",
+                "PATCH /api/locations/:id",
+                "GET /api/locations/:id/customers",
+                "PUT /api/locations/:id/customers",
+                "GET /api/locations/:id/carriers",
+                "PUT /api/locations/:id/carriers",
+                "GET /api/locations/:id/documents",
+                "PUT /api/locations/:id/documents",
+                "POST /api/locations/import",
+                "POST /api/locations/:id/merge",
+                "POST /api/locations/:id/contacts",
+                "PATCH /api/locations/:id/contacts/:contact_id",
+            ],
+        },
+    ]
+}
+
+fn location_monitoring_alerts_release_blocker(
+    policies: &[LocationMonitoringAlertPolicy],
+) -> Option<String> {
+    for policy in policies {
+        if policy.owner.trim().is_empty() {
+            return Some("missing Location alert owner".to_string());
+        }
+        if policy.severity.trim().is_empty() {
+            return Some("missing Location alert severity".to_string());
+        }
+        if policy.threshold.trim().is_empty() {
+            return Some("missing Location alert threshold".to_string());
+        }
+        if policy.response_steps.is_empty()
+            || policy
+                .response_steps
+                .iter()
+                .any(|step| step.trim().is_empty())
+        {
+            return Some("missing Location alert response steps".to_string());
+        }
+        if policy.routes.is_empty() {
+            return Some("missing Location alert route coverage".to_string());
+        }
+    }
+
+    None
+}
+
+fn location_performance_budgets() -> &'static [LocationPerformanceBudget] {
+    &[
+        LocationPerformanceBudget {
+            budget_key: "list_locations_budget",
+            route: "GET /api/locations?q={query}&limit={limit}",
+            operation: "location_list",
+            surface: "Location directory default page",
+            p95_ms: 750,
+            p99_ms: 1500,
+            expected_record_volume: "100,000 Locations per company with 100-row pages, bounded risk flags, workflow state, and stable updated_at/id pagination",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        LocationPerformanceBudget {
+            budget_key: "detail_location_budget",
+            route: "GET /api/locations/:id",
+            operation: "location_detail",
+            surface: "Location detail and inspector hydration",
+            p95_ms: 1000,
+            p99_ms: 2000,
+            expected_record_volume: "one Location with bounded contacts, hours, calendar, appointment rules, access rules, geofence, linked customers, linked carriers, load history, open loads, documents, risk, data quality, and audit sections",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        LocationPerformanceBudget {
+            budget_key: "filter_locations_budget",
+            route: "GET /api/locations?q={query}&type={type}&status={status}&city={city}&state={state}&postal_code={postal_code}&timezone={timezone}&owner={owner}&sort={sort}",
+            operation: "location_list",
+            surface: "Location filtered list, search predicates, and sorting",
+            p95_ms: 850,
+            p99_ms: 1700,
+            expected_record_volume: "100,000 Locations per company with name, address, city, state, postal code, type, status, timezone, owner, customer, carrier, geocode, and updated-date predicates",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        LocationPerformanceBudget {
+            budget_key: "geofence_hydration_budget",
+            route: "GET /api/locations/:id/geofence",
+            operation: "location_geofence_detail",
+            surface: "Location geofence hydration and updates",
+            p95_ms: 1200,
+            p99_ms: 2500,
+            expected_record_volume: "one Location with one active geofence, bounded geofence event evidence, coordinate permission checks, and audit state",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        LocationPerformanceBudget {
+            budget_key: "load_history_budget",
+            route: "GET /api/locations/:id/load-history",
+            operation: "location_load_history",
+            surface: "Location load history and open-load hydration",
+            p95_ms: 1200,
+            p99_ms: 2500,
+            expected_record_volume: "one Location with at most 10 newest same-company load-history rows and 10 open-load rows",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        LocationPerformanceBudget {
+            budget_key: "export_locations_budget",
+            route: "GET /api/locations/export",
+            operation: "location_export",
+            surface: "Location export",
+            p95_ms: 3000,
+            p99_ms: 6000,
+            expected_record_volume:
+                "10,000 approved exported Location rows per request with redaction and audit",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        LocationPerformanceBudget {
+            budget_key: "import_validation_budget",
+            route: "POST /api/locations/import/validate",
+            operation: "location_import_validate",
+            surface: "Location import validation",
+            p95_ms: 2500,
+            p99_ms: 5000,
+            expected_record_volume: "5,000 CSV rows per validation request with duplicate Location, Customer, Carrier, address, timezone, and contact validation",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        LocationPerformanceBudget {
+            budget_key: "location_mutation_budget",
+            route: "POST/PATCH/PUT /api/locations*",
+            operation: "location_mutation",
+            surface: "Location create, update, workflow, merge, link, document, contact, hours, calendar, rules, geofence, import execution, and restricted-instruction mutations",
+            p95_ms: 1200,
+            p99_ms: 2500,
+            expected_record_volume: "single Location mutation with company-scoped target lookup, validation, CSRF, idempotency, duplicate/reference preflight, and route-owned audit writes",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+    ]
+}
+
+fn location_query_plan_verifications() -> &'static [LocationQueryPlanVerification] {
+    &[
+        LocationQueryPlanVerification {
+            budget_key: "list_locations_budget",
+            route: "GET /api/locations?q={query}&limit={limit}",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for default Location list with company scope, cursor pagination, and bounded workflow/risk summaries",
+            expected_plan: "company-scoped Location index scan with bounded page size, stable updated_at/id order, and no full tenant scan",
+            required_indexes: &[
+                "locations_company_updated_idx",
+                "locations_company_name_trgm_idx",
+                "locations_company_type_idx",
+                "locations_company_status_idx",
+                "locations_company_city_state_idx",
+            ],
+            max_rows_examined: "page size plus indexed child summaries, not full company tables",
+            explain_required: true,
+        },
+        LocationQueryPlanVerification {
+            budget_key: "detail_location_budget",
+            route: "GET /api/locations/:id",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for Location detail and inspector section hydration",
+            expected_plan: "Location id plus company point lookup and company-first child indexes for every bounded section",
+            required_indexes: &[
+                "locations_pkey",
+                "contacts_company_location_idx",
+                "location_hours_company_location_uidx",
+                "location_calendars_company_location_uidx",
+                "location_appointment_rules_company_location_uidx",
+                "location_access_rules_company_location_uidx",
+                "location_document_links_company_location_idx",
+            ],
+            max_rows_examined: "one Location row plus bounded child sections: contacts 25, load_history 10, open_loads 10, documents 25, audit_summary 10",
+            explain_required: true,
+        },
+        LocationQueryPlanVerification {
+            budget_key: "filter_locations_budget",
+            route: "GET /api/locations?q={query}&type={type}&status={status}&city={city}&state={state}&postal_code={postal_code}&timezone={timezone}&owner={owner}&sort={sort}",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for every supported Location search, filter, linked customer/carrier, geocode-state, and sort shape",
+            expected_plan: "company-scoped filter indexes or selective child indexes before residual filtering and stable sort",
+            required_indexes: &[
+                "locations_company_name_trgm_idx",
+                "locations_company_address_trgm_idx",
+                "locations_company_status_idx",
+                "locations_company_timezone_idx",
+                "location_customer_links_company_customer_idx",
+                "location_carrier_links_company_carrier_idx",
+            ],
+            max_rows_examined: "selective company-scoped rows only, with bounded pagination",
+            explain_required: true,
+        },
+        LocationQueryPlanVerification {
+            budget_key: "geofence_hydration_budget",
+            route: "GET /api/locations/:id/geofence",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for geofence profile, geofence event evidence, coordinate permission checks, and audit evidence",
+            expected_plan: "company and Location point lookup with one active geofence row and bounded newest geofence events",
+            required_indexes: &[
+                "location_geofences_company_location_uidx",
+                "location_geofence_events_company_location_time_idx",
+                "locations_pkey",
+                "search_audit_log_company_route_created_idx",
+            ],
+            max_rows_examined: "single Location geofence state plus bounded newest event/audit evidence",
+            explain_required: true,
+        },
+        LocationQueryPlanVerification {
+            budget_key: "load_history_budget",
+            route: "GET /api/locations/:id/load-history",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for newest same-company load history and open-load hydration by origin/destination Location",
+            expected_plan: "company and Location point lookup followed by indexed origin/destination load probes ordered by newest activity",
+            required_indexes: &[
+                "loads_company_origin_location_updated_idx",
+                "loads_company_destination_location_updated_idx",
+                "loads_company_status_updated_idx",
+                "locations_pkey",
+            ],
+            max_rows_examined: "10 newest load-history rows plus 10 open-load rows for the selected Location",
+            explain_required: true,
+        },
+        LocationQueryPlanVerification {
+            budget_key: "export_locations_budget",
+            route: "GET /api/locations/export",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for approved export filters, ordering, redaction joins, and export audit write",
+            expected_plan: "company-scoped export query using Location filter and ordering indexes with bounded memory and redaction-safe projection",
+            required_indexes: &[
+                "locations_company_updated_idx",
+                "locations_company_status_idx",
+                "locations_company_type_idx",
+                "locations_company_city_state_idx",
+                "location_customer_links_company_location_idx",
+                "location_carrier_links_company_location_idx",
+            ],
+            max_rows_examined: "approved export row limit with no cross-company scan",
+            explain_required: true,
+        },
+        LocationQueryPlanVerification {
+            budget_key: "import_validation_budget",
+            route: "POST /api/locations/import/validate",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for duplicate Location, linked Customer, linked Carrier, address, timezone, and contact validation during import",
+            expected_plan: "company-scoped duplicate and reference lookups using normalized Location identity and linked-record keys",
+            required_indexes: &[
+                "locations_company_name_trgm_idx",
+                "locations_company_address_trgm_idx",
+                "locations_company_city_state_idx",
+                "customers_company_name_idx",
+                "carriers_company_name_idx",
+            ],
+            max_rows_examined: "incoming row keys plus indexed duplicate/reference candidates",
+            explain_required: true,
+        },
+        LocationQueryPlanVerification {
+            budget_key: "location_mutation_budget",
+            route: "POST/PATCH/PUT /api/locations*",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for mutation target lookup, duplicate/reference preflight, idempotency reservation, and audit writes",
+            expected_plan: "company-scoped Location point lookup, indexed duplicate/reference probes, idempotency lookup, and append-only audit insert",
+            required_indexes: &[
+                "locations_pkey",
+                "locations_company_name_trgm_idx",
+                "location_customer_links_company_location_idx",
+                "location_carrier_links_company_location_idx",
+                "dashboard_idempotency_keys_unique_key_idx",
+                "search_audit_log_company_route_created_idx",
+            ],
+            max_rows_examined: "single Location target plus indexed duplicate/reference/idempotency/audit probes",
+            explain_required: true,
+        },
+    ]
+}
+
+fn location_performance_release_blockers() -> &'static [LocationPerformanceReleaseBlocker] {
+    &[
+        LocationPerformanceReleaseBlocker {
+            budget_key: "list_locations_budget",
+            owner: "database owner",
+            condition: "list p95_ms or p99_ms exceeds budget, default page scans too many rows, or query-plan verification is missing",
+            response: "keep release blocked, inspect Location list query plan, and fix pagination, workflow summaries, or indexes",
+        },
+        LocationPerformanceReleaseBlocker {
+            budget_key: "detail_location_budget",
+            owner: "backend owner",
+            condition: "detail p95_ms or p99_ms exceeds budget or any inspector section bypasses company-scoped bounded lookup",
+            response: "keep release blocked, isolate slow detail section, and fix query shape before signoff",
+        },
+        LocationPerformanceReleaseBlocker {
+            budget_key: "filter_locations_budget",
+            owner: "database owner",
+            condition: "filter p95_ms or p99_ms exceeds budget or any filter falls back to unbounded scan",
+            response: "keep release blocked, verify selectivity, and add or tune the required index",
+        },
+        LocationPerformanceReleaseBlocker {
+            budget_key: "geofence_hydration_budget",
+            owner: "backend owner",
+            condition: "geofence p95_ms or p99_ms exceeds budget or geofence/event/audit hydration is unbounded",
+            response: "keep release blocked, bound geofence inputs and verify geofence, event, and audit query plans",
+        },
+        LocationPerformanceReleaseBlocker {
+            budget_key: "load_history_budget",
+            owner: "operations owner",
+            condition: "load-history p95_ms or p99_ms exceeds budget or open-load/history probes are unbounded",
+            response: "keep release blocked, bound load-history inputs and verify origin/destination load indexes",
+        },
+        LocationPerformanceReleaseBlocker {
+            budget_key: "export_locations_budget",
+            owner: "operations owner",
+            condition: "export p95_ms or p99_ms exceeds budget, row volume is unapproved, or export query-plan verification is missing",
+            response: "keep release blocked, cap export shape, and verify redaction and audit dependencies",
+        },
+        LocationPerformanceReleaseBlocker {
+            budget_key: "import_validation_budget",
+            owner: "operations owner",
+            condition: "import validation p95_ms or p99_ms exceeds budget or duplicate/reference lookups are unbounded",
+            response: "keep release blocked, reduce batch size or fix duplicate/reference lookup plans before production import",
+        },
+        LocationPerformanceReleaseBlocker {
+            budget_key: "location_mutation_budget",
+            owner: "backend owner",
+            condition: "mutation p95_ms or p99_ms exceeds budget or target lookup, validation, idempotency, or audit preflight is unbounded",
+            response: "keep release blocked, bound mutation preflight and verify target, duplicate/reference, idempotency, and audit query plans",
+        },
+    ]
+}
+
+fn location_performance_budget_missed(
+    budget: &LocationPerformanceBudget,
+    evidence: &LocationPerformanceBudgetEvidence,
+) -> bool {
+    evidence.budget_key == budget.budget_key
+        && budget.block_release_when_budget_missed
+        && (evidence.measured_p95_ms > budget.p95_ms
+            || evidence.measured_p99_ms > budget.p99_ms
+            || (budget.query_plan_required && !evidence.query_plan_verified))
+}
+
+fn location_performance_release_blocked(
+    budgets: &[LocationPerformanceBudget],
+    evidence: &[LocationPerformanceBudgetEvidence],
+) -> bool {
+    budgets.iter().any(|budget| {
+        budget.block_release_when_budget_missed
+            && evidence
+                .iter()
+                .find(|item| item.budget_key == budget.budget_key)
+                .map(|item| location_performance_budget_missed(budget, item))
+                .unwrap_or(true)
+    })
+}
+
+fn location_browser_support_checks() -> &'static [LocationBrowserSupportCheck] {
+    &[
+        LocationBrowserSupportCheck {
+            check_key: "table_scrolling",
+            surface: "/locations directory table",
+            supported_browsers: &[
+                "Chrome stable",
+                "Edge stable",
+                "Firefox ESR",
+                "Safari current",
+                "iOS Safari current",
+                "Android Chrome stable",
+            ],
+            required_evidence: &[
+                "The Location directory table remains inside `.table-wrap` horizontal scrolling with page-level overflow bounded.",
+                "Headers, rows, status badges, permission-disabled actions, and selected-row state do not overlap or shift when columns are wide.",
+                "Keyboard and pointer scrolling can reach every visible column without losing selected Location context.",
+            ],
+            route_coverage: &[
+                "GET /api/locations?q={query}&limit={limit}",
+                "GET /api/locations/:id",
+            ],
+            release_blocker: true,
+        },
+        LocationBrowserSupportCheck {
+            check_key: "inspector_scrolling",
+            surface: "/locations inspector and detail sections",
+            supported_browsers: &[
+                "Chrome stable",
+                "Edge stable",
+                "Firefox ESR",
+                "Safari current",
+                "iOS Safari current",
+                "Android Chrome stable",
+            ],
+            required_evidence: &[
+                "The Location inspector uses `.preview-panel`, `.inspector-sections`, and `data-scroll-preserve=\"locations-inspector\"` so long detail sections remain reachable.",
+                "Profile, contacts, hours, calendar, appointment, access, geofence, customers, carriers, documents, load history, risk, data quality, workflow, and audit values wrap without covering labels or actions.",
+                "Refreshing, filtering, and selecting rows preserves inspector scroll and selected Location context where the selected row remains available.",
+            ],
+            route_coverage: &[
+                "GET /api/locations/:id",
+                "GET /api/locations/:id/contacts",
+                "GET /api/locations/:id/hours",
+                "GET /api/locations/:id/calendar",
+                "GET /api/locations/:id/appointment-rules",
+                "GET /api/locations/:id/access-rules",
+                "GET /api/locations/:id/geofence",
+                "GET /api/locations/:id/customers",
+                "GET /api/locations/:id/carriers",
+                "GET /api/locations/:id/documents",
+                "GET /api/locations/:id/load-history",
+                "GET /api/locations/:id/open-loads",
+                "GET /api/locations/:id/risk-flags",
+                "GET /api/locations/:id/data-quality",
+                "GET /api/locations/:id/block",
+                "GET /api/locations/:id/tasks",
+                "GET /api/locations/:id/restricted-instructions",
+            ],
+            release_blocker: true,
+        },
+        LocationBrowserSupportCheck {
+            check_key: "forms_modals",
+            surface: "Location create, import, edit, workflow, link, contact, hours, rules, geofence, and merge forms",
+            supported_browsers: &[
+                "Chrome stable",
+                "Edge stable",
+                "Firefox ESR",
+                "Safari current",
+                "iOS Safari current",
+                "Android Chrome stable",
+            ],
+            required_evidence: &[
+                "Create, import, address correction, geocode, timezone, block, restore, needs-review, archive, task, duplicate review, merge, customer/carrier link, document, instruction, contact, hours, calendar, appointment, access, geofence, and restricted-instruction forms keep labels, errors, confirmation text, and actions visible.",
+                "CSRF, idempotency, validation, permission, and correlation error states stay route-safe and do not overlap controls.",
+                "Future modal/dialog implementations for these Location workflows must use bounded widths, wrapping content, visible validation summary, and safe disabled states before release.",
+            ],
+            route_coverage: &[
+                "POST /api/locations",
+                "POST /api/locations/import",
+                "POST /api/locations/import/validate",
+                "PATCH /api/locations/:id",
+                "PATCH /api/locations/:id/address-correction",
+                "POST /api/locations/:id/geocode",
+                "POST /api/locations/:id/timezone",
+                "POST /api/locations/:id/block",
+                "POST /api/locations/:id/block/restore",
+                "POST /api/locations/:id/needs-review",
+                "POST /api/locations/:id/needs-review/complete",
+                "POST /api/locations/:id/archive",
+                "POST /api/locations/:id/archive/restore",
+                "POST /api/locations/:id/tasks",
+                "POST /api/locations/:id/duplicate-review",
+                "POST /api/locations/:id/merge",
+                "PUT /api/locations/:id/customers",
+                "PUT /api/locations/:id/carriers",
+                "PUT /api/locations/:id/documents",
+                "PUT /api/locations/:id/instructions",
+                "POST /api/locations/:id/contacts",
+                "PATCH /api/locations/:id/contacts/:contact_id",
+                "PUT /api/locations/:id/hours",
+                "PUT /api/locations/:id/calendar",
+                "PUT /api/locations/:id/appointment-rules",
+                "PUT /api/locations/:id/access-rules",
+                "PUT /api/locations/:id/geofence",
+                "PUT /api/locations/:id/restricted-instructions",
+            ],
+            release_blocker: true,
+        },
+        LocationBrowserSupportCheck {
+            check_key: "filters",
+            surface: "/locations filter bars and pagination controls",
+            supported_browsers: &[
+                "Chrome stable",
+                "Edge stable",
+                "Firefox ESR",
+                "Safari current",
+                "iOS Safari current",
+                "Android Chrome stable",
+            ],
+            required_evidence: &[
+                "The `.filter-bar` groups for search, type, status, state, region, customer, carrier, appointment, owner, risk, flag filters, sort, rows, and pagination wrap without overlapping.",
+                "Refresh, Columns, Previous, Next, clear-filter behavior, and disabled permission states remain reachable and stable on desktop, tablet, and mobile.",
+            ],
+            route_coverage: &["GET /api/locations?q={query}&limit={limit}"],
+            release_blocker: true,
+        },
+        LocationBrowserSupportCheck {
+            check_key: "exports",
+            surface: "Location export control and download flow",
+            supported_browsers: &[
+                "Chrome stable",
+                "Edge stable",
+                "Firefox ESR",
+                "Safari current",
+                "iOS Safari current",
+                "Android Chrome stable",
+            ],
+            required_evidence: &[
+                "Export remains permission-gated by `location_can_export`, redacted, audited, and reachable from header and grid tools without overlapping nearby controls.",
+                "Unsupported or mobile download behavior fails closed with no hidden mutation, no raw URL leakage, no cross-company data, and no unredacted contact, coordinate, or restricted-instruction values.",
+            ],
+            route_coverage: &["GET /api/locations/export"],
+            release_blocker: true,
+        },
+        LocationBrowserSupportCheck {
+            check_key: "mobile_usability",
+            surface: "/locations mobile and tablet layout",
+            supported_browsers: &["iOS Safari current", "Android Chrome stable", "Edge stable"],
+            required_evidence: &[
+                "The feature layout collapses to one column below the tablet breakpoint, table overflow remains inside `.table-wrap`, and inspector content follows normal page flow.",
+                "Header actions, tabs, filters, table rows, inspector sections, form controls, and export controls remain readable and tappable without overlapping text.",
+            ],
+            route_coverage: &[
+                "GET /api/locations?q={query}&limit={limit}",
+                "GET /api/locations/:id",
+                "GET /api/locations/export",
+            ],
+            release_blocker: true,
+        },
+        LocationBrowserSupportCheck {
+            check_key: "overlap_prevention",
+            surface: "Location dense table, filters, inspector, forms, modals, and export controls",
+            supported_browsers: &[
+                "Chrome stable",
+                "Edge stable",
+                "Firefox ESR",
+                "Safari current",
+                "iOS Safari current",
+                "Android Chrome stable",
+            ],
+            required_evidence: &[
+                "Long names, addresses, appointment instructions, restricted-instruction redaction labels, contact rows, document names, task titles, and audit values wrap or ellipsize inside their parent.",
+                "No Location text, badge, link, button, select, input, modal, confirmation, or error state may cover another control at supported desktop, tablet, or mobile widths.",
+            ],
+            route_coverage: &[
+                "GET /api/locations?q={query}&limit={limit}",
+                "GET /api/locations/:id",
+                "GET /api/locations/:id/restricted-instructions",
+                "PUT /api/locations/:id/restricted-instructions",
+            ],
+            release_blocker: true,
+        },
+        LocationBrowserSupportCheck {
+            check_key: "unsupported_browser_behavior",
+            surface: "Unsupported or missing layout feature fallback",
+            supported_browsers: &["unsupported browsers"],
+            required_evidence: &[
+                "The `.location-browser-support-notice` appears only when required layout support such as CSS grid is missing.",
+                "Unsupported browsers fail closed: no demo data, cross-company data, stack traces, credentials, restricted instructions, raw provider payloads, executable hidden mutations, or permission bypasses are exposed.",
+            ],
+            route_coverage: &[
+                "GET /api/locations?q={query}&limit={limit}",
+                "GET /api/locations/:id",
+            ],
+            release_blocker: true,
+        },
+    ]
+}
+
+fn location_browser_support_release_blockers(
+    checks: &[LocationBrowserSupportCheck],
+) -> Option<String> {
+    for check in checks {
+        if check.release_blocker && check.supported_browsers.is_empty() {
+            return Some("missing Location browser matrix".to_string());
+        }
+        if check.release_blocker
+            && (check.required_evidence.is_empty()
+                || check
+                    .required_evidence
+                    .iter()
+                    .any(|item| item.trim().is_empty()))
+        {
+            return Some("missing Location browser evidence".to_string());
+        }
+        if check.release_blocker && check.route_coverage.is_empty() {
+            return Some("missing Location browser route coverage".to_string());
+        }
+    }
+
+    None
+}
+
+async fn location_metrics_middleware(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let route = location_metric_route(&method, &path);
+    let started = Instant::now();
+    let response = next.run(request).await;
+    let status = response.status();
+
+    if let Some(route) = route {
+        for sample in location_route_metric_samples(
+            route,
+            status,
+            started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+        ) {
+            emit_location_metric_sample(&sample);
+        }
+    }
+
+    response
+}
+
+fn location_metric_route(method: &Method, path: &str) -> Option<&'static str> {
+    location_idempotency_route(method, path).or_else(|| {
+        let path = path.strip_prefix("/api/locations").unwrap_or(path);
+        let path = if path.is_empty() { "/" } else { path };
+        let segments = path
+            .trim_start_matches('/')
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect::<Vec<_>>();
+
+        match (method, segments.as_slice()) {
+            (&Method::GET, []) => Some("GET /api/locations?q={query}&limit={limit}"),
+            (&Method::GET, [_]) => Some("GET /api/locations/:id"),
+            (&Method::GET, [_, "risk-flags"]) => Some("GET /api/locations/:id/risk-flags"),
+            (&Method::GET, [_, "data-quality"]) => Some("GET /api/locations/:id/data-quality"),
+            (&Method::GET, [_, "block"]) => Some("GET /api/locations/:id/block"),
+            (&Method::GET, [_, "needs-review"]) => Some("GET /api/locations/:id/needs-review"),
+            (&Method::GET, [_, "archive"]) => Some("GET /api/locations/:id/archive"),
+            (&Method::GET, [_, "tasks"]) => Some("GET /api/locations/:id/tasks"),
+            (&Method::GET, [_, "duplicate-candidates"]) => {
+                Some("GET /api/locations/:id/duplicate-candidates")
+            }
+            (&Method::GET, [_, "customers"]) => Some("GET /api/locations/:id/customers"),
+            (&Method::GET, [_, "carriers"]) => Some("GET /api/locations/:id/carriers"),
+            (&Method::GET, [_, "load-history"]) => Some("GET /api/locations/:id/load-history"),
+            (&Method::GET, [_, "open-loads"]) => Some("GET /api/locations/:id/open-loads"),
+            (&Method::GET, [_, "documents"]) => Some("GET /api/locations/:id/documents"),
+            (&Method::GET, [_, "instructions"]) => Some("GET /api/locations/:id/instructions"),
+            (&Method::GET, [_, "contacts"]) => Some("GET /api/locations/:id/contacts"),
+            (&Method::GET, [_, "hours"]) => Some("GET /api/locations/:id/hours"),
+            (&Method::GET, [_, "calendar"]) => Some("GET /api/locations/:id/calendar"),
+            (&Method::GET, [_, "appointment-rules"]) => {
+                Some("GET /api/locations/:id/appointment-rules")
+            }
+            (&Method::GET, [_, "access-rules"]) => Some("GET /api/locations/:id/access-rules"),
+            (&Method::GET, [_, "geofence"]) => Some("GET /api/locations/:id/geofence"),
+            (&Method::GET, [_, "restricted-instructions"]) => {
+                Some("GET /api/locations/:id/restricted-instructions")
+            }
+            _ => None,
+        }
+    })
+}
+
+fn location_route_metric_samples(
+    route: &'static str,
+    status: StatusCode,
+    duration_ms: i64,
+) -> Vec<LocationMetricSample> {
+    let mut samples = Vec::new();
+    let result = if status.is_success() { "ok" } else { "failed" };
+    if route == "GET /api/locations?q={query}&limit={limit}" {
+        samples.push(location_metric_sample(
+            "location_list_query_latency_ms",
+            duration_ms,
+            route,
+            None,
+            result,
+        ));
+    } else if route.starts_with("GET /api/locations") {
+        samples.push(location_metric_sample(
+            "location_detail_query_latency_ms",
+            duration_ms,
+            route,
+            None,
+            result,
+        ));
+    }
+    if !route.starts_with("GET ") && !status.is_success() {
+        samples.push(location_metric_sample(
+            "location_mutation_failures_total",
+            1,
+            route,
+            None,
+            "failed",
+        ));
+    }
+    if route == "POST /api/locations/import" && !status.is_success() {
+        samples.push(location_metric_sample(
+            "location_import_failures_total",
+            1,
+            route,
+            None,
+            "failed",
+        ));
+    }
+    if route == "POST /api/locations/import/validate" && !status.is_success() {
+        samples.push(location_metric_sample(
+            "location_import_failures_total",
+            1,
+            route,
+            None,
+            "failed",
+        ));
+    }
+    if route == "GET /api/locations/export" && !status.is_success() {
+        samples.push(location_metric_sample(
+            "location_export_failures_total",
+            1,
+            route,
+            None,
+            "failed",
+        ));
+    }
+    if route == "POST /api/locations/:id/geocode" && !status.is_success() {
+        samples.push(location_metric_sample(
+            "location_geocode_failures_total",
+            1,
+            route,
+            None,
+            "failed",
+        ));
+    }
+    samples
+}
+
+fn location_metric_sample(
+    name: &'static str,
+    value: i64,
+    route: &'static str,
+    company_name: Option<&str>,
+    result: &'static str,
+) -> LocationMetricSample {
+    LocationMetricSample {
+        name,
+        value,
+        route,
+        company_label: location_company_metric_label(company_name),
+        result,
+        log_target: "saber_tms.locations.metrics",
+    }
+}
+
+fn location_company_metric_label(company_name: Option<&str>) -> String {
+    let Some(company_name) = company_name
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return "company:unknown".to_string();
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(company_name.as_bytes());
+    format!("company:{}", &hex::encode(hasher.finalize())[..12])
+}
+
+fn emit_location_metric_sample(sample: &LocationMetricSample) {
+    tracing::info!(
+        target: "saber_tms.locations.metrics",
+        metric = sample.name,
+        value = sample.value,
+        route = sample.route,
+        company = %sample.company_label,
+        result = sample.result,
+        log_target = sample.log_target,
+    );
 }
 
 struct LocationIdempotencyReservation {
     id: Uuid,
+    user_id: Uuid,
+    company_name: String,
+    route: &'static str,
+    idempotency_key: String,
+    request_hash: String,
 }
 
 enum LocationIdempotencyClaim {
@@ -185,6 +1334,11 @@ async fn location_idempotency_middleware(
             "database_unconfigured",
         );
     };
+    if request.method() != Method::GET {
+        if let Err(response) = location_require_csrf(&headers) {
+            return response;
+        }
+    }
 
     let (parts, body) = request.into_parts();
     let body_bytes = match to_bytes(body, usize::MAX).await {
@@ -223,6 +1377,16 @@ async fn location_idempotency_middleware(
     let request = Request::from_parts(parts, Body::from(body_bytes));
     let response = next.run(request).await;
     location_store_idempotent_response(db, &idempotency, response, &headers).await
+}
+
+fn location_require_csrf(headers: &HeaderMap) -> Result<(), Response> {
+    headers
+        .get(LOCATION_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| *value == LOCATION_CSRF_TOKEN)
+        .map(|_| ())
+        .ok_or_else(|| location_api_error(headers, StatusCode::FORBIDDEN, "location_csrf_required"))
 }
 
 fn location_idempotency_route(method: &Method, path: &str) -> Option<&'static str> {
@@ -454,7 +1618,14 @@ async fn location_idempotency_claim(
     }
 
     Ok(LocationIdempotencyClaim::Reserved(
-        LocationIdempotencyReservation { id },
+        LocationIdempotencyReservation {
+            id,
+            user_id: user.id,
+            company_name: company_name.to_string(),
+            route,
+            idempotency_key: key,
+            request_hash: request_hash.to_string(),
+        },
     ))
 }
 
@@ -530,6 +1701,13 @@ async fn location_store_idempotent_response(
     } else {
         None
     };
+    let response_summary = location_idempotency_response_summary(
+        status,
+        &content_type,
+        filename.as_deref(),
+        body_json.as_ref(),
+        body_bytes.len(),
+    );
     let store_result = sqlx::query(
         r#"
         update dashboard_idempotency_keys
@@ -561,8 +1739,91 @@ async fn location_store_idempotent_response(
             "location_idempotency_store_failed",
         );
     }
+    let _ = write_location_idempotency_audit(
+        db,
+        reservation,
+        &response_summary,
+        correlation_id_from_headers(request_headers).as_deref(),
+    )
+    .await;
 
     Response::from_parts(parts, Body::from(body_bytes))
+}
+
+fn location_idempotency_response_summary(
+    status: StatusCode,
+    content_type: &str,
+    filename: Option<&str>,
+    body_json: Option<&Value>,
+    body_len: usize,
+) -> Value {
+    let json_shape = body_json.map(location_json_summary_shape);
+    json!({
+        "http_status": status.as_u16(),
+        "content_type": content_type,
+        "filename": filename,
+        "body_bytes": body_len,
+        "json_shape": json_shape,
+    })
+}
+
+fn location_json_summary_shape(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => json!({
+            "kind": "object",
+            "keys": map.keys().take(25).cloned().collect::<Vec<_>>(),
+        }),
+        Value::Array(values) => json!({
+            "kind": "array",
+            "len": values.len(),
+        }),
+        Value::Null => json!({ "kind": "null" }),
+        Value::Bool(_) => json!({ "kind": "bool" }),
+        Value::Number(_) => json!({ "kind": "number" }),
+        Value::String(_) => json!({ "kind": "string" }),
+    }
+}
+
+async fn write_location_idempotency_audit(
+    db: &sqlx::PgPool,
+    reservation: &LocationIdempotencyReservation,
+    response_summary: &Value,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(
+        db,
+        location_idempotency_audit_event(reservation, response_summary, correlation_id),
+    )
+    .await
+}
+
+fn location_idempotency_audit_event(
+    reservation: &LocationIdempotencyReservation,
+    response_summary: &Value,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(reservation.user_id),
+        None,
+        "locations",
+        json!({
+            "company": reservation.company_name,
+            "route": reservation.route,
+            "operation": "location_idempotency_response_recorded",
+            "idempotency_key": reservation.idempotency_key,
+            "request_hash": reservation.request_hash,
+            "response_summary": response_summary,
+            "audit_link": "route mutation audit joins by company, route, actor, correlation_id, and idempotency key",
+            "sensitive_values_redacted": true,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(&reservation.company_name))
+    .with_route(reservation.route)
+    .with_operation("location_idempotency_response_recorded")
+    .with_record(Some("location_idempotency"), Some(&reservation.id.to_string()))
+    .with_correlation_id(correlation_id)
 }
 
 fn location_content_disposition_filename(value: &str) -> Option<String> {
@@ -2656,6 +3917,13 @@ async fn export_locations(
             "location_export_audit_failed",
         );
     }
+    emit_location_metric_sample(&location_metric_sample(
+        "location_export_rows_total",
+        records.len().min(i64::MAX as usize) as i64,
+        "GET /api/locations/export",
+        Some(company_name),
+        "ok",
+    ));
 
     location_export_csv_response(locations_export_csv(&records, &user))
 }
@@ -3390,6 +4658,13 @@ async fn list_location_duplicate_candidates(
         .filter_map(|candidate| location_duplicate_candidate_match(&profile, candidate))
         .collect::<Vec<_>>();
     candidates.sort_by(|left, right| right.score.cmp(&left.score));
+    emit_location_metric_sample(&location_metric_sample(
+        "location_duplicate_detections_total",
+        candidates.len().min(i64::MAX as usize) as i64,
+        "GET /api/locations/:id/duplicate-candidates",
+        Some(company_name),
+        "ok",
+    ));
 
     Json(LocationDuplicateCandidateResponse { candidates }).into_response()
 }
@@ -6961,6 +8236,13 @@ async fn get_location_data_quality(
     match fetch_location_data_quality_inputs(db, company_name, id).await {
         Ok(Some((location_name, inputs))) => {
             let issues = location_data_quality_issues_from_inputs(id, &inputs);
+            emit_location_metric_sample(&location_metric_sample(
+                "location_data_quality_issues_total",
+                issues.len().min(i64::MAX as usize) as i64,
+                "GET /api/locations/:id/data-quality",
+                Some(company_name),
+                "ok",
+            ));
             Json(LocationDataQualityResponse {
                 location_id: id,
                 location_name,
@@ -7022,15 +8304,23 @@ async fn get_location_block(
     };
 
     match fetch_location_block(db, company_name, id).await {
-        Ok(block) => Json(LocationBlockResponse {
-            location_id: id,
-            blocks_new_operational_use: location_blocks_new_operational_use(
-                location.status.as_deref(),
-                block.is_some(),
-            ),
-            block,
-        })
-        .into_response(),
+        Ok(block) => {
+            let blocks_new_operational_use =
+                location_blocks_new_operational_use(location.status.as_deref(), block.is_some());
+            emit_location_metric_sample(&location_metric_sample(
+                "location_blocked_locations_total",
+                i64::from(blocks_new_operational_use),
+                "GET /api/locations/:id/block",
+                Some(company_name),
+                "ok",
+            ));
+            Json(LocationBlockResponse {
+                location_id: id,
+                blocks_new_operational_use,
+                block,
+            })
+            .into_response()
+        }
         Err(_) => location_api_error(
             &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -18860,6 +20150,531 @@ mod tests {
     }
 
     #[test]
+    fn location_monitoring_metrics_contract_defines_required_thresholds_and_log_target() {
+        let docs = include_str!("../../../apiroutes.md");
+        let contract = location_metric_contract();
+        let metric_names = contract
+            .iter()
+            .map(|metric| metric.name)
+            .collect::<Vec<_>>();
+
+        for expected in [
+            "location_list_query_latency_ms",
+            "location_detail_query_latency_ms",
+            "location_mutation_failures_total",
+            "location_export_rows_total",
+            "location_export_failures_total",
+            "location_import_failures_total",
+            "location_geocode_failures_total",
+            "location_duplicate_detections_total",
+            "location_blocked_locations_total",
+            "location_data_quality_issues_total",
+        ] {
+            assert!(
+                metric_names.contains(&expected),
+                "missing Location monitoring metric {expected}"
+            );
+            assert!(
+                docs.contains(expected),
+                "missing Location monitoring metric documentation {expected}"
+            );
+        }
+
+        assert_eq!(contract.len(), 10);
+        for metric in contract {
+            assert!(!metric.description.trim().is_empty());
+            assert!(!metric.unit.trim().is_empty());
+            assert!(metric.threshold.contains("warn"));
+            assert!(metric.threshold.contains("critical"));
+            assert_eq!(metric.log_target, "saber_tms.locations.metrics");
+        }
+
+        for expected in [
+            "Location monitoring metrics",
+            "saber_tms.locations.metrics",
+            "company:{sha256-prefix}",
+            "GET /api/locations?q={query}&limit={limit}",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "POST /api/locations/:id/geocode",
+            "GET /api/locations/:id/duplicate-candidates",
+            "GET /api/locations/:id/block",
+            "GET /api/locations/:id/data-quality",
+        ] {
+            assert!(
+                docs.contains(expected),
+                "missing Location monitoring route/log documentation {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_monitoring_samples_cover_latency_failures_counts_and_safe_company_labels() {
+        let list_samples = location_route_metric_samples(
+            "GET /api/locations?q={query}&limit={limit}",
+            StatusCode::OK,
+            42,
+        );
+        assert!(list_samples.iter().any(|sample| {
+            sample.name == "location_list_query_latency_ms"
+                && sample.value == 42
+                && sample.route == "GET /api/locations?q={query}&limit={limit}"
+                && sample.result == "ok"
+        }));
+
+        let detail_samples =
+            location_route_metric_samples("GET /api/locations/:id", StatusCode::OK, 91);
+        assert!(detail_samples.iter().any(|sample| {
+            sample.name == "location_detail_query_latency_ms"
+                && sample.value == 91
+                && sample.route == "GET /api/locations/:id"
+        }));
+
+        let mutation_samples =
+            location_route_metric_samples("PATCH /api/locations/:id", StatusCode::BAD_REQUEST, 7);
+        assert!(mutation_samples.iter().any(|sample| {
+            sample.name == "location_mutation_failures_total"
+                && sample.value == 1
+                && sample.result == "failed"
+        }));
+
+        for route in [
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+        ] {
+            let samples = location_route_metric_samples(route, StatusCode::BAD_REQUEST, 5);
+            assert!(samples.iter().any(|sample| {
+                sample.name == "location_import_failures_total" && sample.value == 1
+            }));
+        }
+
+        let export_failure_samples =
+            location_route_metric_samples("GET /api/locations/export", StatusCode::BAD_GATEWAY, 5);
+        assert!(export_failure_samples.iter().any(|sample| {
+            sample.name == "location_export_failures_total"
+                && sample.value == 1
+                && sample.result == "failed"
+        }));
+
+        let geocode_samples = location_route_metric_samples(
+            "POST /api/locations/:id/geocode",
+            StatusCode::INTERNAL_SERVER_ERROR,
+            5,
+        );
+        assert!(geocode_samples.iter().any(|sample| {
+            sample.name == "location_geocode_failures_total" && sample.value == 1
+        }));
+
+        let export_sample = location_metric_sample(
+            "location_export_rows_total",
+            10,
+            "GET /api/locations/export",
+            Some("Saber Logistics"),
+            "ok",
+        );
+        assert_eq!(export_sample.log_target, "saber_tms.locations.metrics");
+        assert_eq!(export_sample.route, "GET /api/locations/export");
+        assert!(export_sample.company_label.starts_with("company:"));
+        assert!(!export_sample.company_label.contains("Saber"));
+        assert_eq!(location_company_metric_label(None), "company:unknown");
+    }
+
+    #[test]
+    fn location_monitoring_count_metrics_are_emitted_from_count_aware_handlers() {
+        let source = include_str!("locations.rs");
+
+        for expected in [
+            "async fn export_locations",
+            "async fn list_location_duplicate_candidates",
+            "async fn get_location_data_quality",
+            "async fn get_location_block",
+            "\"location_export_rows_total\"",
+            "\"location_export_failures_total\"",
+            "\"location_duplicate_detections_total\"",
+            "\"location_data_quality_issues_total\"",
+            "\"location_blocked_locations_total\"",
+            "records.len().min(i64::MAX as usize) as i64",
+            "candidates.len().min(i64::MAX as usize) as i64",
+            "issues.len().min(i64::MAX as usize) as i64",
+            "i64::from(blocks_new_operational_use)",
+            "Some(company_name)",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Location monitoring count emission contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_monitoring_alerts_have_owners_severity_routes_response_steps_and_blockers() {
+        let source = include_str!("locations.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        let policies = super::location_monitoring_alert_policy();
+        let signals = policies
+            .iter()
+            .map(|policy| policy.signal)
+            .collect::<Vec<_>>();
+        for required in [
+            "high_error_rate",
+            "slow_queries",
+            "failed_imports",
+            "failed_exports",
+            "geocode_failure_spike",
+            "duplicate_spike",
+            "blocked_location_spike",
+            "cross_company_access_attempts",
+        ] {
+            assert!(
+                signals.contains(&required),
+                "missing Location monitoring alert {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Location monitoring alert docs for {required}"
+            );
+        }
+
+        let metric_names = super::location_metric_contract()
+            .iter()
+            .map(|metric| metric.name)
+            .collect::<Vec<_>>();
+        for policy in policies {
+            assert!(!policy.owner.trim().is_empty(), "missing owner");
+            assert!(!policy.severity.trim().is_empty(), "missing severity");
+            assert!(!policy.threshold.trim().is_empty(), "missing threshold");
+            assert!(
+                policy.response_steps.len() >= 2,
+                "missing response steps for {}",
+                policy.signal
+            );
+            assert!(
+                !policy.routes.is_empty(),
+                "missing route coverage for {}",
+                policy.signal
+            );
+            assert!(
+                metric_names.contains(&policy.metric),
+                "alert policy metric missing from contract {}",
+                policy.metric
+            );
+            for route in policy.routes {
+                assert!(
+                    route_docs.contains(route),
+                    "missing Location alert route docs {route}"
+                );
+            }
+        }
+
+        for expected in [
+            "struct LocationMonitoringAlertPolicy",
+            "fn location_monitoring_alert_policy()",
+            "fn location_monitoring_alerts_release_blocker",
+            "missing Location alert owner",
+            "Location monitoring alerts",
+            "Release is blocked",
+            "owner",
+            "severity",
+            "response steps",
+            "location_export_failures_total",
+        ] {
+            assert!(
+                production.contains(expected) || route_docs.contains(expected),
+                "missing Location alert contract {expected}"
+            );
+        }
+
+        assert_eq!(
+            super::location_monitoring_alerts_release_blocker(policies),
+            None
+        );
+        let missing_owner = [super::LocationMonitoringAlertPolicy {
+            signal: "missing_owner",
+            metric: "location_mutation_failures_total",
+            owner: "",
+            severity: "critical",
+            threshold: "any missing owner blocks release",
+            response_steps: &["Assign an owner.", "Re-run alert policy validation."],
+            routes: &["POST /api/locations"],
+        }];
+        assert_eq!(
+            super::location_monitoring_alerts_release_blocker(&missing_owner).as_deref(),
+            Some("missing Location alert owner")
+        );
+    }
+
+    #[test]
+    fn location_performance_budgets_cover_latency_volume_query_plans_and_release_blockers() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let budgets = super::location_performance_budgets();
+        let budget_keys = budgets
+            .iter()
+            .map(|budget| budget.budget_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "list_locations_budget",
+            "detail_location_budget",
+            "filter_locations_budget",
+            "geofence_hydration_budget",
+            "load_history_budget",
+            "export_locations_budget",
+            "import_validation_budget",
+            "location_mutation_budget",
+        ] {
+            assert!(
+                budget_keys.contains(&required),
+                "missing Location performance budget {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing Location performance source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Location performance route doc token {required}"
+            );
+        }
+
+        for budget in budgets {
+            assert!(budget.p95_ms > 0, "missing p95 for {}", budget.budget_key);
+            assert!(
+                budget.p99_ms >= budget.p95_ms,
+                "p99 must be >= p95 for {}",
+                budget.budget_key
+            );
+            assert!(
+                !budget.expected_record_volume.trim().is_empty(),
+                "missing expected volume for {}",
+                budget.budget_key
+            );
+            assert!(
+                budget.query_plan_required,
+                "query plan must be required for {}",
+                budget.budget_key
+            );
+            assert!(
+                budget.block_release_when_budget_missed,
+                "budget miss must block release for {}",
+                budget.budget_key
+            );
+        }
+
+        let query_plans = super::location_query_plan_verifications();
+        for budget in budgets {
+            let plan = query_plans
+                .iter()
+                .find(|plan| plan.budget_key == budget.budget_key)
+                .unwrap_or_else(|| {
+                    panic!("missing query-plan verification for {}", budget.budget_key)
+                });
+            assert!(plan.explain_required);
+            assert!(!plan.expected_plan.trim().is_empty());
+            assert!(!plan.required_indexes.is_empty());
+            assert!(!plan.max_rows_examined.trim().is_empty());
+        }
+
+        let blockers = super::location_performance_release_blockers();
+        for budget in budgets {
+            let blocker = blockers
+                .iter()
+                .find(|blocker| blocker.budget_key == budget.budget_key)
+                .unwrap_or_else(|| panic!("missing release blocker for {}", budget.budget_key));
+            assert!(!blocker.owner.trim().is_empty());
+            assert!(!blocker.condition.trim().is_empty());
+            assert!(!blocker.response.trim().is_empty());
+        }
+
+        let passing_evidence = budgets
+            .iter()
+            .map(|budget| super::LocationPerformanceBudgetEvidence {
+                budget_key: budget.budget_key,
+                measured_p95_ms: budget.p95_ms,
+                measured_p99_ms: budget.p99_ms,
+                query_plan_verified: true,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            !super::location_performance_release_blocked(budgets, &passing_evidence),
+            "Location performance budgets within limits must not block release"
+        );
+
+        let mut failing_evidence = passing_evidence;
+        failing_evidence[0].measured_p95_ms = budgets[0].p95_ms + 1;
+        assert!(
+            super::location_performance_release_blocked(budgets, &failing_evidence),
+            "Location performance p95 misses must block release"
+        );
+
+        let missing_query_plan = [super::LocationPerformanceBudgetEvidence {
+            budget_key: budgets[0].budget_key,
+            measured_p95_ms: budgets[0].p95_ms,
+            measured_p99_ms: budgets[0].p99_ms,
+            query_plan_verified: false,
+        }];
+        assert!(
+            super::location_performance_release_blocked(&[budgets[0]], &missing_query_plan),
+            "missing Location query-plan verification must block release"
+        );
+
+        for required in [
+            "Location performance budgets",
+            "p95",
+            "p99",
+            "expected record volume",
+            "query-plan verification",
+            "Block release",
+            "GET /api/locations?q={query}&limit={limit}",
+            "GET /api/locations/:id",
+            "GET /api/locations/:id/geofence",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/export",
+            "POST /api/locations/import/validate",
+            "POST/PATCH/PUT /api/locations*",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Location performance docs contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_browser_support_checks_cover_layout_mobile_exports_and_unsupported_fallback() {
+        let source = include_str!("locations.rs");
+        let frontend = include_str!("../../../frontend/src/pages/locations.rs");
+        let styles = include_str!("../../../frontend/styles.css");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let checks = super::location_browser_support_checks();
+        let check_keys = checks
+            .iter()
+            .map(|check| check.check_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "table_scrolling",
+            "inspector_scrolling",
+            "forms_modals",
+            "filters",
+            "exports",
+            "mobile_usability",
+            "overlap_prevention",
+            "unsupported_browser_behavior",
+        ] {
+            assert!(
+                check_keys.contains(&required),
+                "missing Location browser support check {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing Location browser support source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Location browser support route doc token {required}"
+            );
+        }
+
+        for check in checks {
+            assert!(
+                !check.supported_browsers.is_empty(),
+                "missing supported browser matrix for {}",
+                check.check_key
+            );
+            assert!(
+                check.required_evidence.len() >= 2,
+                "missing browser evidence for {}",
+                check.check_key
+            );
+            assert!(
+                !check.route_coverage.is_empty(),
+                "missing browser route coverage for {}",
+                check.check_key
+            );
+            assert!(
+                check.release_blocker,
+                "browser support misses must block release for {}",
+                check.check_key
+            );
+            for route in check.route_coverage {
+                assert!(
+                    route_docs.contains(route),
+                    "missing Location browser route docs {route}"
+                );
+            }
+        }
+
+        for expected in [
+            "class=\"table-wrap\"",
+            "class=\"filter-bar\"",
+            "class=\"preview-panel\"",
+            "class=\"inspector-sections\"",
+            "data-scroll-preserve=\"locations-inspector\"",
+            "location_can_export",
+            "location-browser-support-notice",
+        ] {
+            assert!(
+                frontend.contains(expected),
+                "missing Location browser frontend contract {expected}"
+            );
+        }
+
+        for expected in [
+            ".location-browser-support-notice",
+            "@supports not (display: grid)",
+            "display: block",
+            "overlap_prevention",
+            "unsupported_browser_behavior",
+            "location_browser_support_release_blockers",
+            "missing Location browser matrix",
+            "missing Location browser evidence",
+            "missing Location browser route coverage",
+            "Location browser support checks",
+            "Chrome stable",
+            "Edge stable",
+            "Firefox ESR",
+            "Safari current",
+            "iOS Safari current",
+            "Android Chrome stable",
+            "mobile_usability",
+            "overlap_prevention",
+            "unsupported browser",
+            "no demo data",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || styles.contains(expected)
+                    || route_docs.contains(expected),
+                "missing Location browser support contract {expected}"
+            );
+        }
+
+        assert_eq!(
+            super::location_browser_support_release_blockers(checks),
+            None
+        );
+        let missing_matrix = [super::LocationBrowserSupportCheck {
+            check_key: "missing_matrix",
+            surface: "test",
+            supported_browsers: &[],
+            required_evidence: &["Evidence one.", "Evidence two."],
+            route_coverage: &["GET /api/locations?q={query}&limit={limit}"],
+            release_blocker: true,
+        }];
+        assert_eq!(
+            super::location_browser_support_release_blockers(&missing_matrix).as_deref(),
+            Some("missing Location browser matrix")
+        );
+    }
+
+    #[test]
     fn location_detail_response_preserves_address_fields() {
         let record = LocationRecord {
             id: Uuid::from_u128(3),
@@ -19002,6 +20817,167 @@ mod tests {
                 "missing Location error handling docs {expected}"
             );
         }
+    }
+
+    #[test]
+    fn location_validation_error_catalog_is_stable_and_operator_safe() {
+        let docs = include_str!("../../../apiroutes.md");
+        let required = [
+            (
+                "missing_location_facility_name",
+                "Location name is required.",
+            ),
+            ("invalid_location_type", "Choose a supported location type."),
+            (
+                "invalid_location_status",
+                "Choose a supported location status.",
+            ),
+            (
+                "invalid_location_address",
+                "Enter a complete supported address.",
+            ),
+            (
+                "invalid_location_timezone",
+                "Choose a supported location timezone.",
+            ),
+            ("duplicate_location", "A matching location already exists."),
+            (
+                "invalid_location_contact",
+                "Enter a reachable location contact.",
+            ),
+            (
+                "invalid_location_hours_payload",
+                "Enter valid location hours.",
+            ),
+            (
+                "invalid_location_appointment_rule_payload",
+                "Enter valid appointment rules.",
+            ),
+            (
+                "invalid_location_access_rules_payload",
+                "Enter valid access rules.",
+            ),
+            ("invalid_location_geofence", "Enter a valid geofence."),
+            (
+                "location_blocked",
+                "This location is blocked for operational use.",
+            ),
+            ("forbidden", "Location permission is required."),
+            (
+                "location_cross_company_forbidden",
+                "The requested location is unavailable.",
+            ),
+        ];
+
+        for (code, message) in required {
+            assert_eq!(
+                super::location_validation_error_message(code),
+                Some(message)
+            );
+            assert!(
+                docs.contains(code),
+                "missing Location validation error doc {code}"
+            );
+        }
+        assert_eq!(super::location_validation_error_message("sql_failed"), None);
+    }
+
+    #[test]
+    fn location_validation_errors_cover_required_route_inputs() {
+        let mut create = LocationCreateRequest {
+            facility_name: Some("Dock 1".to_string()),
+            location_type: Some("warehouse".to_string()),
+            status: Some("active".to_string()),
+            status_reason: None,
+            address: Some("100 Market St".to_string()),
+            city: Some("Dallas".to_string()),
+            state: Some("TX".to_string()),
+            postal_code: Some("75001".to_string()),
+            country: Some("US".to_string()),
+            timezone: Some("America/Chicago".to_string()),
+            geocode_lookup: false,
+        };
+
+        create.facility_name = Some(" ".to_string());
+        assert_eq!(
+            validate_location_create_request(&create).unwrap_err(),
+            "missing_location_facility_name"
+        );
+        create.facility_name = Some("Dock 1".to_string());
+        create.location_type = Some("moon_base".to_string());
+        assert_eq!(
+            validate_location_create_request(&create).unwrap_err(),
+            "invalid_location_type"
+        );
+        create.location_type = Some("warehouse".to_string());
+        create.status = Some("paused".to_string());
+        assert_eq!(
+            validate_location_create_request(&create).unwrap_err(),
+            "invalid_location_status"
+        );
+        create.status = Some("active".to_string());
+        create.state = Some("Texas".to_string());
+        assert_eq!(
+            validate_location_create_request(&create).unwrap_err(),
+            "invalid_location_state"
+        );
+
+        assert_eq!(
+            validate_location_timezone(Some("Mars/Base"), None, None).unwrap_err(),
+            "invalid_location_timezone"
+        );
+
+        let contact = LocationContactCreateRequest {
+            name: Some("Dock".to_string()),
+            role: Some("shipping".to_string()),
+            email: Some("not-email".to_string()),
+            phone: None,
+            preferred_communication_method: None,
+            inactive: None,
+            do_not_contact: None,
+        };
+        assert_eq!(
+            validate_location_contact_create_request(&contact).unwrap_err(),
+            "invalid_location_contact_email"
+        );
+
+        let hours = LocationHoursUpdateRequest {
+            standard_business_hours: Some(json!([{ "day": "funday" }])),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_hours_update_request(&hours).unwrap_err(),
+            "invalid_location_hours_day"
+        );
+
+        let appointment = LocationAppointmentRulesUpdateRequest {
+            appointment_method: Some("portal_v2".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_appointment_rules_update_request(&appointment).unwrap_err(),
+            "invalid_location_appointment_method"
+        );
+
+        let access = LocationAccessRulesUpdateRequest {
+            dock_count: Some(1000),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_access_rules_update_request(&access).unwrap_err(),
+            "invalid_location_access_dock_count"
+        );
+
+        let geofence = LocationGeofenceUpdateRequest {
+            center_latitude: Some(91.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_location_geofence_update_request(&geofence).unwrap_err(),
+            "invalid_location_geofence_latitude"
+        );
+
+        assert!(location_blocks_new_operational_use(Some("blocked"), false));
     }
 
     #[test]
@@ -19268,6 +21244,71 @@ mod tests {
             assert!(
                 route_docs.contains(expected),
                 "missing Location idempotency docs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_csrf_protects_mutations_before_idempotency() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "const LOCATION_CSRF_HEADER: &str = \"x-sabertms-csrf\"",
+            "const LOCATION_CSRF_TOKEN: &str = \"locations.v1\"",
+            "fn location_require_csrf(headers: &HeaderMap) -> Result<(), Response>",
+            "location_csrf_required",
+            "if request.method() != Method::GET",
+            "location_require_csrf(&headers)",
+            "location_idempotency_claim(",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Location CSRF source contract {expected}"
+            );
+        }
+
+        let middleware = source
+            .split("async fn location_idempotency_middleware")
+            .nth(1)
+            .expect("Location idempotency middleware exists")
+            .split("fn location_require_csrf")
+            .next()
+            .expect("Location CSRF helper follows middleware");
+        let csrf_index = middleware
+            .find("location_require_csrf(&headers)")
+            .expect("CSRF check exists in middleware");
+        let body_index = middleware.find("to_bytes(body").expect("body read exists");
+        let idempotency_index = middleware
+            .find("location_idempotency_claim(")
+            .expect("idempotency reservation exists");
+        assert!(csrf_index < body_index);
+        assert!(csrf_index < idempotency_index);
+
+        let mut valid_headers = HeaderMap::new();
+        valid_headers.insert("x-sabertms-csrf", "locations.v1".parse().unwrap());
+        assert!(super::location_require_csrf(&valid_headers).is_ok());
+        assert!(super::location_require_csrf(&HeaderMap::new()).is_err());
+
+        let mut invalid_headers = HeaderMap::new();
+        invalid_headers.insert("x-sabertms-csrf", "wrong".parse().unwrap());
+        assert!(super::location_require_csrf(&invalid_headers).is_err());
+
+        assert_eq!(
+            super::location_idempotency_route(&Method::GET, "/api/locations/export"),
+            Some("GET /api/locations/export")
+        );
+
+        for expected in [
+            "Location CSRF protection",
+            "`x-sabertms-csrf: locations.v1`",
+            "`location_csrf_required`",
+            "CSRF runs before Location idempotency reservation",
+            "Frontend Location mutation requests must send both `.header(\"x-sabertms-csrf\", \"locations.v1\")` and `.header(\"idempotency-key\", key)`",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing Location CSRF docs {expected}"
             );
         }
     }
@@ -20259,6 +22300,116 @@ mod tests {
         assert_eq!(event.filters["after"]["status"], "Active");
         assert_eq!(event.filters["after"]["address"], "100 Market St");
         assert_eq!(event.filters["after"]["timezone"], "America/Chicago");
+    }
+
+    #[test]
+    fn location_idempotency_audit_event_records_key_hash_response_and_correlation() {
+        let reservation = LocationIdempotencyReservation {
+            id: Uuid::from_u128(290),
+            user_id: Uuid::from_u128(291),
+            company_name: "Saber Logistics".to_string(),
+            route: "PATCH /api/locations/:id",
+            idempotency_key: "location-key-123".to_string(),
+            request_hash: "abc123hash".to_string(),
+        };
+        let response_summary = location_idempotency_response_summary(
+            StatusCode::OK,
+            "application/json",
+            None,
+            Some(&json!({
+                "location": { "id": "loc-1", "name": "Dock 9" },
+                "changed_fields": ["name"]
+            })),
+            128,
+        );
+
+        let event =
+            location_idempotency_audit_event(&reservation, &response_summary, Some("corr-290"));
+
+        assert_eq!(event.route, "PATCH /api/locations/:id");
+        assert_eq!(event.operation, "location_idempotency_response_recorded");
+        assert_eq!(event.result_type.as_deref(), Some("location_idempotency"));
+        let expected_record_id = reservation.id.to_string();
+        assert_eq!(
+            event.record_id.as_deref(),
+            Some(expected_record_id.as_str())
+        );
+        assert_eq!(event.correlation_id.as_deref(), Some("corr-290"));
+        assert_eq!(event.filters["idempotency_key"], "location-key-123");
+        assert_eq!(event.filters["request_hash"], "abc123hash");
+        assert_eq!(event.filters["response_summary"]["http_status"], 200);
+        assert_eq!(event.filters["response_summary"]["body_bytes"], 128);
+        assert_eq!(
+            event.filters["response_summary"]["json_shape"]["keys"],
+            json!(["changed_fields", "location"])
+        );
+        assert_eq!(event.filters["sensitive_values_redacted"], true);
+        assert!(!event.filters.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn location_mutation_audit_contract_covers_all_mutation_and_export_routes() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let covered_routes = [
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "POST /api/locations/:id/tasks",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "PUT /api/locations/:id/customers",
+            "PUT /api/locations/:id/carriers",
+            "PUT /api/locations/:id/documents",
+            "PUT /api/locations/:id/instructions",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "PUT /api/locations/:id/hours",
+            "PUT /api/locations/:id/calendar",
+            "PUT /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/geofence",
+            "PUT /api/locations/:id/restricted-instructions",
+        ];
+
+        for route in covered_routes {
+            assert!(
+                source.contains(&format!(".with_route(\"{route}\")")),
+                "missing Location audit route contract {route}"
+            );
+            assert!(
+                route_docs.contains(route),
+                "missing Location audit route doc {route}"
+            );
+        }
+
+        for expected in [
+            "write_location_idempotency_audit",
+            "location_idempotency_audit_event",
+            "location_idempotency_response_summary",
+            "idempotency_key",
+            "request_hash",
+            "response_summary",
+            "sensitive_values_redacted",
+            "changed_fields",
+            "with_correlation_id",
+            "Location audit events",
+        ] {
+            assert!(
+                source.contains(expected) || route_docs.contains(expected),
+                "missing Location audit contract {expected}"
+            );
+        }
     }
 
     #[test]

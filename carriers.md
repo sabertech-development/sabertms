@@ -1,307 +1,264 @@
 # Carriers Completion Tasks
 
-1. [ ] Add carrier accessibility checks.
-    - Target WCAG AA.
-    - Ensure keyboard navigation for table, filters, inspector sections, forms, and modals.
-    - Add visible focus states.
-    - Ensure labels and errors are screen-reader usable.
-
-2. [ ] Add carrier production runbook.
-    - Document carrier route failures, onboarding failures, compliance hold issues, insurance hold issues, assignment eligibility failures, import failures, export failures, and performance hydration failures.
-    - Include diagnosis steps.
-    - Include rollback or forward-fix steps.
-    - Include smoke checks.
-
-3. [ ] Add carrier post-deploy smoke test.
-    - Verify authenticated session.
-    - Verify carrier list.
-    - Verify carrier detail.
-    - Verify contacts, compliance, insurance, documents, lanes, onboarding, and performance sections.
-    - Verify permission-gated rate, tax, banking, and risk-note fields.
-
-4. [ ] Add carrier release blockers.
-    - Block release on failed tests, missing route docs, broken auth, tenant isolation failure, unsafe migrations, demo data, missing audit, broken permissions, broken export redaction, broken assignment eligibility, or failed smoke checks.
-    - Document blockers in a production checklist.
-    - Require signoff before deploy.
-    - Keep blockers current as tasks are completed.
-
-5. [ ] Add carrier route documentation.
-    - Record every implemented Carriers browser route and API route in `apiroutes.md`.
-    - Include request fields, response fields, permissions, stable errors, audit requirements, and route dependencies.
-    - Update docs whenever routes change.
-    - Treat missing route docs as a production blocker.
-
-6. [ ] Add carrier acceptance criteria.
-    - Define done criteria for directory, profile, contacts, compliance, insurance, documents, lanes, equipment, performance, rates, onboarding, permissions, import, export, and monitoring.
-    - Keep criteria measurable.
-    - Link criteria to tests.
-    - Review before production release.
-
-7. [ ] Add carrier lifecycle state machine.
-    - Define allowed transitions between onboarding, active, inactive, blocked, compliance hold, insurance hold, do-not-use, archived, and restored states.
-    - Reject blocked transitions with stable errors.
-    - Document transition side effects.
-    - Add state machine tests.
-
-8. [ ] Add carrier approval matrix.
+1. [ ] Add carrier approval matrix.
     - Define approvers by carrier type, risk level, compliance state, insurance state, customer restriction, and payment profile state.
     - Route approvals to the correct owner.
     - Prevent unauthorized approvals.
     - Audit approval matrix changes.
 
-9. [ ] Add carrier master data governance.
+2. [ ] Add carrier master data governance.
     - Define source of truth for carrier master data.
     - Assign data steward and accountable owner fields.
     - Require approval for governed field changes.
     - Audit governance decisions.
 
-10. [ ] Add field-level carrier change history.
+3. [ ] Add field-level carrier change history.
     - Store previous value, new value, actor, timestamp, route, and reason for key carrier fields.
     - Redact sensitive previous and new values when permission is missing.
     - Show change history in the carrier inspector.
     - Add tests for change history redaction.
 
-11. [ ] Add carrier canonical status glossary.
+4. [ ] Add carrier canonical status glossary.
     - Define every machine status and operator-facing label.
     - Include lifecycle, compliance, insurance, onboarding, payment, fraud, and assignment eligibility states.
     - Document allowed transitions where applicable.
     - Add tests for status label mapping.
 
-12. [ ] Add carrier seed and reference data policy.
+5. [ ] Add carrier seed and reference data policy.
     - Define allowed carrier types, equipment codes, compliance codes, insurance codes, hold codes, onboarding steps, and risk codes.
     - Separate production reference data from local test fixtures.
     - Prevent demo seed data from appearing in production.
     - Document reference data ownership.
 
-13. [ ] Add carrier role matrix.
+6. [ ] Add carrier role matrix.
     - Define roles for dispatcher, carrier sales, compliance, accounting, claims, admin, and read-only users.
     - Map each role to carrier permissions.
     - Document restricted fields by role.
     - Add permission matrix tests.
 
-14. [ ] Add carrier data retention policy.
+7. [ ] Add carrier data retention policy.
     - Define retention periods for profile, contacts, compliance, insurance, documents, lanes, rates, onboarding, performance, payment, fraud screening, communications, and audit.
     - Respect legal hold overrides.
     - Document purge eligibility.
     - Add tests for retention classification.
 
-15. [ ] Add carrier purge workflow.
+8. [ ] Add carrier purge workflow.
     - Require admin permission and retention eligibility.
     - Preview affected records before purge.
     - Block purge when legal hold or active operational references exist.
     - Audit purge decisions.
 
-16. [ ] Add carrier legal hold.
+9. [ ] Add carrier legal hold.
     - Support legal hold state, reason, owner, effective date, and release approval.
     - Block purge and destructive edits while legal hold is active.
     - Surface legal hold in the inspector.
     - Audit legal hold changes.
 
-17. [ ] Add carrier API versioning.
+10. [ ] Add carrier API versioning.
     - Version carrier API response contracts.
     - Document supported and deprecated fields.
     - Preserve backward compatibility for active integrations.
     - Add contract tests for versioned responses.
 
-18. [ ] Add carrier sandbox record policy.
+11. [ ] Add carrier sandbox record policy.
     - Mark sandbox and test carrier records explicitly.
     - Prevent sandbox carriers from production loads, exports, assignments, compliance automations, payment workflows, and customer notifications.
     - Hide sandbox records from default production views.
     - Audit sandbox record creation and use.
 
-19. [ ] Add carrier customer-specific restrictions.
+12. [ ] Add carrier customer-specific restrictions.
     - Store customer-specific carrier restrictions, approval requirements, compliance requirements, and service rules.
     - Evaluate restrictions during carrier assignment.
     - Surface blockers in Loads and New Load.
     - Audit restriction changes.
 
-20. [ ] Add carrier blocked customers.
+13. [ ] Add carrier blocked customers.
     - Store blocked customers, reason, effective date, expiration date, and approver.
     - Prevent carrier assignment to blocked customers.
     - Allow authorized override with reason when policy permits.
     - Audit block and override actions.
 
-21. [ ] Add carrier preferred customers.
+14. [ ] Add carrier preferred customers.
     - Store preferred customers and customer-specific notes.
     - Surface preferences during carrier assignment.
     - Link preferences to lane and capacity planning.
     - Audit preference changes.
 
-22. [ ] Add carrier commodity restrictions.
+15. [ ] Add carrier commodity restrictions.
     - Store prohibited commodities, restricted commodities, handling notes, and required approvals.
     - Block or warn during carrier assignment.
     - Link commodity restrictions to customer and load requirements.
     - Audit commodity restriction decisions.
 
-23. [ ] Add carrier hazmat profile.
+16. [ ] Add carrier hazmat profile.
     - Track hazmat capability, certification documents, expiration dates, insurance requirements, driver restrictions, and permitted classes.
     - Prevent hazmat assignment when requirements are missing or expired.
     - Surface hazmat readiness in directory and inspector.
     - Audit hazmat profile changes.
 
-24. [ ] Add carrier factoring and payment profile.
+17. [ ] Add carrier factoring and payment profile.
     - Track factoring company, remittance profile, payment method, payment terms, quick pay eligibility, payment hold state, and verification state.
     - Permission-gate payment and banking fields.
     - Link payment profile to accounting workflows.
     - Audit payment profile changes.
 
-25. [ ] Add carrier remittance and banking verification.
+18. [ ] Add carrier remittance and banking verification.
     - Verify remittance address, bank account reference, factoring assignment, and payment contact.
     - Require approval before payment profile activation.
     - Surface verification blockers.
     - Audit verification actions.
 
-26. [ ] Add carrier fraud and risk screening.
+19. [ ] Add carrier fraud and risk screening.
     - Track fraud screening provider, screening status, risk score, risk reason, reviewed by, reviewed at, and resolution.
     - Prevent assignment when fraud screening blocks carrier use.
     - Permission-gate sensitive risk details.
     - Audit screening and override actions.
 
-27. [ ] Add carrier identity verification.
+20. [ ] Add carrier identity verification.
     - Verify MC/DOT identity, authority identity, contact identity, remittance identity, and document consistency.
     - Surface mismatches as onboarding blockers.
     - Require approval for identity mismatch override.
     - Audit identity verification.
 
-28. [ ] Add carrier onboarding checklist templates.
+21. [ ] Add carrier onboarding checklist templates.
     - Create checklist templates by carrier type, equipment type, compliance profile, and risk level.
     - Apply template tasks during carrier onboarding.
     - Track checklist completion and owner.
     - Audit checklist template changes.
 
-29. [ ] Add carrier communication templates.
+22. [ ] Add carrier communication templates.
     - Store templates for onboarding packet requests, insurance requests, tracking updates, compliance corrections, rate requests, and load assignment messages.
     - Support approval before template activation.
     - Redact restricted merge fields by permission.
     - Audit template changes.
 
-30. [ ] Add carrier notification rules.
+23. [ ] Add carrier notification rules.
     - Support notifications for insurance expiring, compliance hold, onboarding blocker, assignment eligibility failure, poor tracking, claim update, document request, and payment hold.
     - Route notifications by owner, compliance user, accounting user, or dispatcher.
     - Suppress duplicate active notifications.
     - Audit notification generation.
 
-31. [ ] Add carrier API subscriptions.
+24. [ ] Add carrier API subscriptions.
     - Support carrier event subscriptions for onboarding, compliance, insurance, documents, assignments, tenders, tracking, claims, and payment profile updates.
     - Store endpoint, event types, status, owner, and last delivery state.
     - Redact subscription secrets.
     - Audit subscription changes.
 
-32. [ ] Add carrier webhook delivery history.
+25. [ ] Add carrier webhook delivery history.
     - Track webhook delivery attempts, status, response code, retry count, and failure reason.
     - Link failed deliveries to Tasks.
     - Redact payloads unless permissioned.
     - Add retry and suppression controls.
 
-33. [ ] Add carrier integration contract tests.
+26. [ ] Add carrier integration contract tests.
     - Test carrier list, detail, compliance, insurance, onboarding, document, lane, performance, payment profile, and webhook payload contracts.
     - Validate version, required fields, redaction, duplicate handling, and failure response behavior.
     - Cover external verification provider failure cases.
     - Document contract fixtures.
 
-34. [ ] Add carrier migration risk classification.
+27. [ ] Add carrier migration risk classification.
     - Classify carrier migrations as low, medium, or high risk.
     - Identify destructive changes, backfills, tenant isolation risk, data-loss risk, and rollback or forward-fix path.
     - Require extra verification for high-risk migrations.
     - Document route impact.
 
-35. [ ] Add carrier release phasing.
+28. [ ] Add carrier release phasing.
     - Define v1 required scope, v1 blockers, later hardening, and deferred scope.
     - Identify which carrier features must ship before production.
     - Link release phases to task numbers.
     - Review release phase before implementation batches.
 
-36. [ ] Add carrier owner labels.
+29. [ ] Add carrier owner labels.
     - Label each task and route by frontend, backend, middleware, database, docs, QA, DevOps, operations, compliance, accounting, claims, or carrier sales owner.
     - Use owner labels for signoff.
     - Keep one accountable owner per production route.
     - Document owner changes.
 
-37. [ ] Add carrier risk labels.
+30. [ ] Add carrier risk labels.
     - Label tasks with security, migration, performance, external dependency, production deploy, compliance, financial, fraud, payment, and data quality risk.
     - Require extra verification for high-risk labels.
     - Use labels in release blockers.
     - Document risk acceptance.
 
-38. [ ] Add carrier dependency labels.
+31. [ ] Add carrier dependency labels.
     - Record dependencies between migrations, API routes, frontend views, compliance verification, insurance verification, payment profile, documents, permissions, and monitoring.
     - Block tasks whose prerequisites are incomplete.
     - Use labels during implementation sequencing.
     - Keep dependency map current.
 
-39. [ ] Add carrier production signoff checklist.
+32. [ ] Add carrier production signoff checklist.
     - Require engineering, operations, compliance, accounting, claims, carrier sales, QA, and DevOps signoff where applicable.
     - Include tests, route docs, migrations, smoke checks, monitoring, audit, permissions, and rollback readiness.
     - Store signoff evidence.
     - Block release when signoff is incomplete.
 
-40. [ ] Add carrier manual QA script.
+33. [ ] Add carrier manual QA script.
     - Cover list, filters, sort, selection, inspector, create, edit, contacts, compliance, insurance, documents, lanes, equipment, onboarding, performance, rates, import, export, and permissions.
     - Include negative tests for unauthorized fields and cross-company access.
     - Include mobile and desktop checks.
     - Document expected results.
 
-41. [ ] Add carrier final definition of production ready.
+34. [ ] Add carrier final definition of production ready.
     - Define the complete production-ready checklist for the Carriers tab.
     - Include implemented routes, tests, migrations, route docs, permissions, audit, monitoring, rollback, fraud/payment review, privacy review, QA, signoff, and no demo data.
     - Block production release until every required item is complete.
     - Store final signoff evidence.
 
-42. [ ] Add carrier data dictionary.
+35. [ ] Add carrier data dictionary.
     - Define every carrier field, data type, nullable state, source of truth, permission class, and owning route.
     - Include list, detail, contacts, compliance, insurance, documents, lanes, equipment, performance, rates, onboarding, payment, fraud, and audit fields.
     - Keep machine values and operator-facing labels separate.
     - Treat missing dictionary entries as a documentation blocker.
 
-43. [ ] Add carrier observability dashboard.
+36. [ ] Add carrier observability dashboard.
     - Define where carrier metrics, alerts, errors, and slow route signals are viewed.
     - Include list latency, detail latency, mutation failures, onboarding blockers, compliance holds, insurance holds, assignment failures, import failures, and export failures.
     - Link dashboard panels to runbook sections.
     - Treat missing observability dashboard as a production blocker.
 
-44. [ ] Add carrier rollback validation checklist.
+37. [ ] Add carrier rollback validation checklist.
     - Verify previous application revision can read carrier routes after rollback.
     - Verify migrations have rollback or forward-fix notes.
     - Verify carrier list, detail, contacts, compliance, insurance, documents, lanes, onboarding, and performance routes after rollback.
     - Document rollback validation evidence.
 
-45. [ ] Add carrier privacy and security review.
+38. [ ] Add carrier privacy and security review.
     - Review tax, banking, remittance, contact, fraud, claim, incident, risk-note, rate, and document fields.
     - Verify field-level redaction and export redaction.
     - Verify audit logs do not expose secrets or restricted values.
     - Require signoff before production release.
 
-46. [ ] Add carrier operational acceptance criteria by role.
+39. [ ] Add carrier operational acceptance criteria by role.
     - Define acceptance checks for dispatcher, carrier sales, compliance, accounting, claims, admin, and read-only users.
     - Include allowed actions, restricted actions, and expected visible fields.
     - Link each role check to manual QA.
     - Require role-based signoff.
 
-47. [ ] Add carrier training and support notes.
+40. [ ] Add carrier training and support notes.
     - Document how operators use directory, filters, inspector, contacts, compliance, insurance, documents, lanes, onboarding, performance, import, and export.
     - Include common failure states and support escalation path.
     - Keep notes terse and production-focused.
     - Review notes before rollout.
 
-48. [ ] Add carrier stale data review cycle.
+41. [ ] Add carrier stale data review cycle.
     - Flag carriers whose profile, contacts, compliance, insurance, lanes, equipment, payment profile, or onboarding data has not been reviewed within policy.
     - Route stale data reviews to carrier owners.
     - Track review completion and next review date.
     - Audit review outcomes.
 
-49. [ ] Add carrier data ownership labels.
+42. [ ] Add carrier data ownership labels.
     - Label each carrier section with accountable owner group.
     - Use ownership labels in tasks, approvals, data quality issues, and audit.
     - Show ownership in the inspector.
     - Add tests for owner routing.
 
-50. [ ] Add carrier test fixture strategy.
+43. [ ] Add carrier test fixture strategy.
     - Create realistic non-demo fixtures for local and automated tests.
     - Cover active, onboarding, blocked, compliance hold, insurance hold, do-not-use, preferred, poor tracking, hazmat, factoring, and fraud-review carriers.
     - Ensure fixtures never use real carrier, contact, banking, credential, or financial data.
     - Document fixture refresh process.
 
-51. [ ] Consolidate overlapping Carrier tasks before implementation.
+44. [ ] Consolidate overlapping Carrier tasks before implementation.
     - Review all Carrier tasks for duplicate or overlapping scope.
     - Merge repeated requirements without losing acceptance criteria.
     - Preserve route, permission, audit, testing, fraud/payment, compliance, and production-readiness requirements.

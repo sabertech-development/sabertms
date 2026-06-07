@@ -1,4 +1,5 @@
 #![recursion_limit = "256"]
+#![allow(dead_code)]
 
 mod api;
 mod config;
