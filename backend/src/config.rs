@@ -163,10 +163,10 @@ impl AppConfig {
         }
 
         if let Some(password) = self.sabertech_admin_password.as_deref() {
-            if password.trim().len() < 12 {
+            if !is_valid_sabertech_admin_seed_password(password) {
                 errors.push(ConfigValidationError {
                     key: "SABERTECH_ADMIN_PASSWORD",
-                    message: "Saber Tech admin bootstrap password must be at least 12 characters",
+                    message: "Saber Tech admin bootstrap password must be Admin or at least 12 characters",
                 });
             }
         }
@@ -273,11 +273,12 @@ impl AppConfig {
             });
         }
 
-        match self.sabertech_admin_password.as_deref().map(str::trim) {
-            Some(password) if password.len() >= 12 => {}
+        match self.sabertech_admin_password.as_deref() {
+            Some(password) if is_valid_sabertech_admin_seed_password(password) => {}
             Some(_) => errors.push(ConfigValidationError {
                 key: "SABERTECH_ADMIN_PASSWORD",
-                message: "Saber Tech admin bootstrap password must be at least 12 characters",
+                message:
+                    "Saber Tech admin bootstrap password must be Admin or at least 12 characters",
             }),
             None => errors.push(ConfigValidationError {
                 key: "SABERTECH_ADMIN_PASSWORD",
@@ -355,9 +356,17 @@ fn is_secret_reference(value: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
+fn is_valid_sabertech_admin_seed_password(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed == "Admin" || trimmed.len() >= 12
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn defaults_to_local_bind_without_database() {
@@ -388,6 +397,7 @@ mod tests {
 
     #[test]
     fn reads_schema_and_migration_flags_from_env() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
         env::set_var("DATABASE_SCHEMA", "saber_tms");
         env::set_var("RUN_MIGRATIONS", "true");
 
@@ -402,6 +412,7 @@ mod tests {
 
     #[test]
     fn defaults_loadboard_base_url_to_stloads_portal() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
         env::remove_var("LOADBOARD_BASE_URL");
 
         let config = AppConfig::from_env();
@@ -411,10 +422,13 @@ mod tests {
 
     #[test]
     fn reads_optional_developer_admin_password() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        env::remove_var("SABERTECH_ADMIN_PASSWORD");
         env::set_var("DEV_ADMIN_PASSWORD", "dev-secret");
 
         let config = AppConfig::from_env();
 
+        env::remove_var("SABERTECH_ADMIN_PASSWORD");
         env::remove_var("DEV_ADMIN_PASSWORD");
 
         assert_eq!(config.dev_admin_password.as_deref(), Some("dev-secret"));
@@ -422,6 +436,7 @@ mod tests {
 
     #[test]
     fn reads_sabertech_admin_password_before_legacy_developer_password() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
         env::set_var("SABERTECH_ADMIN_PASSWORD", "sabertech-secret");
         env::set_var("DEV_ADMIN_PASSWORD", "legacy-secret");
 
@@ -442,6 +457,7 @@ mod tests {
 
     #[test]
     fn reads_operations_freeze_mode_switch_from_env() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
         env::set_var("OPERATIONS_FREEZE_MODE", "on");
 
         let config = AppConfig::from_env();
@@ -453,6 +469,7 @@ mod tests {
 
     #[test]
     fn reads_google_maps_api_key_from_env_without_requiring_source_control_secret() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
         env::set_var("GOOGLE_MAPS_API_KEY", "test-key");
 
         let config = AppConfig::from_env();
@@ -556,6 +573,33 @@ mod tests {
             dev_admin_password: None,
         };
 
+        assert_eq!(config.validate_operations_production_startup(), Ok(()));
+    }
+
+    #[test]
+    fn operations_production_validation_accepts_requested_seeded_sabertech_admin_password() {
+        let config = AppConfig {
+            bind_addr: SocketAddr::from(([0, 0, 0, 0], 8080)),
+            database_url: Some("postgres://user:pass@db.example.com:5432/loadboard".to_string()),
+            database_schema: Some("saber_tms".to_string()),
+            run_migrations: true,
+            cookie_secure: true,
+            loadboard_base_url: DEFAULT_LOADBOARD_BASE_URL.to_string(),
+            public_base_url: Some("https://sabertms.example.com".to_string()),
+            database_secret_ref: Some("sabertms-database-url".to_string()),
+            session_secret_ref: Some("sabertms-session-key".to_string()),
+            stloads_secret_ref: Some("sabertms-stloads-api-key".to_string()),
+            stloads_provider_enabled: true,
+            operations_freeze_mode: false,
+            google_maps_api_key: None,
+            code_engine_app_name: Some("sabertms".to_string()),
+            code_engine_project: Some("atmp-os".to_string()),
+            code_engine_region: Some("us-south".to_string()),
+            sabertech_admin_password: Some("Admin".to_string()),
+            dev_admin_password: None,
+        };
+
+        assert_eq!(config.seeded_sabertech_admin_password(), Some("Admin"));
         assert_eq!(config.validate_operations_production_startup(), Ok(()));
     }
 

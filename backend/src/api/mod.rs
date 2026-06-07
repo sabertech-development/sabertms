@@ -5,10 +5,12 @@ use crate::{
         assets::asset_routes, auth::auth_routes, carriers::carrier_routes,
         contacts::contact_routes, customers::customer_routes, dashboard::dashboard_routes,
         document_templates::document_template_routes, documents::document_routes,
-        invoices::invoice_routes, loadboard::loadboard_routes, locations::location_routes,
-        ltl_orders::ltl_order_routes, messages::message_routes, operations::operations_routes,
-        places::place_routes, recent_searches::recent_search_routes,
-        saber_admin::saber_admin_routes, search::search_routes, search_alerts::search_alert_routes,
+        finance_accounting::finance_accounting_routes, finance_rates::finance_rate_routes,
+        finance_reports::finance_report_routes, invoices::invoice_routes,
+        loadboard::loadboard_routes, locations::location_routes, ltl_orders::ltl_order_routes,
+        messages::message_routes, operations::operations_routes, places::place_routes,
+        recent_searches::recent_search_routes, saber_admin::saber_admin_routes,
+        search::search_routes, search_alerts::search_alert_routes,
         search_quality::search_quality_routes, search_views::search_view_routes,
         shippers::shipper_routes, tasks::task_routes,
     },
@@ -24,7 +26,10 @@ pub mod dashboard;
 pub mod dashboard_types;
 pub mod document_templates;
 pub mod documents;
+pub mod finance_accounting;
 pub mod finance_admin_foundation;
+pub mod finance_rates;
+pub mod finance_reports;
 pub mod invoices;
 pub mod loadboard;
 pub mod locations;
@@ -62,6 +67,9 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
         .nest("/saber-admin", saber_admin_routes())
         .nest("/tasks", task_routes())
         .nest("/accounting/invoices", invoice_routes())
+        .nest("/finance/accounting", finance_accounting_routes())
+        .nest("/finance/rates", finance_rate_routes())
+        .nest("/finance/reports", finance_report_routes())
         .nest("/loadboard", loadboard_routes())
         .nest("/dashboard", dashboard_routes())
         .nest("/search/recent", recent_search_routes())
@@ -243,6 +251,83 @@ mod route_integration_tests {
             (
                 Method::GET,
                 "/api/dashboard/export?section=loads".to_string(),
+                None,
+            ),
+            (Method::GET, "/api/finance/rates".to_string(), None),
+            (Method::GET, format!("/api/finance/rates/{id}"), None),
+            (
+                Method::POST,
+                "/api/finance/rates".to_string(),
+                Some(
+                    r#"{"customer_name":"Atlas Foods","origin":"Dallas, TX","destination":"Atlanta, GA","equipment":"van","sell_amount":"2400.00","effective_date":"2026-06-01"}"#,
+                ),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/finance/rates/{id}"),
+                Some(
+                    r#"{"effective_status":"active","approval_state":"approved","reason":"Approved pricing"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                "/api/finance/rates/import/validate".to_string(),
+                Some(
+                    r#"{"csv":"customer,origin,destination,equipment,sell_amount,effective_date\nAtlas,Dallas,Atlanta,van,2400,2026-06-01"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                "/api/finance/rates/import".to_string(),
+                Some(
+                    r#"{"csv":"customer,origin,destination,equipment,sell_amount,effective_date\nAtlas,Dallas,Atlanta,van,2400,2026-06-01","validation_token":"finance-rates-token"}"#,
+                ),
+            ),
+            (Method::GET, "/api/finance/rates/export".to_string(), None),
+            (Method::GET, "/api/finance/accounting".to_string(), None),
+            (Method::GET, format!("/api/finance/accounting/{id}"), None),
+            (
+                Method::POST,
+                "/api/finance/accounting/invoices".to_string(),
+                Some(
+                    r#"{"customer_name":"Atlas Foods","load_id":"00000000-0000-0000-0000-000000000001","load_number":"LD-1","invoice_number":"INV-1","invoice_amount":"2400.00","documents_required":["pod"],"documents_present":["pod"]}"#,
+                ),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/finance/accounting/invoices/{id}"),
+                Some(r#"{"payment_state":"open","reason":"Customer billing correction"}"#),
+            ),
+            (
+                Method::POST,
+                format!("/api/finance/accounting/invoices/{id}/submit"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/finance/accounting/invoices/{id}/void"),
+                Some(r#"{"void_reason":"Customer requested corrected invoice"}"#),
+            ),
+            (
+                Method::GET,
+                "/api/finance/accounting/export".to_string(),
+                None,
+            ),
+            (Method::GET, "/api/finance/reports".to_string(), None),
+            (
+                Method::GET,
+                "/api/finance/reports/margin_summary".to_string(),
+                None,
+            ),
+            (
+                Method::POST,
+                "/api/finance/reports/margin_summary/run".to_string(),
+                Some(r#"{"date_from":"2026-06-01","date_to":"2026-06-30","filters":{}}"#),
+            ),
+            (Method::GET, format!("/api/finance/reports/runs/{id}"), None),
+            (
+                Method::GET,
+                format!("/api/finance/reports/runs/{id}/export"),
                 None,
             ),
             (

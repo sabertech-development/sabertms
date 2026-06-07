@@ -13,6 +13,21 @@ pub const FINANCE_FOUNDATION_WRITE: &str = "finance.foundation.write";
 pub const FINANCE_FOUNDATION_EXPORT: &str = "finance.foundation.export";
 pub const FINANCE_FOUNDATION_ADMIN: &str = "finance.foundation.admin";
 pub const FINANCE_FOUNDATION_CSRF_SCOPE: &str = "finance.v1";
+pub const FINANCE_RATES_READ: &str = "finance.rates.read";
+pub const FINANCE_RATES_WRITE: &str = "finance.rates.write";
+pub const FINANCE_RATES_APPROVE: &str = "finance.rates.approve";
+pub const FINANCE_RATES_MARGIN: &str = "finance.rates.margin";
+pub const FINANCE_RATES_EXPORT: &str = "finance.rates.export";
+pub const FINANCE_REPORTING_READ: &str = "finance.reporting.read";
+pub const FINANCE_REPORTING_RUN: &str = "finance.reporting.run";
+pub const FINANCE_REPORTING_EXPORT: &str = "finance.reporting.export";
+pub const FINANCE_REPORTING_RESTRICTED: &str = "finance.reporting.restricted";
+pub const FINANCE_ACCOUNTING_READ: &str = "finance.accounting.read";
+pub const FINANCE_ACCOUNTING_WRITE: &str = "finance.accounting.write";
+pub const FINANCE_ACCOUNTING_SUBMIT: &str = "finance.accounting.submit";
+pub const FINANCE_ACCOUNTING_VOID: &str = "finance.accounting.void";
+pub const FINANCE_ACCOUNTING_EXPORT: &str = "finance.accounting.export";
+pub const FINANCE_ACCOUNTING_RESTRICTED: &str = "finance.accounting.restricted";
 pub const ADMIN_FOUNDATION_READ: &str = "admin.foundation.read";
 pub const ADMIN_FOUNDATION_WRITE: &str = "admin.foundation.write";
 pub const ADMIN_FOUNDATION_EXPORT: &str = "admin.foundation.export";
@@ -108,6 +123,21 @@ mod tests {
             "finance.v1",
             "admin.v1",
             "finance_admin_foundation_contract",
+            FINANCE_RATES_READ,
+            FINANCE_RATES_WRITE,
+            FINANCE_RATES_APPROVE,
+            FINANCE_RATES_MARGIN,
+            FINANCE_RATES_EXPORT,
+            FINANCE_REPORTING_READ,
+            FINANCE_REPORTING_RUN,
+            FINANCE_REPORTING_EXPORT,
+            FINANCE_REPORTING_RESTRICTED,
+            FINANCE_ACCOUNTING_READ,
+            FINANCE_ACCOUNTING_WRITE,
+            FINANCE_ACCOUNTING_SUBMIT,
+            FINANCE_ACCOUNTING_VOID,
+            FINANCE_ACCOUNTING_EXPORT,
+            FINANCE_ACCOUNTING_RESTRICTED,
         ] {
             assert!(
                 source.contains(required),

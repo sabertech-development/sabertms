@@ -6,17 +6,24 @@ use serde::Deserialize;
 use wasm_bindgen_futures::spawn_local;
 
 const TABS: &[&str] = &[
-    "Invoices",
-    "Bills",
-    "AR/AP",
-    "Commissions",
-    "Driver Pay",
-    "QuickBooks",
+    "Invoice Queue",
+    "Billing Ready",
+    "Billing Hold",
+    "Needs Documents",
+    "Aging",
 ];
 const COLUMNS: &[&str] = &[
-    "Item", "Type", "Status", "Company", "Load", "Date", "Amount", "Balance",
+    "Customer", "Load", "Invoice", "Packet", "Amount", "Billing", "Payment", "Aging", "Blockers",
 ];
-const INSPECTOR: &[&str] = &["Item", "Company", "Load", "Terms", "Documents", "Export"];
+const INSPECTOR: &[&str] = &[
+    "Load Link",
+    "Documents",
+    "Accessorial Evidence",
+    "Packet Checklist",
+    "Submit State",
+    "Void Audit",
+    "Redaction",
+];
 
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
@@ -33,7 +40,7 @@ struct InvoiceDetail {
 
 #[component]
 pub fn AccountingPage() -> impl IntoView {
-    view! { <FeaturePage spec=PageSpec { title: "Accounting", eyebrow: "Finance", primary_action: "New Invoice", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
+    view! { <FeaturePage spec=PageSpec { title: "Accounting", eyebrow: "Finance", primary_action: "Create Invoice", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
 }
 
 #[component]
@@ -60,7 +67,7 @@ pub fn InvoiceDetailPage() -> impl IntoView {
         let auth_navigate = auth_navigate.clone();
 
         spawn_local(async move {
-            match Request::get(&format!("/api/accounting/invoices/{id}"))
+            match Request::get(&format!("/api/finance/accounting/{id}"))
                 .send()
                 .await
             {
@@ -170,5 +177,27 @@ mod tests {
     fn invoice_detail_error_message_handles_not_found() {
         assert_eq!(detail_error_message(404, "Invoice"), "Invoice not found");
         assert_eq!(detail_error_message(500, "Invoice"), "Invoice unavailable");
+    }
+
+    #[test]
+    fn accounting_workspace_surfaces_billing_readiness_views() {
+        for required in [
+            "Invoice Queue",
+            "Billing Ready",
+            "Billing Hold",
+            "Needs Documents",
+            "Aging",
+            "Packet Checklist",
+            "Accessorial Evidence",
+            "Submit State",
+            "Void Audit",
+        ] {
+            assert!(
+                TABS.contains(&required)
+                    || COLUMNS.contains(&required)
+                    || INSPECTOR.contains(&required),
+                "missing accounting workspace label {required}"
+            );
+        }
     }
 }

@@ -65,6 +65,13 @@ struct SaberLeadRecord {
     last_login: Option<String>,
     account_status: String,
     lead_owner: Option<String>,
+    lead_status: String,
+    lead_contact_state: String,
+    contacted_at: Option<String>,
+    follow_up_at: Option<String>,
+    converted_at: Option<String>,
+    do_not_contact: bool,
+    hot_lead_state: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -102,11 +109,16 @@ struct SaberLeadUsageSummary {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct SaberLeadNote {
     body: String,
+    created_at: String,
+    author: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct SaberLeadTask {
     title: String,
+    status: String,
+    queue: String,
+    due_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -163,6 +175,9 @@ struct SaberLeadFilters {
     owner: String,
     date_from: String,
     date_to: String,
+    query: String,
+    sort: String,
+    cursor: String,
 }
 
 impl Default for SaberLeadFilters {
@@ -173,6 +188,9 @@ impl Default for SaberLeadFilters {
             owner: String::new(),
             date_from: String::new(),
             date_to: String::new(),
+            query: String::new(),
+            sort: "signup_desc".to_string(),
+            cursor: String::new(),
         }
     }
 }
@@ -194,6 +212,9 @@ fn saber_admin_leads_route(filters: &SaberLeadFilters) -> String {
         ("owner", filters.owner.as_str()),
         ("date_from", filters.date_from.as_str()),
         ("date_to", filters.date_to.as_str()),
+        ("q", filters.query.as_str()),
+        ("sort", filters.sort.as_str()),
+        ("cursor", filters.cursor.as_str()),
     ] {
         let trimmed = value.trim();
         if !trimmed.is_empty() {
@@ -347,7 +368,66 @@ fn lead_detail_rows(detail: &SaberLeadDetailResponse) -> Vec<(&'static str, Stri
                 detail.usage_summary.hot_lead_signals.join(", ")
             },
         ),
+        ("Lead status", detail.record.lead_status.clone()),
+        ("Contact state", detail.record.lead_contact_state.clone()),
+        (
+            "Last contact",
+            lead_optional(detail.record.contacted_at.as_deref()),
+        ),
+        (
+            "Next follow-up",
+            lead_optional(detail.record.follow_up_at.as_deref()),
+        ),
+        (
+            "Converted at",
+            lead_optional(detail.record.converted_at.as_deref()),
+        ),
+        ("Hot lead", detail.record.hot_lead_state.clone()),
     ]
+}
+
+fn lead_note_rows(detail: &SaberLeadDetailResponse) -> Vec<(String, String, String)> {
+    detail
+        .notes
+        .iter()
+        .map(|note| {
+            (
+                lead_optional(Some(note.author.as_str())),
+                lead_optional(Some(note.created_at.as_str())),
+                lead_optional(Some(note.body.as_str())),
+            )
+        })
+        .collect()
+}
+
+fn lead_follow_up_task_rows(
+    detail: &SaberLeadDetailResponse,
+) -> Vec<(String, String, String, String)> {
+    detail
+        .follow_up_tasks
+        .iter()
+        .map(|task| {
+            (
+                lead_optional(Some(task.title.as_str())),
+                lead_optional(Some(task.status.as_str())),
+                lead_optional(Some(task.queue.as_str())),
+                lead_optional(task.due_at.as_deref()),
+            )
+        })
+        .collect()
+}
+
+fn lead_activity_rows(detail: &SaberLeadDetailResponse) -> Vec<(String, String)> {
+    detail
+        .activity
+        .iter()
+        .map(|activity| {
+            (
+                lead_optional(Some(activity.label.as_str())),
+                lead_optional(Some(activity.occurred_at.as_str())),
+            )
+        })
+        .collect()
 }
 
 fn optional_payload_text(value: &str) -> Option<String> {
@@ -649,8 +729,19 @@ pub fn SaberAdminPage() -> impl IntoView {
                                         <option value="converted_accounts">"Converted"</option>
                                         <option value="contacted">"Contacted"</option>
                                         <option value="uncontacted">"Uncontacted"</option>
+                                        <option value="follow_up_due">"Follow-up due"</option>
+                                        <option value="do_not_contact">"Do not contact"</option>
                                         <option value="all">"All"</option>
                                     </select>
+                                    <input
+                                        aria-label="Lead search"
+                                        placeholder="Search leads"
+                                        prop:value=move || filters.get().query
+                                        on:input=move |event| {
+                                            let value = event_target_value(&event);
+                                            filters.update(|filters| filters.query = value);
+                                        }
+                                    />
                                     <input
                                         aria-label="Company filter"
                                         placeholder="Company"
@@ -687,6 +778,22 @@ pub fn SaberAdminPage() -> impl IntoView {
                                             filters.update(|filters| filters.date_to = value);
                                         }
                                     />
+                                    <select
+                                        aria-label="Lead sort"
+                                        prop:value=move || filters.get().sort
+                                        on:change=move |event| {
+                                            let value = event_target_value(&event);
+                                            filters.update(|filters| filters.sort = value);
+                                        }
+                                    >
+                                        <option value="signup_desc">"Newest signup"</option>
+                                        <option value="signup_asc">"Oldest signup"</option>
+                                        <option value="follow_up_asc">"Follow-up first"</option>
+                                        <option value="follow_up_desc">"Follow-up latest"</option>
+                                        <option value="company_asc">"Company"</option>
+                                        <option value="owner_asc">"Owner"</option>
+                                        <option value="status_asc">"Status"</option>
+                                    </select>
                                     <button
                                         type="button"
                                         class="secondary-action"
@@ -718,18 +825,22 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                 <th>"Email"</th>
                                                 <th>"Phone"</th>
                                                 <th>"Trial"</th>
+                                                <th>"Lead"</th>
                                                 <th>"Owner"</th>
+                                                <th>"Last contact"</th>
+                                                <th>"Next follow-up"</th>
+                                                <th>"Hot lead"</th>
                                                 <th>"Signup"</th>
                                             </tr>
                                         </thead>
                                         <tbody>
                                             {move || {
                                                 if list_loading.get() {
-                                                    view! { <tr><td colspan="7">"Loading"</td></tr> }.into_view()
+                                                    view! { <tr><td colspan="11">"Loading"</td></tr> }.into_view()
                                                 } else if let Some(message) = list_error.get() {
-                                                    view! { <tr><td colspan="7">{message}</td></tr> }.into_view()
+                                                    view! { <tr><td colspan="11">{message}</td></tr> }.into_view()
                                                 } else if leads.get().is_empty() {
-                                                    view! { <tr><td colspan="7">"No records"</td></tr> }.into_view()
+                                                    view! { <tr><td colspan="11">"No records"</td></tr> }.into_view()
                                                 } else {
                                                     leads.get().into_iter().map(|lead| {
                                                         let id = lead.id.clone();
@@ -744,7 +855,11 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                                 <td>{lead.submitted_email}</td>
                                                                 <td>{lead_optional(lead.submitted_phone.as_deref())}</td>
                                                                 <td>{lead.trial_status}</td>
+                                                                <td>{lead.lead_status}</td>
                                                                 <td>{lead_optional(lead.lead_owner.as_deref())}</td>
+                                                                <td>{lead_optional(lead.contacted_at.as_deref())}</td>
+                                                                <td>{lead_optional(lead.follow_up_at.as_deref())}</td>
+                                                                <td>{lead.hot_lead_state}</td>
                                                                 <td>{lead.signup_time}</td>
                                                             </tr>
                                                         }
@@ -775,13 +890,29 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                 </dl>
                                                 <section class="saber-admin-inspector-section">
                                                     <h3>"Activity"</h3>
-                                                    {detail.activity.clone().into_iter().map(|activity| view! {
-                                                        <p>{activity.label} <span>{activity.occurred_at}</span></p>
+                                                    {lead_activity_rows(&detail).into_iter().map(|(label, occurred_at)| view! {
+                                                        <p>{label} <span>{occurred_at}</span></p>
                                                     }).collect_view()}
                                                 </section>
                                                 <section class="saber-admin-inspector-section">
-                                                    <h3>"Follow-up"</h3>
-                                                    <p>{if detail.follow_up_tasks.is_empty() { "No records" } else { "Open work" }}</p>
+                                                    <h3>"Notes"</h3>
+                                                    {if detail.notes.is_empty() {
+                                                        view! { <p>"No records"</p> }.into_view()
+                                                    } else {
+                                                        lead_note_rows(&detail).into_iter().map(|(author, created_at, body)| view! {
+                                                            <p>{body} <span>{author} " / " {created_at}</span></p>
+                                                        }).collect_view().into_view()
+                                                    }}
+                                                </section>
+                                                <section class="saber-admin-inspector-section">
+                                                    <h3>"Follow-up tasks"</h3>
+                                                    {if detail.follow_up_tasks.is_empty() {
+                                                        view! { <p>"No records"</p> }.into_view()
+                                                    } else {
+                                                        lead_follow_up_task_rows(&detail).into_iter().map(|(title, status, queue, due_at)| view! {
+                                                            <p>{title} <span>{status} " / " {queue} " / " {due_at}</span></p>
+                                                        }).collect_view().into_view()
+                                                    }}
                                                 </section>
                                                 <section class="saber-admin-inspector-section">
                                                     <h3>"Conversion"</h3>
@@ -1021,6 +1152,9 @@ mod tests {
             owner: String::new(),
             date_from: "2026-06-01".to_string(),
             date_to: String::new(),
+            query: "reefer".to_string(),
+            sort: "follow_up_asc".to_string(),
+            cursor: "50".to_string(),
         };
         let route = saber_admin_leads_route(&filters);
 
@@ -1028,6 +1162,9 @@ mod tests {
         assert!(route.contains("status=active_trials"));
         assert!(route.contains("company=XYZ%20Xpress"));
         assert!(route.contains("date_from=2026-06-01"));
+        assert!(route.contains("q=reefer"));
+        assert!(route.contains("sort=follow_up_asc"));
+        assert!(route.contains("cursor=50"));
         assert!(!route.contains("Northstar"));
         assert!(!route.contains("demo"));
         assert_eq!(
@@ -1087,6 +1224,13 @@ mod tests {
                 last_login: None,
                 account_status: "active".to_string(),
                 lead_owner: None,
+                lead_status: "new".to_string(),
+                lead_contact_state: "uncontacted".to_string(),
+                contacted_at: None,
+                follow_up_at: None,
+                converted_at: None,
+                do_not_contact: false,
+                hot_lead_state: "New".to_string(),
             },
             activity: vec![SaberLeadActivity {
                 label: "Registered".to_string(),
@@ -1121,12 +1265,24 @@ mod tests {
                     "repeated_logins".to_string(),
                 ],
             },
-            notes: Vec::new(),
-            follow_up_tasks: Vec::new(),
+            notes: vec![SaberLeadNote {
+                body: "Call before noon".to_string(),
+                created_at: "2026-06-02T12:00:00Z".to_string(),
+                author: "admin@sabertech.test".to_string(),
+            }],
+            follow_up_tasks: vec![SaberLeadTask {
+                title: "Follow up trial lead".to_string(),
+                status: "open".to_string(),
+                queue: "sales_follow_up".to_string(),
+                due_at: Some("2026-06-04T12:00:00Z".to_string()),
+            }],
             conversion_state: "trial".to_string(),
         };
         let rows = lead_detail_rows(&detail);
         let rendered = format!("{rows:?}");
+        let note_rows = format!("{:?}", lead_note_rows(&detail));
+        let task_rows = format!("{:?}", lead_follow_up_task_rows(&detail));
+        let activity_rows = format!("{:?}", lead_activity_rows(&detail));
 
         assert!(rendered.contains("Lead User"));
         assert!(rendered.contains("Email consent"));
@@ -1135,7 +1291,16 @@ mod tests {
         assert!(rendered.contains("Documents generated"));
         assert!(rendered.contains("Lead signals"));
         assert!(rendered.contains("created_first_load"));
+        assert!(rendered.contains("Lead status"));
+        assert!(rendered.contains("Hot lead"));
+        assert!(note_rows.contains("Call before noon"));
+        assert!(note_rows.contains("admin@sabertech.test"));
+        assert!(task_rows.contains("Follow up trial lead"));
+        assert!(task_rows.contains("sales_follow_up"));
+        assert!(activity_rows.contains("Registered"));
         assert!(!rendered.contains("password"));
+        assert!(!note_rows.contains("password"));
+        assert!(!task_rows.contains("password"));
         assert!(!rendered.contains("token"));
         assert!(!rendered.contains("margin"));
         assert!(!rendered.contains("score"));
@@ -1149,6 +1314,9 @@ mod tests {
             owner: "ops@saber.test".to_string(),
             date_from: "2026-06-01".to_string(),
             date_to: "2026-06-08".to_string(),
+            query: String::new(),
+            sort: "signup_desc".to_string(),
+            cursor: String::new(),
         };
 
         assert_eq!(
@@ -1177,6 +1345,13 @@ mod tests {
                 last_login: None,
                 account_status: "active".to_string(),
                 lead_owner: None,
+                lead_status: "suppressed".to_string(),
+                lead_contact_state: "uncontacted".to_string(),
+                contacted_at: None,
+                follow_up_at: None,
+                converted_at: None,
+                do_not_contact: true,
+                hot_lead_state: "New".to_string(),
             },
             activity: Vec::new(),
             metadata: SaberLeadMetadata {

@@ -17,6 +17,87 @@ Admin foundation browser route family: `/settings`, `/integrations`, `/complianc
 
 Finance/Admin middleware policy requires authentication, company scope, route permission, CSRF on mutations, idempotency on creates/retries/updates/deletes, rate limits on exports and sensitive searches, operator-safe stable error bodies, correlation ids, tenant-scoped row ownership, route-owned audit writes, and export redaction. Shared backend helper contracts cover pagination, sorting, filtering, export redaction, audit writes, correlation ids, and company-scoped row ownership. Shared frontend shell contract points are command header, search/filter bar, saved views, route-backed table, right inspector, loading state, empty state, error state, permission state, export controls, and no visible raw route/debug text. No Finance/Admin durable migration is added by the foundation because task 1 implements route and middleware contracts only; durable migrations are required in each tab task before its real API routes may ship.
 
+Finance Rates production pricing workspace:
+
+```text
+Browser route: /rates
+Backend owner: backend/src/api/finance_rates.rs
+Route function: finance_rate_routes
+Domain owner: backend/src/domain/rates.rs
+Frontend owner: frontend/src/pages/rates.rs
+Migration: backend/migrations/0289_finance_rates_workspace.sql
+Routes implemented: GET /api/finance/rates, GET /api/finance/rates/:rate_id, POST /api/finance/rates, PATCH /api/finance/rates/:rate_id, POST /api/finance/rates/import/validate, POST /api/finance/rates/import, and GET /api/finance/rates/export
+Permissions: finance.rates.read for list/detail, finance.rates.write for create/update/import validation/import, finance.rates.approve for active-rate promotion and approval, finance.rates.margin for cost_amount/margin_amount/margin_percent visibility, and finance.rates.export for export
+Permission constants: FINANCE_RATES_READ, FINANCE_RATES_WRITE, FINANCE_RATES_APPROVE, FINANCE_RATES_MARGIN, and FINANCE_RATES_EXPORT
+CSRF and idempotency: browser mutations require x-sabertms-csrf: finance.v1; POST /api/finance/rates and POST /api/finance/rates/import require idempotency-key
+Data model: durable finance_rates rows are company-scoped and include customer, carrier, origin, destination, equipment, mode, service level, currency, sell amount, cost amount, margin amount, margin percent, effective date, expiration date, effective_status, approval_state, source, notes, version, approval/rejection evidence, archive state, created/updated timestamps, and creator/approver ids
+Versioning: finance_rate_versions stores company-scoped snapshots for create, update, approve, reject, import, and archive operations
+Import validation: POST /api/finance/rates/import/validate accepts CSV with customer/customer_name, carrier/carrier_name, origin, destination, equipment, sell_amount/sell, cost_amount/cost, effective_date, expiration_date, mode, currency, and notes; it returns validation_only, valid, validation_token, accepted_count, rejected_count, and row errors without creating rates
+Import execution: POST /api/finance/rates/import requires the matching validation_token for the exact company and CSV bytes, revalidates before insert, skips duplicate/overlapping rows, creates pending durable rates, stores import batch evidence, and writes finance_rate_import audit evidence
+Filters: GET /api/finance/rates supports customer, carrier, lane, equipment, effective_status, approval_state, q, and bounded limit filters
+Detail: GET /api/finance/rates/:rate_id returns the selected company-scoped rate plus version_history; missing or cross-company ids return finance_rate_not_found
+Approval: PATCH /api/finance/rates/:rate_id requires finance.rates.approve when approval_state=approved or effective_status=active; approved rows record approved_by_user_id and approved_at
+Duplicate and overlap protection: create, update, and import reject or skip duplicate company/customer/carrier/origin/destination/equipment/effective-date identities and overlapping active rate windows
+Export: GET /api/finance/rates/export returns CSV; users without finance.rates.margin receive [redacted] for cost and margin columns, and empty exports return a header-only file
+Redaction: list, detail, and export hide cost_amount, margin_amount, and margin_percent unless the session has finance.rates.margin; response rows include redaction_state financial_restricted or full
+Audit operations: finance_rate_list, finance_rate_create, finance_rate_update, finance_rate_approve, finance_rate_reject, finance_rate_import, finance_rate_export, and finance_rate_archive write search_audit_log evidence with route, company, actor, record, correlation id, result count, and redacted filters
+Stable errors: authentication_required, missing_company_scope, forbidden, finance_csrf_required, finance_idempotency_required, finance_rate_not_found, finance_rate_duplicate, finance_rate_overlap, finance_rate_approval_required, finance_rate_export_not_permitted, finance_rate_validation_failed, finance_rate_import_validation_failed, finance_rate_validation_token_required, finance_rate_validation_token_invalid, finance_rate_query_failed, finance_rate_create_failed, finance_rate_update_failed, finance_rate_export_failed, finance_rate_audit_failed, and database_unconfigured
+No demo rates, placeholder rates, STLoads mutation route, IBM deployment route, external publication route, build step, commit, or push is added by these APIs.
+```
+
+Finance Reporting production reporting center:
+
+```text
+Browser route: /reporting
+Backend owner: backend/src/api/finance_reports.rs
+Route function: finance_report_routes
+Domain owner: backend/src/domain/reporting.rs
+Frontend owner: frontend/src/pages/reporting.rs
+Migration: backend/migrations/0290_finance_reporting_workspace.sql
+Routes implemented: GET /api/finance/reports, GET /api/finance/reports/:report_key, POST /api/finance/reports/:report_key/run, GET /api/finance/reports/runs/:run_id, and GET /api/finance/reports/runs/:run_id/export
+Permissions: finance.reporting.read for catalog/detail/run reads, finance.reporting.run for report execution, finance.reporting.export for exports, and finance.reporting.restricted for restricted revenue, cost, margin, carrier cost, fuel, and IFTA report values
+Permission constants: FINANCE_REPORTING_READ, FINANCE_REPORTING_RUN, FINANCE_REPORTING_EXPORT, and FINANCE_REPORTING_RESTRICTED
+CSRF and idempotency: POST /api/finance/reports/:report_key/run requires x-sabertms-csrf: finance.v1 and idempotency-key
+Catalog: GET /api/finance/reports returns report definitions, required filters, supported formats, availability state, recent run history, and permission flags without placeholder charts or demo rows
+Report keys: load_revenue, carrier_cost, margin_summary, fuel_ifta, document_billing, and audit_activity
+Source data: runs aggregate only local company-scoped Saber data from loads, accounting-ready fields, carrier payments when configured, fuel, IFTA periods, documents, and search_audit_log; missing optional sources produce zero-count or included-when-configured snapshot metadata rather than fake rows
+Run execution: POST /api/finance/reports/:report_key/run validates bounded date_from/date_to ranges, report-specific restrictions, company scope, CSRF, idempotency, and stores immutable finance_report_runs snapshots with filters, generated_from evidence, row_count, redaction_state, export formats, status, run actor, request hash, and correlation id
+Run state: finance_report_runs supports completed, pending, running, failed, and export_ready metadata; current synchronous routes return completed snapshots or stable failure errors
+Detail and history: GET /api/finance/reports/:report_key returns report metadata and run_history; GET /api/finance/reports/runs/:run_id returns a company-scoped run snapshot and rejects missing or cross-company ids with finance_report_run_not_found
+Exports: GET /api/finance/reports/runs/:run_id/export supports csv, xlsx, and pdf only when the selected report/run declares that format; empty exports return header-only CSV or a safe summary body
+Redaction: revenue_amount, cost_amount, margin_amount, and margin_percent are null/redacted unless the session has finance.reporting.restricted; exported restricted cells become [redacted]
+Audit operations: finance_report_catalog_read, finance_report_detail_read, finance_report_run, finance_report_export, and finance_report_permission_denied write search_audit_log evidence with route, company, actor, record, correlation id, result count, and redacted filters
+Stable errors: authentication_required, missing_company_scope, forbidden, finance_csrf_required, finance_idempotency_required, finance_report_not_found, finance_report_run_not_found, finance_report_invalid_date_range, finance_report_date_range_too_broad, finance_report_restricted, finance_report_export_not_permitted, finance_report_export_format_unsupported, finance_report_run_failed, finance_report_export_failed, finance_report_audit_failed, and database_unconfigured
+No demo reports, placeholder charts, STLoads mutation route, IBM deployment route, external publication route, build step, commit, or push is added by these APIs.
+```
+
+Finance Accounting production billing and receivables workspace:
+
+```text
+Browser route: /accounting
+Backend owner: backend/src/api/finance_accounting.rs
+Route function: finance_accounting_routes
+Domain owner: backend/src/domain/accounting.rs
+Frontend owner: frontend/src/pages/accounting.rs
+Migration: backend/migrations/0291_finance_accounting_workspace.sql
+Routes implemented: GET /api/finance/accounting, GET /api/finance/accounting/:accounting_id, POST /api/finance/accounting/invoices, PATCH /api/finance/accounting/invoices/:invoice_id, POST /api/finance/accounting/invoices/:invoice_id/submit, POST /api/finance/accounting/invoices/:invoice_id/void, and GET /api/finance/accounting/export
+Permissions: finance.accounting.read for invoice queue/detail reads, finance.accounting.write for create/update, finance.accounting.submit for immutable invoice submission, finance.accounting.void for void actions, finance.accounting.export for exports, and finance.accounting.restricted for amount/accessorial visibility
+Permission constants: FINANCE_ACCOUNTING_READ, FINANCE_ACCOUNTING_WRITE, FINANCE_ACCOUNTING_SUBMIT, FINANCE_ACCOUNTING_VOID, FINANCE_ACCOUNTING_EXPORT, and FINANCE_ACCOUNTING_RESTRICTED
+CSRF and idempotency: POST /api/finance/accounting/invoices, PATCH /api/finance/accounting/invoices/:invoice_id, POST /api/finance/accounting/invoices/:invoice_id/submit, and POST /api/finance/accounting/invoices/:invoice_id/void require x-sabertms-csrf: finance.v1 and idempotency-key after authentication and permission checks
+Data model: durable finance_accounting_invoices rows are company-scoped and include customer, load/document links, invoice number, status, billing_state, payment_state, aging_bucket, currency, invoice amount, accessorial amount, submitted/void evidence, document_checklist, packet_snapshot, blockers, idempotency evidence, actor ids, version, and timestamps
+Versioning: finance_accounting_invoice_versions stores company-scoped immutable snapshots for finance_invoice_create, finance_invoice_update, finance_invoice_submit, and finance_invoice_void operations
+Invoice queue: GET /api/finance/accounting returns invoice queue records, permission flags, and views for invoice_queue, billing_ready, billing_hold, needs_documents, and aging without demo rows
+Packet readiness: create and update normalize document requirements, present documents, load links, and accessorial evidence into document_checklist and blockers; missing load links, missing required documents, and missing accessorial evidence keep invoices out of billing_ready
+Duplicate prevention: create and update reject duplicate company/invoice_number identities with finance_invoice_duplicate before invoice mutation
+Submitted immutability: PATCH /api/finance/accounting/invoices/:invoice_id rejects submitted or voided invoices with finance_invoice_submitted_immutable; submit stores submitted_at/submitted_by_user_id and a version snapshot
+Void audit: POST /api/finance/accounting/invoices/:invoice_id/void requires a plain-English void_reason, stores voided_at/voided_by_user_id/void_reason, marks payment_state voided, and writes finance_invoice_void audit evidence
+Export: GET /api/finance/accounting/export returns CSV for the company-scoped invoice queue; users without finance.accounting.restricted receive [redacted] for invoice amount and accessorial amount cells
+Redaction: list, detail, and export hide invoice_amount and accessorial_amount unless the session has finance.accounting.restricted; response rows include redaction_state financial_restricted or full
+Audit operations: finance_accounting_list, finance_invoice_create, finance_invoice_update, finance_invoice_submit, finance_invoice_void, and finance_accounting_export write search_audit_log evidence with route, company, actor, record, correlation id, result count, and redacted filters
+Stable errors: authentication_required, missing_company_scope, forbidden, finance_csrf_required, finance_idempotency_required, finance_accounting_not_found, finance_invoice_not_found, finance_invoice_duplicate, finance_invoice_packet_not_ready, finance_invoice_submitted_immutable, finance_invoice_void_reason_required, finance_accounting_export_not_permitted, finance_accounting_query_failed, finance_invoice_create_failed, finance_invoice_update_failed, finance_invoice_submit_failed, finance_invoice_void_failed, finance_accounting_audit_failed, and database_unconfigured
+No demo invoices, placeholder receivables, STLoads mutation route, IBM deployment route, external publication route, build step, commit, or push is added by these APIs.
+```
+
 Saber Tech administrative center route shell:
 
 ```text
@@ -24,7 +105,6 @@ Admin sign-in route: /saber-admin/login
 Browser route: /saber-admin
 Frontend owner: frontend/src/pages/admin.rs
 Navigation owner: frontend/src/features.rs and frontend/src/nav.rs
-Required permission: sabertech.admin
 Required access permission: sabertech.admin.access
 Session gate: GET /api/auth/session
 Sign-in separation: /saber-admin/login uses the public auth shell and sends successful Saber Tech employee sign-in to /saber-admin, while /login and /signup continue to send ordinary TMS users to /dashboard
@@ -52,7 +132,7 @@ Unauthenticated /saber-admin browser access redirects to /saber-admin/login inst
 Ordinary TMS sign-in destination: /dashboard
 Saber Tech admin sign-in destination: /saber-admin
 Browser access permission: sabertech.admin.access
-Legacy backend super-admin permission: sabertech.admin
+Legacy backend super-admin permission: sabertech.admin does not grant Saber Tech admin portal access without sabertech.admin.access
 Lead read permission: sabertech.leads.read
 Lead update permission: sabertech.leads.update
 Lead export permission: sabertech.leads.export
@@ -101,11 +181,13 @@ Saber Tech lead list and detail APIs:
 Browser route: /saber-admin
 Backend owner: backend/src/api/saber_admin.rs
 Frontend owner: frontend/src/pages/admin.rs
-Required permission: sabertech.admin
+Required access permission: sabertech.admin.access
 Required read permission: sabertech.admin.access plus sabertech.leads.read
 List route: GET /api/saber-admin/leads
-List filters: status, trial_status, company, owner, date_from, date_to, limit
-List records: name, email, phone, company, role/title, signup time, trial status, last login, account status, lead owner
+List filters: status, trial_status, company, owner, date_from, date_to, follow_up_due, contacted, converted, do_not_contact, q, sort, limit, cursor
+List sorting: signup_desc, signup_asc, follow_up_asc, follow_up_desc, company_asc, owner_asc, and status_asc with stable id ordering
+List pagination: returns `next_cursor` when more lead rows are available; cursor is an offset token scoped to the current filtered query
+List records: name, email, phone, company, role/title, signup time, trial status, last login, account status, lead owner, lead status, contact state, last contact, next follow-up, converted time, do-not-contact state, and hot-lead state
 Export route: GET /api/saber-admin/leads/export
 Export permission: sabertech.admin.access plus sabertech.leads.export
 Export rate limit: RateLimitTier::Export per user and company
@@ -119,7 +201,10 @@ Export audit: every export writes search_audit_log with actor, route GET /api/sa
 Export redaction: exports include only safe lead identity, follow-up, and summary usage counts; exports exclude credentials, passwords, cookies, tokens, internal audit payloads, customer private notes, operational financials, margin, private documents, exact provider payloads, precise coordinates, and restricted tenant data
 Export empty state: empty exports return a valid header-only file without fake rows
 Detail route: GET /api/saber-admin/leads/:id
-Detail records: selected lead, safe registration activity, registration metadata, trial usage summary, safe notes, follow-up tasks, conversion state
+Detail records: selected lead, safe registration activity, registration metadata, trial usage summary, safe notes with author and created time, follow-up tasks with status, queue, and due time, workflow activity, lead status, contact state, conversion state, and hot-lead state
+Detail activity sources: signup timestamp plus saber_admin_lead_workflow_events event_type, reason, and created_at rendered as plain activity labels
+Detail notes source: saber_admin_lead_notes joined to safe user email fallback; note bodies are returned only through the Saber Tech admin route and are never exposed to trial/customer users
+Detail follow-up source: Tasks rows scoped to company_name Saber Tech, source saber_admin, entity_type saber_admin_lead, and selected lead id
 Detail privacy fields: marketing_contact_consent, phone_contact_consent, privacy_policy_version, do_not_contact, suppression_reason, suppressed_at, and retention_classification
 Usage route: GET /api/saber-admin/leads/:id/usage
 Usage permission: sabertech.admin.access plus sabertech.leads.read
@@ -141,7 +226,7 @@ Saber Tech lead follow-up workflow:
 Workflow route: PATCH /api/saber-admin/leads/:id/workflow
 Backend owner: backend/src/api/saber_admin.rs
 Frontend owner: frontend/src/pages/admin.rs
-Required permission: sabertech.admin
+Required access permission: sabertech.admin.access
 Required update permission: sabertech.admin.access plus sabertech.leads.update
 Suppression permission: sabertech.suppression
 Required CSRF: x-sabertms-csrf: saber-admin.v1
@@ -249,7 +334,7 @@ DATABASE_SCHEMA   -> Saber-owned schema, normally saber_tms
 RUN_MIGRATIONS    -> true when this instance should apply backend/migrations at startup
 LOADBOARD_BASE_URL -> STLoads portal base URL for remote loadboard search and future handoff calls
 COOKIE_SECURE     -> true for HTTPS deployments such as Code Engine
-SABERTECH_ADMIN_PASSWORD -> required production startup password that enables the seeded Saber Tech admin account
+SABERTECH_ADMIN_PASSWORD -> required production startup password that enables the seeded Saber Tech admin account; current requested seed value is Admin, supplied through the runtime secret and not stored in migrations
 DEV_ADMIN_PASSWORD -> legacy local fallback for the seeded admin account; not sufficient for production validation
 ```
 
@@ -261,7 +346,7 @@ DATABASE_SCHEMA
 RUN_MIGRATIONS
 LOADBOARD_BASE_URL
 COOKIE_SECURE
-SABERTECH_ADMIN_PASSWORD stored as a secret; required for production admin bootstrap
+SABERTECH_ADMIN_PASSWORD stored as a secret; required for production admin bootstrap; set to Admin for the seeded admin login when rotating the runtime secret
 DEV_ADMIN_PASSWORD optional local fallback only
 ```
 

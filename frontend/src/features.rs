@@ -104,7 +104,7 @@ pub const FEATURES: [Feature; 32] = [
         label: "Rates",
         path: "/rates",
         group: FeatureGroup::Finance,
-        required_permission: Some("finance.foundation.read"),
+        required_permission: Some("finance.rates.read"),
     },
     Feature {
         label: "Documents",
@@ -122,13 +122,13 @@ pub const FEATURES: [Feature; 32] = [
         label: "Reporting",
         path: "/reporting",
         group: FeatureGroup::Finance,
-        required_permission: Some("finance.foundation.read"),
+        required_permission: Some("finance.reporting.read"),
     },
     Feature {
         label: "Accounting",
         path: "/accounting",
         group: FeatureGroup::Finance,
-        required_permission: Some("finance.foundation.read"),
+        required_permission: Some("finance.accounting.read"),
     },
     Feature {
         label: "Factoring",
@@ -276,9 +276,9 @@ mod tests {
         let route_docs = include_str!("../../apiroutes.md");
 
         let required = [
-            ("/rates", "finance.foundation.read"),
-            ("/reporting", "finance.foundation.read"),
-            ("/accounting", "finance.foundation.read"),
+            ("/rates", "finance.rates.read"),
+            ("/reporting", "finance.reporting.read"),
+            ("/accounting", "finance.accounting.read"),
             ("/factoring", "finance.foundation.read"),
             ("/carrier-payments", "finance.foundation.read"),
             ("/ifta", "finance.foundation.read"),

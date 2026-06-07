@@ -46,6 +46,9 @@ pub struct LeadListFilters {
     pub owner: Option<String>,
     pub date_from: Option<String>,
     pub date_to: Option<String>,
+    pub q: Option<String>,
+    pub sort: Option<String>,
+    pub cursor: Option<i64>,
     pub limit: Option<i64>,
     pub format: Option<String>,
     pub reason: Option<String>,
@@ -71,6 +74,19 @@ pub struct LeadListRecord {
     pub last_login: Option<DateTime<Utc>>,
     pub account_status: String,
     pub lead_owner: Option<String>,
+    pub lead_status: String,
+    pub lead_contact_state: String,
+    pub contacted_at: Option<DateTime<Utc>>,
+    pub follow_up_at: Option<DateTime<Utc>>,
+    pub converted_at: Option<DateTime<Utc>>,
+    pub do_not_contact: bool,
+    pub hot_lead_state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LeadListPage {
+    records: Vec<LeadListRecord>,
+    next_cursor: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -119,11 +135,23 @@ pub struct LeadUsageSummary {
 #[derive(Clone, Debug, Serialize, FromRow, PartialEq, Eq)]
 pub struct LeadNote {
     pub body: String,
+    pub created_at: DateTime<Utc>,
+    pub author: String,
 }
 
 #[derive(Clone, Debug, Serialize, FromRow, PartialEq, Eq)]
 pub struct LeadFollowUpTask {
     pub title: String,
+    pub status: String,
+    pub queue: String,
+    pub due_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug, FromRow, PartialEq, Eq)]
+struct LeadWorkflowActivityRow {
+    event_type: String,
+    reason: String,
+    created_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -339,10 +367,6 @@ fn saber_admin_permission_key(permission: SaberAdminPermission) -> &'static str 
 }
 
 fn saber_admin_can(user: &AuthUser, permission: SaberAdminPermission) -> bool {
-    if has_permission(user, SABERTECH_ADMIN) {
-        return true;
-    }
-
     has_permission(user, SABERTECH_ADMIN_ACCESS)
         && has_permission(user, saber_admin_permission_key(permission))
 }
@@ -543,10 +567,10 @@ async fn list_leads(
     };
 
     match fetch_leads(db, &filters).await {
-        Ok(records) => Json(LeadListResponse {
-            records,
+        Ok(page) => Json(LeadListResponse {
+            records: page.records,
             filters,
-            next_cursor: None,
+            next_cursor: page.next_cursor,
         })
         .into_response(),
         Err(_) => api_error(
@@ -908,18 +932,34 @@ async fn update_lead_workflow(
 async fn fetch_leads(
     db: &sqlx::PgPool,
     filters: &LeadListFilters,
-) -> Result<Vec<LeadListRecord>, sqlx::Error> {
+) -> Result<LeadListPage, sqlx::Error> {
     let limit = filters.limit.unwrap_or(50).clamp(1, 100);
-    sqlx::query_as::<_, LeadListRecord>(LEAD_LIST_SQL)
+    let cursor = filters.cursor.unwrap_or(0).clamp(0, 10_000);
+    let sort = lead_list_sort(filters.sort.as_deref());
+    let mut records = sqlx::query_as::<_, LeadListRecord>(LEAD_LIST_SQL)
         .bind(filters.trial_status.as_deref())
         .bind(filters.company.as_deref())
         .bind(filters.owner.as_deref())
         .bind(filters.date_from.as_deref())
         .bind(filters.date_to.as_deref())
         .bind(filters.status.as_deref())
-        .bind(limit)
+        .bind(limit + 1)
+        .bind(filters.q.as_deref())
+        .bind(sort)
+        .bind(cursor)
         .fetch_all(db)
-        .await
+        .await?;
+    let next_cursor = if records.len() > limit as usize {
+        records.truncate(limit as usize);
+        Some((cursor + limit).to_string())
+    } else {
+        None
+    };
+
+    Ok(LeadListPage {
+        records,
+        next_cursor,
+    })
 }
 
 async fn fetch_lead_detail(
@@ -946,6 +986,11 @@ async fn fetch_lead_detail(
         .bind(id)
         .fetch_all(db)
         .await?;
+    let workflow_activity =
+        sqlx::query_as::<_, LeadWorkflowActivityRow>(LEAD_WORKFLOW_ACTIVITY_SQL)
+            .bind(id)
+            .fetch_all(db)
+            .await?;
     let usage_summary = fetch_lead_usage(db, id)
         .await?
         .unwrap_or_else(empty_lead_usage_summary);
@@ -956,6 +1001,7 @@ async fn fetch_lead_detail(
         usage_summary,
         notes,
         follow_up_tasks,
+        workflow_activity,
     )))
 }
 
@@ -985,6 +1031,18 @@ async fn fetch_lead_export_records(
         .bind(limit)
         .fetch_all(db)
         .await
+}
+
+fn lead_list_sort(value: Option<&str>) -> &'static str {
+    match value.unwrap_or("signup_desc").trim() {
+        "signup_asc" => "signup_asc",
+        "follow_up_asc" => "follow_up_asc",
+        "follow_up_desc" => "follow_up_desc",
+        "company_asc" => "company_asc",
+        "owner_asc" => "owner_asc",
+        "status_asc" => "status_asc",
+        _ => "signup_desc",
+    }
 }
 
 fn lead_export_response(filters: &LeadListFilters, records: &[LeadExportRecord]) -> Response {
@@ -1140,12 +1198,23 @@ fn lead_detail_response(
     usage_summary: LeadUsageSummary,
     notes: Vec<LeadNote>,
     follow_up_tasks: Vec<LeadFollowUpTask>,
+    workflow_activity: Vec<LeadWorkflowActivityRow>,
 ) -> LeadDetailResponse {
+    let mut activity = vec![LeadActivityItem {
+        label: "Registered".to_string(),
+        occurred_at: record.signup_time,
+    }];
+    activity.extend(workflow_activity.into_iter().map(|event| LeadActivityItem {
+        label: format!(
+            "{}: {}",
+            workflow_event_label(&event.event_type),
+            event.reason
+        ),
+        occurred_at: event.created_at,
+    }));
+
     LeadDetailResponse {
-        activity: vec![LeadActivityItem {
-            label: "Registered".to_string(),
-            occurred_at: record.signup_time,
-        }],
+        activity,
         usage_summary,
         notes,
         follow_up_tasks,
@@ -1165,6 +1234,17 @@ fn lead_detail_response(
             retention_classification: metadata.retention_classification,
         },
         record,
+    }
+}
+
+fn workflow_event_label(event_type: &str) -> &'static str {
+    match event_type.trim() {
+        "contacted" => "Contacted",
+        "converted" => "Converted",
+        "suppressed" => "Suppressed",
+        "follow_up_task_created" => "Follow-up task",
+        "lead_status_updated" => "Status updated",
+        _ => "Workflow updated",
     }
 }
 
@@ -1410,7 +1490,39 @@ const LEAD_LIST_SQL: &str = r#"
             when leads.created_user_id is not null then 'active'
             else 'lead'
         end as account_status,
-        leads.lead_owner
+        leads.lead_owner,
+        leads.lead_status,
+        leads.lead_contact_state,
+        leads.contacted_at,
+        leads.follow_up_at,
+        leads.converted_at,
+        leads.do_not_contact,
+        case
+            when leads.converted_at is not null then 'Converted'
+            when exists (
+                select 1
+                from loads
+                where loads.company_name = leads.company_name
+                  and loads.created_at >= leads.created_at
+                limit 1
+            ) then 'Hot'
+            when exists (
+                select 1
+                from documents
+                where documents.company_name = leads.company_name
+                  and documents.created_at >= leads.created_at
+                limit 1
+            ) then 'Hot'
+            when exists (
+                select 1
+                from search_audit_log
+                where search_audit_log.user_id = leads.created_user_id
+                limit 1
+            ) then 'Warm'
+            when leads.created_user_id is not null then 'Active Trial'
+            when leads.lead_contact_state = 'contacted' then 'Warm'
+            else 'New'
+        end as hot_lead_state
     from saber_admin_trial_leads leads
     left join users on users.id = leads.created_user_id
     where ($1::text is null or leads.trial_status = $1)
@@ -1425,11 +1537,32 @@ const LEAD_LIST_SQL: &str = r#"
           or ($6::text = 'active_trials' and leads.created_user_id is not null)
           or ($6::text = 'expired_trials' and users.trial_expires_at < now())
           or ($6::text = 'converted_accounts' and leads.converted_at is not null)
+          or ($6::text = 'converted' and leads.converted_at is not null)
           or ($6::text = 'contacted' and leads.lead_contact_state = 'contacted')
           or ($6::text = 'uncontacted' and leads.lead_contact_state = 'uncontacted')
+          or ($6::text = 'follow_up_due' and leads.follow_up_at <= now())
+          or ($6::text = 'do_not_contact' and leads.do_not_contact = true)
       )
-    order by leads.created_at desc, leads.id
+      and (
+          $8::text is null
+          or lower(leads.display_name) like '%' || lower(trim($8)) || '%'
+          or leads.normalized_email like '%' || lower(trim($8)) || '%'
+          or coalesce(leads.normalized_phone, '') like '%' || lower(trim($8)) || '%'
+          or leads.normalized_company_name like '%' || lower(trim($8)) || '%'
+          or lower(coalesce(leads.role_title, '')) like '%' || lower(trim($8)) || '%'
+          or lower(coalesce(leads.lead_owner, '')) like '%' || lower(trim($8)) || '%'
+      )
+    order by
+        case when $9::text = 'follow_up_asc' then leads.follow_up_at end asc nulls last,
+        case when $9::text = 'follow_up_desc' then leads.follow_up_at end desc nulls last,
+        case when $9::text = 'company_asc' then lower(leads.company_name) end asc,
+        case when $9::text = 'owner_asc' then lower(coalesce(leads.lead_owner, '')) end asc,
+        case when $9::text = 'status_asc' then lower(leads.lead_status) end asc,
+        case when $9::text = 'signup_asc' then leads.created_at end asc,
+        leads.created_at desc,
+        leads.id
     limit $7
+    offset $10
 "#;
 
 const LEAD_DETAIL_SQL: &str = r#"
@@ -1452,7 +1585,39 @@ const LEAD_DETAIL_SQL: &str = r#"
             when leads.created_user_id is not null then 'active'
             else 'lead'
         end as account_status,
-        leads.lead_owner
+        leads.lead_owner,
+        leads.lead_status,
+        leads.lead_contact_state,
+        leads.contacted_at,
+        leads.follow_up_at,
+        leads.converted_at,
+        leads.do_not_contact,
+        case
+            when leads.converted_at is not null then 'Converted'
+            when exists (
+                select 1
+                from loads
+                where loads.company_name = leads.company_name
+                  and loads.created_at >= leads.created_at
+                limit 1
+            ) then 'Hot'
+            when exists (
+                select 1
+                from documents
+                where documents.company_name = leads.company_name
+                  and documents.created_at >= leads.created_at
+                limit 1
+            ) then 'Hot'
+            when exists (
+                select 1
+                from search_audit_log
+                where search_audit_log.user_id = leads.created_user_id
+                limit 1
+            ) then 'Warm'
+            when leads.created_user_id is not null then 'Active Trial'
+            when leads.lead_contact_state = 'contacted' then 'Warm'
+            else 'New'
+        end as hot_lead_state
     from saber_admin_trial_leads leads
     left join users on users.id = leads.created_user_id
     where leads.id = $1
@@ -1533,20 +1698,39 @@ const LEAD_METADATA_SQL: &str = r#"
 "#;
 
 const LEAD_NOTES_SQL: &str = r#"
-    select note_body as body
-    from saber_admin_lead_notes
-    where lead_id = $1
-    order by created_at desc
+    select
+        notes.note_body as body,
+        notes.created_at,
+        coalesce(nullif(users.email, ''), 'Saber Tech') as author
+    from saber_admin_lead_notes notes
+    left join users on users.id = notes.created_by_user_id
+    where notes.lead_id = $1
+    order by notes.created_at desc
     limit 25
 "#;
 
 const LEAD_FOLLOW_UP_TASKS_SQL: &str = r#"
-    select title
+    select
+        title,
+        status,
+        queue,
+        due_at
     from tasks
     where entity_type = 'saber_admin_lead'
       and source = 'saber_admin'
       and source_record_ref = $1::text
       and company_name = 'Saber Tech'
+    order by created_at desc
+    limit 25
+"#;
+
+const LEAD_WORKFLOW_ACTIVITY_SQL: &str = r#"
+    select
+        event_type,
+        reason,
+        created_at
+    from saber_admin_lead_workflow_events
+    where lead_id = $1
     order by created_at desc
     limit 25
 "#;
@@ -1793,10 +1977,35 @@ mod tests {
             "converted_accounts",
             "contacted",
             "uncontacted",
+            "follow_up_due",
+            "do_not_contact",
+            "leads.converted_at is not null",
+            "submitted_email",
+            "normalized_email",
+            "submitted_phone",
+            "role_title",
+            "order by",
+            "offset",
             "normalized_company_name",
             "lead_owner",
             "created_at >=",
             "created_at <",
+        ] {
+            assert!(sql.contains(required), "missing {required}");
+        }
+    }
+
+    #[test]
+    fn saber_admin_lead_dashboard_record_exposes_sales_workflow_fields() {
+        let sql = LEAD_LIST_SQL.to_ascii_lowercase();
+        for required in [
+            "leads.lead_status",
+            "leads.lead_contact_state",
+            "leads.contacted_at",
+            "leads.follow_up_at",
+            "leads.converted_at",
+            "leads.do_not_contact",
+            "hot_lead_state",
         ] {
             assert!(sql.contains(required), "missing {required}");
         }
@@ -1817,6 +2026,13 @@ mod tests {
             last_login: None,
             account_status: "active".to_string(),
             lead_owner: None,
+            lead_status: "new".to_string(),
+            lead_contact_state: "uncontacted".to_string(),
+            contacted_at: None,
+            follow_up_at: None,
+            converted_at: None,
+            do_not_contact: false,
+            hot_lead_state: "New".to_string(),
         };
         let detail = lead_detail_response(
             record,
@@ -1847,17 +2063,30 @@ mod tests {
             ),
             vec![LeadNote {
                 body: "Call before noon".to_string(),
+                created_at: created,
+                author: "admin@sabertech.test".to_string(),
             }],
             vec![LeadFollowUpTask {
                 title: "Follow up trial lead".to_string(),
+                status: "open".to_string(),
+                queue: "sales_follow_up".to_string(),
+                due_at: None,
+            }],
+            vec![LeadWorkflowActivityRow {
+                event_type: "contacted".to_string(),
+                reason: "Initial call".to_string(),
+                created_at: created,
             }],
         );
         let json = serde_json::to_value(detail).unwrap().to_string();
 
         assert!(json.contains("Registered"));
+        assert!(json.contains("Contacted: Initial call"));
         assert!(json.contains("usage_summary"));
         assert!(json.contains("Call before noon"));
+        assert!(json.contains("admin@sabertech.test"));
         assert!(json.contains("Follow up trial lead"));
+        assert!(json.contains("sales_follow_up"));
         assert!(!json.contains("password"));
         assert!(!json.contains("token"));
         assert!(!json.contains("cookie"));
@@ -1982,6 +2211,33 @@ mod tests {
         assert!(!sql.contains("private_notes"));
         assert!(!sql.contains("precise"));
         assert!(!sql.contains("coordinates"));
+    }
+
+    #[test]
+    fn saber_admin_lead_detail_workspace_queries_safe_crm_sections() {
+        let haystack = format!(
+            "{}\n{}\n{}",
+            LEAD_NOTES_SQL, LEAD_WORKFLOW_ACTIVITY_SQL, LEAD_FOLLOW_UP_TASKS_SQL
+        );
+
+        for required in [
+            "saber_admin_lead_notes",
+            "notes.created_at",
+            "coalesce(nullif(users.email",
+            "saber_admin_lead_workflow_events",
+            "event_type",
+            "reason",
+            "tasks",
+            "status",
+            "queue",
+            "due_at",
+            "company_name = 'Saber Tech'",
+        ] {
+            assert!(haystack.contains(required), "missing {required}");
+        }
+        assert!(!haystack.contains("password"));
+        assert!(!haystack.contains("private_notes"));
+        assert!(!haystack.contains("margin"));
     }
 
     #[test]
@@ -2141,9 +2397,17 @@ mod tests {
                 last_login: None,
                 account_status: "active".to_string(),
                 lead_owner: None,
+                lead_status: "suppressed".to_string(),
+                lead_contact_state: "uncontacted".to_string(),
+                contacted_at: None,
+                follow_up_at: None,
+                converted_at: None,
+                do_not_contact: true,
+                hot_lead_state: "New".to_string(),
             },
             metadata,
             empty_lead_usage_summary(),
+            Vec::new(),
             Vec::new(),
             Vec::new(),
         );
@@ -2260,8 +2524,19 @@ mod tests {
             ],
             ..read_user.clone()
         };
+        let legacy_admin_without_access = AuthUser {
+            permissions: vec![
+                SABERTECH_ADMIN.to_string(),
+                SABERTECH_LEADS_READ.to_string(),
+            ],
+            ..read_user.clone()
+        };
 
         assert!(saber_admin_can(&read_user, SaberAdminPermission::LeadRead));
+        assert!(!saber_admin_can(
+            &legacy_admin_without_access,
+            SaberAdminPermission::LeadRead
+        ));
         assert!(!saber_admin_can(
             &read_user,
             SaberAdminPermission::LeadExport
