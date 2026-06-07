@@ -14218,6 +14218,119 @@ mod tests {
     }
 
     #[test]
+    fn document_templates_production_planning_contract_is_documented_and_route_backed() {
+        let routes = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+
+        assert!(routes.contains("doc templates production planning contract"));
+
+        for route in [
+            "get /api/document-templates",
+            "post /api/document-templates",
+            "post /api/document-templates/bulk",
+            "get /api/document-templates/validation-dashboard",
+            "get /api/document-templates/categories",
+            "get /api/document-templates/merge-fields",
+            "get /api/document-templates/permissions",
+            "get /api/document-templates/settings",
+            "put /api/document-templates/settings",
+            "post /api/document-templates/import",
+            "post /api/document-templates/attachment-bundles",
+            "get /api/document-templates/assignments",
+            "put /api/document-templates/assignments",
+            "post /api/document-templates/assignments/resolve",
+            "get /api/document-templates/required-documents",
+            "put /api/document-templates/required-documents",
+            "get /api/document-templates/:template_id/editor",
+            "put /api/document-templates/:template_id/editor",
+            "post /api/document-templates/:template_id/merge-fields/validate",
+            "post /api/document-templates/:template_id/preview",
+            "post /api/document-templates/:template_id/generate/pdf",
+            "post /api/document-templates/:template_id/generation-queue",
+            "post /api/document-templates/:template_id/export/docx",
+            "post /api/document-templates/:template_id/export",
+            "get /api/document-templates/:template_id/versions",
+            "post /api/document-templates/:template_id/versions/compare",
+            "post /api/document-templates/:template_id/rollback",
+            "post /api/document-templates/:template_id/clone",
+            "get /api/document-templates/:template_id/required-documents",
+            "get /api/document-templates/:template_id/dependencies",
+            "post /api/document-templates/:template_id/archive-check",
+            "get /api/document-templates/:template_id/usage",
+            "post /api/document-templates/:template_id/usage",
+            "get /api/document-templates/:template_id/branding",
+            "put /api/document-templates/:template_id/branding",
+            "post /api/document-templates/:template_id/state",
+            "post /api/document-templates/:template_id/approval",
+            "delete /api/document-templates/:template_id",
+        ] {
+            assert!(
+                routes.contains(route),
+                "doc templates planning missing route {route}"
+            );
+        }
+
+        for frontend_contract in [
+            "template library",
+            "categories",
+            "merge fields",
+            "permissions",
+            "settings",
+            "import",
+            "attachment bundles",
+            "assignments",
+            "required documents",
+            "editor",
+            "validation",
+            "preview",
+            "pdf generation",
+            "queue",
+            "docx export",
+            "package export",
+            "versions",
+            "compare",
+            "rollback",
+            "clone",
+            "dependencies",
+            "archive check",
+            "usage",
+            "branding",
+            "state",
+            "approval",
+            "delete",
+            "health",
+            "output validation",
+            "audit",
+            "empty/loading/error/degraded/permission states",
+        ] {
+            assert!(
+                routes.contains(frontend_contract),
+                "doc templates planning missing frontend contract {frontend_contract}"
+            );
+        }
+
+        for requirement in [
+            "approval for customer-facing",
+            "carrier-facing",
+            "billing",
+            "legal",
+            "compliance templates",
+            "sensitivity-aware merge field catalog",
+            "recipient/persona preview",
+            "immutable generated documents except versioned correction flows",
+            "export redaction",
+            "retry/fallback states",
+            "company scope",
+            "permission gates",
+            "route-owned audit evidence",
+        ] {
+            assert!(
+                routes.contains(requirement),
+                "doc templates planning missing requirement {requirement}"
+            );
+        }
+    }
+
+    #[test]
     fn document_template_accessibility_and_print_quality_checks_cover_common_document_types() {
         let good = document_template_accessibility_print_quality_check(
             DocumentTemplateQualityCheckRequest {

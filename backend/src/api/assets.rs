@@ -1,6 +1,8 @@
 use axum::{
-    extract::{Path, Query, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    body::{to_bytes, Body},
+    extract::{Path, Query, Request, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, patch, post, put},
     Json, Router,
@@ -25,7 +27,43 @@ use crate::{
     state::AppState,
 };
 
-pub fn asset_routes() -> Router<AppState> {
+const ASSET_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const ASSET_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
+const ASSET_IDEMPOTENCY_TTL_HOURS: i32 = 24;
+const ASSET_CSRF_HEADER: &str = "x-sabertms-csrf";
+const ASSET_CSRF_TOKEN: &str = "assets.v1";
+const ASSET_AUDIT_MUTATION_ROUTES: &[&str] = &[
+    "GET /api/assets/export",
+    "POST /api/assets",
+    "POST /api/assets/import",
+    "PATCH /api/assets/:id",
+    "POST /api/assets/:id/duplicate-review",
+    "POST /api/assets/:id/assignments",
+    "PATCH /api/assets/:id/assignments/:assignment_id",
+    "POST /api/assets/:id/maintenance",
+    "PATCH /api/assets/:id/maintenance/:maintenance_id",
+    "PUT /api/assets/:id/maintenance-schedule",
+    "PUT /api/assets/:id/maintenance-documents",
+    "PUT /api/assets/:id/maintenance-hold",
+    "PUT /api/assets/:id/compliance-hold",
+    "PUT /api/assets/:id/dispatch-hold",
+    "PUT /api/assets/:id/retirement",
+    "POST /api/assets/:id/retirement/restore",
+    "POST /api/assets/:id/inspections",
+    "PUT /api/assets/:id/out-of-service",
+    "POST /api/assets/:id/documents",
+    "PUT /api/assets/:id/tracking-provider",
+    "POST /api/assets/:id/location-history",
+    "PUT /api/assets/:id/costs",
+    "PUT /api/assets/:id/compliance",
+    "POST /api/assets/compliance/alerts/sync",
+];
+
+tokio::task_local! {
+    static ASSET_AUDIT_IDEMPOTENCY_KEY: Option<String>;
+}
+
+pub fn asset_routes(state: AppState) -> Router<AppState> {
     // Route contract: .route("/:id", get(get_asset_detail).patch(update_asset))
     // Route contract: .route("/:id/assignments", get(list_asset_assignments).post(create_asset_assignment))
     // Route contract: .route("/:id/assignments/:assignment_id", patch(unassign_asset_assignment))
@@ -133,11 +171,462 @@ pub fn asset_routes() -> Router<AppState> {
             "/:id/assignments/:assignment_id",
             patch(unassign_asset_assignment),
         )
+        .route_layer(middleware::from_fn_with_state(
+            state,
+            asset_idempotency_middleware,
+        ))
 }
 
 fn asset_api_error(headers: &HeaderMap, status: StatusCode, code: &'static str) -> Response {
     let correlation_id = correlation_id_from_headers(headers);
     api_error_with_correlation(status, code, correlation_id.as_deref())
+}
+
+fn asset_require_csrf(headers: &HeaderMap) -> Result<(), Response> {
+    headers
+        .get(ASSET_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| *value == ASSET_CSRF_TOKEN)
+        .map(|_| ())
+        .ok_or_else(|| asset_api_error(headers, StatusCode::FORBIDDEN, "asset_csrf_required"))
+}
+
+struct AssetIdempotencyReservation {
+    id: Uuid,
+    key: String,
+}
+
+enum AssetIdempotencyClaim {
+    Reserved(AssetIdempotencyReservation),
+    Replay(Response),
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct AssetIdempotencyStoredResponse {
+    request_hash: String,
+    response_body: Option<Value>,
+    response_text: Option<String>,
+    response_content_type: Option<String>,
+    response_filename: Option<String>,
+    http_status: Option<i32>,
+}
+
+async fn asset_idempotency_middleware(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(route) = asset_idempotency_route(request.method(), request.uri().path()) else {
+        return next.run(request).await;
+    };
+
+    let headers = request.headers().clone();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    if request.method() != Method::GET {
+        if let Err(response) = asset_require_csrf(&headers) {
+            return response;
+        }
+    }
+
+    let (parts, body) = request.into_parts();
+    let body_bytes = match to_bytes(body, usize::MAX).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "asset_idempotency_body_unreadable",
+            )
+        }
+    };
+    let request_hash = asset_request_hash(
+        parts.method.as_str(),
+        route,
+        parts.uri.path(),
+        parts.uri.query(),
+        &body_bytes,
+    );
+    let idempotency = match asset_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        route,
+        &request_hash,
+        &body_bytes,
+    )
+    .await
+    {
+        Ok(AssetIdempotencyClaim::Replay(response)) => return response,
+        Ok(AssetIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    let request = Request::from_parts(parts, Body::from(body_bytes));
+    let response = ASSET_AUDIT_IDEMPOTENCY_KEY
+        .scope(Some(idempotency.key.clone()), next.run(request))
+        .await;
+    asset_store_idempotent_response(db, &idempotency, response, &headers).await
+}
+
+fn asset_idempotency_route(method: &Method, path: &str) -> Option<&'static str> {
+    let path = path.strip_prefix("/api/assets").unwrap_or(path);
+    let path = if path.is_empty() { "/" } else { path };
+    let segments = path
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>();
+
+    match (method, segments.as_slice()) {
+        (&Method::GET, ["export"]) => Some("GET /api/assets/export"),
+        (&Method::POST, []) => Some("POST /api/assets"),
+        (&Method::POST, ["import"]) => Some("POST /api/assets/import"),
+        (&Method::POST, ["import", "validate"]) => Some("POST /api/assets/import/validate"),
+        (&Method::PATCH, [_]) => Some("PATCH /api/assets/:id"),
+        (&Method::POST, ["compliance", "alerts", "sync"]) => {
+            Some("POST /api/assets/compliance/alerts/sync")
+        }
+        (&Method::POST, [_, "duplicate-review"]) => Some("POST /api/assets/:id/duplicate-review"),
+        (&Method::POST, [_, "assignments"]) => Some("POST /api/assets/:id/assignments"),
+        (&Method::PATCH, [_, "assignments", _]) => {
+            Some("PATCH /api/assets/:id/assignments/:assignment_id")
+        }
+        (&Method::POST, [_, "maintenance"]) => Some("POST /api/assets/:id/maintenance"),
+        (&Method::PATCH, [_, "maintenance", _]) => {
+            Some("PATCH /api/assets/:id/maintenance/:maintenance_id")
+        }
+        (&Method::PUT, [_, "maintenance-schedule"]) => {
+            Some("PUT /api/assets/:id/maintenance-schedule")
+        }
+        (&Method::PUT, [_, "maintenance-documents"]) => {
+            Some("PUT /api/assets/:id/maintenance-documents")
+        }
+        (&Method::PUT, [_, "maintenance-hold"]) => Some("PUT /api/assets/:id/maintenance-hold"),
+        (&Method::PUT, [_, "compliance-hold"]) => Some("PUT /api/assets/:id/compliance-hold"),
+        (&Method::PUT, [_, "dispatch-hold"]) => Some("PUT /api/assets/:id/dispatch-hold"),
+        (&Method::PUT, [_, "retirement"]) => Some("PUT /api/assets/:id/retirement"),
+        (&Method::POST, [_, "retirement", "restore"]) => {
+            Some("POST /api/assets/:id/retirement/restore")
+        }
+        (&Method::POST, [_, "inspections"]) => Some("POST /api/assets/:id/inspections"),
+        (&Method::PUT, [_, "out-of-service"]) => Some("PUT /api/assets/:id/out-of-service"),
+        (&Method::POST, [_, "documents"]) => Some("POST /api/assets/:id/documents"),
+        (&Method::PUT, [_, "tracking-provider"]) => Some("PUT /api/assets/:id/tracking-provider"),
+        (&Method::POST, [_, "location-history"]) => Some("POST /api/assets/:id/location-history"),
+        (&Method::PUT, [_, "costs"]) => Some("PUT /api/assets/:id/costs"),
+        (&Method::PUT, [_, "compliance"]) => Some("PUT /api/assets/:id/compliance"),
+        _ => None,
+    }
+}
+
+fn asset_idempotency_key(headers: &HeaderMap, body: &[u8]) -> Result<String, Response> {
+    let from_header = headers
+        .get(ASSET_IDEMPOTENCY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let from_body = || {
+        serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|value| value.get("idempotency_key").cloned())
+            .and_then(|value| value.as_str().map(str::to_string))
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    let key = from_header
+        .map(str::to_string)
+        .or_else(from_body)
+        .ok_or_else(|| {
+            asset_api_error(
+                headers,
+                StatusCode::BAD_REQUEST,
+                "asset_idempotency_required",
+            )
+        })?;
+
+    if !asset_idempotency_key_valid(&key) {
+        return Err(asset_api_error(
+            headers,
+            StatusCode::BAD_REQUEST,
+            "asset_idempotency_required",
+        ));
+    }
+
+    Ok(key)
+}
+
+fn asset_idempotency_key_valid(value: &str) -> bool {
+    (8..=128).contains(&value.len())
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
+}
+
+fn asset_request_hash(
+    method: &str,
+    route: &str,
+    path: &str,
+    query: Option<&str>,
+    body: &[u8],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(method.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(route.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(path.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(query.unwrap_or_default().as_bytes());
+    hasher.update(b"\n");
+    hasher.update(body);
+    hex::encode(hasher.finalize())
+}
+
+async fn asset_idempotency_claim(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    company_name: &str,
+    headers: &HeaderMap,
+    route: &'static str,
+    request_hash: &str,
+    body: &[u8],
+) -> Result<AssetIdempotencyClaim, Response> {
+    let key = asset_idempotency_key(headers, body)?;
+
+    if let Some(existing) = sqlx::query_as::<_, AssetIdempotencyStoredResponse>(
+        r#"
+        select request_hash,
+               response_body,
+               response_text,
+               response_content_type,
+               response_filename,
+               http_status
+        from dashboard_idempotency_keys
+        where user_id = $1
+          and route = $2
+          and idempotency_key = $3
+          and expires_at > now()
+        "#,
+    )
+    .bind(user.id)
+    .bind(route)
+    .bind(&key)
+    .fetch_optional(db)
+    .await
+    .map_err(|_| {
+        asset_api_error(
+            headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_idempotency_failed",
+        )
+    })? {
+        if existing.request_hash != request_hash {
+            return Err(asset_api_error(
+                headers,
+                StatusCode::CONFLICT,
+                "asset_idempotency_conflict",
+            ));
+        }
+        if let Some(response) = asset_idempotency_replay_response(existing) {
+            return Ok(AssetIdempotencyClaim::Replay(response));
+        }
+        return Err(asset_api_error(
+            headers,
+            StatusCode::CONFLICT,
+            "asset_idempotency_in_progress",
+        ));
+    }
+
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        r#"
+        insert into dashboard_idempotency_keys (
+            id,
+            user_id,
+            company_name,
+            route,
+            idempotency_key,
+            request_hash,
+            expires_at
+        )
+        values ($1, $2, $3, $4, $5, $6, now() + ($7::int * interval '1 hour'))
+        on conflict (user_id, route, idempotency_key) do update
+        set id = excluded.id,
+            company_name = excluded.company_name,
+            request_hash = excluded.request_hash,
+            response_body = null,
+            response_text = null,
+            response_content_type = null,
+            response_filename = null,
+            http_status = null,
+            completed_at = null,
+            expires_at = excluded.expires_at,
+            created_at = now()
+        where dashboard_idempotency_keys.expires_at <= now()
+        "#,
+    )
+    .bind(id)
+    .bind(user.id)
+    .bind(company_name)
+    .bind(route)
+    .bind(&key)
+    .bind(request_hash)
+    .bind(ASSET_IDEMPOTENCY_TTL_HOURS)
+    .execute(db)
+    .await
+    .map_err(|_| {
+        asset_api_error(
+            headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_idempotency_failed",
+        )
+    })?;
+
+    if inserted.rows_affected() == 0 {
+        return Err(asset_api_error(
+            headers,
+            StatusCode::CONFLICT,
+            "asset_idempotency_in_progress",
+        ));
+    }
+
+    Ok(AssetIdempotencyClaim::Reserved(
+        AssetIdempotencyReservation { id, key },
+    ))
+}
+
+fn asset_idempotency_replay_response(existing: AssetIdempotencyStoredResponse) -> Option<Response> {
+    let status = existing
+        .http_status
+        .and_then(|status| u16::try_from(status).ok())
+        .and_then(|status| StatusCode::from_u16(status).ok())
+        .unwrap_or(StatusCode::OK);
+    let mut response = if let Some(body) = existing.response_body {
+        (status, Json(body)).into_response()
+    } else if let Some(text) = existing.response_text {
+        let content_type = existing
+            .response_content_type
+            .unwrap_or_else(|| "text/plain; charset=utf-8".to_string());
+        let mut response = (status, text).into_response();
+        if let Ok(value) = HeaderValue::from_str(&content_type) {
+            response.headers_mut().insert(header::CONTENT_TYPE, value);
+        }
+        if let Some(filename) = existing.response_filename {
+            let disposition = format!("attachment; filename=\"{filename}\"");
+            if let Ok(value) = HeaderValue::from_str(&disposition) {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_DISPOSITION, value);
+            }
+        }
+        response
+    } else {
+        return None;
+    };
+    response.headers_mut().insert(
+        ASSET_IDEMPOTENCY_REPLAY_HEADER,
+        HeaderValue::from_static("true"),
+    );
+    Some(response)
+}
+
+async fn asset_store_idempotent_response(
+    db: &sqlx::PgPool,
+    reservation: &AssetIdempotencyReservation,
+    response: Response,
+    request_headers: &HeaderMap,
+) -> Response {
+    let (parts, body) = response.into_parts();
+    let status = parts.status;
+    let content_type = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let filename = parts
+        .headers
+        .get(header::CONTENT_DISPOSITION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(asset_content_disposition_filename);
+    let body_bytes = match to_bytes(body, usize::MAX).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return asset_api_error(
+                request_headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_idempotency_store_failed",
+            )
+        }
+    };
+    let body_text = String::from_utf8_lossy(&body_bytes).to_string();
+    let body_json = if content_type.starts_with("application/json") {
+        serde_json::from_slice::<Value>(&body_bytes).ok()
+    } else {
+        None
+    };
+    let store_result = sqlx::query(
+        r#"
+        update dashboard_idempotency_keys
+        set response_body = $2,
+            response_text = $3,
+            response_content_type = $4,
+            response_filename = $5,
+            http_status = $6,
+            completed_at = now()
+        where id = $1
+        "#,
+    )
+    .bind(reservation.id)
+    .bind(body_json)
+    .bind(if content_type.starts_with("application/json") {
+        None
+    } else {
+        Some(body_text)
+    })
+    .bind(&content_type)
+    .bind(filename)
+    .bind(i32::from(status.as_u16()))
+    .execute(db)
+    .await;
+    if store_result.is_err() {
+        return asset_api_error(
+            request_headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_idempotency_store_failed",
+        );
+    }
+
+    Response::from_parts(parts, Body::from(body_bytes))
+}
+
+fn asset_content_disposition_filename(value: &str) -> Option<String> {
+    value
+        .split(';')
+        .map(str::trim)
+        .find_map(|part| part.strip_prefix("filename="))
+        .map(|value| value.trim_matches('"').trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -535,7 +1024,7 @@ enum AssetImportExecutionError {
     Audit,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct AssetCreateRequest {
     pub unit_number: Option<String>,
     pub asset_type: Option<String>,
@@ -2033,7 +2522,7 @@ async fn export_assets(
 
     let included_fields = asset_export_included_fields();
     let redacted_fields = asset_export_redacted_fields(&user);
-    if write_search_audit(
+    if write_asset_mutation_audit(
         db,
         asset_export_audit_event(
             &user,
@@ -6834,12 +7323,15 @@ fn validate_asset_create_request(request: &AssetCreateRequest) -> Result<(), &'s
         return Err("asset_unit_number_required");
     }
 
-    if normalize_asset_text(request.asset_type.as_deref()).is_none() {
-        return Err("asset_type_required");
+    let Some(asset_type) = normalize_asset_text(request.asset_type.as_deref()) else {
+        return Err("invalid_asset_type");
+    };
+    if normalize_asset_type(Some(&asset_type)).is_none() {
+        return Err("invalid_asset_type");
     }
 
     let Some(status) = normalize_asset_status(request.status.as_deref()) else {
-        return Err("asset_status_required");
+        return Err("invalid_asset_status");
     };
 
     if asset_status_requires_reason(&status)
@@ -6857,7 +7349,11 @@ fn validate_asset_create_request(request: &AssetCreateRequest) -> Result<(), &'s
         || request.dispatch_hold.unwrap_or(false))
         && asset_create_assigns_dispatch(request)
     {
-        return Err("asset_assignment_availability_blocked");
+        return Err(asset_hold_assignment_error(
+            request.maintenance_hold.unwrap_or(false),
+            request.compliance_hold.unwrap_or(false),
+            request.dispatch_hold.unwrap_or(false),
+        ));
     }
 
     if request.available_after.is_some()
@@ -6982,6 +7478,21 @@ fn validate_asset_update_request(request: &AssetUpdateRequest) -> Result<(), &'s
         && normalize_asset_location_confidence(request.location_confidence.as_deref()).is_none()
     {
         return Err("invalid_asset_location_confidence");
+    }
+
+    if request.asset_type.is_some() && normalize_asset_type(request.asset_type.as_deref()).is_none()
+    {
+        return Err("invalid_asset_type");
+    }
+
+    if request.vin_or_serial.is_some()
+        && !asset_vin_or_serial_valid(request.vin_or_serial.as_deref())
+    {
+        return Err("invalid_asset_vin");
+    }
+
+    if request.plate.is_some() && !asset_plate_valid(request.plate.as_deref()) {
+        return Err("invalid_asset_plate");
     }
 
     if let Some(status) = request.status.as_deref() {
@@ -7727,6 +8238,14 @@ fn validate_asset_assignment_workflow_allowed(
     if asset
         .status
         .as_deref()
+        .is_some_and(|status| normalize_asset_status(Some(status)).as_deref() == Some("retired"))
+    {
+        return Err("asset_retired");
+    }
+
+    if asset
+        .status
+        .as_deref()
         .is_some_and(asset_status_blocks_dispatch)
         || asset.dispatch_blocked == Some(true)
     {
@@ -7737,7 +8256,11 @@ fn validate_asset_assignment_workflow_allowed(
         || asset.compliance_hold == Some(true)
         || asset.dispatch_hold == Some(true)
     {
-        return Err("asset_assignment_availability_blocked");
+        return Err(asset_hold_assignment_error(
+            asset.maintenance_hold.unwrap_or(false),
+            asset.compliance_hold.unwrap_or(false),
+            asset.dispatch_hold.unwrap_or(false),
+        ));
     }
 
     validate_asset_assignment_capabilities(
@@ -7777,10 +8300,30 @@ fn validate_asset_assignment_status(
     if (maintenance_hold || compliance_hold || dispatch_hold)
         && asset_update_assigns_dispatch(request)
     {
-        return Err("asset_assignment_availability_blocked");
+        return Err(asset_hold_assignment_error(
+            maintenance_hold,
+            compliance_hold,
+            dispatch_hold,
+        ));
     }
 
     Ok(())
+}
+
+fn asset_hold_assignment_error(
+    maintenance_hold: bool,
+    compliance_hold: bool,
+    dispatch_hold: bool,
+) -> &'static str {
+    if maintenance_hold {
+        "asset_assignment_maintenance_hold"
+    } else if compliance_hold {
+        "asset_assignment_compliance_hold"
+    } else if dispatch_hold {
+        "asset_assignment_dispatch_hold"
+    } else {
+        "asset_assignment_availability_blocked"
+    }
 }
 
 fn asset_update_assigns_dispatch(request: &AssetUpdateRequest) -> bool {
@@ -9732,6 +10275,47 @@ fn normalize_asset_status(value: Option<&str>) -> Option<String> {
     }
 }
 
+fn normalize_asset_type(value: Option<&str>) -> Option<String> {
+    let token = normalize_asset_text(value)?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+
+    match token.as_str() {
+        "tractor" | "trailer" | "box_truck" | "straight_truck" | "sprinter" | "flatbed"
+        | "reefer" | "chassis" | "container" | "dolly" | "tanker" | "power_unit" | "truck"
+        | "van" | "other" => Some(token),
+        _ => None,
+    }
+}
+
+fn asset_vin_or_serial_valid(value: Option<&str>) -> bool {
+    let Some(value) = normalize_asset_text(value) else {
+        return true;
+    };
+    let normalized = value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect::<String>();
+    if normalized.len() == 17 {
+        normalized.chars().all(|ch| {
+            ch.is_ascii_alphanumeric() && !matches!(ch.to_ascii_uppercase(), 'I' | 'O' | 'Q')
+        })
+    } else {
+        (3..=64).contains(&normalized.len())
+    }
+}
+
+fn asset_plate_valid(value: Option<&str>) -> bool {
+    let Some(value) = normalize_asset_text(value) else {
+        return true;
+    };
+    let normalized = value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect::<String>();
+    (2..=12).contains(&normalized.len())
+}
+
 fn normalize_asset_duplicate_review_action(value: Option<&str>) -> Option<String> {
     let token = normalize_asset_text(value)?
         .replace([' ', '-'], "_")
@@ -11322,10 +11906,8 @@ fn asset_import_error(row_number: usize, field: &str, code: &str) -> AssetImport
 fn asset_import_error_field(code: &str) -> &'static str {
     match code {
         "asset_unit_number_required" | "asset_unit_number_duplicate" => "unit_number",
-        "asset_type_required" | "invalid_asset_equipment_class" => "asset_type",
-        "asset_status_required" | "invalid_asset_status" | "asset_status_reason_required" => {
-            "status"
-        }
+        "invalid_asset_type" | "invalid_asset_equipment_class" => "asset_type",
+        "invalid_asset_status" | "asset_status_reason_required" => "status",
         "asset_ownership_type_required" | "invalid_asset_ownership_type" => "ownership_type",
         "asset_lease_date_invalid" | "asset_lease_end_before_start" => "lease_end",
         "asset_available_after_invalid" => "available_after",
@@ -11455,25 +12037,79 @@ async fn write_asset_import_audit_in_transaction(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     event: SearchAuditEvent,
 ) -> Result<(), sqlx::Error> {
+    let search_event = event.clone();
     sqlx::query(INSERT_SEARCH_AUDIT_SQL)
         .bind(Uuid::new_v4())
-        .bind(event.user_id)
-        .bind(event.company_name)
-        .bind(event.route)
-        .bind(event.operation)
-        .bind(event.result_type)
-        .bind(event.record_id)
-        .bind(event.source)
-        .bind(event.success)
-        .bind(event.correlation_id)
-        .bind(event.query)
-        .bind(event.scope)
-        .bind(event.filters.to_string())
-        .bind(event.result_count)
-        .bind(event.duration_ms)
+        .bind(search_event.user_id)
+        .bind(search_event.company_name)
+        .bind(search_event.route)
+        .bind(search_event.operation)
+        .bind(search_event.result_type)
+        .bind(search_event.record_id)
+        .bind(search_event.source)
+        .bind(search_event.success)
+        .bind(search_event.correlation_id)
+        .bind(search_event.query)
+        .bind(search_event.scope)
+        .bind(search_event.filters.to_string())
+        .bind(search_event.result_count)
+        .bind(search_event.duration_ms)
         .execute(&mut **tx)
-        .await
-        .map(|_| ())
+        .await?;
+
+    if asset_audit_event_persisted(&event) {
+        insert_asset_audit_event_in_transaction(tx, &event, asset_current_audit_idempotency_key())
+            .await?;
+    }
+
+    Ok(())
+}
+
+async fn insert_asset_audit_event_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: &SearchAuditEvent,
+    idempotency_key: Option<String>,
+) -> Result<(), sqlx::Error> {
+    let Some(company_name) = event.company_name.as_deref() else {
+        return Ok(());
+    };
+
+    sqlx::query(
+        r#"
+        insert into asset_audit_events (
+            id,
+            company_name,
+            asset_id,
+            route,
+            operation,
+            event_type,
+            actor_user_id,
+            actor_email,
+            correlation_id,
+            before_snapshot,
+            after_snapshot,
+            changed_fields,
+            metadata
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_audit_event_asset_id(event))
+    .bind(&event.route)
+    .bind(&event.operation)
+    .bind(asset_audit_event_type(event))
+    .bind(event.user_id)
+    .bind(asset_audit_event_actor_email(event))
+    .bind(event.correlation_id.as_deref())
+    .bind(asset_audit_event_snapshot(event, "before").map(|value| value.to_string()))
+    .bind(asset_audit_event_snapshot(event, "after").map(|value| value.to_string()))
+    .bind(asset_audit_event_changed_fields(event).to_string())
+    .bind(asset_audit_event_metadata(event, idempotency_key).to_string())
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
 }
 
 async fn asset_list_records(
@@ -16152,7 +16788,7 @@ async fn write_asset_create_audit(
     asset: &AssetRecord,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_create_audit_event(actor, company_name, asset, correlation_id),
     )
@@ -16170,7 +16806,7 @@ async fn write_asset_duplicate_review_audit(
     note: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_duplicate_review_audit_event(
             actor,
@@ -16195,7 +16831,7 @@ async fn write_asset_assignment_audit(
     assignment: &AssetAssignmentRecord,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_assignment_audit_event(
             actor,
@@ -16218,7 +16854,7 @@ async fn write_asset_unassignment_audit(
     assignment: &AssetAssignmentRecord,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_unassignment_audit_event(
             actor,
@@ -16241,7 +16877,7 @@ async fn write_asset_maintenance_issue_audit(
     issue: &AssetMaintenanceIssueRecord,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_maintenance_issue_audit_event(
             actor,
@@ -16266,7 +16902,7 @@ async fn write_asset_maintenance_issue_update_audit(
     reason: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_maintenance_issue_update_audit_event(
             actor,
@@ -16291,7 +16927,7 @@ async fn write_asset_preventive_maintenance_schedule_audit(
     reminders: &[AssetPreventiveMaintenanceReminder],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_preventive_maintenance_schedule_audit_event(
             actor,
@@ -16314,7 +16950,7 @@ async fn write_asset_maintenance_documents_audit(
     reason: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_maintenance_documents_audit_event(
             actor,
@@ -16338,7 +16974,7 @@ async fn write_asset_maintenance_hold_audit(
     update: &NormalizedAssetMaintenanceHoldUpdate,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_maintenance_hold_audit_event(
             actor,
@@ -16363,7 +16999,7 @@ async fn write_asset_compliance_hold_audit(
     update: &NormalizedAssetComplianceHoldUpdate,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_compliance_hold_audit_event(
             actor,
@@ -16388,7 +17024,7 @@ async fn write_asset_dispatch_hold_audit(
     update: &NormalizedAssetDispatchHoldUpdate,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_dispatch_hold_audit_event(
             actor,
@@ -16413,7 +17049,7 @@ async fn write_asset_retirement_audit(
     request: &NormalizedAssetRetirementRequest,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_retirement_audit_event(
             actor,
@@ -16439,7 +17075,7 @@ async fn write_asset_retirement_restore_audit(
     compliance: &AssetComplianceSummaryRecord,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_retirement_restore_audit_event(
             actor,
@@ -16465,7 +17101,7 @@ async fn write_asset_inspection_audit(
     reason: &str,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_inspection_audit_event(
             actor,
@@ -16490,7 +17126,7 @@ async fn write_asset_out_of_service_audit(
     update: &NormalizedAssetOutOfServiceUpdate,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_out_of_service_audit_event(
             actor,
@@ -16516,7 +17152,7 @@ async fn write_asset_compliance_update_audit(
     changed_fields: &[String],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_compliance_update_audit_event(
             actor,
@@ -16542,7 +17178,7 @@ async fn write_asset_compliance_alert_sync_audit(
     duplicate_suppressed_count: i32,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_compliance_alert_sync_audit_event(
             actor,
@@ -16566,7 +17202,7 @@ async fn write_asset_document_upload_audit(
     upload: &NormalizedAssetDocumentUpload,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_document_upload_audit_event(
             actor,
@@ -16589,7 +17225,7 @@ async fn write_asset_tracking_provider_profile_audit(
     changed_fields: &[String],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_tracking_provider_profile_audit_event(
             actor,
@@ -16613,7 +17249,7 @@ async fn write_asset_location_history_audit(
     request: &NormalizedAssetLocationHistoryCreate,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_location_history_audit_event(
             actor,
@@ -16638,7 +17274,7 @@ async fn write_asset_cost_profile_audit(
     reason: &str,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_cost_profile_audit_event(
             actor,
@@ -16662,11 +17298,288 @@ async fn write_asset_update_audit(
     changes: &[AssetFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_asset_mutation_audit(
         db,
         asset_update_audit_event(actor, company_name, before, after, changes, correlation_id),
     )
     .await
+}
+
+async fn write_asset_mutation_audit(
+    db: &sqlx::PgPool,
+    event: SearchAuditEvent,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(db, event.clone()).await?;
+    if !asset_audit_event_persisted(&event) {
+        return Ok(());
+    }
+
+    insert_asset_audit_event(db, &event, asset_current_audit_idempotency_key()).await
+}
+
+async fn insert_asset_audit_event(
+    db: &sqlx::PgPool,
+    event: &SearchAuditEvent,
+    idempotency_key: Option<String>,
+) -> Result<(), sqlx::Error> {
+    let Some(company_name) = event.company_name.as_deref() else {
+        return Ok(());
+    };
+
+    sqlx::query(
+        r#"
+        insert into asset_audit_events (
+            id,
+            company_name,
+            asset_id,
+            route,
+            operation,
+            event_type,
+            actor_user_id,
+            actor_email,
+            correlation_id,
+            before_snapshot,
+            after_snapshot,
+            changed_fields,
+            metadata
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_audit_event_asset_id(event))
+    .bind(&event.route)
+    .bind(&event.operation)
+    .bind(asset_audit_event_type(event))
+    .bind(event.user_id)
+    .bind(asset_audit_event_actor_email(event))
+    .bind(event.correlation_id.as_deref())
+    .bind(asset_audit_event_snapshot(event, "before").map(|value| value.to_string()))
+    .bind(asset_audit_event_snapshot(event, "after").map(|value| value.to_string()))
+    .bind(asset_audit_event_changed_fields(event).to_string())
+    .bind(asset_audit_event_metadata(event, idempotency_key).to_string())
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+fn asset_audit_event_persisted(event: &SearchAuditEvent) -> bool {
+    event.success
+        && event.scope == "assets"
+        && ASSET_AUDIT_MUTATION_ROUTES.contains(&event.route.as_str())
+}
+
+fn asset_current_audit_idempotency_key() -> Option<String> {
+    ASSET_AUDIT_IDEMPOTENCY_KEY
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()
+}
+
+fn asset_audit_event_asset_id(event: &SearchAuditEvent) -> Option<Uuid> {
+    if event.result_type.as_deref() == Some("asset") {
+        if let Some(id) = event
+            .record_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value).ok())
+        {
+            return Some(id);
+        }
+    }
+
+    [
+        "asset_id",
+        "candidate_id",
+        "primary_asset_id",
+        "survivor_asset_id",
+    ]
+    .into_iter()
+    .find_map(|key| {
+        event
+            .filters
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok())
+    })
+}
+
+fn asset_audit_event_actor_email(event: &SearchAuditEvent) -> Option<String> {
+    ["actor", "actor_email"]
+        .into_iter()
+        .find_map(|key| event.filters.get(key).and_then(Value::as_str))
+        .map(ToOwned::to_owned)
+}
+
+fn asset_audit_event_snapshot(event: &SearchAuditEvent, key: &str) -> Option<Value> {
+    event
+        .filters
+        .get(key)
+        .cloned()
+        .map(|value| asset_audit_redact_value(None, value))
+}
+
+fn asset_audit_event_changed_fields(event: &SearchAuditEvent) -> Value {
+    event
+        .filters
+        .get("changed_fields")
+        .or_else(|| event.filters.get("created_fields"))
+        .or_else(|| event.filters.get("changes"))
+        .cloned()
+        .map(|value| asset_audit_redact_value(None, value))
+        .unwrap_or_else(|| serde_json::json!([event.operation]))
+}
+
+fn asset_audit_event_metadata(event: &SearchAuditEvent, idempotency_key: Option<String>) -> Value {
+    let mut metadata = serde_json::Map::new();
+    metadata.insert("actor_id".to_string(), serde_json::json!(event.user_id));
+    metadata.insert(
+        "actor_email".to_string(),
+        serde_json::json!(asset_audit_event_actor_email(event)),
+    );
+    metadata.insert("company".to_string(), serde_json::json!(event.company_name));
+    metadata.insert("route".to_string(), serde_json::json!(event.route));
+    metadata.insert("operation".to_string(), serde_json::json!(event.operation));
+    metadata.insert(
+        "asset_id".to_string(),
+        serde_json::json!(asset_audit_event_asset_id(event)),
+    );
+    metadata.insert(
+        "idempotency_key".to_string(),
+        serde_json::json!(idempotency_key),
+    );
+    metadata.insert(
+        "correlation_id".to_string(),
+        serde_json::json!(event.correlation_id),
+    );
+    metadata.insert(
+        "audit_timestamp_utc".to_string(),
+        serde_json::json!(Utc::now().to_rfc3339()),
+    );
+    metadata.insert(
+        "sensitive_values_redacted".to_string(),
+        serde_json::json!(true),
+    );
+    metadata.insert(
+        "result_type".to_string(),
+        serde_json::json!(event.result_type),
+    );
+    metadata.insert("record_id".to_string(), serde_json::json!(event.record_id));
+    metadata.insert("source".to_string(), serde_json::json!(event.source));
+    metadata.insert("success".to_string(), serde_json::json!(event.success));
+    metadata.insert(
+        "result_count".to_string(),
+        serde_json::json!(event.result_count),
+    );
+    metadata.insert(
+        "duration_ms".to_string(),
+        serde_json::json!(event.duration_ms),
+    );
+
+    for key in [
+        "request_hash",
+        "validation_token",
+        "accepted_count",
+        "rejected_count",
+        "created_count",
+        "created_asset_ids",
+        "candidate_id",
+        "action",
+        "match_fields",
+        "assignment_id",
+        "maintenance_issue_id",
+        "inspection_id",
+        "document_id",
+        "location_history_id",
+        "duplicate_suppressed_count",
+    ] {
+        if let Some(value) = event.filters.get(key) {
+            metadata.insert(
+                key.to_string(),
+                asset_audit_redact_value(Some(key), value.clone()),
+            );
+        }
+    }
+
+    Value::Object(metadata)
+}
+
+fn asset_audit_event_type(event: &SearchAuditEvent) -> &'static str {
+    match event.operation.as_str() {
+        "asset_assigned" | "asset_unassigned" => "assignment",
+        operation if operation.contains("maintenance") => "maintenance",
+        operation if operation.contains("compliance") => "compliance",
+        operation if operation.contains("document") => "document",
+        operation if operation.contains("tracking") || operation.contains("telematics") => {
+            "telematics"
+        }
+        operation if operation.contains("location") => "location",
+        operation if operation.contains("cost") => "cost",
+        operation if operation.contains("export") => "export",
+        operation if operation.contains("import") => "import",
+        operation if operation.contains("hold") => "hold",
+        operation if operation.contains("inspection") => "inspection",
+        operation if operation.contains("retirement") || operation.contains("restore") => {
+            "retirement"
+        }
+        operation if operation.contains("duplicate") => "duplicate_review",
+        "asset_created" | "asset_updated" => "profile",
+        _ => "system",
+    }
+}
+
+fn asset_audit_redact_value(parent_key: Option<&str>, value: Value) -> Value {
+    if parent_key.is_some_and(asset_audit_sensitive_key) {
+        return serde_json::json!("[redacted]");
+    }
+
+    match value {
+        Value::Array(values) => Value::Array(
+            values
+                .into_iter()
+                .map(|value| asset_audit_redact_value(None, value))
+                .collect(),
+        ),
+        Value::Object(values) => Value::Object(
+            values
+                .into_iter()
+                .map(|(key, value)| {
+                    let redacted = asset_audit_redact_value(Some(&key), value);
+                    (key, redacted)
+                })
+                .collect(),
+        ),
+        value => value,
+    }
+}
+
+fn asset_audit_sensitive_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    if matches!(
+        key.as_str(),
+        "idempotency_key" | "correlation_id" | "validation_token" | "request_hash"
+    ) {
+        return false;
+    }
+
+    [
+        "authorization",
+        "bank",
+        "credential",
+        "cost",
+        "current_location",
+        "gate_code",
+        "latitude",
+        "last_known_location",
+        "longitude",
+        "password",
+        "precise_location",
+        "rate",
+        "secret",
+        "token",
+    ]
+    .into_iter()
+    .any(|needle| key.contains(needle))
 }
 
 fn asset_update_audit_event(
@@ -18326,6 +19239,11 @@ fn asset_maintenance_filter(value: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        validate_asset_assignment_create_request, validate_asset_assignment_workflow_allowed,
+        validate_asset_create_request, validate_asset_update_request, AssetAssignmentCreateRequest,
+        AssetCreateRequest, AssetRecord, AssetUpdateRequest,
+    };
     use crate::api::permissions::{
         ASSETS_ADMIN, ASSETS_COST, ASSETS_EXPORT, ASSETS_READ, SEARCH_NETWORK,
     };
@@ -18678,6 +19596,568 @@ mod tests {
             .expect("audit replay can be reconstructed");
         assert_eq!(replay.request_hash, request_hash);
         assert_eq!(replay.response, response);
+    }
+
+    #[test]
+    fn asset_idempotency_guards_retryable_actions_and_replays_responses() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "const ASSET_IDEMPOTENCY_HEADER: &str = \"idempotency-key\"",
+            "const ASSET_IDEMPOTENCY_REPLAY_HEADER: &str = \"x-sabertms-idempotency-replay\"",
+            "asset_idempotency_middleware",
+            "asset_idempotency_route",
+            "asset_idempotency_claim",
+            "asset_store_idempotent_response",
+            "dashboard_idempotency_keys",
+            "request_hash",
+            "response_body",
+            "response_text",
+            "response_filename",
+            "asset_idempotency_required",
+            "asset_idempotency_conflict",
+            "asset_idempotency_in_progress",
+            "asset_idempotency_store_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing asset idempotency source contract {expected}"
+            );
+        }
+
+        for (method, path, route) in [
+            (
+                axum::http::Method::GET,
+                "/api/assets/export",
+                "GET /api/assets/export",
+            ),
+            (
+                axum::http::Method::POST,
+                "/api/assets",
+                "POST /api/assets",
+            ),
+            (
+                axum::http::Method::POST,
+                "/api/assets/import",
+                "POST /api/assets/import",
+            ),
+            (
+                axum::http::Method::POST,
+                "/api/assets/import/validate",
+                "POST /api/assets/import/validate",
+            ),
+            (
+                axum::http::Method::PATCH,
+                "/api/assets/00000000-0000-0000-0000-000000000001",
+                "PATCH /api/assets/:id",
+            ),
+            (
+                axum::http::Method::POST,
+                "/api/assets/00000000-0000-0000-0000-000000000001/assignments",
+                "POST /api/assets/:id/assignments",
+            ),
+            (
+                axum::http::Method::PATCH,
+                "/api/assets/00000000-0000-0000-0000-000000000001/assignments/00000000-0000-0000-0000-000000000002",
+                "PATCH /api/assets/:id/assignments/:assignment_id",
+            ),
+            (
+                axum::http::Method::POST,
+                "/api/assets/00000000-0000-0000-0000-000000000001/maintenance",
+                "POST /api/assets/:id/maintenance",
+            ),
+            (
+                axum::http::Method::PATCH,
+                "/api/assets/00000000-0000-0000-0000-000000000001/maintenance/00000000-0000-0000-0000-000000000002",
+                "PATCH /api/assets/:id/maintenance/:maintenance_id",
+            ),
+            (
+                axum::http::Method::PUT,
+                "/api/assets/00000000-0000-0000-0000-000000000001/maintenance-schedule",
+                "PUT /api/assets/:id/maintenance-schedule",
+            ),
+            (
+                axum::http::Method::PUT,
+                "/api/assets/00000000-0000-0000-0000-000000000001/maintenance-documents",
+                "PUT /api/assets/:id/maintenance-documents",
+            ),
+            (
+                axum::http::Method::PUT,
+                "/api/assets/00000000-0000-0000-0000-000000000001/maintenance-hold",
+                "PUT /api/assets/:id/maintenance-hold",
+            ),
+            (
+                axum::http::Method::PUT,
+                "/api/assets/00000000-0000-0000-0000-000000000001/compliance-hold",
+                "PUT /api/assets/:id/compliance-hold",
+            ),
+            (
+                axum::http::Method::PUT,
+                "/api/assets/00000000-0000-0000-0000-000000000001/dispatch-hold",
+                "PUT /api/assets/:id/dispatch-hold",
+            ),
+            (
+                axum::http::Method::PUT,
+                "/api/assets/00000000-0000-0000-0000-000000000001/retirement",
+                "PUT /api/assets/:id/retirement",
+            ),
+            (
+                axum::http::Method::POST,
+                "/api/assets/00000000-0000-0000-0000-000000000001/retirement/restore",
+                "POST /api/assets/:id/retirement/restore",
+            ),
+            (
+                axum::http::Method::POST,
+                "/api/assets/00000000-0000-0000-0000-000000000001/documents",
+                "POST /api/assets/:id/documents",
+            ),
+            (
+                axum::http::Method::PUT,
+                "/api/assets/00000000-0000-0000-0000-000000000001/compliance",
+                "PUT /api/assets/:id/compliance",
+            ),
+            (
+                axum::http::Method::POST,
+                "/api/assets/compliance/alerts/sync",
+                "POST /api/assets/compliance/alerts/sync",
+            ),
+        ] {
+            assert_eq!(super::asset_idempotency_route(&method, path), Some(route));
+        }
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("idempotency-key", "asset-key-123".parse().unwrap());
+        assert_eq!(
+            super::asset_idempotency_key(&headers, b"{}").unwrap(),
+            "asset-key-123"
+        );
+        assert_eq!(
+            super::asset_idempotency_key(
+                &axum::http::HeaderMap::new(),
+                br#"{"idempotency_key":"asset-body-123"}"#
+            )
+            .unwrap(),
+            "asset-body-123"
+        );
+        assert_ne!(
+            super::asset_request_hash(
+                "POST",
+                "POST /api/assets",
+                "/api/assets",
+                None,
+                br#"{"unit_number":"A"}"#,
+            ),
+            super::asset_request_hash(
+                "POST",
+                "POST /api/assets",
+                "/api/assets",
+                None,
+                br#"{"unit_number":"B"}"#,
+            )
+        );
+
+        for expected in [
+            "Asset idempotency uses",
+            "`idempotency-key`",
+            "`x-sabertms-idempotency-replay`",
+            "`asset_idempotency_required`",
+            "`asset_idempotency_conflict`",
+            "`asset_idempotency_in_progress`",
+            "`asset_idempotency_store_failed`",
+            "`dashboard_idempotency_keys`",
+            "GET /api/assets/export",
+            "POST /api/assets",
+            "POST /api/assets/import",
+            "POST /api/assets/import/validate",
+            "PATCH /api/assets/:id",
+            "POST /api/assets/:id/assignments",
+            "PATCH /api/assets/:id/assignments/:assignment_id",
+            "POST /api/assets/:id/maintenance",
+            "PUT /api/assets/:id/compliance",
+            "POST /api/assets/:id/documents",
+            "PUT /api/assets/:id/retirement",
+            "POST /api/assets/:id/retirement/restore",
+            "POST /api/assets/compliance/alerts/sync",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing asset idempotency route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_csrf_protects_browser_origin_mutations_before_idempotency() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "const ASSET_CSRF_HEADER: &str = \"x-sabertms-csrf\"",
+            "const ASSET_CSRF_TOKEN: &str = \"assets.v1\"",
+            "fn asset_require_csrf(headers: &HeaderMap) -> Result<(), Response>",
+            "asset_csrf_required",
+            "asset_require_csrf(&headers)",
+            "request.method() != Method::GET",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing asset CSRF source contract {expected}"
+            );
+        }
+
+        let middleware = source
+            .split("async fn asset_idempotency_middleware")
+            .nth(1)
+            .expect("asset idempotency middleware exists")
+            .split("fn asset_idempotency_route")
+            .next()
+            .expect("middleware block");
+        let csrf_pos = middleware
+            .find("asset_require_csrf(&headers)")
+            .expect("middleware requires CSRF");
+        let body_pos = middleware
+            .find("request.into_parts()")
+            .expect("middleware reads body after CSRF");
+        let idempotency_pos = middleware
+            .find("asset_idempotency_claim(")
+            .expect("middleware reserves idempotency");
+        assert!(csrf_pos < body_pos);
+        assert!(csrf_pos < idempotency_pos);
+
+        let headers = axum::http::HeaderMap::new();
+        assert!(super::asset_require_csrf(&headers).is_err());
+        let mut wrong_headers = axum::http::HeaderMap::new();
+        wrong_headers.insert("x-sabertms-csrf", "loads.v1".parse().unwrap());
+        assert!(super::asset_require_csrf(&wrong_headers).is_err());
+        let mut valid_headers = axum::http::HeaderMap::new();
+        valid_headers.insert("x-sabertms-csrf", "assets.v1".parse().unwrap());
+        assert!(super::asset_require_csrf(&valid_headers).is_ok());
+
+        for expected in [
+            "Asset CSRF protection requires",
+            "`x-sabertms-csrf: assets.v1`",
+            "`asset_csrf_required`",
+            "POST /api/assets",
+            "POST /api/assets/import/validate",
+            "POST /api/assets/import",
+            "PATCH /api/assets/:id",
+            "POST /api/assets/:id/assignments",
+            "PATCH /api/assets/:id/assignments/:assignment_id",
+            "POST /api/assets/:id/maintenance",
+            "PUT /api/assets/:id/compliance",
+            "POST /api/assets/:id/documents",
+            "PUT /api/assets/:id/retirement",
+            "POST /api/assets/:id/retirement/restore",
+            "POST /api/assets/compliance/alerts/sync",
+            ".header(\"x-sabertms-csrf\", \"assets.v1\")",
+        ] {
+            assert!(
+                route_docs.contains(expected) || source.contains(expected),
+                "missing asset CSRF docs/source contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_validation_errors_are_stable_safe_and_specific() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "asset_unit_number_required",
+            "asset_unit_number_duplicate",
+            "invalid_asset_type",
+            "invalid_asset_status",
+            "invalid_asset_vin",
+            "invalid_asset_plate",
+            "invalid_asset_assignment_type",
+            "asset_assignment_maintenance_hold",
+            "asset_assignment_compliance_hold",
+            "asset_assignment_dispatch_hold",
+            "asset_retired",
+            "forbidden",
+            "not_found",
+            "missing_company_scope",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing stable asset validation source code {expected}"
+            );
+            assert!(
+                route_docs.contains(expected),
+                "missing stable asset validation route doc {expected}"
+            );
+        }
+
+        let mut create = AssetCreateRequest {
+            unit_number: Some("VAL-1".to_string()),
+            asset_type: Some("tractor".to_string()),
+            status: Some("available".to_string()),
+            ownership_type: Some("owned".to_string()),
+            equipment_class: Some("tractor".to_string()),
+            terminal: Some("DFW".to_string()),
+            ..Default::default()
+        };
+        let missing_unit = AssetCreateRequest {
+            unit_number: None,
+            ..create.clone()
+        };
+        assert_eq!(
+            validate_asset_create_request(&missing_unit),
+            Err("asset_unit_number_required")
+        );
+        create.asset_type = Some("warp-drive".to_string());
+        assert_eq!(
+            validate_asset_create_request(&create),
+            Err("invalid_asset_type")
+        );
+        create.asset_type = Some("tractor".to_string());
+        create.status = Some("flying".to_string());
+        assert_eq!(
+            validate_asset_create_request(&create),
+            Err("invalid_asset_status")
+        );
+
+        assert_eq!(
+            validate_asset_update_request(&AssetUpdateRequest {
+                asset_type: Some("hovercraft".to_string()),
+                ..Default::default()
+            }),
+            Err("invalid_asset_type")
+        );
+        assert_eq!(
+            validate_asset_update_request(&AssetUpdateRequest {
+                vin_or_serial: Some("1M8GDM9AXKP04278I".to_string()),
+                ..Default::default()
+            }),
+            Err("invalid_asset_vin")
+        );
+        assert_eq!(
+            validate_asset_update_request(&AssetUpdateRequest {
+                plate: Some("A".to_string()),
+                ..Default::default()
+            }),
+            Err("invalid_asset_plate")
+        );
+        assert_eq!(
+            validate_asset_assignment_create_request(&AssetAssignmentCreateRequest {
+                assignment_type: Some("space".to_string()),
+                ..Default::default()
+            }),
+            Err("invalid_asset_assignment_type")
+        );
+
+        let asset = AssetRecord {
+            id: "asset-val".to_string(),
+            unit_number: "VAL".to_string(),
+            status: Some("available".to_string()),
+            ..Default::default()
+        };
+        let assignment = AssetAssignmentCreateRequest {
+            assignment_type: Some("driver".to_string()),
+            driver: Some("R. Driver".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_asset_assignment_workflow_allowed(
+                &AssetRecord {
+                    maintenance_hold: Some(true),
+                    ..asset.clone()
+                },
+                &assignment,
+            ),
+            Err("asset_assignment_maintenance_hold")
+        );
+        assert_eq!(
+            validate_asset_assignment_workflow_allowed(
+                &AssetRecord {
+                    compliance_hold: Some(true),
+                    ..asset.clone()
+                },
+                &assignment,
+            ),
+            Err("asset_assignment_compliance_hold")
+        );
+        assert_eq!(
+            validate_asset_assignment_workflow_allowed(
+                &AssetRecord {
+                    dispatch_hold: Some(true),
+                    ..asset.clone()
+                },
+                &assignment,
+            ),
+            Err("asset_assignment_dispatch_hold")
+        );
+        assert_eq!(
+            validate_asset_assignment_workflow_allowed(
+                &AssetRecord {
+                    status: Some("retired".to_string()),
+                    ..asset
+                },
+                &assignment,
+            ),
+            Err("asset_retired")
+        );
+    }
+
+    #[test]
+    fn asset_audit_metadata_includes_required_context_and_redacts_sensitive_values() {
+        let actor_id = uuid::Uuid::from_u128(9801);
+        let asset_id = uuid::Uuid::from_u128(9802);
+        let event = crate::search::audit::SearchAuditEvent::new(
+            Some(actor_id),
+            None,
+            "assets",
+            serde_json::json!({
+                "actor": "asset.audit@saber.test",
+                "before": {
+                    "unit_number": "TRK-44",
+                    "ownership_cost": "85000",
+                    "last_known_location": "Dock 7",
+                    "latitude": 32.7767,
+                    "longitude": -96.7970
+                },
+                "after": {
+                    "unit_number": "TRK-44",
+                    "ownership_cost": "90000",
+                    "current_location": "Customer yard",
+                    "provider_token": "secret-token"
+                },
+                "changes": {
+                    "ownership_cost": {
+                        "before": "85000",
+                        "after": "90000"
+                    },
+                    "credential_reference": "vault://asset/provider"
+                }
+            }),
+            1,
+            0,
+        )
+        .for_company(Some("Saber Logistics"))
+        .with_route("PATCH /api/assets/:id")
+        .with_operation("asset_updated")
+        .with_record(Some("asset"), Some(&asset_id.to_string()))
+        .with_correlation_id(Some("corr-asset-audit-1"));
+
+        let metadata =
+            super::asset_audit_event_metadata(&event, Some("asset-audit-key-1".to_string()));
+        assert_eq!(metadata["actor_id"], serde_json::json!(actor_id));
+        assert_eq!(metadata["actor_email"], "asset.audit@saber.test");
+        assert_eq!(metadata["company"], "Saber Logistics");
+        assert_eq!(metadata["route"], "PATCH /api/assets/:id");
+        assert_eq!(metadata["operation"], "asset_updated");
+        assert_eq!(metadata["asset_id"], serde_json::json!(asset_id));
+        assert_eq!(metadata["idempotency_key"], "asset-audit-key-1");
+        assert_eq!(metadata["correlation_id"], "corr-asset-audit-1");
+        assert_eq!(metadata["sensitive_values_redacted"], true);
+        assert!(metadata
+            .get("audit_timestamp_utc")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| value.ends_with('Z') || value.contains("+00:00")));
+
+        let before = super::asset_audit_event_snapshot(&event, "before").unwrap();
+        assert_eq!(before["unit_number"], "TRK-44");
+        assert_eq!(before["ownership_cost"], "[redacted]");
+        assert_eq!(before["last_known_location"], "[redacted]");
+        assert_eq!(before["latitude"], "[redacted]");
+        assert_eq!(before["longitude"], "[redacted]");
+
+        let after = super::asset_audit_event_snapshot(&event, "after").unwrap();
+        assert_eq!(after["current_location"], "[redacted]");
+        assert_eq!(after["provider_token"], "[redacted]");
+
+        let changes = super::asset_audit_event_changed_fields(&event);
+        assert_eq!(changes["ownership_cost"], "[redacted]");
+        assert_eq!(changes["credential_reference"], "[redacted]");
+    }
+
+    #[test]
+    fn asset_audit_events_persist_all_mutation_routes_with_safe_metadata() {
+        let source = include_str!("assets.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "ASSET_AUDIT_MUTATION_ROUTES",
+            "tokio::task_local!",
+            "ASSET_AUDIT_IDEMPOTENCY_KEY",
+            "asset_current_audit_idempotency_key()",
+            "async fn write_asset_mutation_audit",
+            "async fn insert_asset_audit_event",
+            "async fn insert_asset_audit_event_in_transaction",
+            "insert into asset_audit_events",
+            "asset_audit_event_asset_id",
+            "asset_audit_event_changed_fields",
+            "asset_audit_event_metadata",
+            "asset_audit_redact_value",
+            "idempotency_key",
+            "correlation_id",
+            "before_snapshot",
+            "after_snapshot",
+            "changed_fields",
+            "actor_email",
+            "audit_timestamp_utc",
+            "sensitive_values_redacted",
+            "write_asset_import_audit_in_transaction",
+            "write_search_audit(",
+        ] {
+            assert!(
+                production.contains(expected),
+                "missing asset audit event source contract {expected}"
+            );
+        }
+
+        for route in super::ASSET_AUDIT_MUTATION_ROUTES {
+            assert!(
+                production.contains(route),
+                "missing asset audit mutation route in source {route}"
+            );
+            assert!(
+                route_docs.contains(route),
+                "missing asset audit mutation route in docs {route}"
+            );
+        }
+
+        for forbidden in [
+            "password",
+            "client_secret=",
+            "authorization",
+            "bank_account",
+        ] {
+            assert!(
+                !production.contains(&format!("\"{forbidden}\":")),
+                "Asset audit source must not persist sensitive field {forbidden}"
+            );
+        }
+
+        for expected in [
+            "Asset audit events",
+            "asset_audit_events",
+            "search_audit_log",
+            "actor",
+            "company",
+            "route",
+            "operation",
+            "asset id",
+            "field changes",
+            "idempotency key",
+            "correlation id",
+            "timestamp",
+            "redacts sensitive values",
+            "GET /api/assets/export",
+            "POST /api/assets/import",
+            "POST /api/assets/compliance/alerts/sync",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing asset audit route docs contract {expected}"
+            );
+        }
     }
 
     #[test]
@@ -20234,7 +21714,7 @@ mod tests {
         };
         assert_eq!(
             super::validate_asset_create_request(&blocked_create_assignment),
-            Err("asset_assignment_availability_blocked")
+            Err("asset_assignment_maintenance_hold")
         );
     }
 
@@ -20406,7 +21886,7 @@ mod tests {
         };
         assert_eq!(
             super::validate_asset_assignment_workflow_allowed(&held, &request),
-            Err("asset_assignment_availability_blocked")
+            Err("asset_assignment_maintenance_hold")
         );
 
         let capability_blocked = super::AssetRecord {
@@ -22741,7 +24221,7 @@ mod tests {
 
         assert_eq!(
             super::validate_asset_assignment_workflow_allowed(&asset, &request),
-            Err("asset_assignment_availability_blocked")
+            Err("asset_assignment_maintenance_hold")
         );
     }
 
@@ -22958,7 +24438,7 @@ mod tests {
 
         assert_eq!(
             super::validate_asset_assignment_workflow_allowed(&asset, &request),
-            Err("asset_assignment_availability_blocked")
+            Err("asset_assignment_compliance_hold")
         );
     }
 
@@ -23220,7 +24700,7 @@ mod tests {
 
         assert_eq!(
             super::validate_asset_assignment_workflow_allowed(&asset, &request),
-            Err("asset_assignment_availability_blocked")
+            Err("asset_assignment_dispatch_hold")
         );
     }
 
@@ -23416,7 +24896,7 @@ mod tests {
 
         assert_eq!(
             super::validate_asset_assignment_workflow_allowed(&asset, &request),
-            Err("asset_assignment_status_blocked")
+            Err("asset_retired")
         );
     }
 

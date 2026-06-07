@@ -1,391 +1,373 @@
 # Locations Completion Tasks
 
-1. [ ] Add location inspector sections.
-    - Add Profile, Address, Contacts, Hours, Calendar, Appointments, Access, Geofence, Loads, Customers, Carriers, Documents, Tasks, Activity, and Audit sections.
-    - Keep sections dense and scannable.
-    - Avoid nested cards.
-    - Preserve scroll position where practical.
-
-2. [ ] Add location error handling.
-    - Use terse operator-facing errors.
-    - Return stable machine error codes.
-    - Include correlation id in backend responses.
-    - Do not expose stack traces or secrets.
-
-3. [ ] Add idempotency for location mutations.
-    - Require idempotency key for create, update, contact, hours, calendar, appointment, access, geofence, link, document, block, archive, restore, import, merge, and export actions.
-    - Store request hash and response summary.
-    - Prevent duplicate side effects.
-    - Add replay tests.
-
-4. [ ] Add CSRF protection for location mutations.
+1. [ ] Add CSRF protection for location mutations.
     - Require `x-sabertms-csrf: locations.v1`.
     - Reject missing or invalid CSRF headers.
     - Document frontend header usage.
     - Add negative tests.
 
-5. [ ] Add location validation errors.
+2. [ ] Add location validation errors.
     - Define stable errors for missing name, invalid type, invalid status, invalid address, invalid timezone, duplicate location, invalid contact, invalid hours, invalid appointment rule, invalid access rule, invalid geofence, blocked location, permission denied, and cross-company forbidden.
     - Use the same errors in frontend validation where possible.
     - Avoid vague server failure messages.
     - Add tests for every validation error.
 
-6. [ ] Add location audit events.
+3. [ ] Add location audit events.
     - Persist audit events for all location mutations.
     - Include actor, company, route, operation, location id, field changes, idempotency key, correlation id, and timestamp.
     - Redact sensitive values.
     - Add tests for audit creation.
 
-7. [ ] Add location monitoring metrics.
+4. [ ] Add location monitoring metrics.
     - Emit list query latency, detail query latency, mutation failures, export row count, import failures, geocode failures, duplicate detections, blocked locations, and data quality issues.
     - Include route and company-safe labels.
     - Document thresholds.
     - Add log target names.
 
-8. [ ] Add location monitoring alerts.
+5. [ ] Add location monitoring alerts.
     - Alert on high error rate, slow queries, failed imports, failed exports, geocode failure spike, duplicate spike, blocked location spike, and cross-company access attempts.
     - Assign owner and severity.
     - Document response steps.
     - Add production blocker when alerts lack owners.
 
-9. [ ] Add location performance budgets.
+6. [ ] Add location performance budgets.
     - Define p95 and p99 budgets for list, detail, filters, geofence hydration, load history, export, import validation, and mutations.
     - Document expected record volume.
     - Add query-plan verification.
     - Block release if budgets are not met.
 
-10. [ ] Add location browser support checks.
+7. [ ] Add location browser support checks.
     - Verify table scrolling, inspector scrolling, forms, modals, filters, and exports in supported browsers.
     - Verify mobile remains usable.
     - Avoid overlapping text and controls.
     - Document unsupported browser behavior.
 
-11. [ ] Add location accessibility checks.
+8. [ ] Add location accessibility checks.
     - Target WCAG AA.
     - Ensure keyboard navigation for table, filters, inspector sections, forms, and modals.
     - Add visible focus states.
     - Ensure labels and errors are screen-reader usable.
 
-12. [ ] Add location production runbook.
+9. [ ] Add location production runbook.
     - Document location route failures, geocode failures, address validation failures, import failures, export failures, duplicate merge issues, geofence issues, and data quality failures.
     - Include diagnosis steps.
     - Include rollback or forward-fix steps.
     - Include smoke checks.
 
-13. [ ] Add location post-deploy smoke test.
+10. [ ] Add location post-deploy smoke test.
     - Verify authenticated session.
     - Verify location list.
     - Verify location detail.
     - Verify contacts, hours, appointment rules, access rules, geofence, linked customers, linked carriers, and load history sections.
     - Verify permission-gated coordinates and restricted instructions.
 
-14. [ ] Add location release blockers.
+11. [ ] Add location release blockers.
     - Block release on failed tests, missing route docs, broken auth, tenant isolation failure, unsafe migrations, demo data, missing audit, broken permissions, broken export redaction, invalid geocode behavior, or failed smoke checks.
     - Document blockers in a production checklist.
     - Require signoff before deploy.
     - Keep blockers current as tasks are completed.
 
-15. [ ] Add location route documentation.
+12. [ ] Add location route documentation.
     - Record every implemented Locations browser route and API route in `apiroutes.md`.
     - Include request fields, response fields, permissions, stable errors, audit requirements, and route dependencies.
     - Update docs whenever routes change.
     - Treat missing route docs as a production blocker.
 
-16. [ ] Add location acceptance criteria.
+13. [ ] Add location acceptance criteria.
     - Define done criteria for directory, profile, address/geocode, contacts, hours, calendar, appointments, access, geofence, linked customers, linked carriers, documents, permissions, import, export, and monitoring.
     - Keep criteria measurable.
     - Link criteria to tests.
     - Review before production release.
 
-17. [ ] Add location lifecycle state machine.
+14. [ ] Add location lifecycle state machine.
     - Define allowed transitions between active, inactive, blocked, needs review, archived, geocode review, and restored states.
     - Reject blocked transitions with stable errors.
     - Document transition side effects.
     - Add state machine tests.
 
-18. [ ] Add location approval matrix.
+15. [ ] Add location approval matrix.
     - Define approvers by location type, risk level, blocked state, restricted instructions, geofence override, and customer/carrier link changes.
     - Route approvals to the correct owner.
     - Prevent unauthorized approvals.
     - Audit approval matrix changes.
 
-19. [ ] Add location master data governance.
+16. [ ] Add location master data governance.
     - Define source of truth for location master data.
     - Assign data steward and accountable owner fields.
     - Require approval for governed field changes.
     - Audit governance decisions.
 
-20. [ ] Add field-level location change history.
+17. [ ] Add field-level location change history.
     - Store previous value, new value, actor, timestamp, route, and reason for key location fields.
     - Redact sensitive previous and new values when permission is missing.
     - Show change history in the location inspector.
     - Add tests for change history redaction.
 
-21. [ ] Add canonical location status and type glossary.
+18. [ ] Add canonical location status and type glossary.
     - Define every machine status, machine type, and operator-facing label.
     - Include lifecycle, geocode, appointment, access, geofence, risk, and review states.
     - Document allowed transitions where applicable.
     - Add tests for label mapping.
 
-22. [ ] Add location seed and reference data policy.
+19. [ ] Add location seed and reference data policy.
     - Define allowed location types, status codes, access rule codes, appointment method codes, risk codes, and review reason codes.
     - Separate production reference data from local test fixtures.
     - Prevent demo seed data from appearing in production.
     - Document reference data ownership.
 
-23. [ ] Add location role matrix.
+20. [ ] Add location role matrix.
     - Define roles for dispatcher, customer operations, carrier operations, compliance, yard user, admin, and read-only users.
     - Map each role to location permissions.
     - Document restricted fields by role.
     - Add permission matrix tests.
 
-24. [ ] Add location data retention policy.
+21. [ ] Add location data retention policy.
     - Define retention periods for profile, contacts, hours, calendars, appointment rules, access rules, geofence events, documents, links, notes, and audit.
     - Respect legal hold overrides.
     - Document purge eligibility.
     - Add tests for retention classification.
 
-25. [ ] Add location purge workflow.
+22. [ ] Add location purge workflow.
     - Require admin permission and retention eligibility.
     - Preview affected records before purge.
     - Block purge when legal hold or active operational references exist.
     - Audit purge decisions.
 
-26. [ ] Add location legal hold.
+23. [ ] Add location legal hold.
     - Support legal hold state, reason, owner, effective date, and release approval.
     - Block purge and destructive edits while legal hold is active.
     - Surface legal hold in the inspector.
     - Audit legal hold changes.
 
-27. [ ] Add location API versioning.
+24. [ ] Add location API versioning.
     - Version location API response contracts.
     - Document supported and deprecated fields.
     - Preserve backward compatibility for active integrations.
     - Add contract tests for versioned responses.
 
-28. [ ] Add location sandbox record policy.
+25. [ ] Add location sandbox record policy.
     - Mark sandbox and test location records explicitly.
     - Prevent sandbox locations from production loads, exports, appointment automation, geofence automation, and customer notifications.
     - Hide sandbox records from default production views.
     - Audit sandbox record creation and use.
 
-29. [ ] Add customer-specific location rules.
+26. [ ] Add customer-specific location rules.
     - Store customer-specific appointment, access, document, geofence, detention, and instruction overrides.
     - Apply rules when the location is used for that customer.
     - Surface conflicts before load creation.
     - Audit customer-specific rule changes.
 
-30. [ ] Add carrier-specific location rules.
+27. [ ] Add carrier-specific location rules.
     - Store carrier-specific check-in, access, yard, appointment, parking, and instruction rules.
     - Apply rules when the location is used with that carrier.
     - Surface conflicts before assignment.
     - Audit carrier-specific rule changes.
 
-31. [ ] Add commodity and hazmat location restrictions.
+28. [ ] Add commodity and hazmat location restrictions.
     - Store prohibited commodities, restricted commodities, hazmat classes, handling requirements, and approval requirements.
     - Block or warn during New Load and assignment workflows.
     - Link restrictions to customer and carrier requirements.
     - Audit restriction decisions.
 
-32. [ ] Add facility safety requirements.
+29. [ ] Add facility safety requirements.
     - Store PPE requirements, safety training requirements, check-in safety rules, dock safety notes, and incident escalation.
     - Show driver-facing safety requirements where permissioned.
     - Link safety requirements to load instructions.
     - Audit safety requirement changes.
 
-33. [ ] Add facility security requirements.
+30. [ ] Add facility security requirements.
     - Store guard shack process, gate code reference, badge requirement, seal requirement, escort requirement, restricted entrance, and security contact.
     - Permission-gate sensitive security fields.
     - Link security requirements to load instructions.
     - Audit security requirement changes.
 
-34. [ ] Add facility check-in and check-out workflow.
+31. [ ] Add facility check-in and check-out workflow.
     - Track check-in time, check-out time, driver, load, appointment, guard shack status, dock assignment, and exceptions.
     - Link check-in/out to Tracking and detention.
     - Support manual correction with audit.
     - Add tests for check-in/out state.
 
-35. [ ] Add yard and terminal spot management.
+32. [ ] Add yard and terminal spot management.
     - Track yard zones, parking spots, dock doors, trailer positions, spot status, and yard move history.
     - Link spots to assets, loads, and geofence events.
     - Prevent conflicting spot assignments.
     - Audit spot changes.
 
-36. [ ] Add port-specific location fields.
+33. [ ] Add port-specific location fields.
     - Store port code, terminal code, appointment system, cutoff rules, container rules, chassis rules, demurrage notes, and required credentials reference.
     - Link port fields to drayage and intermodal loads.
     - Permission-gate credential references.
     - Audit port field changes.
 
-37. [ ] Add rail ramp-specific location fields.
+34. [ ] Add rail ramp-specific location fields.
     - Store ramp code, railroad, cutoff rules, grounding rules, chassis requirements, storage rules, and appointment method.
     - Link ramp fields to intermodal loads.
     - Surface ramp-specific blockers.
     - Audit rail ramp field changes.
 
-38. [ ] Add facility appointment scheduling integration.
+35. [ ] Add facility appointment scheduling integration.
     - Store scheduling provider, portal URL, credentials reference, enabled state, supported appointment types, and last sync state.
     - Link scheduling integration to Loads and Tracking.
     - Surface scheduling failures without exposing credentials.
     - Audit integration changes.
 
-39. [ ] Add geocode provider integration contract tests.
+36. [ ] Add geocode provider integration contract tests.
     - Test geocode lookup request, geocode response, failure response, low-confidence response, and timezone response contracts.
     - Validate redaction, duplicate handling, retry behavior, and stable errors.
     - Cover provider outage behavior.
     - Document contract fixtures.
 
-40. [ ] Add map and deep-link support.
+37. [ ] Add map and deep-link support.
     - Provide map links for permitted users.
     - Support address, coordinate, and geofence deep links.
     - Redact precise coordinate links when permission is missing.
     - Add tests for map link generation.
 
-41. [ ] Add weather and risk overlay.
+38. [ ] Add weather and risk overlay.
     - Show weather risk, road risk, closure risk, and facility disruption state where available.
     - Link risk overlay to Tracking and appointment planning.
     - Keep unavailable risk data from blocking core location use.
     - Add tests for risk labels.
 
-42. [ ] Add detention analytics by facility.
+39. [ ] Add detention analytics by facility.
     - Calculate average dwell, detention frequency, detention cost when permissioned, and trend by location.
     - Show analytics in the location inspector.
     - Link detention records to Loads and Accounting.
     - Permission-gate financial metrics.
 
-43. [ ] Add appointment performance scorecard.
+40. [ ] Add appointment performance scorecard.
     - Track appointment kept rate, missed appointments, reschedules, late arrivals, early arrivals, no-shows, and average wait time.
     - Show scorecard by location.
     - Link poor performance to Tasks.
     - Add tests for scorecard calculations.
 
-44. [ ] Add facility congestion and dwell model.
+41. [ ] Add facility congestion and dwell model.
     - Estimate congestion from open appointments, dwell history, active loads, geofence occupancy, and recent delays.
     - Surface congestion risk in the directory and inspector.
     - Link congestion to appointment planning.
     - Add tests for congestion state.
 
-45. [ ] Add location notification rules.
+42. [ ] Add location notification rules.
     - Support notifications for missing geocode, invalid hours, appointment rule missing, geofence failure, blocked status, detention spike, missed appointment spike, and needs-review state.
     - Route notifications by owner, customer operations, carrier operations, or dispatcher.
     - Suppress duplicate active notifications.
     - Audit notification generation.
 
-46. [ ] Add location API subscriptions.
+43. [ ] Add location API subscriptions.
     - Support location event subscriptions for profile changes, hours changes, appointment rules, access rules, geofence events, check-in/out, blocked state, and data quality issues.
     - Store endpoint, event types, status, owner, and last delivery state.
     - Redact subscription secrets.
     - Audit subscription changes.
 
-47. [ ] Add location webhook delivery history.
+44. [ ] Add location webhook delivery history.
     - Track webhook delivery attempts, status, response code, retry count, and failure reason.
     - Link failed deliveries to Tasks.
     - Redact payloads unless permissioned.
     - Add retry and suppression controls.
 
-48. [ ] Add location migration risk classification.
+45. [ ] Add location migration risk classification.
     - Classify location migrations as low, medium, or high risk.
     - Identify destructive changes, backfills, tenant isolation risk, data-loss risk, and rollback or forward-fix path.
     - Require extra verification for high-risk migrations.
     - Document route impact.
 
-49. [ ] Add location release phasing.
+46. [ ] Add location release phasing.
     - Define v1 required scope, v1 blockers, later hardening, and deferred scope.
     - Identify which location features must ship before production.
     - Link release phases to task numbers.
     - Review release phase before implementation batches.
 
-50. [ ] Add location owner labels.
+47. [ ] Add location owner labels.
     - Label each task and route by frontend, backend, middleware, database, docs, QA, DevOps, operations, customer operations, carrier operations, compliance, or yard owner.
     - Use owner labels for signoff.
     - Keep one accountable owner per production route.
     - Document owner changes.
 
-51. [ ] Add location risk labels.
+48. [ ] Add location risk labels.
     - Label tasks with security, migration, performance, external dependency, production deploy, compliance, geocode, geofence, yard, and data quality risk.
     - Require extra verification for high-risk labels.
     - Use labels in release blockers.
     - Document risk acceptance.
 
-52. [ ] Add location dependency labels.
+49. [ ] Add location dependency labels.
     - Record dependencies between migrations, API routes, frontend views, geocode provider, geofence events, documents, permissions, and monitoring.
     - Block tasks whose prerequisites are incomplete.
     - Use labels during implementation sequencing.
     - Keep dependency map current.
 
-53. [ ] Add location production signoff checklist.
+50. [ ] Add location production signoff checklist.
     - Require engineering, operations, customer operations, carrier operations, compliance, yard, QA, and DevOps signoff where applicable.
     - Include tests, route docs, migrations, smoke checks, monitoring, audit, permissions, geocode behavior, and rollback readiness.
     - Store signoff evidence.
     - Block release when signoff is incomplete.
 
-54. [ ] Add location manual QA script.
+51. [ ] Add location manual QA script.
     - Cover list, filters, sort, selection, inspector, create, edit, contacts, hours, appointment rules, access rules, geofence, linked customers, linked carriers, documents, import, export, and permissions.
     - Include negative tests for unauthorized fields and cross-company access.
     - Include mobile and desktop checks.
     - Document expected results.
 
-55. [ ] Add location data dictionary.
+52. [ ] Add location data dictionary.
     - Define every location field, data type, nullable state, source of truth, permission class, and owning route.
     - Include list, detail, contacts, hours, calendars, appointment rules, access rules, geofence, links, documents, load history, risk, and audit fields.
     - Keep machine values and operator-facing labels separate.
     - Treat missing dictionary entries as a documentation blocker.
 
-56. [ ] Add location observability dashboard.
+53. [ ] Add location observability dashboard.
     - Define where location metrics, alerts, errors, and slow route signals are viewed.
     - Include list latency, detail latency, mutation failures, geocode failures, geofence failures, duplicate detections, import failures, and export failures.
     - Link dashboard panels to runbook sections.
     - Treat missing observability dashboard as a production blocker.
 
-57. [ ] Add location rollback validation checklist.
+54. [ ] Add location rollback validation checklist.
     - Verify previous application revision can read location routes after rollback.
     - Verify migrations have rollback or forward-fix notes.
     - Verify location list, detail, contacts, hours, appointment, access, geofence, and load history routes after rollback.
     - Document rollback validation evidence.
 
-58. [ ] Add location privacy and security review.
+55. [ ] Add location privacy and security review.
     - Review precise location, restricted instructions, gate/security fields, credential references, contacts, geofence events, and customer/carrier links.
     - Verify field-level redaction and export redaction.
     - Verify audit logs do not expose secrets or restricted values.
     - Require signoff before production release.
 
-59. [ ] Add location operational acceptance criteria by role.
+56. [ ] Add location operational acceptance criteria by role.
     - Define acceptance checks for dispatcher, customer operations, carrier operations, compliance, yard user, admin, and read-only users.
     - Include allowed actions, restricted actions, and expected visible fields.
     - Link each role check to manual QA.
     - Require role-based signoff.
 
-60. [ ] Add location training and support notes.
+57. [ ] Add location training and support notes.
     - Document how operators use directory, filters, inspector, address validation, contacts, hours, appointment rules, access rules, geofence, linked records, import, and export.
     - Include common failure states and support escalation path.
     - Keep notes terse and production-focused.
     - Review notes before rollout.
 
-61. [ ] Add location test fixture strategy.
+58. [ ] Add location test fixture strategy.
     - Create realistic non-demo fixtures for local and automated tests.
     - Cover shipper, receiver, yard, terminal, port, rail ramp, warehouse, shop, blocked, missing geocode, geofence-enabled, and appointment-required locations.
     - Ensure fixtures never use real customer, carrier, contact, credential, or restricted instruction data.
     - Document fixture refresh process.
 
-62. [ ] Add location stale data review cycle.
+59. [ ] Add location stale data review cycle.
     - Flag locations whose profile, contacts, hours, appointment rules, access rules, geofence, customer links, or carrier links have not been reviewed within policy.
     - Route stale data reviews to location owners.
     - Track review completion and next review date.
     - Audit review outcomes.
 
-63. [ ] Add location data ownership labels.
+60. [ ] Add location data ownership labels.
     - Label each location section with accountable owner group.
     - Use ownership labels in tasks, approvals, data quality issues, and audit.
     - Show ownership in the inspector.
     - Add tests for owner routing.
 
-64. [ ] Add location final definition of production ready.
+61. [ ] Add location final definition of production ready.
     - Define the complete production-ready checklist for the Locations tab.
     - Include implemented routes, tests, migrations, route docs, permissions, audit, monitoring, rollback, geocode behavior, privacy review, QA, signoff, and no demo data.
     - Block production release until every required item is complete.
     - Store final signoff evidence.
 
-65. [ ] Consolidate overlapping Location tasks before implementation.
+62. [ ] Consolidate overlapping Location tasks before implementation.
     - Review all Location tasks for duplicate or overlapping scope.
     - Merge repeated requirements without losing acceptance criteria.
     - Preserve route, permission, audit, testing, geocode, geofence, data quality, and production-readiness requirements.

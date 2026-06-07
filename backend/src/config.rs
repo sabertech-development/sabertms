@@ -16,6 +16,7 @@ pub struct AppConfig {
     pub stloads_secret_ref: Option<String>,
     pub stloads_provider_enabled: bool,
     pub operations_freeze_mode: bool,
+    pub google_maps_api_key: Option<String>,
     pub code_engine_app_name: Option<String>,
     pub code_engine_project: Option<String>,
     pub code_engine_region: Option<String>,
@@ -83,6 +84,9 @@ impl AppConfig {
                     )
                 })
                 .unwrap_or(false),
+            google_maps_api_key: env::var("GOOGLE_MAPS_API_KEY")
+                .ok()
+                .and_then(optional_env_value),
             code_engine_app_name: env::var("CODE_ENGINE_APP_NAME")
                 .ok()
                 .and_then(optional_env_value),
@@ -339,6 +343,7 @@ mod tests {
             stloads_secret_ref: None,
             stloads_provider_enabled: true,
             operations_freeze_mode: false,
+            google_maps_api_key: None,
             code_engine_app_name: None,
             code_engine_project: None,
             code_engine_region: None,
@@ -395,6 +400,17 @@ mod tests {
     }
 
     #[test]
+    fn reads_google_maps_api_key_from_env_without_requiring_source_control_secret() {
+        env::set_var("GOOGLE_MAPS_API_KEY", "test-key");
+
+        let config = AppConfig::from_env();
+
+        env::remove_var("GOOGLE_MAPS_API_KEY");
+
+        assert_eq!(config.google_maps_api_key.as_deref(), Some("test-key"));
+    }
+
+    #[test]
     fn dashboard_startup_validation_accepts_required_production_config() {
         let config = AppConfig {
             bind_addr: SocketAddr::from(([0, 0, 0, 0], 8080)),
@@ -409,6 +425,7 @@ mod tests {
             stloads_secret_ref: Some("sabertms-stloads-api-key".to_string()),
             stloads_provider_enabled: true,
             operations_freeze_mode: false,
+            google_maps_api_key: None,
             code_engine_app_name: Some("sabertms".to_string()),
             code_engine_project: Some("atmp-os".to_string()),
             code_engine_region: Some("us-south".to_string()),
@@ -433,6 +450,7 @@ mod tests {
             stloads_secret_ref: None,
             stloads_provider_enabled: true,
             operations_freeze_mode: false,
+            google_maps_api_key: None,
             code_engine_app_name: None,
             code_engine_project: None,
             code_engine_region: None,
@@ -475,6 +493,7 @@ mod tests {
             stloads_secret_ref: Some("sabertms-stloads-api-key".to_string()),
             stloads_provider_enabled: true,
             operations_freeze_mode: false,
+            google_maps_api_key: None,
             code_engine_app_name: Some("sabertms".to_string()),
             code_engine_project: Some("atmp-os".to_string()),
             code_engine_region: Some("us-south".to_string()),
@@ -499,6 +518,7 @@ mod tests {
             stloads_secret_ref: None,
             stloads_provider_enabled: true,
             operations_freeze_mode: false,
+            google_maps_api_key: None,
             code_engine_app_name: None,
             code_engine_project: None,
             code_engine_region: None,
@@ -546,6 +566,7 @@ mod tests {
             stloads_secret_ref: Some("secret_value=raw-stloads".to_string()),
             stloads_provider_enabled: true,
             operations_freeze_mode: false,
+            google_maps_api_key: None,
             code_engine_app_name: Some("sabertms".to_string()),
             code_engine_project: Some("atmp-os".to_string()),
             code_engine_region: Some("us-south".to_string()),

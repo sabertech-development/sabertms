@@ -102,6 +102,31 @@ const COLUMNS: &[&str] = &[
     "Risk",
     "Owner",
 ];
+const LOCATION_INSPECTOR_SECTION_TITLES: &[&str] = &[
+    "Profile",
+    "Address",
+    "Contacts",
+    "Hours",
+    "Calendar",
+    "Appointments",
+    "Access",
+    "Geofence",
+    "Loads",
+    "Customers",
+    "Carriers",
+    "Documents",
+    "Tasks",
+    "Activity",
+    "Audit",
+];
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationInspectorSection {
+    title: &'static str,
+    rows: Vec<(String, String)>,
+    links: Vec<(String, String)>,
+}
+
 fn location_default_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -651,10 +676,18 @@ pub fn LocationsPage() -> impl IntoView {
                         }
                     }
                 }
-                Ok(_) | Err(_) => {
-                    state.try_set(LocationShellState::Error(
-                        "Locations unavailable.".to_string(),
-                    ));
+                Ok(response) => {
+                    let status = response.status();
+                    let api_error = response.json::<LocationApiError>().await.ok();
+                    state.try_set(LocationShellState::Error(location_list_error_message(
+                        status,
+                        api_error.as_ref(),
+                    )));
+                }
+                Err(_) => {
+                    state.try_set(LocationShellState::Error(location_list_error_message(
+                        0, None,
+                    )));
                 }
             }
         });
@@ -1088,7 +1121,12 @@ pub fn LocationDetailPage() -> impl IntoView {
                     if status == 401 || status == 403 {
                         auth_navigate("/login", Default::default());
                     } else {
-                        error.set(Some(detail_error_message(status, "Location")));
+                        let api_error = response.json::<LocationApiError>().await.ok();
+                        error.set(Some(detail_error_message_with_api_error(
+                            status,
+                            "Location",
+                            api_error.as_ref(),
+                        )));
                     }
                 }
                 Err(_) => error.set(Some("Location unavailable".to_string())),
@@ -1139,11 +1177,57 @@ pub fn LocationDetailPage() -> impl IntoView {
 }
 
 fn detail_error_message(status: u16, label: &str) -> String {
-    if status == 404 {
+    detail_error_message_with_api_error(status, label, None)
+}
+
+fn detail_error_message_with_api_error(
+    status: u16,
+    label: &str,
+    error: Option<&LocationApiError>,
+) -> String {
+    let message = if status == 404 || error.map(|error| error.error.as_str()) == Some("not_found") {
         format!("{label} not found")
     } else {
         format!("{label} unavailable")
+    };
+
+    location_error_with_reference(message, error)
+}
+
+fn location_list_error_message(status: u16, error: Option<&LocationApiError>) -> String {
+    let message = if status == 404 || error.map(|error| error.error.as_str()) == Some("not_found") {
+        "Locations not found.".to_string()
+    } else if status == 401 || status == 403 {
+        "Location access denied.".to_string()
+    } else {
+        "Locations unavailable.".to_string()
+    };
+
+    location_error_with_reference(message, error)
+}
+
+fn location_error_with_reference(message: String, error: Option<&LocationApiError>) -> String {
+    if let Some(correlation_id) = error.and_then(|error| {
+        error
+            .correlation_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| location_safe_error_reference(value))
+    }) {
+        format!("{message} Ref {correlation_id}")
+    } else {
+        message
     }
+}
+
+fn location_safe_error_reference(value: &str) -> bool {
+    let lowered = value.to_ascii_lowercase();
+    !value.is_empty()
+        && value.chars().count() <= 128
+        && !lowered.contains("password")
+        && !lowered.contains("secret")
+        && !lowered.contains("token")
+        && !lowered.contains("authorization")
 }
 
 fn optional_value(value: Option<String>) -> String {
@@ -1265,17 +1349,29 @@ fn location_inspector_panel(selected: Option<&LocationRow>, permissions: &[Strin
                 <p class="eyebrow">"Inspector"</p>
                 <h2>{location.name.clone()}</h2>
             </div>
-            <dl class="inspector-list">
-                {location_profile_rows(location, permissions).into_iter().map(|(label, value)| view! {
-                    <div>
-                        <dt>{label}</dt>
-                        <dd>{value}</dd>
-                    </div>
-                }).collect_view()}
-            </dl>
-            <div class="related-links">
-                {location_profile_links(location, permissions).into_iter().map(|(label, href)| view! {
-                    <a href=href>{label}</a>
+            <div class="inspector-sections" data-scroll-preserve="locations-inspector">
+                {location_inspector_sections(location, permissions).into_iter().map(|section| {
+                    let section_id = format!("location-inspector-{}", section.title.to_ascii_lowercase().replace(' ', "-"));
+                    view! {
+                        <section id=section_id class="inspector-section">
+                            <h3>{section.title}</h3>
+                            <dl class="inspector-list">
+                                {section.rows.into_iter().map(|(label, value)| view! {
+                                    <div>
+                                        <dt>{label}</dt>
+                                        <dd>{value}</dd>
+                                    </div>
+                                }).collect_view()}
+                            </dl>
+                            {(!section.links.is_empty()).then(|| view! {
+                                <div class="related-links">
+                                    {section.links.into_iter().map(|(label, href)| view! {
+                                        <a href=href>{label}</a>
+                                    }).collect_view()}
+                                </div>
+                            })}
+                        </section>
+                    }
                 }).collect_view()}
             </div>
         }
@@ -1370,6 +1466,250 @@ fn location_profile_rows(location: &LocationRow, permissions: &[String]) -> Vec<
                 &format!("Updated {}", compact_date(&location.updated_at)),
             ),
         ),
+    ]
+}
+
+fn location_inspector_sections(
+    location: &LocationRow,
+    permissions: &[String],
+) -> Vec<LocationInspectorSection> {
+    let links = location_profile_links(location, permissions);
+    let link_for = |label: &str| {
+        links
+            .iter()
+            .find(|(candidate, _)| candidate == label)
+            .cloned()
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+
+    vec![
+        LocationInspectorSection {
+            title: "Profile",
+            rows: vec![
+                ("Facility".to_string(), location.name.clone()),
+                (
+                    "Legal/entity".to_string(),
+                    optional_value(location.legal_name.clone()),
+                ),
+                (
+                    "Type".to_string(),
+                    optional_value(location.location_type.clone()),
+                ),
+                (
+                    "Status".to_string(),
+                    optional_value(location.status.clone()),
+                ),
+                ("Owner".to_string(), optional_value(location.owner.clone())),
+                (
+                    "Risk".to_string(),
+                    optional_value(location.risk_flags.clone()),
+                ),
+            ],
+            links: Vec::new(),
+        },
+        LocationInspectorSection {
+            title: "Address",
+            rows: vec![
+                ("Address".to_string(), location_profile_address(location)),
+                ("City".to_string(), optional_value(location.city.clone())),
+                ("State".to_string(), optional_value(location.state.clone())),
+                (
+                    "Postal".to_string(),
+                    optional_value(location.postal_code.clone()),
+                ),
+                ("Country".to_string(), location.country.clone()),
+                (
+                    "Timezone".to_string(),
+                    optional_value(location.timezone.clone()),
+                ),
+                (
+                    "Geocode".to_string(),
+                    optional_value(location.geocode_state.clone()),
+                ),
+                (
+                    "Coordinates".to_string(),
+                    location_precise_coordinates_value(
+                        location.precise_coordinates.clone(),
+                        permissions,
+                    ),
+                ),
+            ],
+            links: Vec::new(),
+        },
+        LocationInspectorSection {
+            title: "Contacts",
+            rows: vec![
+                (
+                    "Primary".to_string(),
+                    optional_value(location.primary_contact.clone()),
+                ),
+                (
+                    "After-hours".to_string(),
+                    optional_value(location.after_hours_contact.clone()),
+                ),
+            ],
+            links: link_for("Contacts"),
+        },
+        LocationInspectorSection {
+            title: "Hours",
+            rows: vec![(
+                "Status".to_string(),
+                optional_value(location.hours_status.clone()),
+            )],
+            links: link_for("Hours"),
+        },
+        LocationInspectorSection {
+            title: "Calendar",
+            rows: vec![(
+                "Setup".to_string(),
+                optional_or(
+                    location.hours_status.clone(),
+                    &format!("Updated {}", compact_date(&location.updated_at)),
+                ),
+            )],
+            links: Vec::new(),
+        },
+        LocationInspectorSection {
+            title: "Appointments",
+            rows: vec![(
+                "Required".to_string(),
+                match location.appointment_required {
+                    Some(true) => "Required".to_string(),
+                    Some(false) => "Not required".to_string(),
+                    None => "-".to_string(),
+                },
+            )],
+            links: link_for("Appointments"),
+        },
+        LocationInspectorSection {
+            title: "Access",
+            rows: vec![(
+                "Dock restrictions".to_string(),
+                optional_value(location.dock_restrictions.clone()),
+            )],
+            links: link_for("Access"),
+        },
+        LocationInspectorSection {
+            title: "Geofence",
+            rows: vec![
+                (
+                    "Status".to_string(),
+                    optional_value(location.geofence_status.clone()),
+                ),
+                (
+                    "Radius".to_string(),
+                    optional_value(location.geofence_radius.clone()),
+                ),
+                (
+                    "Coordinates".to_string(),
+                    location_precise_coordinates_value(
+                        location.precise_coordinates.clone(),
+                        permissions,
+                    ),
+                ),
+            ],
+            links: link_for("Geofence"),
+        },
+        LocationInspectorSection {
+            title: "Loads",
+            rows: vec![
+                (
+                    "Last load".to_string(),
+                    optional_value(location.last_load.clone()),
+                ),
+                (
+                    "Open loads".to_string(),
+                    location
+                        .open_loads
+                        .map(|count| count.to_string())
+                        .unwrap_or_else(|| "-".to_string()),
+                ),
+            ],
+            links: link_for("Loads"),
+        },
+        LocationInspectorSection {
+            title: "Customers",
+            rows: vec![(
+                "Linked".to_string(),
+                optional_or(
+                    location.linked_customers.clone(),
+                    &optional_value(location.linked_customer.clone()),
+                ),
+            )],
+            links: link_for("Customers"),
+        },
+        LocationInspectorSection {
+            title: "Carriers",
+            rows: vec![(
+                "Linked".to_string(),
+                optional_or(
+                    location.linked_carriers.clone(),
+                    &optional_value(location.linked_carrier.clone()),
+                ),
+            )],
+            links: link_for("Carriers"),
+        },
+        LocationInspectorSection {
+            title: "Documents",
+            rows: vec![(
+                "Route".to_string(),
+                format!(
+                    "/documents?location={}",
+                    location_url_component(&location.name)
+                ),
+            )],
+            links: link_for("Documents"),
+        },
+        LocationInspectorSection {
+            title: "Tasks",
+            rows: vec![
+                (
+                    "Open tasks".to_string(),
+                    location
+                        .open_task_count
+                        .map(|count| count.to_string())
+                        .unwrap_or_else(|| "-".to_string()),
+                ),
+                (
+                    "Task route".to_string(),
+                    optional_value(location.tasks_route.clone()),
+                ),
+            ],
+            links: link_for("Tasks"),
+        },
+        LocationInspectorSection {
+            title: "Activity",
+            rows: vec![
+                ("Notes".to_string(), optional_value(location.notes.clone())),
+                (
+                    "Dispatch".to_string(),
+                    optional_value(location.dispatch_instructions.clone()),
+                ),
+                (
+                    "Restricted instructions".to_string(),
+                    location_restricted_instruction_value(
+                        location.restricted_instructions.clone(),
+                        permissions,
+                    ),
+                ),
+            ],
+            links: link_for("Restricted"),
+        },
+        LocationInspectorSection {
+            title: "Audit",
+            rows: vec![
+                (
+                    "Summary".to_string(),
+                    optional_or(
+                        location.audit_summary.clone(),
+                        &format!("Updated {}", compact_date(&location.updated_at)),
+                    ),
+                ),
+                ("Updated".to_string(), compact_date(&location.updated_at)),
+            ],
+            links: link_for("Audit"),
+        },
     ]
 }
 
@@ -2590,6 +2930,105 @@ mod tests {
     }
 
     #[test]
+    fn location_inspector_sections_cover_required_dense_sections() {
+        let source = include_str!("locations.rs");
+        let location = location_profile_fixture();
+        let sections = location_inspector_sections(
+            &location,
+            &[
+                LOCATION_PERMISSION_READ.to_string(),
+                LOCATION_PERMISSION_UPDATE.to_string(),
+                LOCATION_PERMISSION_CONTACT.to_string(),
+                LOCATION_PERMISSION_HOURS.to_string(),
+                LOCATION_PERMISSION_APPOINTMENT.to_string(),
+                LOCATION_PERMISSION_ACCESS.to_string(),
+                LOCATION_PERMISSION_GEOFENCE.to_string(),
+                LOCATION_PERMISSION_RESTRICTED_INSTRUCTIONS.to_string(),
+            ],
+        );
+        let titles = sections
+            .iter()
+            .map(|section| section.title)
+            .collect::<Vec<_>>();
+
+        assert_eq!(titles, LOCATION_INSPECTOR_SECTION_TITLES);
+        assert!(source.contains("class=\"inspector-sections\""));
+        assert!(source.contains("data-scroll-preserve=\"locations-inspector\""));
+        assert!(source.contains("class=\"inspector-section\""));
+        assert!(!source.contains("class=\"card inspector-section\""));
+
+        for section in &sections {
+            assert!(
+                !section.rows.is_empty(),
+                "inspector section should stay scannable: {}",
+                section.title
+            );
+        }
+
+        let contacts = sections
+            .iter()
+            .find(|section| section.title == "Contacts")
+            .expect("contacts section");
+        assert!(contacts
+            .rows
+            .contains(&("Primary".to_string(), "Dock desk".to_string())));
+        assert!(contacts.links.iter().any(|(label, _)| label == "Contacts"));
+
+        let geofence = sections
+            .iter()
+            .find(|section| section.title == "Geofence")
+            .expect("geofence section");
+        assert!(geofence
+            .rows
+            .contains(&("Coordinates".to_string(), "32.7767,-96.7970".to_string())));
+
+        let tasks = sections
+            .iter()
+            .find(|section| section.title == "Tasks")
+            .expect("tasks section");
+        assert!(tasks
+            .rows
+            .contains(&("Open tasks".to_string(), "2".to_string())));
+
+        let activity = sections
+            .iter()
+            .find(|section| section.title == "Activity")
+            .expect("activity section");
+        assert!(activity.rows.contains(&(
+            "Restricted instructions".to_string(),
+            "Gate code in credential vault".to_string()
+        )));
+    }
+
+    #[test]
+    fn location_inspector_sections_redact_sensitive_fields_without_permission() {
+        let location = location_profile_fixture();
+        let sections =
+            location_inspector_sections(&location, &[LOCATION_PERMISSION_READ.to_string()]);
+
+        let address = sections
+            .iter()
+            .find(|section| section.title == "Address")
+            .expect("address section");
+        assert!(address
+            .rows
+            .contains(&("Coordinates".to_string(), "Restricted".to_string())));
+
+        let activity = sections
+            .iter()
+            .find(|section| section.title == "Activity")
+            .expect("activity section");
+        assert!(activity.rows.contains(&(
+            "Restricted instructions".to_string(),
+            "Restricted".to_string()
+        )));
+        assert!(!activity
+            .links
+            .iter()
+            .any(|(label, _)| label == "Restricted"));
+    }
+
+    #[test]
     fn location_profile_links_cover_related_workflows() {
         let location = location_profile_fixture();
         let links = location_profile_links(
@@ -2727,6 +3166,42 @@ mod tests {
             detail_error_message(500, "Location"),
             "Location unavailable"
         );
+    }
+
+    #[test]
+    fn location_error_messages_are_terse_correlated_and_redacted() {
+        let api_error = LocationApiError {
+            error: "location_detail_query_failed".to_string(),
+            message: Some("Service unavailable.".to_string()),
+            correlation_id: Some("corr-123".to_string()),
+            retryable: Some(false),
+        };
+        let secret_error = LocationApiError {
+            error: "location_query_failed".to_string(),
+            message: Some("Service unavailable.".to_string()),
+            correlation_id: Some("secret-token-value".to_string()),
+            retryable: Some(false),
+        };
+
+        assert_eq!(
+            detail_error_message_with_api_error(500, "Location", Some(&api_error)),
+            "Location unavailable Ref corr-123"
+        );
+        assert_eq!(
+            location_list_error_message(500, Some(&api_error)),
+            "Locations unavailable. Ref corr-123"
+        );
+        assert_eq!(
+            location_list_error_message(403, Some(&api_error)),
+            "Location access denied. Ref corr-123"
+        );
+        assert_eq!(
+            location_list_error_message(500, Some(&secret_error)),
+            "Locations unavailable."
+        );
+        assert!(!location_safe_error_reference("password-reset-1"));
+        assert!(!location_safe_error_reference("authorization-header"));
+        assert!(location_safe_error_reference("ops-correlation-1"));
     }
 
     fn location_profile_fixture() -> LocationRow {

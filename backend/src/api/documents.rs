@@ -24551,6 +24551,135 @@ mod tests {
     }
 
     #[test]
+    fn documents_production_planning_contract_is_documented_and_route_backed() {
+        let routes = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+
+        assert!(routes.contains("documents production planning contract"));
+
+        for route in [
+            "get /api/documents",
+            "post /api/documents",
+            "post /api/documents/email/ingest",
+            "post /api/documents/stloads/sync",
+            "post /api/documents/billing/handoff",
+            "post /api/documents/compliance/handoff",
+            "post /api/documents/export",
+            "post /api/documents/bulk",
+            "post /api/documents/duplicates/validate",
+            "post /api/documents/requests",
+            "get /api/documents/requests/:request_id",
+            "post /api/documents/requests/:request_id/reminders",
+            "post /api/documents/requests/:request_id/documents",
+            "get /api/documents/:id",
+            "post /api/documents/:id/duplicates/mark",
+            "post /api/documents/:id/archive",
+            "post /api/documents/:id/delete",
+            "post /api/documents/:id/purge",
+            "post /api/documents/:id/restore",
+            "post /api/documents/:id/download",
+            "get /api/documents/:id/preview",
+            "post /api/documents/:id/review",
+            "get /api/documents/:id/visibility",
+            "put /api/documents/:id/visibility",
+            "get /api/documents/:id/review-assignment",
+            "put /api/documents/:id/review-assignment",
+            "get /api/documents/:id/matching-confidence",
+            "put /api/documents/:id/matching-confidence",
+            "get /api/documents/:id/matching-conflicts",
+            "post /api/documents/:id/matching-conflicts/resolve",
+            "get /api/documents/:id/notes",
+            "post /api/documents/:id/notes",
+            "patch /api/documents/:id/notes/:note_id",
+            "delete /api/documents/:id/notes/:note_id",
+            "get /api/documents/:id/audit",
+            "post /api/documents/:id/links",
+            "delete /api/documents/:id/links/:link_id",
+            "get /api/documents/:id/expiration",
+            "post /api/documents/:id/expiration",
+            "get /api/documents/:id/retention",
+            "post /api/documents/:id/retention",
+            "get /api/documents/:id/legal-hold",
+            "put /api/documents/:id/legal-hold",
+            "get /api/documents/:id/versions",
+            "post /api/documents/:id/versions",
+            "get /api/documents/:id/versions/:version_id",
+            "get /api/documents/:id/corrections",
+            "post /api/documents/:id/corrections",
+            "get /api/documents/:id/text",
+            "post /api/documents/:id/text/extract",
+        ] {
+            assert!(
+                routes.contains(route),
+                "documents planning missing route {route}"
+            );
+        }
+
+        for frontend_contract in [
+            "documents library",
+            "upload",
+            "email ingest",
+            "stloads sync",
+            "billing handoff",
+            "compliance handoff",
+            "duplicate validation",
+            "document requests",
+            "reminders",
+            "detail inspector",
+            "preview",
+            "download intent",
+            "review",
+            "notes",
+            "audit",
+            "links",
+            "expiration",
+            "retention",
+            "legal hold",
+            "versions",
+            "corrections",
+            "ocr/text extraction",
+            "matching confidence",
+            "matching conflicts",
+            "visibility",
+            "review assignment",
+            "empty/loading/error/degraded/permission states",
+            "no hardcoded document rows",
+        ] {
+            assert!(
+                routes.contains(frontend_contract),
+                "documents planning missing frontend contract {frontend_contract}"
+            );
+        }
+
+        for requirement in [
+            "approved content types",
+            "max file size",
+            "tenant-scoped storage keys",
+            "signed url policy",
+            "encryption",
+            "virus scan state",
+            "append-only originals",
+            "version handling",
+            "download/review blocks until clean scan",
+            "links to supported records",
+            "chain of custody",
+            "immutable original hash",
+            "legal-hold destructive-action blocks",
+            "export redaction",
+            "restore drill",
+            "production readiness review",
+            "company scope",
+            "csrf",
+            "idempotency",
+            "route-owned audit evidence",
+        ] {
+            assert!(
+                routes.contains(requirement),
+                "documents planning missing requirement {requirement}"
+            );
+        }
+    }
+
+    #[test]
     fn document_intake_inbox_preserves_source_sender_and_routes_unmatched_to_review() {
         let now = Utc.with_ymd_and_hms(2026, 6, 1, 17, 0, 0).unwrap();
         let email_document = DocumentRecord {

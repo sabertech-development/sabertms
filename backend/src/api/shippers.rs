@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 use axum::{
     body::{to_bytes, Body},
@@ -72,6 +75,67 @@ const SHIPPER_AUDIT_MUTATION_ROUTES: &[&str] = &[
     "PUT /api/shippers/:id/documents",
     "PUT /api/shippers/:id/load-defaults",
     "PUT /api/shippers/:id/required-reference-rules",
+    "POST /api/shippers/:id/contacts",
+    "PATCH /api/shippers/:id/contacts/:contact_id",
+];
+const SHIPPER_MONITORING_ROUTES: &[&str] = &[
+    "GET /api/shippers",
+    "POST /api/shippers",
+    "GET /api/shippers/export",
+    "POST /api/shippers/import",
+    "POST /api/shippers/import/validate",
+    "GET /api/shippers/:id",
+    "PATCH /api/shippers/:id",
+    "GET /api/shippers/:id/locations",
+    "POST /api/shippers/:id/locations",
+    "PATCH /api/shippers/:id/locations/:location_id",
+    "GET /api/shippers/:id/geofences",
+    "PUT /api/shippers/:id/geofences",
+    "GET /api/shippers/:id/check-ins",
+    "POST /api/shippers/:id/check-ins",
+    "PATCH /api/shippers/:id/check-ins/:check_in_id",
+    "GET /api/shippers/:id/load-history",
+    "GET /api/shippers/:id/open-loads",
+    "GET /api/shippers/:id/performance",
+    "GET /api/shippers/:id/detention-analytics",
+    "GET /api/shippers/:id/missed-pickups",
+    "GET /api/shippers/:id/risk-flags",
+    "GET /api/shippers/:id/data-quality",
+    "GET /api/shippers/:id/block",
+    "POST /api/shippers/:id/block",
+    "POST /api/shippers/:id/block/restore",
+    "GET /api/shippers/:id/needs-review",
+    "POST /api/shippers/:id/needs-review",
+    "POST /api/shippers/:id/needs-review/complete",
+    "GET /api/shippers/:id/archive",
+    "POST /api/shippers/:id/archive",
+    "POST /api/shippers/:id/archive/restore",
+    "GET /api/shippers/:id/duplicate-candidates",
+    "POST /api/shippers/:id/duplicate-review",
+    "POST /api/shippers/:id/merge",
+    "GET /api/shippers/:id/tasks",
+    "POST /api/shippers/:id/tasks",
+    "GET /api/shippers/:id/pickup-rules",
+    "PUT /api/shippers/:id/pickup-rules",
+    "GET /api/shippers/:id/appointment-rules",
+    "PUT /api/shippers/:id/appointment-rules",
+    "GET /api/shippers/:id/access-rules",
+    "PUT /api/shippers/:id/access-rules",
+    "GET /api/shippers/:id/restricted-instructions",
+    "PUT /api/shippers/:id/restricted-instructions",
+    "GET /api/shippers/:id/commodity-rules",
+    "PUT /api/shippers/:id/commodity-rules",
+    "GET /api/shippers/:id/packaging-rules",
+    "PUT /api/shippers/:id/packaging-rules",
+    "GET /api/shippers/:id/document-requirements",
+    "PUT /api/shippers/:id/document-requirements",
+    "GET /api/shippers/:id/documents",
+    "PUT /api/shippers/:id/documents",
+    "GET /api/shippers/:id/load-defaults",
+    "PUT /api/shippers/:id/load-defaults",
+    "GET /api/shippers/:id/required-reference-rules",
+    "PUT /api/shippers/:id/required-reference-rules",
+    "GET /api/shippers/:id/contacts",
     "POST /api/shippers/:id/contacts",
     "PATCH /api/shippers/:id/contacts/:contact_id",
 ];
@@ -1981,6 +2045,76 @@ struct ShipperIdempotencyStoredResponse {
     http_status: Option<i32>,
 }
 
+struct ShipperMetricContract {
+    name: &'static str,
+    description: &'static str,
+    unit: &'static str,
+    threshold: &'static str,
+    runbook_anchor: &'static str,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct ShipperMonitoringAlertPolicy {
+    signal: &'static str,
+    metric: &'static str,
+    owner: &'static str,
+    severity: &'static str,
+    threshold: &'static str,
+    response_steps: &'static [&'static str],
+    routes: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShipperPerformanceBudget {
+    budget_key: &'static str,
+    route: &'static str,
+    operation: &'static str,
+    surface: &'static str,
+    p95_ms: u16,
+    p99_ms: u16,
+    expected_record_volume: &'static str,
+    query_plan_required: bool,
+    block_release_when_budget_missed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShipperQueryPlanVerification {
+    budget_key: &'static str,
+    route: &'static str,
+    verification: &'static str,
+    expected_plan: &'static str,
+    required_indexes: &'static [&'static str],
+    max_rows_examined: &'static str,
+    explain_required: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShipperPerformanceReleaseBlocker {
+    budget_key: &'static str,
+    owner: &'static str,
+    condition: &'static str,
+    response: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShipperPerformanceBudgetEvidence {
+    budget_key: &'static str,
+    measured_p95_ms: u16,
+    measured_p99_ms: u16,
+    query_plan_verified: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct ShipperMetricSample {
+    name: String,
+    route: String,
+    operation: String,
+    company: Option<String>,
+    value: i64,
+    unit: String,
+    tags: Value,
+}
+
 tokio::task_local! {
     static SHIPPER_AUDIT_IDEMPOTENCY_KEY: Option<String>;
 }
@@ -1991,6 +2125,781 @@ fn shipper_api_error(headers: &HeaderMap, status: StatusCode, code: &'static str
         code,
         correlation_id_from_headers(headers).as_deref(),
     )
+}
+
+fn shipper_metric_contract() -> &'static [ShipperMetricContract] {
+    &[
+        ShipperMetricContract {
+            name: "shippers_list_query_latency_ms",
+            description: "Shipper directory query latency.",
+            unit: "milliseconds",
+            threshold: "warn at p95 > 750ms for 10 minutes; critical at p95 > 1500ms for 5 minutes",
+            runbook_anchor: "slow-shipper-list-queries",
+        },
+        ShipperMetricContract {
+            name: "shippers_detail_query_latency_ms",
+            description: "Shipper detail, inspector section, and child-read hydration latency.",
+            unit: "milliseconds",
+            threshold: "warn at p95 > 1000ms for 10 minutes; critical at p95 > 2000ms for 5 minutes",
+            runbook_anchor: "slow-shipper-detail-queries",
+        },
+        ShipperMetricContract {
+            name: "shippers_mutation_failures_total",
+            description: "Failed Shipper create, edit, workflow, child-record, and rules mutations.",
+            unit: "count",
+            threshold: "warn at 5 failed Shipper mutations in 10 minutes; critical at 15 in 10 minutes or 5xx over 2% for 5 minutes",
+            runbook_anchor: "shipper-mutation-failures",
+        },
+        ShipperMetricContract {
+            name: "shippers_export_rows_total",
+            description: "Rows returned by successful Shipper exports.",
+            unit: "count",
+            threshold: "warn when repeated exports exceed 5000 rows in 30 minutes; critical when export volume saturates API resources",
+            runbook_anchor: "shipper-export-volume",
+        },
+        ShipperMetricContract {
+            name: "shippers_import_failures_total",
+            description: "Failed Shipper import validation and execution attempts.",
+            unit: "count",
+            threshold: "warn at 3 failed imports in 30 minutes; critical at 10 failed imports in 30 minutes",
+            runbook_anchor: "shipper-import-failures",
+        },
+        ShipperMetricContract {
+            name: "shippers_duplicate_detections_total",
+            description: "Duplicate Shipper detections from duplicate review, merge, and list risk evidence.",
+            unit: "count",
+            threshold: "warn when duplicate detections exceed 10 in 30 minutes; critical above 25 in 30 minutes",
+            runbook_anchor: "shipper-duplicate-spike",
+        },
+        ShipperMetricContract {
+            name: "shippers_blocked_total",
+            description: "Blocked Shippers visible in list/detail/workflow evidence.",
+            unit: "count",
+            threshold: "warn when blocked Shippers increase by 10 in 15 minutes; critical when active pickup use is impacted",
+            runbook_anchor: "blocked-shipper-spike",
+        },
+        ShipperMetricContract {
+            name: "shippers_pickup_rule_blockers_total",
+            description: "Shippers with pickup setup or pickup rule blockers.",
+            unit: "count",
+            threshold: "warn when pickup blockers exceed 10 for 15 minutes; critical above 25 or when new pickup use is blocked",
+            runbook_anchor: "shipper-pickup-rule-blockers",
+        },
+        ShipperMetricContract {
+            name: "shippers_data_quality_issues_total",
+            description: "Shipper profile, location, geofence, document, and setup data quality issues.",
+            unit: "count",
+            threshold: "warn when data quality issues exceed 15 for 15 minutes; critical above 50 or when onboarding is blocked",
+            runbook_anchor: "shipper-data-quality-issues",
+        },
+    ]
+}
+
+fn shipper_monitoring_alert_policy() -> &'static [ShipperMonitoringAlertPolicy] {
+    &[
+        ShipperMonitoringAlertPolicy {
+            signal: "high_error_rate",
+            metric: "shippers_mutation_failures_total",
+            owner: "backend owner",
+            severity: "critical",
+            threshold: "15 failed Shipper mutations in 10 minutes or Shipper route 5xx over 2% for 5 minutes",
+            response_steps: &[
+                "Check Shipper create, edit, child-record, workflow, idempotency, CSRF, permission, and audit-write failures by route and company.",
+                "Confirm database availability, recent migrations, route-level stable errors, and whether retries are safe before operators repeat mutations.",
+                "Open an incident when failures affect onboarding, pickup use, imports, or restricted-instruction edits.",
+            ],
+            routes: &[
+                "POST /api/shippers",
+                "PATCH /api/shippers/:id",
+                "POST /api/shippers/:id/locations",
+                "PATCH /api/shippers/:id/locations/:location_id",
+                "POST /api/shippers/:id/block",
+                "POST /api/shippers/:id/archive",
+                "POST /api/shippers/:id/merge",
+                "POST /api/shippers/:id/contacts",
+                "PATCH /api/shippers/:id/contacts/:contact_id",
+            ],
+        },
+        ShipperMonitoringAlertPolicy {
+            signal: "slow_queries",
+            metric: "shippers_list_query_latency_ms",
+            owner: "database owner",
+            severity: "high",
+            threshold: "list p95 over 750ms for 10 minutes, detail p95 over 1000ms for 10 minutes, or either critical threshold for 5 minutes",
+            response_steps: &[
+                "Review Shipper list, detail, child-section, export, and import validation latency by company and route.",
+                "Check broad filters, pagination, query plans, missing indexes, database locks, Code Engine CPU, and detail hydration fan-out.",
+                "Ask operators to narrow exports or filters while database remediation is in progress.",
+            ],
+            routes: &[
+                "GET /api/shippers",
+                "GET /api/shippers/:id",
+                "GET /api/shippers/:id/locations",
+                "GET /api/shippers/:id/pickup-rules",
+                "GET /api/shippers/:id/access-rules",
+                "GET /api/shippers/:id/commodity-rules",
+                "GET /api/shippers/:id/document-requirements",
+                "GET /api/shippers/:id/load-defaults",
+                "GET /api/shippers/export",
+            ],
+        },
+        ShipperMonitoringAlertPolicy {
+            signal: "failed_imports",
+            metric: "shippers_import_failures_total",
+            owner: "operations owner",
+            severity: "high",
+            threshold: "3 failed imports in 30 minutes warns; 10 failed imports in 30 minutes is critical",
+            response_steps: &[
+                "Check import validation errors, duplicate names, linked customer/location lookups, idempotency conflicts, and import audit writes.",
+                "Compare CSV headers and validation token reuse against the documented import contract before asking operators to retry.",
+            ],
+            routes: &[
+                "POST /api/shippers/import/validate",
+                "POST /api/shippers/import",
+            ],
+        },
+        ShipperMonitoringAlertPolicy {
+            signal: "failed_exports",
+            metric: "shippers_export_rows_total",
+            owner: "operations owner",
+            severity: "medium",
+            threshold: "3 failed exports in 30 minutes or repeated exports above 5000 rows in 30 minutes",
+            response_steps: &[
+                "Check export permissions, filters, row volume, CSV generation, redaction policy, browser download behavior, and export audit writes.",
+                "Confirm restricted contact, credential reference, instructions, and internal-note redaction before advising operators to rerun.",
+            ],
+            routes: &["GET /api/shippers/export"],
+        },
+        ShipperMonitoringAlertPolicy {
+            signal: "duplicate_spike",
+            metric: "shippers_duplicate_detections_total",
+            owner: "data stewardship owner",
+            severity: "medium",
+            threshold: "10 duplicate detections in 30 minutes warns; 25 in 30 minutes is critical",
+            response_steps: &[
+                "Review duplicate candidates, duplicate-review actions, merge attempts, import source files, and name normalization behavior.",
+                "Pause bulk merge/import activity when duplicates may be caused by upstream master-data drift.",
+            ],
+            routes: &[
+                "GET /api/shippers/:id/duplicate-candidates",
+                "POST /api/shippers/:id/duplicate-review",
+                "POST /api/shippers/:id/merge",
+                "POST /api/shippers/import",
+            ],
+        },
+        ShipperMonitoringAlertPolicy {
+            signal: "blocked_shipper_spike",
+            metric: "shippers_blocked_total",
+            owner: "operations owner",
+            severity: "high",
+            threshold: "blocked Shippers increase by 10 in 15 minutes or active pickup use is impacted",
+            response_steps: &[
+                "Review block reasons, status changes, owner queues, active pickup usage, restore attempts, and customer-facing impacts.",
+                "Confirm blocked Shippers are not being selected for new pickup use before releasing affected workflows.",
+            ],
+            routes: &[
+                "GET /api/shippers",
+                "GET /api/shippers/:id/block",
+                "POST /api/shippers/:id/block",
+                "POST /api/shippers/:id/block/restore",
+            ],
+        },
+        ShipperMonitoringAlertPolicy {
+            signal: "data_quality_issue_spike",
+            metric: "shippers_data_quality_issues_total",
+            owner: "data stewardship owner",
+            severity: "high",
+            threshold: "15 data quality issues for 15 minutes warns; 50 issues or blocked onboarding is critical",
+            response_steps: &[
+                "Review missing pickup locations, missing contacts, geofence state, document requirements, restricted instructions, and data-quality route output.",
+                "Prioritize onboarding and active pickup Shippers before lower-impact cleanup.",
+            ],
+            routes: &[
+                "GET /api/shippers/:id/data-quality",
+                "GET /api/shippers/:id/risk-flags",
+                "GET /api/shippers/:id/geofences",
+                "GET /api/shippers/:id/document-requirements",
+                "GET /api/shippers/:id/contacts",
+                "GET /api/shippers/:id/locations",
+            ],
+        },
+        ShipperMonitoringAlertPolicy {
+            signal: "missed_pickup_spike",
+            metric: "shippers_pickup_rule_blockers_total",
+            owner: "operations owner",
+            severity: "high",
+            threshold: "missed pickups or pickup blockers exceed 10 for 15 minutes, or 25 is critical",
+            response_steps: &[
+                "Review missed-pickup analytics, pickup rules, appointment rules, access rules, check-ins, detention analytics, and open pickup loads.",
+                "Confirm appointment windows, facility access, and driver-facing instructions before dispatching new pickups.",
+            ],
+            routes: &[
+                "GET /api/shippers/:id/missed-pickups",
+                "GET /api/shippers/:id/pickup-rules",
+                "PUT /api/shippers/:id/pickup-rules",
+                "GET /api/shippers/:id/appointment-rules",
+                "PUT /api/shippers/:id/appointment-rules",
+                "GET /api/shippers/:id/access-rules",
+                "PUT /api/shippers/:id/access-rules",
+                "GET /api/shippers/:id/check-ins",
+                "GET /api/shippers/:id/open-loads",
+            ],
+        },
+        ShipperMonitoringAlertPolicy {
+            signal: "cross_company_access_attempts",
+            metric: "shippers_mutation_failures_total",
+            owner: "security owner",
+            severity: "critical",
+            threshold: "5 unexpected not_found, forbidden, missing_company_scope, or cross-company validation failures per Shipper route in 10 minutes",
+            response_steps: &[
+                "Check auth session company scope, route permission checks, guessed ids, import linked-record ids, CSRF headers, and suspicious repeated 403/404 patterns.",
+                "Preserve correlation ids and audit evidence, then revoke or rotate access if tenant-boundary probing is suspected.",
+            ],
+            routes: &[
+                "GET /api/shippers/:id",
+                "PATCH /api/shippers/:id",
+                "POST /api/shippers/:id/locations",
+                "PATCH /api/shippers/:id/locations/:location_id",
+                "POST /api/shippers/import",
+                "POST /api/shippers/:id/merge",
+                "POST /api/shippers/:id/contacts",
+                "PATCH /api/shippers/:id/contacts/:contact_id",
+            ],
+        },
+    ]
+}
+
+fn shipper_monitoring_alerts_release_blocker(
+    policies: &[ShipperMonitoringAlertPolicy],
+) -> Option<String> {
+    for policy in policies {
+        if policy.owner.trim().is_empty() {
+            return Some("missing Shipper alert owner".to_string());
+        }
+        if policy.severity.trim().is_empty() {
+            return Some("missing Shipper alert severity".to_string());
+        }
+        if policy.threshold.trim().is_empty() {
+            return Some("missing Shipper alert threshold".to_string());
+        }
+        if policy.response_steps.is_empty()
+            || policy
+                .response_steps
+                .iter()
+                .any(|step| step.trim().is_empty())
+        {
+            return Some("missing Shipper alert response steps".to_string());
+        }
+        if policy.routes.is_empty() {
+            return Some("missing Shipper alert route coverage".to_string());
+        }
+    }
+
+    None
+}
+
+fn shipper_performance_budgets() -> &'static [ShipperPerformanceBudget] {
+    &[
+        ShipperPerformanceBudget {
+            budget_key: "list_shippers_budget",
+            route: "GET /api/shippers",
+            operation: "shipper_list",
+            surface: "Shipper directory default page",
+            p95_ms: 750,
+            p99_ms: 1500,
+            expected_record_volume:
+                "75,000 Shippers per company with 100-row pages and bounded workflow summaries",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        ShipperPerformanceBudget {
+            budget_key: "detail_shipper_budget",
+            route: "GET /api/shippers/:id",
+            operation: "shipper_detail",
+            surface: "Shipper detail and inspector hydration",
+            p95_ms: 1000,
+            p99_ms: 2000,
+            expected_record_volume: "75,000 Shippers per company with bounded contacts, locations, rules, load defaults, pickup history, performance, risk, and audit sections",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        ShipperPerformanceBudget {
+            budget_key: "filter_shippers_budget",
+            route: "GET /api/shippers?status=&linked_customer=&pickup_location=&appointment_required=&flag=&commodity_profile=&detention_risk=&owner=&sort=",
+            operation: "shipper_list",
+            surface: "Shipper filtered list, sorting, and search predicates",
+            p95_ms: 850,
+            p99_ms: 1700,
+            expected_record_volume: "75,000 Shippers per company, 250,000 customer links, 250,000 pickup locations, and bounded risk/performance summaries",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        ShipperPerformanceBudget {
+            budget_key: "pickup_history_budget",
+            route: "GET /api/shippers/:id/load-history",
+            operation: "shipper_load_history",
+            surface: "Shipper pickup history hydration",
+            p95_ms: 1200,
+            p99_ms: 2500,
+            expected_record_volume: "single Shipper with at most 10 newest pickup load history rows from company-scoped loads",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        ShipperPerformanceBudget {
+            budget_key: "performance_hydration_budget",
+            route: "GET /api/shippers/:id/performance",
+            operation: "shipper_performance",
+            surface: "Shipper performance and risk hydration",
+            p95_ms: 1200,
+            p99_ms: 2500,
+            expected_record_volume: "single Shipper with bounded performance snapshots, detention, missed-pickup, risk, and data-quality inputs",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        ShipperPerformanceBudget {
+            budget_key: "export_shippers_budget",
+            route: "GET /api/shippers/export",
+            operation: "shipper_export",
+            surface: "Shipper export",
+            p95_ms: 3000,
+            p99_ms: 6000,
+            expected_record_volume: "10,000 exported Shipper rows per approved export request with redaction and audit",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        ShipperPerformanceBudget {
+            budget_key: "import_validation_budget",
+            route: "POST /api/shippers/import/validate",
+            operation: "shipper_import_validate",
+            surface: "Shipper import validation",
+            p95_ms: 2500,
+            p99_ms: 5000,
+            expected_record_volume: "5,000 CSV rows per validation request with duplicate Shipper, Customer, and Location lookups",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        ShipperPerformanceBudget {
+            budget_key: "shipper_mutation_budget",
+            route: "POST/PATCH/PUT /api/shippers*",
+            operation: "shipper_mutation_routes",
+            surface: "Shipper create, update, workflow, child-record, rule, document, contact, and import mutations",
+            p95_ms: 1200,
+            p99_ms: 2500,
+            expected_record_volume: "single Shipper mutation with company-scoped preflight checks, idempotency, CSRF, audit, and bounded child-row updates",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+    ]
+}
+
+fn shipper_query_plan_verifications() -> &'static [ShipperQueryPlanVerification] {
+    &[
+        ShipperQueryPlanVerification {
+            budget_key: "list_shippers_budget",
+            route: "GET /api/shippers",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for default Shipper list with cursor pagination",
+            expected_plan: "company-scoped Shipper index scan with bounded 100-row page, lateral summaries, and no full tenant scan",
+            required_indexes: &[
+                "shippers_company_name_status_type_owner_idx",
+                "shippers_company_status_idx",
+                "shippers_company_updated_idx",
+                "shipper_customer_links_company_shipper_active_idx",
+                "shipper_pickup_locations_company_shipper_active_idx",
+            ],
+            max_rows_examined: "page size plus indexed child summaries, not full company tables",
+            explain_required: true,
+        },
+        ShipperQueryPlanVerification {
+            budget_key: "detail_shipper_budget",
+            route: "GET /api/shippers/:id",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for Shipper detail and inspector section hydration",
+            expected_plan: "Shipper id plus company point lookup and company-first child indexes for each bounded section",
+            required_indexes: &[
+                "shippers_pkey",
+                "shipper_pickup_locations_company_shipper_active_idx",
+                "shipper_pickup_rules_company_shipper_uidx",
+                "shipper_access_rules_company_shipper_uidx",
+                "shipper_document_requirements_company_shipper_uidx",
+                "shipper_audit_events_company_shipper_idx",
+            ],
+            max_rows_examined: "one Shipper row plus bounded child sections",
+            explain_required: true,
+        },
+        ShipperQueryPlanVerification {
+            budget_key: "filter_shippers_budget",
+            route: "GET /api/shippers?status=&linked_customer=&pickup_location=&appointment_required=&flag=&commodity_profile=&detention_risk=&owner=&sort=",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for each supported Shipper filter, flag, and sort shape",
+            expected_plan: "company-scoped filter indexes or selective child indexes before residual filtering and stable sort",
+            required_indexes: &[
+                "shippers_company_status_idx",
+                "shippers_company_owner_idx",
+                "shippers_company_name_status_type_owner_idx",
+                "shipper_customer_links_company_customer_active_idx",
+                "shipper_pickup_locations_company_location_idx",
+                "shipper_performance_snapshots_company_latest_idx",
+            ],
+            max_rows_examined: "selective company-scoped rows only, with bounded pagination",
+            explain_required: true,
+        },
+        ShipperQueryPlanVerification {
+            budget_key: "pickup_history_budget",
+            route: "GET /api/shippers/:id/load-history",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for newest pickup-history rows by company and Shipper",
+            expected_plan: "company and Shipper selective load pickup index with limit 10 and no historical full scan",
+            required_indexes: &[
+                "shipper_pickup_locations_company_shipper_active_idx",
+                "loads_query_company_origin_updated_idx",
+                "load_events_loads_query_pickup_idx",
+            ],
+            max_rows_examined: "newest matching pickup rows plus limit probe",
+            explain_required: true,
+        },
+        ShipperQueryPlanVerification {
+            budget_key: "performance_hydration_budget",
+            route: "GET /api/shippers/:id/performance",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for performance, detention, missed-pickup, risk, and data-quality inputs",
+            expected_plan: "company and Shipper point lookups with bounded snapshot and load-event inputs",
+            required_indexes: &[
+                "shipper_performance_snapshots_company_latest_idx",
+                "shipper_pickup_locations_company_shipper_active_idx",
+                "load_events_loads_query_pickup_idx",
+                "tasks_query_company_related_updated_idx",
+            ],
+            max_rows_examined: "bounded snapshot and recent operational evidence only",
+            explain_required: true,
+        },
+        ShipperQueryPlanVerification {
+            budget_key: "export_shippers_budget",
+            route: "GET /api/shippers/export",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for approved export filters and ordering",
+            expected_plan: "company-scoped export query using Shipper filter or pagination indexes with bounded memory",
+            required_indexes: &[
+                "shippers_company_name_status_type_owner_idx",
+                "shippers_company_status_idx",
+                "shippers_company_owner_idx",
+                "shipper_appointment_rules_company_shipper_uidx",
+            ],
+            max_rows_examined: "approved export row limit with no cross-company scan",
+            explain_required: true,
+        },
+        ShipperQueryPlanVerification {
+            budget_key: "import_validation_budget",
+            route: "POST /api/shippers/import/validate",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for duplicate Shipper, linked Customer, and linked Location lookup during import validation",
+            expected_plan: "company-scoped duplicate and reference lookups using normalized Shipper, Customer, and Location keys",
+            required_indexes: &[
+                "shippers_company_lower_name_uidx",
+                "customers_company_name_idx",
+                "locations_company_name_idx",
+                "shipper_customer_links_company_customer_active_idx",
+            ],
+            max_rows_examined: "incoming row keys plus indexed duplicate/reference candidates",
+            explain_required: true,
+        },
+        ShipperQueryPlanVerification {
+            budget_key: "shipper_mutation_budget",
+            route: "POST/PATCH/PUT /api/shippers*",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for mutation preflight, same-company lookup, duplicate lookup, idempotency, and audit writes",
+            expected_plan: "company-scoped point lookup, duplicate lookup, child-row lookup, idempotency lookup, and append-only audit insert",
+            required_indexes: &[
+                "shippers_pkey",
+                "shippers_company_lower_name_uidx",
+                "dashboard_idempotency_keys_unique_key_idx",
+                "shipper_audit_events_company_shipper_idx",
+            ],
+            max_rows_examined: "single Shipper target plus indexed duplicate/reference candidates",
+            explain_required: true,
+        },
+    ]
+}
+
+fn shipper_performance_release_blockers() -> &'static [ShipperPerformanceReleaseBlocker] {
+    &[
+        ShipperPerformanceReleaseBlocker {
+            budget_key: "list_shippers_budget",
+            owner: "database owner",
+            condition: "list p95_ms or p99_ms exceeds budget, default page scans too many rows, or query-plan verification is missing",
+            response: "keep release blocked, inspect Shipper list query plan, and fix pagination, lateral summaries, or indexes",
+        },
+        ShipperPerformanceReleaseBlocker {
+            budget_key: "detail_shipper_budget",
+            owner: "backend owner",
+            condition: "detail p95_ms or p99_ms exceeds budget or any inspector section bypasses company-scoped bounded lookup",
+            response: "keep release blocked, isolate slow detail section, and fix query shape before signoff",
+        },
+        ShipperPerformanceReleaseBlocker {
+            budget_key: "filter_shippers_budget",
+            owner: "database owner",
+            condition: "filter p95_ms or p99_ms exceeds budget or any filter falls back to unbounded scan",
+            response: "keep release blocked, verify selectivity, and add or tune the required index",
+        },
+        ShipperPerformanceReleaseBlocker {
+            budget_key: "pickup_history_budget",
+            owner: "operations owner",
+            condition: "pickup history p95_ms or p99_ms exceeds budget or load-history query-plan verification is missing",
+            response: "keep release blocked, bound pickup history and verify load pickup indexes",
+        },
+        ShipperPerformanceReleaseBlocker {
+            budget_key: "performance_hydration_budget",
+            owner: "backend owner",
+            condition: "performance hydration p95_ms or p99_ms exceeds budget or scorecard/risk inputs scan unbounded evidence",
+            response: "keep release blocked, bound performance inputs and verify snapshot/load-event query plans",
+        },
+        ShipperPerformanceReleaseBlocker {
+            budget_key: "export_shippers_budget",
+            owner: "operations owner",
+            condition: "export p95_ms or p99_ms exceeds budget, row volume is unapproved, or export query-plan verification is missing",
+            response: "keep release blocked, cap export shape, and verify redaction and audit dependencies",
+        },
+        ShipperPerformanceReleaseBlocker {
+            budget_key: "import_validation_budget",
+            owner: "operations owner",
+            condition: "import validation p95_ms or p99_ms exceeds budget or duplicate/reference lookups are unbounded",
+            response: "keep release blocked, reduce batch size or fix duplicate/reference lookup plans before production import",
+        },
+        ShipperPerformanceReleaseBlocker {
+            budget_key: "shipper_mutation_budget",
+            owner: "backend owner",
+            condition: "mutation p95_ms or p99_ms exceeds budget or preflight/idempotency/audit query plans are not verified",
+            response: "keep release blocked, identify the slow mutation family, and fix preflight, child-row, idempotency, or audit writes",
+        },
+    ]
+}
+
+fn shipper_performance_budget_missed(
+    budget: &ShipperPerformanceBudget,
+    evidence: &ShipperPerformanceBudgetEvidence,
+) -> bool {
+    evidence.budget_key == budget.budget_key
+        && budget.block_release_when_budget_missed
+        && (evidence.measured_p95_ms > budget.p95_ms
+            || evidence.measured_p99_ms > budget.p99_ms
+            || (budget.query_plan_required && !evidence.query_plan_verified))
+}
+
+fn shipper_performance_release_blocked(
+    budgets: &[ShipperPerformanceBudget],
+    evidence: &[ShipperPerformanceBudgetEvidence],
+) -> bool {
+    budgets.iter().any(|budget| {
+        budget.block_release_when_budget_missed
+            && evidence
+                .iter()
+                .find(|item| item.budget_key == budget.budget_key)
+                .map(|item| shipper_performance_budget_missed(budget, item))
+                .unwrap_or(true)
+    })
+}
+
+fn shipper_route_metric_samples(
+    route: &str,
+    operation: &str,
+    company: Option<&str>,
+    success: bool,
+    duration_ms: i64,
+    result_count: i64,
+    filters: Value,
+) -> Vec<ShipperMetricSample> {
+    let mut samples = Vec::new();
+    let latency_metric = match route {
+        "GET /api/shippers" => Some("shippers_list_query_latency_ms"),
+        route if route.starts_with("GET /api/shippers/:id") => {
+            Some("shippers_detail_query_latency_ms")
+        }
+        _ => None,
+    };
+    if let Some(metric) = latency_metric {
+        samples.push(shipper_metric_sample(
+            metric,
+            route,
+            operation,
+            company,
+            duration_ms,
+            "milliseconds",
+            filters.clone(),
+        ));
+    }
+
+    if !success && route.contains("/import") {
+        samples.push(shipper_metric_sample(
+            "shippers_import_failures_total",
+            route,
+            operation,
+            company,
+            1,
+            "count",
+            filters.clone(),
+        ));
+    }
+    if !success && !route.starts_with("GET ") {
+        samples.push(shipper_metric_sample(
+            "shippers_mutation_failures_total",
+            route,
+            operation,
+            company,
+            1,
+            "count",
+            filters.clone(),
+        ));
+    }
+    if success && route == "GET /api/shippers/export" {
+        samples.push(shipper_metric_sample(
+            "shippers_export_rows_total",
+            route,
+            operation,
+            company,
+            result_count,
+            "count",
+            filters.clone(),
+        ));
+    }
+
+    for (key, metric) in [
+        (
+            "duplicate_detections",
+            "shippers_duplicate_detections_total",
+        ),
+        ("blocked_shippers", "shippers_blocked_total"),
+        (
+            "pickup_rule_blockers",
+            "shippers_pickup_rule_blockers_total",
+        ),
+        ("data_quality_issues", "shippers_data_quality_issues_total"),
+    ] {
+        if let Some(value) = shipper_metric_count_from_filter(&filters, key) {
+            samples.push(shipper_metric_sample(
+                metric,
+                route,
+                operation,
+                company,
+                value,
+                "count",
+                filters.clone(),
+            ));
+        }
+    }
+
+    samples
+}
+
+fn shipper_operational_metric_samples(
+    shippers: &[ShipperRecord],
+    route: &str,
+    company: Option<&str>,
+) -> Vec<ShipperMetricSample> {
+    let blocked = shippers
+        .iter()
+        .filter(|shipper| shipper_status_blocks_new_pickup(&shipper.status))
+        .count() as i64;
+    let pickup_rule_blockers = shippers
+        .iter()
+        .filter(|shipper| {
+            shipper
+                .pickup_rule_profile
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+                || shipper.appointment_required.is_none()
+        })
+        .count() as i64;
+    let data_quality_issues = shippers
+        .iter()
+        .filter(|shipper| {
+            shipper
+                .risk_flags
+                .as_deref()
+                .is_some_and(|value| value.to_ascii_lowercase().contains("data"))
+                || shipper.primary_pickup_location.is_none()
+                || shipper.primary_contact.is_none()
+        })
+        .count() as i64;
+    let duplicate_detections = shippers
+        .iter()
+        .filter(|shipper| {
+            shipper
+                .risk_flags
+                .as_deref()
+                .is_some_and(|value| value.to_ascii_lowercase().contains("duplicate"))
+        })
+        .count() as i64;
+
+    let filters = json!({
+        "blocked_shippers": blocked,
+        "pickup_rule_blockers": pickup_rule_blockers,
+        "data_quality_issues": data_quality_issues,
+        "duplicate_detections": duplicate_detections,
+    });
+
+    shipper_route_metric_samples(
+        route,
+        "shipper_list",
+        company,
+        true,
+        0,
+        shippers.len() as i64,
+        filters,
+    )
+    .into_iter()
+    .filter(|sample| sample.name != "shippers_list_query_latency_ms")
+    .collect()
+}
+
+fn shipper_metric_count_from_filter(filters: &Value, key: &str) -> Option<i64> {
+    let value = filters.get(key)?;
+    if value.as_bool() == Some(true) {
+        return Some(1);
+    }
+    value.as_i64().filter(|value| *value > 0)
+}
+
+fn shipper_metric_sample(
+    name: &str,
+    route: &str,
+    operation: &str,
+    company: Option<&str>,
+    value: i64,
+    unit: &str,
+    filters: Value,
+) -> ShipperMetricSample {
+    ShipperMetricSample {
+        name: name.to_string(),
+        route: route.to_string(),
+        operation: operation.to_string(),
+        company: company.map(ToOwned::to_owned),
+        value,
+        unit: unit.to_string(),
+        tags: json!({ "filters": filters }),
+    }
+}
+
+fn emit_shipper_metric_sample(sample: &ShipperMetricSample) {
+    let contract = shipper_metric_contract()
+        .iter()
+        .find(|metric| metric.name == sample.name);
+    let threshold = contract.map(|metric| metric.threshold).unwrap_or("");
+    let runbook = contract.map(|metric| metric.runbook_anchor).unwrap_or("");
+    let description = contract.map(|metric| metric.description).unwrap_or("");
+    let contract_unit = contract.map(|metric| metric.unit).unwrap_or("");
+    let payload = serde_json::to_string(sample).unwrap_or_else(|_| "{}".to_string());
+    tracing::info!(
+        target: "saber_tms.shippers.metrics",
+        metric = %sample.name,
+        route = %sample.route,
+        operation = %sample.operation,
+        company = sample.company.as_deref().unwrap_or(""),
+        value = sample.value,
+        unit = %sample.unit,
+        contract_unit = %contract_unit,
+        threshold = %threshold,
+        runbook = %runbook,
+        description = %description,
+        payload = %payload,
+    );
+}
+
+fn emit_shipper_metric_samples(samples: Vec<ShipperMetricSample>) {
+    for sample in samples {
+        emit_shipper_metric_sample(&sample);
+    }
 }
 
 fn shipper_require_csrf(headers: &HeaderMap) -> Result<(), Response> {
@@ -2008,6 +2917,7 @@ async fn shipper_idempotency_middleware(
     request: Request,
     next: Next,
 ) -> Response {
+    let started = Instant::now();
     let Some(route) = shipper_idempotency_route(request.method(), request.uri().path()) else {
         return next.run(request).await;
     };
@@ -2069,6 +2979,19 @@ async fn shipper_idempotency_middleware(
     let response = SHIPPER_AUDIT_IDEMPOTENCY_KEY
         .scope(Some(idempotency.key.clone()), next.run(request))
         .await;
+    let success = response.status().is_success();
+    emit_shipper_metric_samples(shipper_route_metric_samples(
+        route,
+        shipper_operation_for_route(route),
+        Some(company_name),
+        success,
+        started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+        0,
+        json!({
+            "http_status": response.status().as_u16(),
+            "idempotency_key_present": true,
+        }),
+    ));
     shipper_store_idempotent_response(db, &idempotency, response, &headers).await
 }
 
@@ -2130,6 +3053,75 @@ fn shipper_idempotency_route(method: &Method, path: &str) -> Option<&'static str
             Some("PATCH /api/shippers/:id/contacts/:contact_id")
         }
         _ => None,
+    }
+}
+
+fn shipper_operation_for_route(route: &str) -> &'static str {
+    match route {
+        "GET /api/shippers" => "shipper_list",
+        "POST /api/shippers" => "create_shipper",
+        "GET /api/shippers/export" => "shipper_export",
+        "POST /api/shippers/import" => "shipper_import",
+        "POST /api/shippers/import/validate" => "shipper_import_validate",
+        "GET /api/shippers/:id" => "shipper_detail",
+        "PATCH /api/shippers/:id" => "update_shipper",
+        "GET /api/shippers/:id/locations" => "shipper_pickup_locations_list",
+        "POST /api/shippers/:id/locations" => "create_shipper_pickup_location",
+        "PATCH /api/shippers/:id/locations/:location_id" => "update_shipper_pickup_location",
+        "GET /api/shippers/:id/geofences" => "shipper_geofences_list",
+        "PUT /api/shippers/:id/geofences" => "update_shipper_geofences",
+        "GET /api/shippers/:id/check-ins" => "shipper_check_ins_list",
+        "POST /api/shippers/:id/check-ins" => "create_shipper_check_in",
+        "PATCH /api/shippers/:id/check-ins/:check_in_id" => "update_shipper_check_in",
+        "GET /api/shippers/:id/load-history" => "shipper_load_history",
+        "GET /api/shippers/:id/open-loads" => "shipper_open_loads",
+        "GET /api/shippers/:id/performance" => "shipper_performance",
+        "GET /api/shippers/:id/detention-analytics" => "shipper_detention_analytics",
+        "GET /api/shippers/:id/missed-pickups" => "shipper_missed_pickups",
+        "GET /api/shippers/:id/risk-flags" => "shipper_risk_flags",
+        "GET /api/shippers/:id/data-quality" => "shipper_data_quality",
+        "GET /api/shippers/:id/block" => "shipper_block_detail",
+        "POST /api/shippers/:id/block" => "shipper_block_action",
+        "POST /api/shippers/:id/block/restore" => "shipper_block_restore",
+        "GET /api/shippers/:id/needs-review" => "shipper_needs_review_detail",
+        "POST /api/shippers/:id/needs-review" => "shipper_needs_review_action",
+        "POST /api/shippers/:id/needs-review/complete" => "shipper_needs_review_complete",
+        "GET /api/shippers/:id/archive" => "shipper_archive_detail",
+        "POST /api/shippers/:id/archive" => "shipper_archive_action",
+        "POST /api/shippers/:id/archive/restore" => "shipper_archive_restore",
+        "GET /api/shippers/:id/duplicate-candidates" => "shipper_duplicate_candidates",
+        "POST /api/shippers/:id/duplicate-review" => "shipper_duplicate_review",
+        "POST /api/shippers/:id/merge" => "shipper_merge",
+        "GET /api/shippers/:id/tasks" => "shipper_tasks_list",
+        "POST /api/shippers/:id/tasks" => "shipper_task_create",
+        "GET /api/shippers/:id/pickup-rules" => "shipper_pickup_rules_detail",
+        "PUT /api/shippers/:id/pickup-rules" => "shipper_pickup_rules_update",
+        "GET /api/shippers/:id/appointment-rules" => "shipper_appointment_rules_detail",
+        "PUT /api/shippers/:id/appointment-rules" => "shipper_appointment_rules_update",
+        "GET /api/shippers/:id/access-rules" => "shipper_access_rules_detail",
+        "PUT /api/shippers/:id/access-rules" => "shipper_access_rules_update",
+        "GET /api/shippers/:id/restricted-instructions" => "shipper_restricted_instructions_detail",
+        "PUT /api/shippers/:id/restricted-instructions" => "shipper_restricted_instructions_update",
+        "GET /api/shippers/:id/commodity-rules" => "shipper_commodity_rules_detail",
+        "PUT /api/shippers/:id/commodity-rules" => "shipper_commodity_rules_update",
+        "GET /api/shippers/:id/packaging-rules" => "shipper_packaging_rules_detail",
+        "PUT /api/shippers/:id/packaging-rules" => "shipper_packaging_rules_update",
+        "GET /api/shippers/:id/document-requirements" => "shipper_document_requirements_detail",
+        "PUT /api/shippers/:id/document-requirements" => "shipper_document_requirements_update",
+        "GET /api/shippers/:id/documents" => "shipper_documents_list",
+        "PUT /api/shippers/:id/documents" => "shipper_documents_update",
+        "GET /api/shippers/:id/load-defaults" => "shipper_load_defaults_detail",
+        "PUT /api/shippers/:id/load-defaults" => "shipper_load_defaults_update",
+        "GET /api/shippers/:id/required-reference-rules" => {
+            "shipper_required_reference_rules_detail"
+        }
+        "PUT /api/shippers/:id/required-reference-rules" => {
+            "shipper_required_reference_rules_update"
+        }
+        "GET /api/shippers/:id/contacts" => "shipper_contacts_list",
+        "POST /api/shippers/:id/contacts" => "create_shipper_contact",
+        "PATCH /api/shippers/:id/contacts/:contact_id" => "update_shipper_contact",
+        _ => "shipper_route",
     }
 }
 
@@ -2389,6 +3381,7 @@ async fn list_shippers(
     headers: HeaderMap,
     Query(query): Query<ShipperListQuery>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -2418,21 +3411,45 @@ async fn list_shippers(
     let filters = ShipperDirectoryFilters::from_query(query);
     let restricted_allowed = shipper_restricted_instructions_allowed(&user);
     let sensitive_allowed = shipper_sensitive_notes_allowed(&user);
-    let shippers = match fetch_shipper_directory(db, company_name, &filters).await {
-        Ok(records) => records
-            .into_iter()
-            .map(|record| {
-                redact_shipper_directory_record(record, restricted_allowed, sensitive_allowed)
-            })
-            .collect(),
-        Err(_) => {
-            return shipper_api_error(
-                &headers,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "shipper_list_query_failed",
-            )
-        }
-    };
+    let shippers: Vec<ShipperRecord> =
+        match fetch_shipper_directory(db, company_name, &filters).await {
+            Ok(records) => records
+                .into_iter()
+                .map(|record| {
+                    redact_shipper_directory_record(record, restricted_allowed, sensitive_allowed)
+                })
+                .collect(),
+            Err(_) => {
+                emit_shipper_metric_samples(shipper_route_metric_samples(
+                    "GET /api/shippers",
+                    "shipper_list",
+                    Some(company_name),
+                    false,
+                    started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                    0,
+                    json!({ "error": "shipper_list_query_failed" }),
+                ));
+                return shipper_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "shipper_list_query_failed",
+                );
+            }
+        };
+    emit_shipper_metric_samples(shipper_route_metric_samples(
+        "GET /api/shippers",
+        "shipper_list",
+        Some(company_name),
+        true,
+        started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+        shippers.len() as i64,
+        json!({ "result_count": shippers.len() }),
+    ));
+    emit_shipper_metric_samples(shipper_operational_metric_samples(
+        &shippers,
+        "GET /api/shippers",
+        Some(company_name),
+    ));
 
     Json(ShipperListResponse { shippers }).into_response()
 }
@@ -2666,6 +3683,16 @@ async fn export_shippers(
             "shipper_export_audit_failed",
         );
     }
+    let export_row_count = records.len();
+    emit_shipper_metric_samples(shipper_route_metric_samples(
+        "GET /api/shippers/export",
+        "shipper_export",
+        Some(company_name),
+        true,
+        0,
+        export_row_count as i64,
+        json!({ "export_rows": export_row_count }),
+    ));
     let csv_cell = |value: &str| {
         let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
         if normalized.contains(',') || normalized.contains('"') || normalized.contains('\n') {
@@ -21817,6 +22844,308 @@ mod tests {
             assert!(
                 route_docs.contains(expected),
                 "missing Shipper audit route docs contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_monitoring_metrics_define_thresholds_logs_and_route_inventory() {
+        let source = include_str!("shippers.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        let metric_names = super::shipper_metric_contract()
+            .iter()
+            .map(|metric| metric.name)
+            .collect::<Vec<_>>();
+        for required in [
+            "shippers_list_query_latency_ms",
+            "shippers_detail_query_latency_ms",
+            "shippers_mutation_failures_total",
+            "shippers_export_rows_total",
+            "shippers_import_failures_total",
+            "shippers_duplicate_detections_total",
+            "shippers_blocked_total",
+            "shippers_pickup_rule_blockers_total",
+            "shippers_data_quality_issues_total",
+        ] {
+            assert!(
+                metric_names.contains(&required),
+                "missing Shipper monitoring metric {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Shipper monitoring docs for metric {required}"
+            );
+        }
+
+        for metric in super::shipper_metric_contract() {
+            assert!(!metric.threshold.is_empty(), "missing threshold");
+            assert!(!metric.runbook_anchor.is_empty(), "missing runbook anchor");
+            assert!(!metric.description.is_empty(), "missing description");
+        }
+
+        for expected in [
+            "target: \"saber_tms.shippers.metrics\"",
+            "emit_shipper_metric_sample",
+            "shipper_route_metric_samples",
+            "shipper_operational_metric_samples",
+            "shipper_metric_count_from_filter",
+            "company = sample.company.as_deref().unwrap_or(\"\")",
+        ] {
+            assert!(
+                production.contains(expected),
+                "missing Shipper monitoring source contract {expected}"
+            );
+        }
+
+        for route in super::SHIPPER_MONITORING_ROUTES {
+            assert!(
+                route_docs.contains(route),
+                "missing Shipper monitoring route doc {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_monitoring_alerts_have_owners_severity_routes_and_response_steps() {
+        let source = include_str!("shippers.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        let policies = super::shipper_monitoring_alert_policy();
+        let signals = policies
+            .iter()
+            .map(|policy| policy.signal)
+            .collect::<Vec<_>>();
+        for required in [
+            "high_error_rate",
+            "slow_queries",
+            "failed_imports",
+            "failed_exports",
+            "duplicate_spike",
+            "blocked_shipper_spike",
+            "data_quality_issue_spike",
+            "missed_pickup_spike",
+            "cross_company_access_attempts",
+        ] {
+            assert!(
+                signals.contains(&required),
+                "missing Shipper monitoring alert {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Shipper monitoring alert docs for {required}"
+            );
+        }
+
+        let metric_names = super::shipper_metric_contract()
+            .iter()
+            .map(|metric| metric.name)
+            .collect::<Vec<_>>();
+        for policy in policies {
+            assert!(!policy.owner.trim().is_empty(), "missing owner");
+            assert!(!policy.severity.trim().is_empty(), "missing severity");
+            assert!(!policy.threshold.trim().is_empty(), "missing threshold");
+            assert!(
+                policy.response_steps.len() >= 2,
+                "missing response steps for {}",
+                policy.signal
+            );
+            assert!(
+                !policy.routes.is_empty(),
+                "missing route coverage for {}",
+                policy.signal
+            );
+            assert!(
+                metric_names.contains(&policy.metric),
+                "alert policy metric missing from contract {}",
+                policy.metric
+            );
+        }
+
+        for route in super::SHIPPER_MONITORING_ROUTES {
+            assert!(
+                route_docs.contains(route),
+                "missing Shipper monitoring alert route doc {route}"
+            );
+        }
+
+        for expected in [
+            "struct ShipperMonitoringAlertPolicy",
+            "fn shipper_monitoring_alert_policy()",
+            "fn shipper_monitoring_alerts_release_blocker",
+            "missing Shipper alert owner",
+            "Shipper monitoring alerts",
+            "Release is blocked",
+            "owner",
+            "severity",
+            "response steps",
+        ] {
+            assert!(
+                production.contains(expected) || route_docs.contains(expected),
+                "missing Shipper alert contract {expected}"
+            );
+        }
+
+        assert_eq!(
+            super::shipper_monitoring_alerts_release_blocker(policies),
+            None
+        );
+        let missing_owner = [super::ShipperMonitoringAlertPolicy {
+            signal: "missing_owner",
+            metric: "shippers_mutation_failures_total",
+            owner: "",
+            severity: "critical",
+            threshold: "any missing owner blocks release",
+            response_steps: &["Assign an owner.", "Re-run alert policy validation."],
+            routes: &["POST /api/shippers"],
+        }];
+        assert_eq!(
+            super::shipper_monitoring_alerts_release_blocker(&missing_owner).as_deref(),
+            Some("missing Shipper alert owner")
+        );
+    }
+
+    #[test]
+    fn shipper_performance_budgets_cover_latency_volume_query_plans_and_release_blockers() {
+        let source = include_str!("shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let budgets = super::shipper_performance_budgets();
+        let budget_keys = budgets
+            .iter()
+            .map(|budget| budget.budget_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "list_shippers_budget",
+            "detail_shipper_budget",
+            "filter_shippers_budget",
+            "pickup_history_budget",
+            "performance_hydration_budget",
+            "export_shippers_budget",
+            "import_validation_budget",
+            "shipper_mutation_budget",
+        ] {
+            assert!(
+                budget_keys.contains(&required),
+                "missing Shipper performance budget {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing Shipper performance source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Shipper performance route doc token {required}"
+            );
+        }
+
+        for budget in budgets {
+            assert!(budget.p95_ms > 0, "missing p95 for {}", budget.budget_key);
+            assert!(
+                budget.p99_ms >= budget.p95_ms,
+                "p99 must be >= p95 for {}",
+                budget.budget_key
+            );
+            assert!(
+                !budget.expected_record_volume.trim().is_empty(),
+                "missing expected volume for {}",
+                budget.budget_key
+            );
+            assert!(
+                budget.query_plan_required,
+                "query plan must be required for {}",
+                budget.budget_key
+            );
+            assert!(
+                budget.block_release_when_budget_missed,
+                "budget miss must block release for {}",
+                budget.budget_key
+            );
+        }
+
+        let query_plans = super::shipper_query_plan_verifications();
+        for budget in budgets {
+            let plan = query_plans
+                .iter()
+                .find(|plan| plan.budget_key == budget.budget_key)
+                .unwrap_or_else(|| {
+                    panic!("missing query-plan verification for {}", budget.budget_key)
+                });
+            assert!(plan.explain_required);
+            assert!(!plan.expected_plan.trim().is_empty());
+            assert!(!plan.required_indexes.is_empty());
+            assert!(!plan.max_rows_examined.trim().is_empty());
+        }
+
+        let blockers = super::shipper_performance_release_blockers();
+        for budget in budgets {
+            let blocker = blockers
+                .iter()
+                .find(|blocker| blocker.budget_key == budget.budget_key)
+                .unwrap_or_else(|| panic!("missing release blocker for {}", budget.budget_key));
+            assert!(!blocker.owner.trim().is_empty());
+            assert!(!blocker.condition.trim().is_empty());
+            assert!(!blocker.response.trim().is_empty());
+        }
+
+        let passing_evidence = budgets
+            .iter()
+            .map(|budget| super::ShipperPerformanceBudgetEvidence {
+                budget_key: budget.budget_key,
+                measured_p95_ms: budget.p95_ms,
+                measured_p99_ms: budget.p99_ms,
+                query_plan_verified: true,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            !super::shipper_performance_release_blocked(budgets, &passing_evidence),
+            "Shipper performance budgets within limits must not block release"
+        );
+
+        let mut failing_evidence = passing_evidence;
+        failing_evidence[0].measured_p95_ms = budgets[0].p95_ms + 1;
+        assert!(
+            super::shipper_performance_release_blocked(budgets, &failing_evidence),
+            "Shipper performance p95 misses must block release"
+        );
+
+        let missing_query_plan = [super::ShipperPerformanceBudgetEvidence {
+            budget_key: budgets[0].budget_key,
+            measured_p95_ms: budgets[0].p95_ms,
+            measured_p99_ms: budgets[0].p99_ms,
+            query_plan_verified: false,
+        }];
+        assert!(
+            super::shipper_performance_release_blocked(&[budgets[0]], &missing_query_plan),
+            "missing Shipper query-plan verification must block release"
+        );
+
+        for required in [
+            "Shipper performance budgets",
+            "p95",
+            "p99",
+            "expected record volume",
+            "query-plan verification",
+            "Block release",
+            "GET /api/shippers",
+            "GET /api/shippers/:id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import/validate",
+            "POST/PATCH/PUT /api/shippers*",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Shipper performance route documentation {required}"
             );
         }
     }

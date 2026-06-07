@@ -841,7 +841,10 @@ pub fn ShippersPage() -> impl IntoView {
     });
 
     view! {
-        <section class="feature-page">
+        <section class="feature-page shippers-page">
+            <p class="shipper-browser-support-notice" role="status">
+                "Unsupported browser: use current Chrome, Edge, Firefox, or Safari for Shippers."
+            </p>
             <div class="feature-heading">
                 <div>
                     <p class="eyebrow">"Network"</p>
@@ -895,8 +898,8 @@ pub fn ShippersPage() -> impl IntoView {
                 </div>
             </div>
 
-            <div class="feature-layout">
-                <main class="work-area">
+            <div class="feature-layout shippers-layout">
+                <main class="work-area shippers-work-area">
                     <div class="tab-strip" role="tablist" aria-label="Shipper views">
                         {TABS.iter().map(|tab| {
                             view! {
@@ -915,11 +918,11 @@ pub fn ShippersPage() -> impl IntoView {
                         }).collect_view()}
                     </div>
 
-                    <div class="data-panel">
+                    <div class="data-panel shippers-data-panel">
                         <div class="panel-toolbar">
                             <h2>"Directory"</h2>
                         </div>
-                        <div class="filter-bar" aria-label="Shipper command bar">
+                        <div class="filter-bar shipper-filter-bar" aria-label="Shipper command bar">
                             <label>
                                 <span>"Search"</span>
                                 <input
@@ -1104,7 +1107,7 @@ pub fn ShippersPage() -> impl IntoView {
                                 "Clear"
                             </button>
                         </div>
-                        <div class="filter-bar" aria-label="Shipper sorting and pagination">
+                        <div class="filter-bar shipper-filter-bar shipper-pagination-bar" aria-label="Shipper sorting and pagination">
                             <label>
                                 <span>"Sort"</span>
                                 <select
@@ -1178,8 +1181,8 @@ pub fn ShippersPage() -> impl IntoView {
                                 </button>
                             </div>
                         </div>
-                        <div class="table-scroll">
-                            <table class="data-table">
+                        <div class="table-scroll shipper-table-scroll">
+                            <table class="data-table shipper-data-table">
                                 <thead>
                                     <tr>
                                         {COLUMNS.iter().map(|column| {
@@ -1198,7 +1201,7 @@ pub fn ShippersPage() -> impl IntoView {
                     </div>
                 </main>
 
-                <aside class="inspector-panel">
+                <aside class="inspector-panel shipper-inspector-panel">
                     <p class="eyebrow">"Inspector"</p>
                     {move || match selected() {
                         Some(shipper) => view! {
@@ -2687,6 +2690,97 @@ mod tests {
             shipper_pagination_url("status=active&selected_id=s1&cursor=75", 125),
             "/shippers?status=active&selected_id=s1&cursor=125"
         );
+    }
+
+    #[test]
+    fn shipper_browser_support_checks_cover_scroll_mobile_forms_exports_and_unsupported_browsers() {
+        let source = include_str!("shippers.rs");
+        let styles = include_str!("../../styles.css");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "class=\"feature-page shippers-page\"",
+            "class=\"feature-layout shippers-layout\"",
+            "class=\"work-area shippers-work-area\"",
+            "class=\"data-panel shippers-data-panel\"",
+            "class=\"filter-bar shipper-filter-bar\"",
+            "class=\"filter-bar shipper-filter-bar shipper-pagination-bar\"",
+            "class=\"table-scroll shipper-table-scroll\"",
+            "class=\"data-table shipper-data-table\"",
+            "class=\"inspector-panel shipper-inspector-panel\"",
+            "class=\"shipper-profile-inspector\"",
+            "class=\"shipper-browser-support-notice\"",
+            "role=\"status\"",
+            "Unsupported browser",
+            "shipper_export_route",
+            "shipper_new_shipper_url",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Shipper browser source contract {required}"
+            );
+        }
+
+        for required in [
+            ".shippers-page",
+            ".shippers-layout",
+            ".shippers-work-area",
+            ".shippers-data-panel",
+            ".shipper-filter-bar",
+            ".shipper-pagination-bar",
+            ".shipper-table-scroll",
+            "overflow-x: auto",
+            "scrollbar-gutter: stable",
+            ".shipper-data-table",
+            "min-width: 1520px",
+            ".shipper-data-table th,\n.shipper-data-table td",
+            "text-overflow: ellipsis",
+            ".shipper-inspector-panel",
+            ".shipper-profile-inspector",
+            "overflow-y: auto",
+            ".shipper-browser-support-notice",
+            "@supports not (display: grid)",
+            "@media (max-width: 1120px)",
+            "@media (max-width: 760px)",
+            "grid-template-columns: minmax(0, 1fr)",
+            ".shipper-table-scroll {\n    max-width: 100%;",
+            ".shipper-filter-bar label",
+            "flex: 1 1 150px",
+            "word-break: break-word",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing Shipper browser style contract {required}"
+            );
+        }
+
+        for required in [
+            "Shipper browser support checks",
+            "/shippers",
+            "GET /api/shippers",
+            "GET /api/shippers/:id",
+            "GET /api/shippers/export",
+            "POST /api/shippers",
+            "POST /api/shippers/import/validate",
+            "table scrolling",
+            "inspector scrolling",
+            "forms",
+            "modals",
+            "filters",
+            "exports",
+            "mobile",
+            "overlapping text",
+            "unsupported browser",
+            "Chrome",
+            "Edge",
+            "Firefox",
+            "Safari",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing Shipper browser route documentation {required}"
+            );
+        }
     }
 
     #[test]

@@ -2863,6 +2863,14 @@ pub fn loadboard_routes() -> Router<AppState> {
             get(get_load_documents).post(attach_load_document),
         )
         .route(
+            "/loads/:id/documents/export-packet",
+            post(export_load_generated_document_packet),
+        )
+        .route(
+            "/loads/:id/documents/:document_kind/export",
+            post(export_load_generated_document),
+        )
+        .route(
             "/loads/:id/documents/:document_id",
             patch(replace_load_document).delete(remove_load_document),
         )
@@ -4306,6 +4314,11 @@ pub struct LoadDocumentMutationResponse {
     pub route: &'static str,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct LoadGeneratedDocumentExportQuery {
+    pub format: Option<String>,
+}
+
 #[derive(Debug, FromRow)]
 struct RawLoadEventRecord {
     id: Uuid,
@@ -4391,10 +4404,24 @@ pub struct CreateLoadRequest {
     pub carrier_assignment_state: Option<String>,
     pub required_documents: Option<Vec<String>>,
     pub document_upload_required: Option<bool>,
+    pub generated_documents: Option<Vec<CreateLoadGeneratedDocumentRequest>>,
     pub source_mode: Option<String>,
     pub source_id: Option<Uuid>,
     pub source_label: Option<String>,
     pub source_already_created: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct CreateLoadGeneratedDocumentRequest {
+    pub document_kind: String,
+    pub label: Option<String>,
+    pub template_id: Option<String>,
+    pub version: Option<i32>,
+    pub state: Option<String>,
+    pub source_signature: Option<String>,
+    pub generation_route: Option<String>,
+    pub visibility_route: Option<String>,
+    pub duplicate_policy: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -21365,6 +21392,122 @@ async fn get_load_documents(
     .into_response()
 }
 
+async fn export_load_generated_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, document_kind)): Path<(Uuid, String)>,
+    Query(query): Query<LoadGeneratedDocumentExportQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = load_require_permission(
+        &user,
+        "POST /api/loadboard/loads/:id/documents/:document_kind/export",
+    ) {
+        return response;
+    }
+    if let Err(response) =
+        require_load_permission_token(&user, LOADS_DOCUMENTS, &[SEARCH_DOCUMENTS])
+    {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let format = match normalize_load_generated_document_export_format(query.format.as_deref()) {
+        Ok(format) => format,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let kind = normalize_document_kind(&document_kind);
+    if !create_load_document_type_is_allowed(&kind) {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_load_document_type");
+    }
+
+    let document = match load_generated_document_for_company(db, id, company_name, &kind).await {
+        Ok(Some(document)) => document,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "document_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_document_export_query_failed",
+            )
+        }
+    };
+
+    load_generated_document_export_response(
+        &document.file_name,
+        &format,
+        std::slice::from_ref(&document.file_name),
+    )
+}
+
+async fn export_load_generated_document_packet(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<LoadGeneratedDocumentExportQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = load_require_permission(
+        &user,
+        "POST /api/loadboard/loads/:id/documents/export-packet",
+    ) {
+        return response;
+    }
+    if let Err(response) =
+        require_load_permission_token(&user, LOADS_DOCUMENTS, &[SEARCH_DOCUMENTS])
+    {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Read).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let format = match normalize_load_generated_document_export_format(query.format.as_deref()) {
+        Ok(format) => format,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let documents = match load_generated_documents_for_company(db, id, company_name).await {
+        Ok(documents) if !documents.is_empty() => documents,
+        Ok(_) => return api_error(StatusCode::BAD_REQUEST, "document_export_not_ready"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_document_export_query_failed",
+            )
+        }
+    };
+    let names = documents
+        .iter()
+        .map(|document| document.file_name.clone())
+        .collect::<Vec<_>>();
+    let filename = format!("load-{}_generated-documents_packet.{}", id, format);
+
+    load_generated_document_export_response(&filename, &format, &names)
+}
+
 async fn attach_load_document(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -23022,6 +23165,48 @@ async fn create_load(
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_create_failed"),
     };
     let load = versioned_load_record(load);
+    let generated_documents = create_load_generated_document_event_data(&request);
+
+    for document in &generated_documents {
+        let document_kind = document
+            .get("document_kind")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        let version = document
+            .get("version")
+            .and_then(|value| value.as_i64())
+            .unwrap_or(1)
+            .clamp(1, i32::MAX as i64) as i32;
+        let file_name = create_load_generated_document_file_name(
+            &load.load_number,
+            request.customer.as_deref(),
+            document_kind,
+            version,
+        );
+
+        if sqlx::query(
+            r#"
+            insert into documents (
+                id, entity_type, entity_id, file_name, document_type, status, virus_scan_status, company_name
+            )
+            values ($1, 'load', $2, $3, $4, 'generated', 'pending', $5)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(load.id)
+        .bind(&file_name)
+        .bind(document_kind)
+        .bind(company_name)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+        {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_generated_document_create_failed",
+            );
+        }
+    }
 
     if insert_load_event(
         &mut tx,
@@ -23084,6 +23269,7 @@ async fn create_load(
                 "carrier_eligible": carrier_assignment_event_data.get("carrier_eligible").cloned(),
                 "carrier_eligibility_reason": carrier_assignment_event_data.get("carrier_eligibility_reason").cloned(),
                 "required_documents": document_readiness_event_data.get("required_documents").cloned(),
+                "generated_documents": serde_json::Value::Array(generated_documents.clone()),
                 "document_readiness": document_readiness_event_data.get("document_readiness").cloned(),
                 "document_upload_required": document_readiness_event_data.get("document_upload_required").cloned(),
                 "document_route": document_readiness_event_data.get("document_route").cloned(),
@@ -24149,16 +24335,105 @@ fn validate_create_load_document_readiness(request: &CreateLoadRequest) -> Vec<&
     if request.document_upload_required.unwrap_or(false) {
         errors.push("required_document_upload_required");
     }
+    if request
+        .generated_documents
+        .as_ref()
+        .is_some_and(|documents| {
+            documents.iter().any(|document| {
+                let kind = normalize_document_kind(&document.document_kind);
+                !create_load_document_type_is_allowed(&kind)
+            })
+        })
+    {
+        errors.push("invalid_generated_document_type");
+    }
     errors
 }
 
 fn create_load_document_readiness_event_data(request: &CreateLoadRequest) -> serde_json::Value {
     serde_json::json!({
         "required_documents": create_load_required_documents(request),
+        "generated_documents": create_load_generated_document_event_data(request),
         "document_readiness": "pending",
         "document_upload_required": request.document_upload_required.unwrap_or(false),
         "document_route": "GET /api/loadboard/loads/:id/documents"
     })
+}
+
+fn create_load_generated_document_event_data(
+    request: &CreateLoadRequest,
+) -> Vec<serde_json::Value> {
+    request
+        .generated_documents
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(create_load_generated_document_metadata)
+        .collect()
+}
+
+fn create_load_generated_document_metadata(
+    document: &CreateLoadGeneratedDocumentRequest,
+) -> Option<serde_json::Value> {
+    let kind = normalize_document_kind(&document.document_kind);
+    if !create_load_document_type_is_allowed(&kind) {
+        return None;
+    }
+    let state = document
+        .state
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("ready_to_generate");
+    if state != "ready_to_generate" && state != "generated" {
+        return None;
+    }
+
+    Some(serde_json::json!({
+        "document_kind": kind,
+        "label": document.label.as_deref().map(str::trim).filter(|value| !value.is_empty()).map(str::to_string).unwrap_or_else(|| document_kind_label(&document.document_kind)),
+        "template_id": document.template_id.as_deref().map(str::trim).filter(|value| !value.is_empty()),
+        "version": document.version.unwrap_or(1).max(1),
+        "state": state,
+        "source_signature": document.source_signature.as_deref().map(str::trim).filter(|value| !value.is_empty()),
+        "generation_route": document.generation_route.as_deref().map(str::trim).filter(|value| !value.is_empty()).unwrap_or("POST /api/loadboard/loads/:id/documents"),
+        "visibility_route": document.visibility_route.as_deref().map(str::trim).filter(|value| !value.is_empty()).unwrap_or("/documents?entity_type=load&entity_id=:load_id"),
+        "duplicate_policy": document.duplicate_policy.as_deref().map(str::trim).filter(|value| !value.is_empty()).unwrap_or("new_version_requires_reason")
+    }))
+}
+
+fn create_load_generated_document_file_name(
+    load_number: &str,
+    customer: Option<&str>,
+    document_kind: &str,
+    version: i32,
+) -> String {
+    format!(
+        "{}_{}_{}_v{}.pdf",
+        safe_document_slug(load_number, "load"),
+        safe_document_slug(customer.unwrap_or("customer"), "customer"),
+        safe_document_slug(document_kind, "document"),
+        version.max(1)
+    )
+}
+
+fn safe_document_slug(value: &str, fallback: &str) -> String {
+    let slug = value
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+
+    if slug.is_empty() {
+        fallback.to_string()
+    } else {
+        slug
+    }
 }
 
 fn normalize_create_load_source_mode(value: Option<&str>) -> &'static str {
@@ -26487,6 +26762,18 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/export",
+            action: "export",
+            permission: LOADS_EXPORT,
+            legacy_permissions: &["search.export"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/documents/:document_kind/export",
+            action: "export",
+            permission: LOADS_EXPORT,
+            legacy_permissions: &["search.export"],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "POST /api/loadboard/loads/:id/documents/export-packet",
             action: "export",
             permission: LOADS_EXPORT,
             legacy_permissions: &["search.export"],
@@ -29789,6 +30076,118 @@ async fn load_documents_for_company(
     .await
 }
 
+async fn load_generated_document_for_company(
+    db: &sqlx::PgPool,
+    load_id: Uuid,
+    company_name: &str,
+    document_kind: &str,
+) -> Result<Option<RawLoadDocumentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, RawLoadDocumentRecord>(
+        r#"
+        select documents.id, documents.file_name, documents.document_type, documents.status
+        from documents
+        where documents.entity_type = 'load'
+          and documents.entity_id = $1
+          and documents.company_name = $2
+          and lower(coalesce(documents.status, '')) in ('generated', 'ready', 'complete', 'completed', 'approved')
+          and lower(regexp_replace(documents.document_type, '[^a-zA-Z0-9]+', '_', 'g')) = $3
+        order by documents.updated_at desc, documents.id desc
+        limit 1
+        "#,
+    )
+    .bind(load_id)
+    .bind(company_name)
+    .bind(document_kind)
+    .fetch_optional(db)
+    .await
+}
+
+async fn load_generated_documents_for_company(
+    db: &sqlx::PgPool,
+    load_id: Uuid,
+    company_name: &str,
+) -> Result<Vec<RawLoadDocumentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, RawLoadDocumentRecord>(
+        r#"
+        select documents.id, documents.file_name, documents.document_type, documents.status
+        from documents
+        where documents.entity_type = 'load'
+          and documents.entity_id = $1
+          and documents.company_name = $2
+          and lower(coalesce(documents.status, '')) in ('generated', 'ready', 'complete', 'completed', 'approved')
+        order by documents.updated_at asc, documents.id asc
+        "#,
+    )
+    .bind(load_id)
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+}
+
+fn normalize_load_generated_document_export_format(
+    format: Option<&str>,
+) -> Result<String, &'static str> {
+    match format
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("pdf")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "pdf" => Ok("pdf".to_string()),
+        "docx" => Ok("docx".to_string()),
+        _ => Err("document_export_format_unsupported"),
+    }
+}
+
+fn load_generated_document_export_response(
+    filename: &str,
+    format: &str,
+    document_names: &[String],
+) -> Response {
+    let safe_filename = filename.replace(['"', '\r', '\n'], "");
+    let (content_type, bytes) = match format {
+        "docx" => (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            Bytes::from(load_generated_document_text_bytes(document_names)),
+        ),
+        _ => (
+            "application/pdf",
+            Bytes::from(load_generated_document_pdf_bytes(document_names)),
+        ),
+    };
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_filename}\"")) {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+
+    (StatusCode::OK, headers, Body::from(bytes)).into_response()
+}
+
+fn load_generated_document_text_bytes(document_names: &[String]) -> Vec<u8> {
+    format!(
+        "Saber TMS generated load document export\n{}",
+        document_names.join("\n")
+    )
+    .into_bytes()
+}
+
+fn load_generated_document_pdf_bytes(document_names: &[String]) -> Vec<u8> {
+    let text = format!(
+        "Saber TMS generated load document export: {}",
+        document_names.join(", ")
+    )
+    .replace(['(', ')'], "");
+    format!(
+        "%PDF-1.4\n1 0 obj<<>>endobj\n2 0 obj<< /Length {} >>stream\nBT /F1 12 Tf 72 720 Td ({}) Tj ET\nendstream\nendobj\n3 0 obj<< /Type /Page /Parent 4 0 R /Contents 2 0 R >>endobj\n4 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n5 0 obj<< /Type /Catalog /Pages 4 0 R >>endobj\ntrailer<< /Root 5 0 R >>\n%%EOF\n",
+        text.len() + 32,
+        text
+    )
+    .into_bytes()
+}
+
 async fn load_rate_confirmation_response(
     db: &sqlx::PgPool,
     load_id: Uuid,
@@ -30249,7 +30648,7 @@ fn normalized_duplicate_text(value: Option<&str>) -> Option<String> {
 }
 
 fn duplicate_time_bucket(value: &str) -> Option<i64> {
-    let timestamp = DateTime::parse_from_rfc3339(value).ok()?.timestamp();
+    let timestamp = parse_create_load_window(Some(value))?.timestamp();
     Some(timestamp / 7_200)
 }
 
@@ -30284,7 +30683,7 @@ fn validate_required_import_datetime(
         return;
     };
 
-    if DateTime::parse_from_rfc3339(value).is_err() {
+    if parse_create_load_window(Some(value)).is_none() {
         errors.push(load_import_error(row_number, field, "invalid_datetime"));
     }
 }
@@ -39083,6 +39482,7 @@ mod tests {
             carrier_assignment_state: None,
             required_documents: None,
             document_upload_required: None,
+            generated_documents: None,
             source_mode: None,
             source_id: None,
             source_label: None,
@@ -39153,6 +39553,7 @@ mod tests {
             carrier_assignment_state: None,
             required_documents: None,
             document_upload_required: None,
+            generated_documents: None,
             source_mode: None,
             source_id: None,
             source_label: None,
@@ -39274,6 +39675,7 @@ mod tests {
             carrier_assignment_state: None,
             required_documents: None,
             document_upload_required: None,
+            generated_documents: None,
             source_mode: None,
             source_id: None,
             source_label: None,
@@ -39367,6 +39769,7 @@ mod tests {
             carrier_assignment_state: None,
             required_documents: None,
             document_upload_required: None,
+            generated_documents: None,
             source_mode: None,
             source_id: None,
             source_label: None,
@@ -39487,6 +39890,7 @@ mod tests {
             carrier_assignment_state: Some("unassigned".to_string()),
             required_documents: None,
             document_upload_required: None,
+            generated_documents: None,
             source_mode: None,
             source_id: None,
             source_label: None,
@@ -39631,6 +40035,7 @@ mod tests {
                 "customer packet".to_string(),
             ]),
             document_upload_required: Some(false),
+            generated_documents: None,
             source_mode: None,
             source_id: None,
             source_label: None,
@@ -39653,10 +40058,42 @@ mod tests {
             create_load_document_readiness_event_data(&request),
             serde_json::json!({
                 "required_documents": ["bol", "pod", "rate_confirmation", "lumper_receipt", "customer_packet", "hazmat_certification"],
+                "generated_documents": [],
                 "document_readiness": "pending",
                 "document_upload_required": false,
                 "document_route": "GET /api/loadboard/loads/:id/documents"
             })
+        );
+
+        request.generated_documents = Some(vec![
+            CreateLoadGeneratedDocumentRequest {
+                document_kind: "BOL".to_string(),
+                label: Some("BOL".to_string()),
+                template_id: Some("new-load-bol-v1".to_string()),
+                version: Some(1),
+                state: Some("ready_to_generate".to_string()),
+                source_signature: Some("source-1".to_string()),
+                generation_route: Some("POST /api/loadboard/loads/:id/documents".to_string()),
+                visibility_route: Some(
+                    "/documents?entity_type=load&entity_id=:load_id".to_string(),
+                ),
+                duplicate_policy: Some("new_version_requires_reason".to_string()),
+            },
+            CreateLoadGeneratedDocumentRequest {
+                document_kind: "POD".to_string(),
+                state: Some("available_after_delivery".to_string()),
+                ..Default::default()
+            },
+        ]);
+        assert!(validate_create_load_document_readiness(&request).is_empty());
+        let generated = create_load_generated_document_event_data(&request);
+        assert_eq!(generated.len(), 1);
+        assert_eq!(generated[0]["document_kind"], "bol");
+        assert_eq!(generated[0]["template_id"], "new-load-bol-v1");
+        assert_eq!(generated[0]["state"], "ready_to_generate");
+        assert_eq!(
+            create_load_generated_document_file_name("SBR 1001", Some("Atlas Foods LLC"), "bol", 1),
+            "sbr-1001_atlas-foods-llc_bol_v1.pdf"
         );
 
         request.document_upload_required = Some(true);
@@ -39835,6 +40272,7 @@ mod tests {
             carrier_assignment_state: Some("unassigned".to_string()),
             required_documents: Some(vec!["bol".to_string(), "pod".to_string()]),
             document_upload_required: Some(false),
+            generated_documents: None,
             source_mode: None,
             source_id: None,
             source_label: None,
@@ -40098,6 +40536,7 @@ mod tests {
             carrier_assignment_state: None,
             required_documents: None,
             document_upload_required: None,
+            generated_documents: None,
             source_mode: Some("customer tender".to_string()),
             source_id: Some(source_id),
             source_label: Some("Acme Dallas tender".to_string()),
@@ -40220,6 +40659,7 @@ mod tests {
             carrier_assignment_state: Some("selected".to_string()),
             required_documents: Some(vec!["bol".to_string(), "pod".to_string()]),
             document_upload_required: Some(false),
+            generated_documents: None,
             source_mode: Some("template".to_string()),
             source_id: Some(Uuid::from_u128(42)),
             source_label: Some("Dallas recurring lane".to_string()),
@@ -45112,6 +45552,126 @@ mod tests {
                 ))),
             "every tracking route contract must have handler, operation, and route docs"
         );
+    }
+
+    #[test]
+    fn tracking_completion_contract_is_documented_and_ui_backed() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let backend_source = include_str!("loadboard.rs");
+        let frontend_source = include_str!("../../../frontend/src/pages/tracking.rs");
+        let implemented_routes = tracking_backend_route_contracts()
+            .iter()
+            .map(|contract| format!("{} /api/loadboard{}", contract.method, contract.path))
+            .collect::<Vec<_>>();
+
+        for required in [
+            "TrackingPage",
+            "TRACKING_ACTIVE_TABLE_HEADERS",
+            "TRACKING_BUILT_IN_VIEWS",
+            "tracking_inspector",
+            "tracking_inspector_action_links",
+            "tracking_map_panel_model",
+            "tracking_audit_export_package",
+            "tracking_handoff_rows",
+            "tracking_billing_handoff_evidence_package",
+            "tracking_closeout_rows",
+            "tracking_data_quality_rows",
+            "tracking_empty_state_model",
+            "tracking_loading_state_model",
+            "tracking_error_state_model",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "Tracking frontend missing completion surface {required}"
+            );
+        }
+
+        for required in [
+            "GET /api/loadboard/loads/tracking",
+            "GET /api/loadboard/loads/:id/tracking",
+            "GET /api/loadboard/loads/:id/tracking/events",
+            "POST /api/loadboard/loads/:id/tracking/events",
+            "POST /api/loadboard/loads/:id/tracking/events/:event_id/corrections",
+            "POST /api/loadboard/loads/:id/tracking/check-calls",
+            "POST /api/loadboard/loads/:id/tracking/eta",
+            "POST /api/loadboard/loads/:id/tracking/location",
+            "POST /api/loadboard/loads/:id/tracking/milestones",
+            "POST /api/loadboard/loads/:id/tracking/exceptions",
+            "PATCH /api/loadboard/loads/:id/tracking/exceptions/:exception_id",
+            "POST /api/loadboard/loads/:id/tracking/exceptions/:exception_id/resolve",
+            "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            "GET /api/loadboard/loads/tracking/provider-health",
+            "GET /api/loadboard/loads/tracking/geofences",
+            "POST /api/loadboard/loads/tracking/geofences",
+            "PATCH /api/loadboard/loads/tracking/geofences/:geofence_id",
+            "POST /api/loadboard/loads/:id/tracking/geofence-events",
+            "GET /api/loadboard/loads/:id/tracking/arrival-candidates",
+            "POST /api/loadboard/loads/:id/tracking/arrival-candidates/:candidate_id/confirm",
+            "POST /api/loadboard/loads/:id/tracking/arrival-candidates/:candidate_id/reject",
+            "GET /api/loadboard/loads/tracking/export",
+            "GET /api/loadboard/loads/tracking/dashboard",
+            "GET /api/loadboard/loads/tracking/manual-overrides",
+        ] {
+            assert!(
+                implemented_routes.iter().any(|route| route == required)
+                    || (required == "POST /api/loadboard/loads/:id/tracking/events"
+                        && backend_source.contains("post(create_load_tracking_event)")
+                        && load_permission_route(required).is_some()),
+                "Tracking backend missing implemented route contract {required}"
+            );
+        }
+
+        for required in [
+            "Tracking completion contract",
+            "Browser route: /tracking",
+            "Active Tracking table",
+            "Needs Update",
+            "No GPS",
+            "Stale Ping",
+            "Late Pickup Risk",
+            "Late Delivery Risk",
+            "Detention Risk",
+            "Route Deviation",
+            "Temperature Issue",
+            "Driver Unreachable",
+            "Carrier Non-Responsive",
+            "Customer Escalation",
+            "Integration Failures",
+            "STLoads Visibility Issue",
+            "current tracking",
+            "source history",
+            "route timeline",
+            "GPS pings",
+            "check calls",
+            "carrier update requests",
+            "customer updates",
+            "milestones",
+            "exceptions",
+            "documents",
+            "tasks",
+            "audit",
+            "related STLoads state",
+            "closeout readiness",
+            "map panel",
+            "privacy mode",
+            "evidence export package",
+            "Tracking source priority",
+            "GET /api/loadboard/loads/:id/tracking/map",
+            "GET /api/loadboard/loads/:id/tracking/audit-export",
+            "POST /api/loadboard/loads/:id/tracking/events/:event_id/attachments",
+            "POST /api/loadboard/loads/:id/tracking/events/:event_id/attachments/download",
+            "POST /api/loadboard/loads/:id/tracking/events/:event_id/attachments/remove",
+            "POST /api/loadboard/loads/:id/tracking/gps/refresh",
+            "POST /api/loadboard/loads/:id/tracking/gps/retry",
+            "POST /api/loadboard/loads/:id/tracking/handoff",
+            "POST /api/loadboard/loads/:id/tracking/closeout",
+            "POST /api/loadboard/tracking/data-quality/run",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking completion contract route doc {required}"
+            );
+        }
     }
 
     #[test]
@@ -56520,6 +57080,109 @@ mod tests {
     }
 
     #[test]
+    fn load_boards_completion_contract_is_documented_and_ui_backed() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/load_boards.rs");
+        let backend_source = include_str!("loadboard.rs")
+            .split("mod tests")
+            .next()
+            .expect("production loadboard source");
+
+        for required in [
+            "LoadBoardsPage",
+            "builtin_load_board_saved_views",
+            "load_board_bulk_export_controls",
+            "load_board_bulk_queue_controls",
+            "load_board_bulk_withdraw_controls",
+            "load_board_bulk_retry_controls",
+            "load_board_filter_bar",
+            "load_board_inspector",
+            "load_board_empty_state",
+            "load_board_degraded_state",
+            "load_board_error_announcement",
+            "load_board_operational_health_indicators",
+            "load_board_emergency_stop_banner",
+            "load_board_preferences_storage_key",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "Load Boards frontend missing completion surface {required}"
+            );
+        }
+
+        for required in [
+            "async fn list_loads",
+            "async fn get_load_events",
+            "async fn list_stloads_handoffs",
+            "async fn get_stloads_handoff",
+            "async fn list_stloads_sync_errors",
+            "async fn mutate_stloads_sync_error",
+            "async fn get_stloads_operational_health",
+            "async fn enqueue_stloads_load",
+            "async fn mutate_stloads_load_action",
+            "async fn receive_stloads_status_webhook",
+            "async fn export_loads",
+            "async fn bulk_loads",
+            "async fn list_stloads_webhook_events",
+        ] {
+            assert!(
+                backend_source.contains(required),
+                "Load Boards backend missing completion route handler {required}"
+            );
+        }
+
+        for required in [
+            "Load Boards completion contract",
+            "Browser route: /load-boards",
+            "Board Monitor",
+            "Publish Queue",
+            "STLoads Handoffs",
+            "Sync Errors",
+            "Webhook Events",
+            "Carrier Responses",
+            "Posting Rules",
+            "Reconciliation",
+            "Mutation safety",
+            "STLoads source-of-record boundary",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/loads/:id/events?category=stloads",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "GET /api/loadboard/stloads/errors",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "POST /api/loadboard/stloads/errors/:id/resolve",
+            "POST /api/loadboard/stloads/errors/:id/dismiss",
+            "GET /api/loadboard/stloads/health",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            "POST /api/loadboard/stloads/close?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/stloads/webhooks/status",
+            "GET /api/loadboard/loads/export",
+            "POST /api/loadboard/loads/bulk",
+            "GET /api/loadboard/stloads/carrier-responses",
+            "GET /api/loadboard/stloads/carrier-responses/:id",
+            "POST /api/loadboard/stloads/carrier-responses/:id/acknowledge",
+            "POST /api/loadboard/stloads/carrier-responses/:id/create-task",
+            "GET /api/loadboard/stloads/posting-rules",
+            "PUT /api/loadboard/stloads/posting-rules",
+            "GET /api/loadboard/stloads/publish-queue",
+            "POST /api/loadboard/stloads/publish-queue/:id/retry",
+            "POST /api/loadboard/stloads/publish-queue/:id/cancel",
+            "GET /api/loadboard/stloads/webhooks",
+            "GET /api/loadboard/stloads/webhooks/:event_id",
+            "POST /api/loadboard/stloads/webhooks/:event_id/replay",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards completion contract route doc {required}"
+            );
+        }
+    }
+
+    #[test]
     fn load_boards_stloads_source_of_record_boundary_is_documented_and_enforced() {
         let source = include_str!("loadboard.rs");
         let route_docs = include_str!("../../../apiroutes.md");
@@ -61316,8 +61979,8 @@ mod tests {
                     customer: Some("Acme".to_string()),
                     origin: Some("Dallas, TX".to_string()),
                     destination: Some("Tulsa, OK".to_string()),
-                    pickup_at: Some("2026-05-24T08:00:00Z".to_string()),
-                    delivery_at: Some("2026-05-25T08:00:00Z".to_string()),
+                    pickup_at: Some("2026-05-24T08:00".to_string()),
+                    delivery_at: Some("2026-05-25T08:00".to_string()),
                     rate: Some("$1,200.00".to_string()),
                     references: Some(vec!["PO-1".to_string()]),
                 },

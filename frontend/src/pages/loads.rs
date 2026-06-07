@@ -16,6 +16,7 @@ const LOADS_SESSION_ROUTE: &str = "/api/auth/session";
 const LOADS_PREFERENCES_ROUTE: &str = "/api/loadboard/loads/preferences";
 const NEW_LOAD_CUSTOMERS_ROUTE: &str = "/api/customers";
 const NEW_LOAD_LOCATIONS_ROUTE: &str = "/api/locations";
+const NEW_LOAD_PLACE_AUTOCOMPLETE_ROUTE: &str = "/api/places/autocomplete";
 const NEW_LOAD_CARRIERS_ROUTE: &str = "/api/carriers";
 const NEW_LOAD_REQUIREMENTS_ROUTE: &str = "/api/loadboard/loads/requirements";
 const LOADS_CONTRACT_VERSION: &str = "loads.v1";
@@ -1522,6 +1523,20 @@ struct NewLoadLocationLookupRecord {
 struct NewLoadLocationLookupResponse {
     #[serde(default)]
     locations: Vec<NewLoadLocationLookupRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct NewLoadPlaceSuggestion {
+    place_id: String,
+    description: String,
+    main_text: String,
+    secondary_text: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct NewLoadPlaceAutocompleteResponse {
+    #[serde(default)]
+    suggestions: Vec<NewLoadPlaceSuggestion>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5199,6 +5214,70 @@ fn new_load_location_lookup_plan(query: &str) -> NewLoadLocationLookupPlan {
         ),
         state: "ready",
     }
+}
+
+fn new_load_place_autocomplete_route(query: &str) -> Option<String> {
+    let query = query.trim();
+    if query.chars().count() < 2 {
+        return None;
+    }
+    Some(format!(
+        "{NEW_LOAD_PLACE_AUTOCOMPLETE_ROUTE}?input={}&limit=5",
+        urlencoding::encode(query)
+    ))
+}
+
+fn new_load_place_suggestion_to_location(
+    suggestion: &NewLoadPlaceSuggestion,
+) -> NewLoadLocationLookupRecord {
+    NewLoadLocationLookupRecord {
+        id: String::new(),
+        name: suggestion.description.trim().to_string(),
+        city: None,
+        state: None,
+        postal_code: None,
+        country: "US".to_string(),
+    }
+}
+
+async fn new_load_google_location_suggestions(query: &str) -> Vec<NewLoadLocationLookupRecord> {
+    let Some(route) = new_load_place_autocomplete_route(query) else {
+        return Vec::new();
+    };
+    let Ok(response) = Request::get(&route).send().await else {
+        return Vec::new();
+    };
+    if !response.ok() {
+        return Vec::new();
+    }
+    response
+        .json::<NewLoadPlaceAutocompleteResponse>()
+        .await
+        .ok()
+        .map(|body| {
+            body.suggestions
+                .iter()
+                .map(new_load_place_suggestion_to_location)
+                .filter(|record| !record.name.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn new_load_merge_location_suggestions(
+    mut local: Vec<NewLoadLocationLookupRecord>,
+    google: Vec<NewLoadLocationLookupRecord>,
+) -> Vec<NewLoadLocationLookupRecord> {
+    for suggestion in google {
+        let label = new_load_location_label(&suggestion).to_ascii_lowercase();
+        if !local
+            .iter()
+            .any(|record| new_load_location_label(record).to_ascii_lowercase() == label)
+        {
+            local.push(suggestion);
+        }
+    }
+    local
 }
 
 fn new_load_location_label(location: &NewLoadLocationLookupRecord) -> String {
@@ -13823,29 +13902,43 @@ pub fn NewLoadPage() -> impl IntoView {
                 Ok(response) if response.ok() => {
                     let body = response.json::<NewLoadLocationLookupResponse>().await;
                     match body {
-                        Ok(body) if body.locations.is_empty() => {
-                            let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
-                                status: "none",
-                                target,
-                                query,
-                                locations: Vec::new(),
-                            });
-                        }
                         Ok(body) => {
-                            let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
-                                status: "ready",
-                                target,
-                                query,
-                                locations: body.locations,
-                            });
+                            let google = new_load_google_location_suggestions(&query).await;
+                            let locations =
+                                new_load_merge_location_suggestions(body.locations, google);
+                            if locations.is_empty() {
+                                let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
+                                    status: "none",
+                                    target,
+                                    query,
+                                    locations: Vec::new(),
+                                });
+                            } else {
+                                let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
+                                    status: "ready",
+                                    target,
+                                    query,
+                                    locations,
+                                });
+                            }
                         }
                         Err(_) => {
-                            let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
-                                status: "offline",
-                                target,
-                                query,
-                                locations: Vec::new(),
-                            });
+                            let google = new_load_google_location_suggestions(&query).await;
+                            if google.is_empty() {
+                                let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
+                                    status: "offline",
+                                    target,
+                                    query,
+                                    locations: Vec::new(),
+                                });
+                            } else {
+                                let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
+                                    status: "ready",
+                                    target,
+                                    query,
+                                    locations: google,
+                                });
+                            }
                         }
                     }
                 }
@@ -13858,12 +13951,22 @@ pub fn NewLoadPage() -> impl IntoView {
                     });
                 }
                 _ => {
-                    let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
-                        status: "offline",
-                        target,
-                        query,
-                        locations: Vec::new(),
-                    });
+                    let google = new_load_google_location_suggestions(&query).await;
+                    if google.is_empty() {
+                        let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
+                            status: "offline",
+                            target,
+                            query,
+                            locations: Vec::new(),
+                        });
+                    } else {
+                        let _ = location_lookup_state.try_set(NewLoadLocationLookupState {
+                            status: "ready",
+                            target,
+                            query,
+                            locations: google,
+                        });
+                    }
                 }
             }
         });
@@ -17540,6 +17643,53 @@ mod tests {
             payload["destination_location_id"],
             "660e8400-e29b-41d4-a716-446655440002"
         );
+    }
+
+    #[test]
+    fn new_load_place_autocomplete_route_uses_server_proxy_without_key() {
+        let route = new_load_place_autocomplete_route(" Dallas yard ").unwrap();
+
+        assert_eq!(
+            route,
+            "/api/places/autocomplete?input=Dallas%20yard&limit=5"
+        );
+        assert!(!route.contains("key="));
+        assert!(new_load_place_autocomplete_route("D").is_none());
+    }
+
+    #[test]
+    fn new_load_google_suggestions_merge_as_free_text_locations() {
+        let local = vec![NewLoadLocationLookupRecord {
+            id: "660e8400-e29b-41d4-a716-446655440001".to_string(),
+            name: "Dock 9".to_string(),
+            city: Some("Dallas".to_string()),
+            state: Some("TX".to_string()),
+            postal_code: None,
+            country: "US".to_string(),
+        }];
+        let duplicate = NewLoadPlaceSuggestion {
+            place_id: "place-1".to_string(),
+            description: "Dock 9, Dallas, TX".to_string(),
+            main_text: "Dock 9".to_string(),
+            secondary_text: "Dallas, TX".to_string(),
+        };
+        let new_place = NewLoadPlaceSuggestion {
+            place_id: "place-2".to_string(),
+            description: "Saber Terminal, Fort Worth, TX".to_string(),
+            main_text: "Saber Terminal".to_string(),
+            secondary_text: "Fort Worth, TX".to_string(),
+        };
+
+        let google = vec![
+            new_load_place_suggestion_to_location(&duplicate),
+            new_load_place_suggestion_to_location(&new_place),
+        ];
+        let merged = new_load_merge_location_suggestions(local, google);
+
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[1].id, "");
+        assert_eq!(merged[1].name, "Saber Terminal, Fort Worth, TX");
+        assert_eq!(merged[1].country, "US");
     }
 
     #[test]

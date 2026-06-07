@@ -13430,6 +13430,321 @@ mod tests {
     }
 
     #[test]
+    fn cross_operations_permission_planning_contract_is_documented_and_route_backed() {
+        let route_docs = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+
+        assert!(route_docs.contains("cross-operations permission planning contract"));
+
+        for permission in [
+            "operations.view",
+            "operations.export",
+            "operations.admin",
+            "operations.exceptions",
+            "operations.exceptions.assign",
+            "operations.exceptions.escalate",
+            "operations.exceptions.resolve",
+            "operations.saved_views",
+            "operations.sla_rules",
+            "operations.reason_codes",
+            "operations.handoffs",
+            "operations.supervisor_reviews",
+            "operations.data_quality",
+            "operations.retention",
+            "operations.legal_hold",
+            "operations.observability",
+            "operations.audit",
+            "operations.bulk_review",
+            "search.read",
+            "search.export",
+            "search.admin",
+            "loads.read",
+            "loads.create",
+            "loads.update",
+            "loads.export",
+            "loads.stloads",
+            "loads.tracking",
+            "loads.tracking.customer_update",
+            "loads.tracking.map",
+            "loads.tracking.export",
+            "loads.financials",
+            "loads.admin",
+            "tasks.view",
+            "tasks.create",
+            "tasks.update",
+            "tasks.assign",
+            "tasks.comment",
+            "tasks.link",
+            "tasks.escalate",
+            "tasks.export",
+            "tasks.admin",
+            "documents.view",
+            "documents.upload",
+            "documents.preview",
+            "documents.download",
+            "documents.review",
+            "documents.archive",
+            "documents.delete",
+            "documents.legal_hold",
+            "documents.export",
+            "documents.admin",
+            "document_templates.view",
+            "document_templates.create",
+            "document_templates.edit",
+            "document_templates.approve",
+            "document_templates.generate",
+            "document_templates.export",
+            "document_templates.admin",
+            "edi.tenders.view",
+            "edi.tenders.respond",
+            "edi.tenders.raw_payload",
+            "edi.tenders.export",
+            "edi.tenders.admin",
+        ] {
+            assert!(
+                route_docs.contains(permission),
+                "cross-operations permission planning missing {permission}"
+            );
+        }
+
+        for route in [
+            "get /api/operations/visibility-contract",
+            "get /api/operations/command-center",
+            "post /api/operations/exports",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "cross-operations permission planning missing route {route}"
+            );
+        }
+
+        for requirement in [
+            "ltl permissions remain aligned with the existing ltl v1 plan",
+            "frontend controls hide or disable based on permissions before requests emit",
+            "backend denial remains source of truth",
+            "denial errors stable and operator-safe",
+            "regression tests compare visible controls to backend denials",
+        ] {
+            assert!(
+                route_docs.contains(requirement),
+                "cross-operations permission planning missing requirement {requirement}"
+            );
+        }
+    }
+
+    #[test]
+    fn cross_operations_audit_security_redaction_planning_contract_is_documented_and_route_backed()
+    {
+        let route_docs = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+
+        assert!(
+            route_docs.contains("cross-operations audit security and redaction planning contract")
+        );
+
+        for route in [
+            "get /api/operations/command-center",
+            "post /api/operations/exports",
+            "get /api/operations/audit",
+            "get /api/operations/activity",
+            "get /api/operations/visibility-contract",
+            "post /api/operations/bulk-review",
+            "post /api/operations/exceptions",
+            "patch /api/operations/exceptions/:exception_id",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "cross-operations audit security redaction planning missing route {route}"
+            );
+        }
+
+        for field in [
+            "actor",
+            "company",
+            "route",
+            "operation",
+            "record id",
+            "source module",
+            "previous state",
+            "next state",
+            "correlation id",
+            "idempotency key",
+            "expected updated timestamp",
+            "permission checked",
+            "result",
+            "retryable state",
+            "redacted values",
+        ] {
+            assert!(
+                route_docs.contains(field),
+                "cross-operations audit security redaction planning missing audit field {field}"
+            );
+        }
+
+        for redacted in [
+            "credentials",
+            "tokens",
+            "session cookies",
+            "shared secrets",
+            "raw provider payloads",
+            "database urls",
+            "sql errors",
+            "stack traces",
+            "precise coordinates unless permissioned",
+            "margin",
+            "cost",
+            "private notes",
+            "customer-private notes",
+            "carrier-private notes",
+            "claim strategy",
+            "restricted billing details",
+            "hidden audit internals",
+        ] {
+            assert!(
+                route_docs.contains(redacted),
+                "cross-operations audit security redaction planning missing redaction {redacted}"
+            );
+        }
+
+        for control in [
+            "authenticated saber session",
+            "non-empty company scope",
+            "cross-company ids return not found or forbidden without leakage",
+            "csrf on browser-origin mutations",
+            "idempotency on mutations",
+            "rate limits on reads/exports/retries/bulk actions",
+            "stable machine errors",
+            "plain-english operator errors",
+            "no browser-side unredaction",
+            "no raw routes displayed to normal operators",
+        ] {
+            assert!(
+                route_docs.contains(control),
+                "cross-operations audit security redaction planning missing control {control}"
+            );
+        }
+    }
+
+    #[test]
+    fn cross_operations_tests_release_demo_planning_contract_is_documented_and_route_backed() {
+        let route_docs = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+
+        assert!(route_docs
+            .contains("cross-operations tests release gates and demo-readiness planning contract"));
+
+        for route in [
+            "get /api/operations/command-center",
+            "get /api/dashboard",
+            "get /api/loadboard/loads",
+            "post /api/loadboard/loads",
+            "get /api/loadboard/loads/tenders",
+            "get /api/loadboard/loads/:id/tracking",
+            "get /api/tasks",
+            "get /api/documents",
+            "post /api/documents",
+            "get /api/document-templates",
+            "post /api/document-templates/:template_id/generate",
+            "get /api/operations/audit",
+            "post /api/operations/exports",
+            "get /api/operations/visibility-contract",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "cross-operations tests release demo planning missing route {route}"
+            );
+        }
+
+        for coverage in [
+            "frontend route contracts",
+            "backend route contracts",
+            "session/auth failure",
+            "company scope",
+            "cross-company rejection",
+            "permission gating",
+            "csrf",
+            "idempotency",
+            "stable errors",
+            "no demo rows",
+            "empty account state",
+            "large-data scroll",
+            "loading/no-results/error/degraded states",
+            "export redaction",
+            "bulk action gating",
+            "inspector hydration",
+            "selected-row preservation",
+            "partial failure",
+            "stale data",
+            "freeze mode",
+            "stloads unavailable",
+            "provider failure",
+            "raw payload redaction",
+            "unsafe document scan state",
+            "tracking mutation conflict",
+            "edi raw payload permission",
+            "template approval",
+            "ltl v1 workflow",
+            "accessibility",
+            "keyboard navigation",
+            "performance budgets",
+            "visual smoke",
+            "post-deploy smoke",
+            "migration rollback classification",
+            "disaster recovery evidence",
+            "incident response runbook",
+            "production signoff",
+        ] {
+            assert!(
+                route_docs.contains(coverage),
+                "cross-operations tests release demo planning missing coverage {coverage}"
+            );
+        }
+
+        for gate in [
+            "operations production remains blocked",
+            "route docs",
+            "migrations",
+            "permission matrix",
+            "contract tests",
+            "frontend tests",
+            "smoke tests",
+            "visual checks",
+            "accessibility checks",
+            "performance budgets",
+            "audit evidence",
+            "export evidence",
+            "rollback evidence",
+            "disaster recovery evidence",
+            "incident runbook",
+            "production signoff",
+        ] {
+            assert!(
+                route_docs.contains(gate),
+                "cross-operations tests release demo planning missing release gate {gate}"
+            );
+        }
+
+        for milestone in [
+            "one real sanitized tenant",
+            "dashboard summary from real company-scoped records",
+            "loads table with at least one load",
+            "new load creating a real local saber load",
+            "load boards showing stloads handoff state",
+            "tracking showing stale update or late-risk workflow",
+            "tasks showing linked follow-up task",
+            "edi / tenders showing one tender and action path",
+            "documents showing upload/preview/detail/review/link",
+            "doc templates showing preview and generated document flow",
+            "ltl orders showing at least one v1 order",
+            "operations command center showing those records as one unified queue",
+            "real tenant-scoped database records",
+            "must never leak into normal signed-up accounts",
+        ] {
+            assert!(
+                route_docs.contains(milestone),
+                "cross-operations tests release demo planning missing milestone {milestone}"
+            );
+        }
+    }
+
+    #[test]
     fn operations_browser_accessibility_gates_cover_supported_matrix_and_workflows() {
         let route_docs = include_str!("../../../apiroutes.md");
         let gates = include_str!("../../../docs/operations-browser-accessibility-gates.md");

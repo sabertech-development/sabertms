@@ -103,6 +103,205 @@ const CARRIER_SORT_OPTIONS: &[(&str, &str)] = &[
     ("updated_desc", "Updated newest"),
 ];
 const CARRIER_PAGE_LIMITS: &[usize] = &[25, 50, 75, 100];
+const CARRIER_SUPPORTED_BROWSERS: &[&str] = &[
+    "Chrome stable",
+    "Edge stable",
+    "Firefox ESR",
+    "Safari current",
+    "iOS Safari current",
+    "Android Chrome stable",
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierBrowserSupportCheck {
+    workflow: &'static str,
+    supported_browsers: &'static [&'static str],
+    desktop_expectation: &'static str,
+    mobile_expectation: &'static str,
+    unsupported_browser_behavior: &'static str,
+    overlap_prevention: &'static str,
+    release_blocker: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierBrowserSupportReleaseBlocker {
+    workflow: &'static str,
+    owner: &'static str,
+    condition: &'static str,
+    response: &'static str,
+}
+
+fn carrier_browser_support_checks() -> &'static [CarrierBrowserSupportCheck] {
+    &[
+        CarrierBrowserSupportCheck {
+            workflow: "table_scrolling",
+            supported_browsers: CARRIER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Carrier table keeps horizontal overflow inside .table-wrap with stable row height",
+            mobile_expectation:
+                "Carrier table remains horizontally scrollable without trapping page scroll",
+            unsupported_browser_behavior:
+                "Render authenticated empty/error states only; do not expose demo rows or hidden actions",
+            overlap_prevention:
+                "Wide carrier cells must scroll or wrap inside the table container without covering controls",
+            release_blocker: true,
+        },
+        CarrierBrowserSupportCheck {
+            workflow: "inspector_scrolling",
+            supported_browsers: CARRIER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Carrier inspector and detail sections own vertical scrolling for long profiles",
+            mobile_expectation:
+                "Inspector stacks below the table and remains reachable through normal page scroll",
+            unsupported_browser_behavior:
+                "Inspector may render reduced read-only fields but must not expose restricted values",
+            overlap_prevention:
+                "Inspector labels, values, routes, and action links wrap without overlapping headers or controls",
+            release_blocker: true,
+        },
+        CarrierBrowserSupportCheck {
+            workflow: "forms",
+            supported_browsers: CARRIER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Carrier create, import, compliance, insurance, onboarding, lane, document, and contact forms keep validation errors visible",
+            mobile_expectation: "Carrier form controls wrap to full-width rows and remain tappable",
+            unsupported_browser_behavior:
+                "Unsupported form capabilities fail closed with safe route errors and no hidden mutation",
+            overlap_prevention: "Labels, inputs, selects, buttons, and validation copy must not overlap",
+            release_blocker: true,
+        },
+        CarrierBrowserSupportCheck {
+            workflow: "modals",
+            supported_browsers: CARRIER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Carrier confirmations and modal-style action bodies remain scroll-contained",
+            mobile_expectation:
+                "Modal-style carrier confirmations become full-width scrollable sheets when needed",
+            unsupported_browser_behavior:
+                "Unsupported modal behavior must not leave destructive actions executable while hidden",
+            overlap_prevention: "Dialog text and buttons must wrap without covering each other",
+            release_blocker: true,
+        },
+        CarrierBrowserSupportCheck {
+            workflow: "filters",
+            supported_browsers: CARRIER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Carrier filter bars preserve route-backed query state and keyboard order",
+            mobile_expectation: "Filters wrap into usable rows without horizontal page overflow",
+            unsupported_browser_behavior:
+                "Unsupported filter widgets fall back to safe route state or clear values",
+            overlap_prevention: "Filter labels, inputs, selects, and buttons must not overlap",
+            release_blocker: true,
+        },
+        CarrierBrowserSupportCheck {
+            workflow: "exports",
+            supported_browsers: CARRIER_SUPPORTED_BROWSERS,
+            desktop_expectation: "Carrier export control remains permission-gated and reachable",
+            mobile_expectation: "Export control remains visible or safely disabled in wrapped tools",
+            unsupported_browser_behavior:
+                "Unsupported export behavior must not bypass permission, redaction, or audit gates",
+            overlap_prevention: "Export button must not overlap refresh, filters, or pagination",
+            release_blocker: true,
+        },
+        CarrierBrowserSupportCheck {
+            workflow: "mobile_usability",
+            supported_browsers: CARRIER_SUPPORTED_BROWSERS,
+            desktop_expectation: "Desktop layout keeps carrier table and inspector side by side",
+            mobile_expectation:
+                "Mobile viewport keeps table, inspector, forms, filters, tabs, and export controls usable",
+            unsupported_browser_behavior:
+                "Unsupported mobile engines get safe read-only or unavailable states",
+            overlap_prevention:
+                "No carrier text, buttons, tabs, filters, rows, badges, or inspector content may overlap",
+            release_blocker: true,
+        },
+        CarrierBrowserSupportCheck {
+            workflow: "overlap_prevention",
+            supported_browsers: CARRIER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Long carrier names, MC/DOT values, owners, equipment, lanes, status, and risk text wrap or truncate safely",
+            mobile_expectation:
+                "Narrow widths keep controls stacked and text contained inside its parent",
+            unsupported_browser_behavior:
+                "Unsupported text layout must fail safe without hiding security, permission, or validation errors",
+            overlap_prevention:
+                "Text and controls must remain readable and non-overlapping at supported widths",
+            release_blocker: true,
+        },
+        CarrierBrowserSupportCheck {
+            workflow: "unsupported_browser_behavior",
+            supported_browsers: CARRIER_SUPPORTED_BROWSERS,
+            desktop_expectation:
+                "Supported browsers complete carrier table, inspector, forms, modals, filters, and export checks",
+            mobile_expectation:
+                "Supported mobile browsers complete read, filter, inspector, and safe action checks",
+            unsupported_browser_behavior:
+                "Unsupported browsers must not show demo data, cross-company data, stack traces, credentials, restricted carrier values, or executable hidden mutations",
+            overlap_prevention:
+                "Unsupported fallback copy must remain contained and must not cover controls",
+            release_blocker: true,
+        },
+    ]
+}
+
+fn carrier_browser_support_release_blockers() -> &'static [CarrierBrowserSupportReleaseBlocker] {
+    &[
+        CarrierBrowserSupportReleaseBlocker {
+            workflow: "table_scrolling",
+            owner: "frontend owner",
+            condition: "carrier table scroll fails, traps page scroll, or overlaps controls in any supported browser",
+            response: "block release until table layout is fixed or the affected browser is explicitly removed from support",
+        },
+        CarrierBrowserSupportReleaseBlocker {
+            workflow: "inspector_scrolling",
+            owner: "frontend owner",
+            condition: "carrier inspector content is unreachable, stale, overlapping, or not scroll-contained",
+            response: "block release until inspector scrolling and selection behavior are verified",
+        },
+        CarrierBrowserSupportReleaseBlocker {
+            workflow: "forms",
+            owner: "frontend owner",
+            condition: "carrier form controls, errors, CSRF, idempotency, or validation behavior fail in a supported browser",
+            response: "block release until form behavior is fixed and retested",
+        },
+        CarrierBrowserSupportReleaseBlocker {
+            workflow: "modals",
+            owner: "frontend owner",
+            condition: "carrier modal or confirmation content hides actions, traps scroll, or allows hidden destructive actions",
+            response: "block release until modal behavior is scroll-contained and safe",
+        },
+        CarrierBrowserSupportReleaseBlocker {
+            workflow: "filters",
+            owner: "frontend owner",
+            condition: "carrier filters are unreachable, lose route state, or overlap at supported widths",
+            response: "block release until filters preserve route state and wrap correctly",
+        },
+        CarrierBrowserSupportReleaseBlocker {
+            workflow: "exports",
+            owner: "operations owner",
+            condition: "carrier export control is unreachable, unredacted, or permission bypass is possible",
+            response: "block release until export behavior is reachable, redacted, audited, and permission-gated",
+        },
+        CarrierBrowserSupportReleaseBlocker {
+            workflow: "mobile_usability",
+            owner: "frontend owner",
+            condition: "mobile carrier table, inspector, forms, filters, tabs, or export controls are unusable",
+            response: "block release until mobile checks pass or the browser is removed from support",
+        },
+        CarrierBrowserSupportReleaseBlocker {
+            workflow: "overlap_prevention",
+            owner: "frontend owner",
+            condition: "carrier text, controls, tables, inspector values, badges, or action rows overlap in any supported browser",
+            response: "block release until layout constraints, wrapping, or scroll containers prevent incoherent overlap",
+        },
+        CarrierBrowserSupportReleaseBlocker {
+            workflow: "unsupported_browser_behavior",
+            owner: "security owner",
+            condition: "unsupported browser fallback exposes unsafe carrier data, stack traces, credentials, or hidden mutations",
+            response: "block release until fallback behavior fails closed",
+        },
+    ]
+}
 
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -3579,6 +3778,96 @@ mod tests {
                 "missing carrier command bar contract {expected}"
             );
         }
+    }
+
+    #[test]
+    fn carrier_browser_support_contract_covers_scroll_forms_modals_filters_exports_mobile_and_unsupported_browsers(
+    ) {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let checks = carrier_browser_support_checks();
+        let workflows = checks
+            .iter()
+            .map(|check| check.workflow)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "table_scrolling",
+            "inspector_scrolling",
+            "forms",
+            "modals",
+            "filters",
+            "exports",
+            "mobile_usability",
+            "overlap_prevention",
+            "unsupported_browser_behavior",
+        ] {
+            assert!(
+                workflows.contains(&required),
+                "missing carrier browser support workflow {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing carrier browser support source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier browser support route doc token {required}"
+            );
+        }
+
+        for required in [
+            "CarrierBrowserSupportCheck",
+            "carrier_browser_support_checks",
+            "CarrierBrowserSupportReleaseBlocker",
+            "carrier_browser_support_release_blockers",
+            "Chrome stable",
+            "Edge stable",
+            "Firefox ESR",
+            "Safari current",
+            "iOS Safari current",
+            "Android Chrome stable",
+            "table-wrap",
+            "carrier-filter-bar",
+            "inspector",
+            "carrier-profile-inspector",
+            "Export",
+            "carrier_can_export",
+            "unsupported_browser_behavior",
+            "overlap_prevention",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier browser support contract {required}"
+            );
+        }
+
+        let blockers = carrier_browser_support_release_blockers();
+        for check in checks {
+            assert_eq!(check.supported_browsers, CARRIER_SUPPORTED_BROWSERS);
+            assert!(!check.desktop_expectation.trim().is_empty());
+            assert!(!check.mobile_expectation.trim().is_empty());
+            assert!(!check.unsupported_browser_behavior.trim().is_empty());
+            assert!(!check.overlap_prevention.trim().is_empty());
+            assert!(check.release_blocker);
+            assert!(
+                blockers.iter().any(|blocker| {
+                    blocker.workflow == check.workflow
+                        && !blocker.owner.trim().is_empty()
+                        && !blocker.condition.trim().is_empty()
+                        && !blocker.response.trim().is_empty()
+                }),
+                "missing release blocker for {}",
+                check.workflow
+            );
+        }
+
+        assert!(CARRIER_SUPPORTED_BROWSERS.contains(&"Chrome stable"));
+        assert!(CARRIER_SUPPORTED_BROWSERS.contains(&"Edge stable"));
+        assert!(CARRIER_SUPPORTED_BROWSERS.contains(&"Firefox ESR"));
+        assert!(CARRIER_SUPPORTED_BROWSERS.contains(&"Safari current"));
+        assert!(CARRIER_SUPPORTED_BROWSERS.contains(&"iOS Safari current"));
+        assert!(CARRIER_SUPPORTED_BROWSERS.contains(&"Android Chrome stable"));
     }
 
     #[test]

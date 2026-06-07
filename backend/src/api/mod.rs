@@ -6,7 +6,7 @@ use crate::{
         contacts::contact_routes, customers::customer_routes, dashboard::dashboard_routes,
         document_templates::document_template_routes, documents::document_routes,
         invoices::invoice_routes, loadboard::loadboard_routes, locations::location_routes,
-        messages::message_routes, operations::operations_routes,
+        messages::message_routes, operations::operations_routes, places::place_routes,
         recent_searches::recent_search_routes, saber_admin::saber_admin_routes,
         search::search_routes, search_alerts::search_alert_routes,
         search_quality::search_quality_routes, search_views::search_view_routes,
@@ -30,6 +30,7 @@ pub mod locations;
 pub mod messages;
 pub mod operations;
 pub mod permissions;
+pub mod places;
 pub mod recent_searches;
 pub mod saber_admin;
 pub mod search;
@@ -45,15 +46,16 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
         .route("/health", get(health))
         .nest("/auth", auth_routes())
         .nest("/customers", customer_routes())
-        .nest("/assets", asset_routes())
+        .nest("/assets", asset_routes(state.clone()))
         .nest("/carriers", carrier_routes())
-        .nest("/shippers", shipper_routes(state))
-        .nest("/locations", location_routes())
+        .nest("/shippers", shipper_routes(state.clone()))
+        .nest("/locations", location_routes(state))
         .nest("/contacts", contact_routes())
         .nest("/documents", document_routes())
         .nest("/document-templates", document_template_routes())
         .nest("/messages", message_routes())
         .nest("/operations", operations_routes())
+        .nest("/places", place_routes())
         .nest("/saber-admin", saber_admin_routes())
         .nest("/tasks", task_routes())
         .nest("/accounting/invoices", invoice_routes())
@@ -1461,6 +1463,7 @@ mod route_integration_tests {
                 stloads_secret_ref: None,
                 stloads_provider_enabled: true,
                 operations_freeze_mode: false,
+                google_maps_api_key: None,
                 code_engine_app_name: None,
                 code_engine_project: None,
                 code_engine_region: None,

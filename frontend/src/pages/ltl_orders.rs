@@ -23441,6 +23441,56 @@ mod tests {
     }
 
     #[test]
+    fn ltl_orders_v1_preservation_contract_is_documented_and_route_backed() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let release_checklist = include_str!("../../../docs/ltl-release-acceptance-checklist.md");
+
+        assert!(route_docs.contains("LTL Orders v1 preservation contract"));
+        assert!(route_docs.contains("/ltl-orders"));
+        assert!(route_docs.contains("/ltl-orders/new"));
+        assert!(route_docs.contains("planned GET /api/ltl/orders"));
+        assert!(route_docs.contains("planned POST /api/ltl/orders"));
+        assert!(route_docs.contains("planned PATCH /api/ltl/orders/:order_id"));
+        assert!(route_docs.contains("planned POST /api/ltl/orders/:order_id/lifecycle-transitions"));
+        assert!(route_docs.contains("planned POST /api/ltl/orders/rates"));
+        assert!(route_docs.contains("planned POST /api/ltl/orders/:order_id/carrier-selection"));
+        assert!(route_docs.contains("planned POST /api/ltl/orders/:order_id/pickup-schedule"));
+        assert!(route_docs.contains("planned POST /api/ltl/orders/:order_id/tenders"));
+        assert!(route_docs.contains("planned GET /api/ltl/orders/:order_id/documents"));
+        assert!(route_docs.contains("planned GET /api/ltl/orders/:order_id/tracking-events"));
+        assert!(route_docs.contains("planned GET /api/ltl/orders/:order_id/billing-readiness"));
+        assert!(
+            route_docs.contains("planned GET/POST /api/ltl/orders/:order_id/carrier-invoice-audit")
+        );
+        assert!(route_docs.contains("planned POST /api/ltl/orders/:order_id/reweigh-reclass"));
+        assert!(route_docs.contains("planned GET/POST /api/ltl/orders/:order_id/osd-details"));
+        assert!(route_docs.contains("planned GET/POST /api/ltl/orders/:order_id/claims"));
+        assert!(route_docs.contains("planned GET /api/ltl/orders/export"));
+        assert!(route_docs.contains("planned GET /api/ltl/orders/:order_id/audit"));
+        assert!(route_docs.contains("planned GET/PUT /api/ltl/orders/saved-views"));
+        assert!(route_docs.contains("planned POST /api/ltl/orders/bulk"));
+
+        for milestone in [
+            "draft to rated to carrier selected to tendered to pickup scheduled to in transit to delivered to billing-ready",
+            "BOL",
+            "labels",
+            "tracking events",
+            "billing readiness",
+            "audit visibility",
+            "demo readiness",
+        ] {
+            assert!(
+                route_docs.contains(milestone),
+                "missing LTL v1 contract milestone {milestone}"
+            );
+        }
+
+        assert!(release_checklist.contains("Release Rule"));
+        assert!(release_checklist
+            .contains("Any missing, stale, or failed item above blocks production release"));
+    }
+
+    #[test]
     fn ltl_audit_trail_covers_order_lifecycle_routes_and_redacts_sensitive_values() {
         assert_eq!(
             ltl_order_audit_route(":order_id"),

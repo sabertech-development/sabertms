@@ -1758,7 +1758,10 @@ pub fn AssetsPage() -> impl IntoView {
                                                     let create_feedback = create_feedback;
                                                     let navigate = navigate.clone();
                                                     async move {
-                                                        let request = match Request::post(asset_create_route()).json(&draft) {
+                                                        let request = match Request::post(asset_create_route())
+                                                            .header("x-sabertms-csrf", "assets.v1")
+                                                            .header("idempotency-key", &asset_idempotency_key("asset-create"))
+                                                            .json(&draft) {
                                                             Ok(request) => request,
                                                             Err(_) => {
                                                                 create_feedback.try_set(Some("Asset create request could not be prepared.".to_string()));
@@ -2619,7 +2622,19 @@ fn asset_api_error_copy(error: &AssetApiError, fallback: &str) -> String {
         "forbidden" | "missing_company_scope" => "Permission denied.".to_string(),
         "not_found" => "Asset not found.".to_string(),
         "database_unconfigured" => "Assets unavailable.".to_string(),
+        "asset_unit_number_required" => "Unit number is required.".to_string(),
         "asset_unit_number_duplicate" => "Unit number already exists.".to_string(),
+        "invalid_asset_type" => "Choose a valid asset type.".to_string(),
+        "invalid_asset_status" => "Choose a valid status.".to_string(),
+        "invalid_asset_vin" => "VIN or serial is invalid.".to_string(),
+        "invalid_asset_plate" => "Plate is invalid.".to_string(),
+        "invalid_asset_assignment_type" => "Choose a valid assignment type.".to_string(),
+        "asset_assignment_maintenance_hold" => "Maintenance hold blocks assignment.".to_string(),
+        "asset_assignment_compliance_hold" => "Compliance hold blocks assignment.".to_string(),
+        "asset_assignment_dispatch_hold" => "Dispatch hold blocks assignment.".to_string(),
+        "asset_assignment_status_blocked" => "Asset status blocks assignment.".to_string(),
+        "asset_retired" => "Retired assets cannot be assigned.".to_string(),
+        "asset_retirement_restore_admin_required" => "Permission denied.".to_string(),
         _ => error
             .message
             .as_deref()
@@ -3587,6 +3602,12 @@ fn asset_create_route() -> &'static str {
     "/api/assets"
 }
 
+fn asset_idempotency_key(action: &str) -> String {
+    let timestamp = js_sys::Date::now() as u64;
+    let nonce = (js_sys::Math::random() * 1_000_000_000.0) as u64;
+    format!("assets:{action}:{timestamp}:{nonce}")
+}
+
 fn asset_detail_route(asset_id: &str) -> String {
     format!("/api/assets/{}", urlencoding::encode(asset_id.trim()))
 }
@@ -4419,6 +4440,41 @@ mod tests {
             asset_api_error_copy(&unsafe_message, "Fallback."),
             "Fallback."
         );
+
+        for (code, copy) in [
+            ("asset_unit_number_required", "Unit number is required."),
+            ("asset_unit_number_duplicate", "Unit number already exists."),
+            ("invalid_asset_type", "Choose a valid asset type."),
+            ("invalid_asset_status", "Choose a valid status."),
+            ("invalid_asset_vin", "VIN or serial is invalid."),
+            ("invalid_asset_plate", "Plate is invalid."),
+            (
+                "invalid_asset_assignment_type",
+                "Choose a valid assignment type.",
+            ),
+            (
+                "asset_assignment_maintenance_hold",
+                "Maintenance hold blocks assignment.",
+            ),
+            (
+                "asset_assignment_compliance_hold",
+                "Compliance hold blocks assignment.",
+            ),
+            (
+                "asset_assignment_dispatch_hold",
+                "Dispatch hold blocks assignment.",
+            ),
+            ("asset_retired", "Retired assets cannot be assigned."),
+        ] {
+            let error = AssetApiError {
+                error: code.to_string(),
+                code: Some(code.to_string()),
+                message: Some("unsafe SQL token stack".to_string()),
+                correlation_id: Some("corr-validation".to_string()),
+                request_id: None,
+            };
+            assert_eq!(asset_api_error_copy(&error, "Fallback."), copy);
+        }
     }
 
     #[test]
@@ -4967,9 +5023,15 @@ mod tests {
 
     #[test]
     fn asset_create_workflow_uses_post_route_and_required_payload_contract() {
+        let source = include_str!("assets.rs");
         let mut draft = AssetCreateDraft::default();
 
         assert_eq!(asset_create_route(), "/api/assets");
+        assert!(source.contains(".header(\"x-sabertms-csrf\", \"assets.v1\")"));
+        assert!(source.contains(".header("));
+        assert!(source.contains("\"idempotency-key\""));
+        assert!(source.contains("&asset_idempotency_key(\"asset-create\")"));
+        assert!(source.contains("fn asset_idempotency_key(action: &str) -> String"));
         assert_eq!(
             asset_create_validation_error(&draft),
             Some("Unit number is required.".to_string())

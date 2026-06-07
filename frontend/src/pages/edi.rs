@@ -13728,6 +13728,101 @@ mod tests {
     }
 
     #[test]
+    fn edi_tenders_production_planning_contract_is_documented_and_route_backed() {
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        assert!(route_docs.contains("EDI / Tenders production planning contract"));
+
+        for route in [
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders",
+            "GET /api/loadboard/loads/tenders/:tender_id",
+            "GET /api/loadboard/loads/tenders/:tender_id/events",
+            "GET /api/loadboard/loads/tenders/:tender_id/raw-payload",
+            "GET /api/loadboard/loads/tenders/:tender_id/parsed-payload",
+            "GET /api/loadboard/loads/tenders/export",
+            "GET /api/loadboard/loads/tenders/partners/health",
+            "GET /api/loadboard/loads/tenders/partners/:partner_id/health",
+            "GET /api/loadboard/loads/tenders/dashboard",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/reject",
+            "POST /api/loadboard/loads/tenders/:tender_id/hold",
+            "POST /api/loadboard/loads/tenders/:tender_id/owner",
+            "POST /api/loadboard/loads/tenders/:tender_id/pricing-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/capacity-review",
+            "POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/validation-resolution",
+            "POST /api/loadboard/loads/tenders/:tender_id/retry-response",
+            "POST /api/loadboard/loads/tenders/:tender_id/create-load",
+            "GET /api/loadboard/loads/tenders/:tender_id/acknowledgments",
+            "POST /api/loadboard/loads/tenders/:tender_id/acknowledgments",
+            "GET /api/users/me/preferences/edi-tenders",
+            "PUT /api/users/me/preferences/edi-tenders",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing EDI tender production route {route}"
+            );
+        }
+
+        for frontend_contract in [
+            "new",
+            "needs validation",
+            "pricing review",
+            "capacity review",
+            "duplicate/conflict",
+            "hold",
+            "accepted",
+            "rejected",
+            "failed response",
+            "partner issue",
+            "raw payload permitted",
+            "summary",
+            "customer/trading partner",
+            "parsed payload",
+            "raw payload if permitted",
+            "validation issues",
+            "events",
+            "acknowledgments",
+            "response state",
+            "load creation",
+            "documents",
+            "tasks",
+            "audit",
+        ] {
+            assert!(
+                route_docs.contains(frontend_contract),
+                "missing EDI tender planning contract {frontend_contract}"
+            );
+        }
+
+        for requirement in [
+            "company scope",
+            "trading-partner visibility",
+            "raw payload permission separate from tender view",
+            "204 intake",
+            "990 response",
+            "997/999 acknowledgment",
+            "824 advice",
+            "retry/dead-letter",
+            "mapping version history",
+            "ownership boundary for 210 and 214 messages",
+            "no direct STLoads mutations except explicit loadboard handoff routes",
+            "persisted aggregates only",
+            "monitoring alerts",
+            "CSRF",
+            "idempotency",
+            "stable errors",
+            "route-owned audit evidence",
+        ] {
+            assert!(
+                route_docs.contains(requirement),
+                "missing EDI tender production requirement {requirement}"
+            );
+        }
+    }
+
+    #[test]
     fn edi_tender_inspector_sections_cover_required_operational_context() {
         let row = EdiTenderRow {
             tender_id: "T-900".to_string(),

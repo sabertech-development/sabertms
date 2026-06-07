@@ -5570,6 +5570,100 @@ tr:focus-visible td {
   outline-offset: -2px;
 }
 
+.shippers-page {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+.shippers-layout {
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 360px);
+}
+
+.shippers-work-area,
+.shippers-data-panel {
+  min-width: 0;
+}
+
+.shipper-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+
+.shipper-filter-bar label {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.shipper-filter-bar input,
+.shipper-filter-bar select {
+  width: 100%;
+  min-width: 0;
+}
+
+.shipper-pagination-bar {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.shipper-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior-inline: contain;
+}
+
+.shipper-data-table {
+  min-width: 1520px;
+  table-layout: fixed;
+}
+
+.shipper-data-table th,
+.shipper-data-table td {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shipper-inspector-panel {
+  max-height: calc(100dvh - 132px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.shipper-profile-inspector {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.shipper-profile-inspector :is(h2, h3, dt, dd, a) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.shipper-browser-support-notice {
+  display: none;
+  margin: 0 0 12px;
+  border: 1px solid var(--ops-border-warning);
+  border-radius: var(--ops-control-radius);
+  background: var(--ops-control-warning-bg);
+  color: var(--ops-text-primary);
+  padding: 10px 12px;
+  font-size: 0.82rem;
+  font-weight: 760;
+}
+
+@supports not (display: grid) {
+  .shipper-browser-support-notice {
+    display: block;
+  }
+}
+
 .feature-page :is(.operations-state-loading, .tasks-loading-state, .loads-loading-state, .tracking-loading-state) {
   background: var(--ops-control-loading-bg);
 }
@@ -11701,6 +11795,14 @@ dd {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .shippers-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .shipper-inspector-panel {
+    max-height: none;
+  }
+
   .new-load-grid,
   .new-load-header {
     grid-template-columns: minmax(0, 1fr);
@@ -12041,6 +12143,24 @@ dd {
     max-width: 100%;
     overflow-x: auto;
     overflow-y: auto;
+  }
+
+  .shipper-filter-bar {
+    align-items: stretch;
+  }
+
+  .shipper-filter-bar label,
+  .shipper-filter-bar button {
+    flex: 1 1 150px;
+  }
+
+  .shipper-pagination-bar {
+    justify-content: flex-start;
+  }
+
+  .shipper-table-scroll {
+    max-width: 100%;
+    overflow-x: auto;
   }
 
   .dense-loads-table table {

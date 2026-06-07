@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 use uuid::Uuid;
 
 use crate::{
@@ -43,6 +43,8 @@ const CARRIER_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
 const CARRIER_IDEMPOTENCY_TTL_HOURS: i32 = 24;
 const CARRIER_CSRF_HEADER: &str = "x-sabertms-csrf";
 const CARRIER_CSRF_TOKEN: &str = "carriers.v1";
+const CARRIER_METRICS_LOG_TARGET: &str = "saber_tms.carriers.metrics";
+const CARRIER_ROUTE_LOG_TARGET: &str = "saber_tms.carriers";
 const CARRIER_VALIDATION_ERRORS: &[&str] = &[
     "missing_carrier_legal_name",
     "invalid_carrier_status",
@@ -1981,12 +1983,22 @@ async fn list_carriers(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    let started = Instant::now();
     let search = query.q.as_deref().unwrap_or_default().trim();
     let limit = query.limit.unwrap_or(25).clamp(1, 100);
     let cursor = query.cursor.unwrap_or(0).clamp(0, 10_000);
     let sort_token = carrier_query_token(query.sort.clone());
     let active_filters = carrier_list_active_filters(&query);
     if !search.is_empty() && search.chars().count() < 2 {
+        carrier_emit_read_metrics(
+            "GET /api/carriers",
+            "carrier_list",
+            "carrier_list_query_latency_ms",
+            company_name,
+            started,
+            &headers,
+            &[],
+        );
         return Json(CarrierListResponse {
             carriers: Vec::new(),
             limit,
@@ -2191,6 +2203,15 @@ async fn list_carriers(
                     redact_carrier_list_sensitive_fields(carrier);
                 }
             }
+            carrier_emit_read_metrics(
+                "GET /api/carriers",
+                "carrier_list",
+                "carrier_list_query_latency_ms",
+                company_name,
+                started,
+                &headers,
+                &carriers,
+            );
             Json(CarrierListResponse {
                 carriers,
                 limit,
@@ -2201,7 +2222,16 @@ async fn list_carriers(
             })
             .into_response()
         }
-        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
+        Err(_) => {
+            carrier_emit_route_log(
+                "GET /api/carriers",
+                "carrier_list",
+                &carrier_company_metric_label(company_name),
+                "error",
+                carrier_elapsed_ms(started),
+            );
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed")
+        }
     }
 }
 
@@ -2232,6 +2262,7 @@ async fn export_carriers(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    let started = Instant::now();
     let idempotency_payload = serde_json::json!({ "query": &query });
     let idempotency = match carrier_idempotency_claim(
         db,
@@ -2251,10 +2282,19 @@ async fn export_carriers(
     let records = match carrier_export_records(db, company_name, &query).await {
         Ok(records) => records,
         Err(_) => {
+            carrier_emit_failure_metric(
+                "carrier_mutation_failures_total",
+                "GET /api/carriers/export",
+                "carrier_export",
+                company_name,
+                started,
+                &headers,
+                "carrier_export_query_failed",
+            );
             return api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "carrier_export_query_failed",
-            )
+            );
         }
     };
     let redacted_fields = carrier_export_redacted_fields(&user);
@@ -2276,6 +2316,15 @@ async fn export_carriers(
     .await
     .is_err()
     {
+        carrier_emit_failure_metric(
+            "carrier_mutation_failures_total",
+            "GET /api/carriers/export",
+            "carrier_export",
+            company_name,
+            started,
+            &headers,
+            "carrier_export_audit_failed",
+        );
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "carrier_export_audit_failed",
@@ -2283,6 +2332,27 @@ async fn export_carriers(
     }
 
     let csv = carriers_export_csv(&records, &user);
+    let duration_ms = carrier_elapsed_ms(started);
+    let company_label = carrier_company_metric_label(company_name);
+    carrier_emit_metric_sample(CarrierMetricSample {
+        metric: "carrier_export_rows_total",
+        route: "GET /api/carriers/export",
+        operation: "carrier_export",
+        company_label: company_label.clone(),
+        result: "ok",
+        value: records.len() as i64,
+        duration_ms,
+        count: records.len() as i64,
+        correlation_id: correlation_id.as_deref(),
+        error_code: None,
+    });
+    carrier_emit_route_log(
+        "GET /api/carriers/export",
+        "carrier_export",
+        &company_label,
+        "ok",
+        duration_ms,
+    );
     if carrier_store_idempotency_text(
         db,
         &idempotency,
@@ -2294,6 +2364,15 @@ async fn export_carriers(
     .await
     .is_err()
     {
+        carrier_emit_failure_metric(
+            "carrier_mutation_failures_total",
+            "GET /api/carriers/export",
+            "carrier_export",
+            company_name,
+            started,
+            &headers,
+            "carrier_idempotency_store_failed",
+        );
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "carrier_idempotency_store_failed",
@@ -2595,13 +2674,32 @@ async fn import_carriers(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    let started = Instant::now();
     let Some(idempotency_key) = carrier_import_idempotency_key(&headers, &request) else {
+        carrier_emit_failure_metric(
+            "carrier_import_failures_total",
+            "POST /api/carriers/import",
+            "carrier_import",
+            company_name,
+            started,
+            &headers,
+            "carrier_import_idempotency_key_required",
+        );
         return api_error(
             StatusCode::BAD_REQUEST,
             "carrier_import_idempotency_key_required",
         );
     };
     if !carrier_import_idempotency_key_valid(&idempotency_key) {
+        carrier_emit_failure_metric(
+            "carrier_import_failures_total",
+            "POST /api/carriers/import",
+            "carrier_import",
+            company_name,
+            started,
+            &headers,
+            "invalid_carrier_import_idempotency_key",
+        );
         return api_error(
             StatusCode::BAD_REQUEST,
             "invalid_carrier_import_idempotency_key",
@@ -2614,6 +2712,15 @@ async fn import_carriers(
         .map(str::trim)
         .filter(|token| !token.is_empty())
     else {
+        carrier_emit_failure_metric(
+            "carrier_import_failures_total",
+            "POST /api/carriers/import",
+            "carrier_import",
+            company_name,
+            started,
+            &headers,
+            "carrier_import_validation_token_required",
+        );
         return api_error(
             StatusCode::BAD_REQUEST,
             "carrier_import_validation_token_required",
@@ -2622,6 +2729,15 @@ async fn import_carriers(
 
     let expected_token = carrier_import_validation_token(&request.csv);
     if validation_token != expected_token {
+        carrier_emit_failure_metric(
+            "carrier_import_failures_total",
+            "POST /api/carriers/import",
+            "carrier_import",
+            company_name,
+            started,
+            &headers,
+            "carrier_import_validation_token_invalid",
+        );
         return api_error(
             StatusCode::BAD_REQUEST,
             "carrier_import_validation_token_invalid",
@@ -2655,34 +2771,92 @@ async fn import_carriers(
             return Json(response).into_response();
         }
         Ok(Some(_)) => {
-            return api_error(StatusCode::CONFLICT, "carrier_import_idempotency_conflict")
+            carrier_emit_failure_metric(
+                "carrier_import_failures_total",
+                "POST /api/carriers/import",
+                "carrier_import",
+                company_name,
+                started,
+                &headers,
+                "carrier_import_idempotency_conflict",
+            );
+            return api_error(StatusCode::CONFLICT, "carrier_import_idempotency_conflict");
         }
         Ok(None) => {}
         Err(_) => {
+            carrier_emit_failure_metric(
+                "carrier_import_failures_total",
+                "POST /api/carriers/import",
+                "carrier_import",
+                company_name,
+                started,
+                &headers,
+                "carrier_import_idempotency_lookup_failed",
+            );
             return api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "carrier_import_idempotency_lookup_failed",
-            )
+            );
         }
     }
 
     let validation = match validate_carrier_import_csv(db, company_name, &request.csv).await {
         Ok(response) => response,
         Err("carrier_import_duplicate_lookup_failed") => {
+            carrier_emit_failure_metric(
+                "carrier_import_failures_total",
+                "POST /api/carriers/import",
+                "carrier_import",
+                company_name,
+                started,
+                &headers,
+                "carrier_import_duplicate_lookup_failed",
+            );
             return api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "carrier_import_duplicate_lookup_failed",
-            )
+            );
         }
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => {
+            carrier_emit_failure_metric(
+                "carrier_import_failures_total",
+                "POST /api/carriers/import",
+                "carrier_import",
+                company_name,
+                started,
+                &headers,
+                error,
+            );
+            return api_error(StatusCode::BAD_REQUEST, error);
+        }
     };
     if !validation.valid {
+        carrier_emit_failure_metric(
+            "carrier_import_failures_total",
+            "POST /api/carriers/import",
+            "carrier_import",
+            company_name,
+            started,
+            &headers,
+            "carrier_import_validation_failed",
+        );
         return api_error(StatusCode::BAD_REQUEST, "carrier_import_validation_failed");
     }
 
     let rows = match carrier_import_rows_from_csv(&request.csv) {
         Ok(rows) => rows,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => {
+            carrier_emit_failure_metric(
+                "carrier_import_failures_total",
+                "POST /api/carriers/import",
+                "carrier_import",
+                company_name,
+                started,
+                &headers,
+                error,
+            );
+            return api_error(StatusCode::BAD_REQUEST, error);
+        }
     };
 
     match execute_carrier_import(
@@ -2710,6 +2884,15 @@ async fn import_carriers(
             .await
             .is_err()
             {
+                carrier_emit_failure_metric(
+                    "carrier_import_failures_total",
+                    "POST /api/carriers/import",
+                    "carrier_import",
+                    company_name,
+                    started,
+                    &headers,
+                    "carrier_idempotency_store_failed",
+                );
                 return api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "carrier_idempotency_store_failed",
@@ -2718,12 +2901,32 @@ async fn import_carriers(
             (StatusCode::CREATED, Json(response)).into_response()
         }
         Err(CarrierImportExecutionError::Import) => {
+            carrier_emit_failure_metric(
+                "carrier_import_failures_total",
+                "POST /api/carriers/import",
+                "carrier_import",
+                company_name,
+                started,
+                &headers,
+                "carrier_import_failed",
+            );
             api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_import_failed")
         }
-        Err(CarrierImportExecutionError::Audit) => api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "carrier_import_audit_failed",
-        ),
+        Err(CarrierImportExecutionError::Audit) => {
+            carrier_emit_failure_metric(
+                "carrier_import_failures_total",
+                "POST /api/carriers/import",
+                "carrier_import",
+                company_name,
+                started,
+                &headers,
+                "carrier_import_audit_failed",
+            );
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "carrier_import_audit_failed",
+            )
+        }
     }
 }
 
@@ -2754,6 +2957,7 @@ async fn get_carrier(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    let started = Instant::now();
     match fetch_carrier_record(db, company_name, id).await {
         Ok(Some(mut record)) => {
             if enrich_carrier_setup_completeness(
@@ -2782,18 +2986,56 @@ async fn get_carrier(
                 redact_carrier_list_sensitive_fields(&mut record);
             }
             match fetch_carrier_detail_sections(db, company_name, id, &record, &user).await {
-                Ok(sections) => Json(CarrierDetailResponse {
-                    profile: record.clone(),
-                    carrier: record,
-                    sections,
-                    section_limits: CARRIER_DETAIL_SECTION_LIMITS,
-                })
-                .into_response(),
-                Err(error) => api_error(StatusCode::INTERNAL_SERVER_ERROR, error),
+                Ok(sections) => {
+                    carrier_emit_read_metrics(
+                        "GET /api/carriers/:id",
+                        "carrier_detail",
+                        "carrier_detail_query_latency_ms",
+                        company_name,
+                        started,
+                        &headers,
+                        std::slice::from_ref(&record),
+                    );
+                    Json(CarrierDetailResponse {
+                        profile: record.clone(),
+                        carrier: record,
+                        sections,
+                        section_limits: CARRIER_DETAIL_SECTION_LIMITS,
+                    })
+                    .into_response()
+                }
+                Err(error) => {
+                    carrier_emit_route_log(
+                        "GET /api/carriers/:id",
+                        "carrier_detail",
+                        &carrier_company_metric_label(company_name),
+                        "error",
+                        carrier_elapsed_ms(started),
+                    );
+                    api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
+                }
             }
         }
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed"),
+        Ok(None) => {
+            carrier_emit_route_log(
+                "GET /api/carriers/:id",
+                "carrier_detail",
+                &carrier_company_metric_label(company_name),
+                "not_found",
+                carrier_elapsed_ms(started),
+            );
+            api_error(StatusCode::NOT_FOUND, "not_found")
+        }
+        Err(_) => {
+            carrier_emit_route_log(
+                "GET /api/carriers/:id",
+                "carrier_detail",
+                &carrier_company_metric_label(company_name),
+                "error",
+                carrier_elapsed_ms(started),
+            );
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, "carrier_query_failed")
+        }
     }
 }
 
@@ -7165,6 +7407,804 @@ fn require_carrier_csrf(headers: &HeaderMap) -> Result<(), Response> {
 
 fn carrier_validation_errors() -> &'static [&'static str] {
     CARRIER_VALIDATION_ERRORS
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CarrierMonitoringMetricDefinition {
+    name: &'static str,
+    description: &'static str,
+    unit: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CarrierMonitoringThreshold {
+    metric: &'static str,
+    owner: &'static str,
+    severity: &'static str,
+    threshold: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CarrierMonitoringAlertPolicy {
+    signal: &'static str,
+    metric: &'static str,
+    owner: &'static str,
+    severity: &'static str,
+    threshold: &'static str,
+    response_steps: &'static [&'static str],
+    production_blocker_when_unowned: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CarrierPerformanceBudget {
+    budget_key: &'static str,
+    route: &'static str,
+    operation: &'static str,
+    surface: &'static str,
+    p95_ms: u16,
+    p99_ms: u16,
+    expected_record_volume: &'static str,
+    query_plan_required: bool,
+    block_release_when_budget_missed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CarrierQueryPlanVerification {
+    budget_key: &'static str,
+    route: &'static str,
+    verification: &'static str,
+    expected_plan: &'static str,
+    required_indexes: &'static [&'static str],
+    max_rows_examined: &'static str,
+    explain_required: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CarrierPerformanceReleaseBlocker {
+    budget_key: &'static str,
+    owner: &'static str,
+    condition: &'static str,
+    response: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CarrierPerformanceBudgetEvidence {
+    budget_key: &'static str,
+    measured_p95_ms: u16,
+    measured_p99_ms: u16,
+    query_plan_verified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CarrierMetricSample<'a> {
+    metric: &'static str,
+    route: &'static str,
+    operation: &'static str,
+    company_label: String,
+    result: &'static str,
+    value: i64,
+    duration_ms: i64,
+    count: i64,
+    correlation_id: Option<&'a str>,
+    error_code: Option<&'a str>,
+}
+
+fn carrier_monitoring_metric_definitions() -> &'static [CarrierMonitoringMetricDefinition] {
+    &[
+        CarrierMonitoringMetricDefinition {
+            name: "carrier_list_query_latency_ms",
+            description: "Carrier list query latency by route and company-safe label",
+            unit: "milliseconds",
+        },
+        CarrierMonitoringMetricDefinition {
+            name: "carrier_detail_query_latency_ms",
+            description: "Carrier detail hydration latency by route and company-safe label",
+            unit: "milliseconds",
+        },
+        CarrierMonitoringMetricDefinition {
+            name: "carrier_mutation_failures_total",
+            description: "Carrier mutation failures by route, operation, and stable error code",
+            unit: "count",
+        },
+        CarrierMonitoringMetricDefinition {
+            name: "carrier_export_rows_total",
+            description: "Carrier export row count by export route and company-safe label",
+            unit: "rows",
+        },
+        CarrierMonitoringMetricDefinition {
+            name: "carrier_import_failures_total",
+            description: "Carrier import validation and execution failures by route",
+            unit: "count",
+        },
+        CarrierMonitoringMetricDefinition {
+            name: "carrier_onboarding_blockers_total",
+            description: "Carrier onboarding blocker count emitted with list and detail reads",
+            unit: "count",
+        },
+        CarrierMonitoringMetricDefinition {
+            name: "carrier_compliance_holds_total",
+            description: "Carrier compliance hold count emitted with list and detail reads",
+            unit: "count",
+        },
+        CarrierMonitoringMetricDefinition {
+            name: "carrier_insurance_holds_total",
+            description: "Carrier insurance hold count emitted with list and detail reads",
+            unit: "count",
+        },
+        CarrierMonitoringMetricDefinition {
+            name: "carrier_assignment_eligibility_failures_total",
+            description:
+                "Carrier assignment eligibility failures emitted with list and detail reads",
+            unit: "count",
+        },
+    ]
+}
+
+fn carrier_monitoring_thresholds() -> &'static [CarrierMonitoringThreshold] {
+    &[
+        CarrierMonitoringThreshold {
+            metric: "carrier_list_query_latency_ms",
+            owner: "database owner",
+            severity: "high",
+            threshold: "p95 over 750ms for 10 minutes or p99 over 1500ms for 5 minutes",
+        },
+        CarrierMonitoringThreshold {
+            metric: "carrier_detail_query_latency_ms",
+            owner: "backend owner",
+            severity: "high",
+            threshold: "p95 over 900ms for 10 minutes or p99 over 1800ms for 5 minutes",
+        },
+        CarrierMonitoringThreshold {
+            metric: "carrier_mutation_failures_total",
+            owner: "backend owner",
+            severity: "critical",
+            threshold: "10 failed carrier mutations in 10 minutes or 5xx over 2% for 5 minutes",
+        },
+        CarrierMonitoringThreshold {
+            metric: "carrier_export_rows_total",
+            owner: "operations owner",
+            severity: "medium",
+            threshold: "export rows exceed approved volume or drop unexpectedly to zero",
+        },
+        CarrierMonitoringThreshold {
+            metric: "carrier_import_failures_total",
+            owner: "operations owner",
+            severity: "high",
+            threshold: "5 failed carrier imports in 30 minutes or any repeated parser failure",
+        },
+        CarrierMonitoringThreshold {
+            metric: "carrier_onboarding_blockers_total",
+            owner: "carrier operations owner",
+            severity: "medium",
+            threshold: "onboarding blockers increase by 20% over accepted baseline",
+        },
+        CarrierMonitoringThreshold {
+            metric: "carrier_compliance_holds_total",
+            owner: "compliance owner",
+            severity: "high",
+            threshold: "compliance holds increase by 20% over accepted baseline",
+        },
+        CarrierMonitoringThreshold {
+            metric: "carrier_insurance_holds_total",
+            owner: "compliance owner",
+            severity: "high",
+            threshold: "insurance holds increase by 20% over accepted baseline",
+        },
+        CarrierMonitoringThreshold {
+            metric: "carrier_assignment_eligibility_failures_total",
+            owner: "dispatch owner",
+            severity: "high",
+            threshold: "assignment eligibility failures increase by 15% over accepted baseline",
+        },
+    ]
+}
+
+fn carrier_monitoring_alert_policies() -> &'static [CarrierMonitoringAlertPolicy] {
+    &[
+        CarrierMonitoringAlertPolicy {
+            signal: "high_error_rate",
+            metric: "carrier_mutation_failures_total",
+            owner: "backend owner",
+            severity: "critical",
+            threshold: "carrier route 5xx or stable error rate over 2% for 5 minutes",
+            response_steps: &[
+                "Inspect saber_tms.carriers route observations by route, operation, and error_code",
+                "Separate read, mutation, import, export, compliance, insurance, onboarding, and assignment failures",
+                "Rollback or disable unsafe carrier workflows while customer-impacting errors continue",
+            ],
+            production_blocker_when_unowned: true,
+        },
+        CarrierMonitoringAlertPolicy {
+            signal: "slow_carrier_queries",
+            metric: "carrier_list_query_latency_ms",
+            owner: "database owner",
+            severity: "high",
+            threshold: "list or detail p95 exceeds budget for 10 minutes or p99 exceeds budget for 5 minutes",
+            response_steps: &[
+                "Review carrier_list_query_latency_ms and carrier_detail_query_latency_ms by route and company_label",
+                "Check filters, pagination cursor, setup hydration, risk hydration, and query plan for the slow route",
+                "Apply index, query, or traffic mitigation before releasing more carrier route changes",
+            ],
+            production_blocker_when_unowned: true,
+        },
+        CarrierMonitoringAlertPolicy {
+            signal: "failed_carrier_imports",
+            metric: "carrier_import_failures_total",
+            owner: "operations owner",
+            severity: "high",
+            threshold: "5 failed carrier imports in 30 minutes or repeated parser validation failure",
+            response_steps: &[
+                "Group failures by stable validation code, parser code, idempotency code, and import batch",
+                "Confirm whether source CSV, duplicate detection, parser, database write, or audit write caused the failures",
+                "Notify operations with correction path before accepting another bulk carrier import",
+            ],
+            production_blocker_when_unowned: true,
+        },
+        CarrierMonitoringAlertPolicy {
+            signal: "failed_carrier_exports",
+            metric: "carrier_export_rows_total",
+            owner: "operations owner",
+            severity: "high",
+            threshold: "2 failed carrier exports in 15 minutes or export rows unexpectedly drop to zero",
+            response_steps: &[
+                "Inspect export query, row count, redaction, permission, idempotency, and audit error evidence",
+                "Confirm company-safe filters and expected volume before retrying the export",
+                "Use a scoped retry only after redaction and audit dependencies are healthy",
+            ],
+            production_blocker_when_unowned: true,
+        },
+        CarrierMonitoringAlertPolicy {
+            signal: "compliance_hold_spike",
+            metric: "carrier_compliance_holds_total",
+            owner: "compliance owner",
+            severity: "high",
+            threshold: "compliance holds increase by 20% over accepted baseline",
+            response_steps: &[
+                "Review compliance hold counts by route and company_label",
+                "Check carrier compliance updates, authority updates, onboarding actions, and block restores",
+                "Escalate to compliance before dispatching affected carriers",
+            ],
+            production_blocker_when_unowned: true,
+        },
+        CarrierMonitoringAlertPolicy {
+            signal: "expired_insurance_spike",
+            metric: "carrier_insurance_holds_total",
+            owner: "compliance owner",
+            severity: "high",
+            threshold: "insurance holds increase by 20% over accepted baseline",
+            response_steps: &[
+                "Review insurance hold counts, policy expiration evidence, and verification errors",
+                "Confirm whether carrier insurance verification, document upload, or stale source data caused the spike",
+                "Block carrier assignment until insurance evidence is current or an approved override exists",
+            ],
+            production_blocker_when_unowned: true,
+        },
+        CarrierMonitoringAlertPolicy {
+            signal: "onboarding_backlog",
+            metric: "carrier_onboarding_blockers_total",
+            owner: "carrier operations owner",
+            severity: "medium",
+            threshold: "onboarding blockers increase by 20% over accepted baseline",
+            response_steps: &[
+                "Review blocker codes, packet state, approval state, task links, and correction routes",
+                "Assign backlog owners for packet, compliance, payment, tracking, and owner setup blockers",
+                "Pause carrier go-live until required onboarding blockers have owners and due dates",
+            ],
+            production_blocker_when_unowned: true,
+        },
+        CarrierMonitoringAlertPolicy {
+            signal: "assignment_eligibility_failures",
+            metric: "carrier_assignment_eligibility_failures_total",
+            owner: "dispatch owner",
+            severity: "high",
+            threshold: "assignment eligibility failures increase by 15% over accepted baseline",
+            response_steps: &[
+                "Review assignment blockers by carrier status, approval, insurance, authority, compliance, and setup state",
+                "Confirm dispatch is not selecting blocked carriers or bypassing required approvals",
+                "Escalate to dispatch and compliance before allowing manual overrides",
+            ],
+            production_blocker_when_unowned: true,
+        },
+        CarrierMonitoringAlertPolicy {
+            signal: "cross_company_access_attempts",
+            metric: "carrier_mutation_failures_total",
+            owner: "security owner",
+            severity: "critical",
+            threshold: "any confirmed cross-company carrier access attempt",
+            response_steps: &[
+                "Inspect route, user, company_label, correlation id, requested carrier id, and stable error code",
+                "Confirm tenant isolation and permission checks before retrying the route",
+                "Escalate to security and keep release blocked until the attempt is explained",
+            ],
+            production_blocker_when_unowned: true,
+        },
+    ]
+}
+
+fn carrier_monitoring_alert_owner_missing(alert: &CarrierMonitoringAlertPolicy) -> bool {
+    alert.owner.trim().is_empty()
+}
+
+fn carrier_monitoring_alerts_release_blocked(alerts: &[CarrierMonitoringAlertPolicy]) -> bool {
+    alerts.iter().any(|alert| {
+        alert.production_blocker_when_unowned && carrier_monitoring_alert_owner_missing(alert)
+    })
+}
+
+fn carrier_performance_budgets() -> &'static [CarrierPerformanceBudget] {
+    &[
+        CarrierPerformanceBudget {
+            budget_key: "list_carriers_budget",
+            route: "GET /api/carriers",
+            operation: "list_carriers",
+            surface: "carrier list default page",
+            p95_ms: 750,
+            p99_ms: 1500,
+            expected_record_volume: "75,000 carriers per company with 100-row pages and bounded setup/risk hydration",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        CarrierPerformanceBudget {
+            budget_key: "detail_carrier_budget",
+            route: "GET /api/carriers/:id",
+            operation: "get_carrier",
+            surface: "carrier detail and inspector hydration",
+            p95_ms: 900,
+            p99_ms: 1800,
+            expected_record_volume: "75,000 carriers per company with bounded contacts, documents, lanes, tasks, audit, and history sections",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        CarrierPerformanceBudget {
+            budget_key: "filter_carriers_budget",
+            route: "GET /api/carriers?status=&equipment=&lane=&region=&safety=&owner=&flag=&q=",
+            operation: "list_carriers",
+            surface: "carrier filtered list and search",
+            p95_ms: 850,
+            p99_ms: 1700,
+            expected_record_volume: "75,000 carriers per company with equipment, lane, region, safety, owner, flag, and q search predicates",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        CarrierPerformanceBudget {
+            budget_key: "export_carriers_budget",
+            route: "GET /api/carriers/export",
+            operation: "export_carriers",
+            surface: "carrier export",
+            p95_ms: 3000,
+            p99_ms: 6000,
+            expected_record_volume: "10,000 exported carrier rows per approved export request with redaction and audit",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        CarrierPerformanceBudget {
+            budget_key: "import_validation_budget",
+            route: "POST /api/carriers/import/validate",
+            operation: "validate_carrier_import",
+            surface: "carrier import validation",
+            p95_ms: 2500,
+            p99_ms: 5000,
+            expected_record_volume: "5,000 CSV rows per validation request with duplicate MC, DOT, SCAC, and legal-name checks",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        CarrierPerformanceBudget {
+            budget_key: "compliance_carriers_budget",
+            route: "GET/PUT /api/carriers/:id/compliance",
+            operation: "carrier_compliance_routes",
+            surface: "carrier compliance summary and update",
+            p95_ms: 1000,
+            p99_ms: 2000,
+            expected_record_volume: "single carrier compliance point lookup with document-link checks and audit write",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        CarrierPerformanceBudget {
+            budget_key: "onboarding_carriers_budget",
+            route: "GET/POST /api/carriers/:id/onboarding*",
+            operation: "carrier_onboarding_routes",
+            surface: "carrier onboarding view, packet dependencies, tasks, and actions",
+            p95_ms: 1200,
+            p99_ms: 2400,
+            expected_record_volume: "single carrier onboarding workflow with packet, document, approval, task, and audit dependencies",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+        CarrierPerformanceBudget {
+            budget_key: "performance_hydration_budget",
+            route: "GET /api/carriers/:id/performance",
+            operation: "get_carrier_performance",
+            surface: "carrier performance scorecard hydration",
+            p95_ms: 1200,
+            p99_ms: 2500,
+            expected_record_volume: "single carrier scorecard with bounded load, tender, tracking, claim, and rate evidence",
+            query_plan_required: true,
+            block_release_when_budget_missed: true,
+        },
+    ]
+}
+
+fn carrier_query_plan_verifications() -> &'static [CarrierQueryPlanVerification] {
+    &[
+        CarrierQueryPlanVerification {
+            budget_key: "list_carriers_budget",
+            route: "GET /api/carriers",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for default carrier list with cursor pagination",
+            expected_plan: "company-scoped carrier index scan with bounded 100-row page and no sequential scan",
+            required_indexes: &[
+                "carriers_company_updated_idx",
+                "carriers_company_status_idx",
+                "carrier_packets_company_carrier_idx",
+                "carrier_approval_company_carrier_idx",
+            ],
+            max_rows_examined: "page size plus cursor probe and bounded lateral task counts, not full company table",
+            explain_required: true,
+        },
+        CarrierQueryPlanVerification {
+            budget_key: "detail_carrier_budget",
+            route: "GET /api/carriers/:id",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for carrier detail and bounded section hydration",
+            expected_plan: "carrier id plus company_name point lookup and bounded related-section lookups",
+            required_indexes: &[
+                "carriers_pkey",
+                "carriers_company_id_idx",
+                "contacts_entity_carrier_idx",
+                "documents_entity_carrier_idx",
+                "tasks_company_entity_idx",
+                "search_audit_log_company_route_record_idx",
+            ],
+            max_rows_examined: "one carrier row plus bounded detail sections",
+            explain_required: true,
+        },
+        CarrierQueryPlanVerification {
+            budget_key: "filter_carriers_budget",
+            route: "GET /api/carriers?status=&equipment=&lane=&region=&safety=&owner=&flag=&q=",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for each supported carrier filter and search shape",
+            expected_plan: "company-scoped filter indexes or trigram indexes for q search without unbounded scans",
+            required_indexes: &[
+                "carriers_company_status_idx",
+                "carriers_company_owner_idx",
+                "carriers_company_equipment_profile_gin_idx",
+                "carriers_company_operating_regions_gin_idx",
+                "carriers_search_name_trgm_idx",
+                "carriers_search_identifier_idx",
+            ],
+            max_rows_examined: "selective company-scoped rows only, bounded by limit and cursor",
+            explain_required: true,
+        },
+        CarrierQueryPlanVerification {
+            budget_key: "export_carriers_budget",
+            route: "GET /api/carriers/export",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for approved export filters and ordering",
+            expected_plan: "company-scoped export query using carrier filter and pagination indexes",
+            required_indexes: &[
+                "carriers_company_status_idx",
+                "carriers_company_owner_idx",
+                "carriers_company_updated_idx",
+            ],
+            max_rows_examined: "approved export row limit with bounded memory and no cross-company scan",
+            explain_required: true,
+        },
+        CarrierQueryPlanVerification {
+            budget_key: "import_validation_budget",
+            route: "POST /api/carriers/import/validate",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for duplicate MC, DOT, SCAC, and legal-name lookup during validation",
+            expected_plan: "company-scoped duplicate lookup using normalized carrier identity indexes",
+            required_indexes: &[
+                "carriers_company_mc_number_idx",
+                "carriers_company_dot_number_idx",
+                "carriers_company_scac_idx",
+                "carriers_search_name_trgm_idx",
+            ],
+            max_rows_examined: "incoming row keys plus indexed duplicate candidates",
+            explain_required: true,
+        },
+        CarrierQueryPlanVerification {
+            budget_key: "compliance_carriers_budget",
+            route: "GET/PUT /api/carriers/:id/compliance",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for compliance point lookup, document links, upsert, and audit write",
+            expected_plan: "carrier and carrier_compliance point lookups plus indexed document-link checks",
+            required_indexes: &[
+                "carriers_pkey",
+                "carrier_compliance_company_carrier_idx",
+                "documents_company_id_idx",
+                "search_audit_log_company_route_record_idx",
+            ],
+            max_rows_examined: "single carrier target plus linked document ids and one audit insert",
+            explain_required: true,
+        },
+        CarrierQueryPlanVerification {
+            budget_key: "onboarding_carriers_budget",
+            route: "GET/POST /api/carriers/:id/onboarding*",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for onboarding packet, approval, task, document, and audit dependencies",
+            expected_plan: "company-scoped point lookups for packet and approval plus bounded task/document sections",
+            required_indexes: &[
+                "carriers_pkey",
+                "carrier_packets_company_carrier_idx",
+                "carrier_approval_company_carrier_idx",
+                "tasks_company_entity_idx",
+                "documents_entity_carrier_idx",
+                "search_audit_log_company_route_record_idx",
+            ],
+            max_rows_examined: "single carrier target plus bounded onboarding tasks, documents, approvals, and audit write",
+            explain_required: true,
+        },
+        CarrierQueryPlanVerification {
+            budget_key: "performance_hydration_budget",
+            route: "GET /api/carriers/:id/performance",
+            verification: "EXPLAIN (ANALYZE, BUFFERS) for performance scorecard hydration and bounded history inputs",
+            expected_plan: "carrier point lookup plus bounded load, tender, tracking, claim, and rate evidence scans",
+            required_indexes: &[
+                "carriers_pkey",
+                "loads_company_carrier_idx",
+                "carrier_rate_agreements_company_carrier_idx",
+                "carrier_claims_incidents_company_carrier_idx",
+            ],
+            max_rows_examined: "single carrier target plus bounded scorecard evidence windows",
+            explain_required: true,
+        },
+    ]
+}
+
+fn carrier_performance_release_blockers() -> &'static [CarrierPerformanceReleaseBlocker] {
+    &[
+        CarrierPerformanceReleaseBlocker {
+            budget_key: "list_carriers_budget",
+            owner: "database owner",
+            condition: "list p95_ms or p99_ms exceeds budget, setup/risk hydration is unbounded, or query-plan verification is missing",
+            response: "keep release blocked, inspect carrier list query plan, and fix pagination, joins, or indexes",
+        },
+        CarrierPerformanceReleaseBlocker {
+            budget_key: "detail_carrier_budget",
+            owner: "backend owner",
+            condition: "detail p95_ms or p99_ms exceeds budget or any detail section bypasses company-scoped bounded lookup",
+            response: "keep release blocked, isolate slow detail section, and fix query shape before signoff",
+        },
+        CarrierPerformanceReleaseBlocker {
+            budget_key: "filter_carriers_budget",
+            owner: "database owner",
+            condition: "filter p95_ms or p99_ms exceeds budget or q search falls back to unbounded scan",
+            response: "keep release blocked, verify selectivity, and add or tune the required carrier index",
+        },
+        CarrierPerformanceReleaseBlocker {
+            budget_key: "export_carriers_budget",
+            owner: "operations owner",
+            condition: "export p95_ms or p99_ms exceeds budget, row volume is unapproved, or export query-plan verification is missing",
+            response: "keep release blocked, cap export shape, and verify redaction, idempotency, and audit dependencies",
+        },
+        CarrierPerformanceReleaseBlocker {
+            budget_key: "import_validation_budget",
+            owner: "operations owner",
+            condition: "import validation p95_ms or p99_ms exceeds budget or duplicate lookup is unbounded",
+            response: "keep release blocked, reduce batch size or fix duplicate lookup plan before production import",
+        },
+        CarrierPerformanceReleaseBlocker {
+            budget_key: "compliance_carriers_budget",
+            owner: "compliance owner",
+            condition: "compliance p95_ms or p99_ms exceeds budget or document/audit query plans are not verified",
+            response: "keep release blocked, verify compliance point lookups, document links, and audit writes before dispatch signoff",
+        },
+        CarrierPerformanceReleaseBlocker {
+            budget_key: "onboarding_carriers_budget",
+            owner: "carrier operations owner",
+            condition: "onboarding p95_ms or p99_ms exceeds budget or packet/task/document hydration is unbounded",
+            response: "keep release blocked, bound onboarding sections and verify task/document query plans",
+        },
+        CarrierPerformanceReleaseBlocker {
+            budget_key: "performance_hydration_budget",
+            owner: "backend owner",
+            condition: "performance hydration p95_ms or p99_ms exceeds budget or scorecard evidence scans are unbounded",
+            response: "keep release blocked, bound scorecard windows and verify load, rate, claim, and tracking indexes",
+        },
+    ]
+}
+
+fn carrier_performance_budget_missed(
+    budget: &CarrierPerformanceBudget,
+    evidence: &CarrierPerformanceBudgetEvidence,
+) -> bool {
+    evidence.budget_key == budget.budget_key
+        && budget.block_release_when_budget_missed
+        && (evidence.measured_p95_ms > budget.p95_ms
+            || evidence.measured_p99_ms > budget.p99_ms
+            || (budget.query_plan_required && !evidence.query_plan_verified))
+}
+
+fn carrier_performance_release_blocked(
+    budgets: &[CarrierPerformanceBudget],
+    evidence: &[CarrierPerformanceBudgetEvidence],
+) -> bool {
+    budgets.iter().any(|budget| {
+        budget.block_release_when_budget_missed
+            && evidence
+                .iter()
+                .find(|item| item.budget_key == budget.budget_key)
+                .map(|item| carrier_performance_budget_missed(budget, item))
+                .unwrap_or(true)
+    })
+}
+
+fn carrier_company_metric_label(company_name: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"carrier_metric_company_label_v1");
+    hasher.update(company_name.trim().as_bytes());
+    let hash = format!("{:x}", hasher.finalize());
+    format!("company_{}", &hash[..12])
+}
+
+fn carrier_elapsed_ms(started: Instant) -> i64 {
+    started.elapsed().as_millis().min(i64::MAX as u128) as i64
+}
+
+fn carrier_emit_metric_sample(sample: CarrierMetricSample<'_>) {
+    tracing::info!(
+        target: CARRIER_METRICS_LOG_TARGET,
+        metric = sample.metric,
+        route = sample.route,
+        operation = sample.operation,
+        company_label = sample.company_label,
+        result = sample.result,
+        value = sample.value,
+        duration_ms = sample.duration_ms,
+        count = sample.count,
+        correlation_id = sample.correlation_id,
+        error_code = sample.error_code,
+        "carrier metric sample"
+    );
+}
+
+fn carrier_emit_route_log(
+    route: &'static str,
+    operation: &'static str,
+    company_label: &str,
+    result: &'static str,
+    duration_ms: i64,
+) {
+    tracing::info!(
+        target: CARRIER_ROUTE_LOG_TARGET,
+        route,
+        operation,
+        company_label,
+        result,
+        duration_ms,
+        "carrier route observation"
+    );
+}
+
+fn carrier_emit_failure_metric(
+    metric: &'static str,
+    route: &'static str,
+    operation: &'static str,
+    company_name: &str,
+    started: Instant,
+    headers: &HeaderMap,
+    error_code: &'static str,
+) {
+    let duration_ms = carrier_elapsed_ms(started);
+    let company_label = carrier_company_metric_label(company_name);
+    carrier_emit_metric_sample(CarrierMetricSample {
+        metric,
+        route,
+        operation,
+        company_label: company_label.clone(),
+        result: "error",
+        value: 1,
+        duration_ms,
+        count: 1,
+        correlation_id: correlation_id_from_headers(headers).as_deref(),
+        error_code: Some(error_code),
+    });
+    carrier_emit_route_log(route, operation, &company_label, "error", duration_ms);
+}
+
+fn carrier_count_onboarding_blockers(carriers: &[CarrierRecord]) -> i64 {
+    carriers
+        .iter()
+        .map(|carrier| carrier.setup_blockers.len() as i64)
+        .sum()
+}
+
+fn carrier_count_compliance_holds(carriers: &[CarrierRecord]) -> i64 {
+    carriers
+        .iter()
+        .filter(|carrier| {
+            matches!(
+                carrier.status.to_ascii_lowercase().as_str(),
+                "compliance_hold" | "blocked" | "do_not_use"
+            ) || matches!(
+                carrier
+                    .compliance_state
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("failed" | "hold" | "review")
+            )
+        })
+        .count() as i64
+}
+
+fn carrier_count_insurance_holds(carriers: &[CarrierRecord]) -> i64 {
+    carriers
+        .iter()
+        .filter(|carrier| {
+            matches!(
+                carrier.status.to_ascii_lowercase().as_str(),
+                "insurance_hold" | "blocked" | "do_not_use"
+            ) || matches!(
+                carrier
+                    .insurance_state
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("expired" | "hold" | "review")
+            )
+        })
+        .count() as i64
+}
+
+fn carrier_count_assignment_eligibility_failures(carriers: &[CarrierRecord]) -> i64 {
+    carriers
+        .iter()
+        .filter(|carrier| !carrier.assignment_eligible || !carrier.assignment_blockers.is_empty())
+        .count() as i64
+}
+
+fn carrier_emit_read_metrics(
+    route: &'static str,
+    operation: &'static str,
+    latency_metric: &'static str,
+    company_name: &str,
+    started: Instant,
+    headers: &HeaderMap,
+    carriers: &[CarrierRecord],
+) {
+    let duration_ms = carrier_elapsed_ms(started);
+    let company_label = carrier_company_metric_label(company_name);
+    let correlation_id = correlation_id_from_headers(headers);
+    carrier_emit_metric_sample(CarrierMetricSample {
+        metric: latency_metric,
+        route,
+        operation,
+        company_label: company_label.clone(),
+        result: "ok",
+        value: duration_ms,
+        duration_ms,
+        count: carriers.len() as i64,
+        correlation_id: correlation_id.as_deref(),
+        error_code: None,
+    });
+    for (metric, value) in [
+        (
+            "carrier_onboarding_blockers_total",
+            carrier_count_onboarding_blockers(carriers),
+        ),
+        (
+            "carrier_compliance_holds_total",
+            carrier_count_compliance_holds(carriers),
+        ),
+        (
+            "carrier_insurance_holds_total",
+            carrier_count_insurance_holds(carriers),
+        ),
+        (
+            "carrier_assignment_eligibility_failures_total",
+            carrier_count_assignment_eligibility_failures(carriers),
+        ),
+    ] {
+        carrier_emit_metric_sample(CarrierMetricSample {
+            metric,
+            route,
+            operation,
+            company_label: company_label.clone(),
+            result: "ok",
+            value,
+            duration_ms,
+            count: carriers.len() as i64,
+            correlation_id: correlation_id.as_deref(),
+            error_code: None,
+        });
+    }
+    carrier_emit_route_log(route, operation, &company_label, "ok", duration_ms);
 }
 
 fn carrier_idempotency_key(headers: &HeaderMap) -> Result<String, Response> {
@@ -19095,6 +20135,338 @@ mod tests {
             assert!(
                 include_str!("carriers.rs").contains(expected),
                 "missing database-backed validation contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_monitoring_metrics_contract_covers_required_signals_labels_thresholds_and_docs() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let metrics = carrier_monitoring_metric_definitions();
+        let metric_names = metrics.iter().map(|metric| metric.name).collect::<Vec<_>>();
+
+        for required in [
+            "carrier_list_query_latency_ms",
+            "carrier_detail_query_latency_ms",
+            "carrier_mutation_failures_total",
+            "carrier_export_rows_total",
+            "carrier_import_failures_total",
+            "carrier_onboarding_blockers_total",
+            "carrier_compliance_holds_total",
+            "carrier_insurance_holds_total",
+            "carrier_assignment_eligibility_failures_total",
+        ] {
+            assert!(
+                metric_names.contains(&required),
+                "missing carrier monitoring metric {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing carrier monitoring source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier monitoring route doc token {required}"
+            );
+        }
+
+        for required in [
+            "CARRIER_METRICS_LOG_TARGET",
+            "CARRIER_ROUTE_LOG_TARGET",
+            "saber_tms.carriers.metrics",
+            "saber_tms.carriers",
+            "carrier_company_metric_label",
+            "carrier_emit_metric_sample",
+            "carrier_emit_failure_metric",
+            "carrier_monitoring_thresholds",
+            "company_label",
+            "duration_ms",
+            "correlation_id",
+            "error_code",
+            "route",
+            "operation",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing carrier monitoring contract {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier monitoring docs contract {required}"
+            );
+        }
+
+        let label = carrier_company_metric_label("Saber Logistics");
+        assert!(label.starts_with("company_"));
+        assert!(!label.contains("Saber"));
+        assert_eq!(label.len(), "company_".len() + 12);
+
+        let thresholds = carrier_monitoring_thresholds();
+        for metric in metric_names {
+            assert!(
+                thresholds.iter().any(|threshold| threshold.metric == metric
+                    && !threshold.owner.is_empty()
+                    && !threshold.severity.is_empty()
+                    && !threshold.threshold.is_empty()),
+                "missing threshold for {metric}"
+            );
+        }
+
+        let mut compliance_hold = carrier_test_record();
+        compliance_hold.status = "compliance_hold".to_string();
+        compliance_hold.compliance_state = Some("failed".to_string());
+        compliance_hold.setup_blockers = vec!["packet_incomplete".to_string()];
+        compliance_hold.assignment_eligible = false;
+        compliance_hold.assignment_blockers = vec!["compliance_not_eligible".to_string()];
+
+        let mut insurance_hold = carrier_test_record();
+        insurance_hold.status = "insurance_hold".to_string();
+        insurance_hold.insurance_state = Some("expired".to_string());
+        insurance_hold.assignment_eligible = false;
+        insurance_hold.assignment_blockers = vec!["insurance_not_clear".to_string()];
+
+        let carriers = vec![compliance_hold, insurance_hold];
+        assert_eq!(carrier_count_onboarding_blockers(&carriers), 1);
+        assert_eq!(carrier_count_compliance_holds(&carriers), 1);
+        assert_eq!(carrier_count_insurance_holds(&carriers), 1);
+        assert_eq!(carrier_count_assignment_eligibility_failures(&carriers), 2);
+    }
+
+    #[test]
+    fn carrier_monitoring_alert_policy_has_owners_severity_response_steps_blockers_and_docs() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_monitoring_alert_policies();
+        let signals = policies
+            .iter()
+            .map(|policy| policy.signal)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "high_error_rate",
+            "slow_carrier_queries",
+            "failed_carrier_imports",
+            "failed_carrier_exports",
+            "compliance_hold_spike",
+            "expired_insurance_spike",
+            "onboarding_backlog",
+            "assignment_eligibility_failures",
+            "cross_company_access_attempts",
+        ] {
+            assert!(
+                signals.contains(&required),
+                "missing carrier alert signal {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing carrier alert source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier alert route doc token {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.owner.trim().is_empty(), "missing owner");
+            assert!(!policy.severity.trim().is_empty(), "missing severity");
+            assert!(!policy.threshold.trim().is_empty(), "missing threshold");
+            assert!(
+                !policy.response_steps.is_empty(),
+                "missing response steps for {}",
+                policy.signal
+            );
+            assert!(
+                policy
+                    .response_steps
+                    .iter()
+                    .all(|step| !step.trim().is_empty()),
+                "blank response step for {}",
+                policy.signal
+            );
+            assert!(
+                policy.production_blocker_when_unowned,
+                "policy must block production when unowned: {}",
+                policy.signal
+            );
+        }
+
+        assert!(!carrier_monitoring_alerts_release_blocked(policies));
+        let unowned = [CarrierMonitoringAlertPolicy {
+            signal: "unowned_test",
+            metric: "carrier_mutation_failures_total",
+            owner: " ",
+            severity: "critical",
+            threshold: "any unowned critical alert",
+            response_steps: &["assign an owner before release"],
+            production_blocker_when_unowned: true,
+        }];
+        assert!(carrier_monitoring_alerts_release_blocked(&unowned));
+
+        for required in [
+            "Carrier monitoring alerts",
+            "carrier_monitoring_alert_policies",
+            "carrier_monitoring_alerts_release_blocked",
+            "owner",
+            "severity",
+            "threshold",
+            "response steps",
+            "production release is blocked",
+            "GET /api/carriers",
+            "POST /api/carriers/import",
+            "GET /api/carriers/export",
+            "PUT /api/carriers/:id/compliance",
+            "PUT /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/onboarding",
+            "POST /api/carriers/:id/onboarding/actions",
+            "POST /api/carriers/:id/approval",
+            "POST /api/carriers/:id/block",
+            "POST /api/carriers/:id/block/restore",
+            "POST /api/carriers/:id/restore",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing carrier alert route documentation {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_performance_budgets_cover_latency_volume_query_plans_and_release_blockers() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let budgets = carrier_performance_budgets();
+        let budget_keys = budgets
+            .iter()
+            .map(|budget| budget.budget_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "list_carriers_budget",
+            "detail_carrier_budget",
+            "filter_carriers_budget",
+            "export_carriers_budget",
+            "import_validation_budget",
+            "compliance_carriers_budget",
+            "onboarding_carriers_budget",
+            "performance_hydration_budget",
+        ] {
+            assert!(
+                budget_keys.contains(&required),
+                "missing carrier performance budget {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing carrier performance source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing carrier performance route doc token {required}"
+            );
+        }
+
+        for budget in budgets {
+            assert!(budget.p95_ms > 0, "missing p95 for {}", budget.budget_key);
+            assert!(
+                budget.p99_ms >= budget.p95_ms,
+                "p99 must be >= p95 for {}",
+                budget.budget_key
+            );
+            assert!(
+                !budget.expected_record_volume.trim().is_empty(),
+                "missing expected volume for {}",
+                budget.budget_key
+            );
+            assert!(
+                budget.query_plan_required,
+                "query plan must be required for {}",
+                budget.budget_key
+            );
+            assert!(
+                budget.block_release_when_budget_missed,
+                "budget miss must block release for {}",
+                budget.budget_key
+            );
+        }
+
+        let query_plans = carrier_query_plan_verifications();
+        for budget in budgets {
+            let plan = query_plans
+                .iter()
+                .find(|plan| plan.budget_key == budget.budget_key)
+                .unwrap_or_else(|| {
+                    panic!("missing query-plan verification for {}", budget.budget_key)
+                });
+            assert!(plan.explain_required);
+            assert!(!plan.expected_plan.trim().is_empty());
+            assert!(!plan.required_indexes.is_empty());
+            assert!(!plan.max_rows_examined.trim().is_empty());
+        }
+
+        let blockers = carrier_performance_release_blockers();
+        for budget in budgets {
+            let blocker = blockers
+                .iter()
+                .find(|blocker| blocker.budget_key == budget.budget_key)
+                .unwrap_or_else(|| panic!("missing release blocker for {}", budget.budget_key));
+            assert!(!blocker.owner.trim().is_empty());
+            assert!(!blocker.condition.trim().is_empty());
+            assert!(!blocker.response.trim().is_empty());
+        }
+
+        let passing_evidence = budgets
+            .iter()
+            .map(|budget| CarrierPerformanceBudgetEvidence {
+                budget_key: budget.budget_key,
+                measured_p95_ms: budget.p95_ms,
+                measured_p99_ms: budget.p99_ms,
+                query_plan_verified: true,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            !carrier_performance_release_blocked(budgets, &passing_evidence),
+            "carrier performance budgets within limits must not block release"
+        );
+
+        let mut failing_evidence = passing_evidence;
+        failing_evidence[0].measured_p95_ms = budgets[0].p95_ms + 1;
+        assert!(
+            carrier_performance_release_blocked(budgets, &failing_evidence),
+            "carrier performance p95 misses must block release"
+        );
+
+        let missing_query_plan = [CarrierPerformanceBudgetEvidence {
+            budget_key: budgets[0].budget_key,
+            measured_p95_ms: budgets[0].p95_ms,
+            measured_p99_ms: budgets[0].p99_ms,
+            query_plan_verified: false,
+        }];
+        assert!(
+            carrier_performance_release_blocked(&[budgets[0]], &missing_query_plan),
+            "missing carrier query-plan verification must block release"
+        );
+
+        for required in [
+            "Carrier performance budgets",
+            "p95",
+            "p99",
+            "expected record volume",
+            "query-plan verification",
+            "Block release",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "GET /api/carriers/export",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/:id/compliance",
+            "PUT /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/onboarding",
+            "POST /api/carriers/:id/onboarding/actions",
+            "GET /api/carriers/:id/performance",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing carrier performance route documentation {required}"
             );
         }
     }

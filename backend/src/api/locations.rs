@@ -1,6 +1,8 @@
 use axum::{
-    extract::{Path, Query, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    body::{to_bytes, Body},
+    extract::{Path, Query, Request, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
     Json, Router,
@@ -14,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::{
-    api::auth::{api_error, require_user, AuthUser},
+    api::auth::{api_error, api_error_with_correlation, require_user, AuthUser},
     api::permissions::{
         has_permission, LOCATIONS_ACCESS, LOCATIONS_ADMIN, LOCATIONS_APPOINTMENT,
         LOCATIONS_ARCHIVE, LOCATIONS_CONTACT, LOCATIONS_CREATE, LOCATIONS_EXPORT,
@@ -27,7 +29,19 @@ use crate::{
     state::AppState,
 };
 
-pub fn location_routes() -> Router<AppState> {
+fn location_api_error(headers: &HeaderMap, status: StatusCode, code: &'static str) -> Response {
+    api_error_with_correlation(
+        status,
+        code,
+        correlation_id_from_headers(headers).as_deref(),
+    )
+}
+
+const LOCATION_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const LOCATION_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
+const LOCATION_IDEMPOTENCY_TTL_HOURS: i32 = 24;
+
+pub fn location_routes(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/", get(list_locations).post(create_location))
         .route("/export", get(export_locations))
@@ -117,6 +131,447 @@ pub fn location_routes() -> Router<AppState> {
             "/:id/restricted-instructions",
             get(get_location_restricted_instructions).put(update_location_restricted_instructions),
         )
+        .route_layer(middleware::from_fn_with_state(
+            state,
+            location_idempotency_middleware,
+        ))
+}
+
+struct LocationIdempotencyReservation {
+    id: Uuid,
+}
+
+enum LocationIdempotencyClaim {
+    Reserved(LocationIdempotencyReservation),
+    Replay(Response),
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct LocationIdempotencyStoredResponse {
+    request_hash: String,
+    response_body: Option<Value>,
+    response_text: Option<String>,
+    response_content_type: Option<String>,
+    response_filename: Option<String>,
+    http_status: Option<i32>,
+}
+
+async fn location_idempotency_middleware(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(route) = location_idempotency_route(request.method(), request.uri().path()) else {
+        return next.run(request).await;
+    };
+
+    let headers = request.headers().clone();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let (parts, body) = request.into_parts();
+    let body_bytes = match to_bytes(body, usize::MAX).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "location_idempotency_body_unreadable",
+            )
+        }
+    };
+    let request_hash = location_request_hash(
+        parts.method.as_str(),
+        route,
+        parts.uri.path(),
+        parts.uri.query(),
+        &body_bytes,
+    );
+    let idempotency = match location_idempotency_claim(
+        db,
+        &user,
+        company_name,
+        &headers,
+        route,
+        &request_hash,
+        &body_bytes,
+    )
+    .await
+    {
+        Ok(LocationIdempotencyClaim::Replay(response)) => return response,
+        Ok(LocationIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    let request = Request::from_parts(parts, Body::from(body_bytes));
+    let response = next.run(request).await;
+    location_store_idempotent_response(db, &idempotency, response, &headers).await
+}
+
+fn location_idempotency_route(method: &Method, path: &str) -> Option<&'static str> {
+    let path = path.strip_prefix("/api/locations").unwrap_or(path);
+    let path = if path.is_empty() { "/" } else { path };
+    let segments = path
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>();
+
+    match (method, segments.as_slice()) {
+        (&Method::POST, []) => Some("POST /api/locations"),
+        (&Method::GET, ["export"]) => Some("GET /api/locations/export"),
+        (&Method::POST, ["import"]) => Some("POST /api/locations/import"),
+        (&Method::POST, ["import", "validate"]) => Some("POST /api/locations/import/validate"),
+        (&Method::PATCH, [_]) => Some("PATCH /api/locations/:id"),
+        (&Method::PATCH, [_, "address-correction"]) => {
+            Some("PATCH /api/locations/:id/address-correction")
+        }
+        (&Method::POST, [_, "geocode"]) => Some("POST /api/locations/:id/geocode"),
+        (&Method::POST, [_, "timezone"]) => Some("POST /api/locations/:id/timezone"),
+        (&Method::POST, [_, "block"]) => Some("POST /api/locations/:id/block"),
+        (&Method::POST, [_, "block", "restore"]) => Some("POST /api/locations/:id/block/restore"),
+        (&Method::POST, [_, "needs-review"]) => Some("POST /api/locations/:id/needs-review"),
+        (&Method::POST, [_, "needs-review", "complete"]) => {
+            Some("POST /api/locations/:id/needs-review/complete")
+        }
+        (&Method::POST, [_, "archive"]) => Some("POST /api/locations/:id/archive"),
+        (&Method::POST, [_, "archive", "restore"]) => {
+            Some("POST /api/locations/:id/archive/restore")
+        }
+        (&Method::POST, [_, "tasks"]) => Some("POST /api/locations/:id/tasks"),
+        (&Method::POST, [_, "duplicate-review"]) => {
+            Some("POST /api/locations/:id/duplicate-review")
+        }
+        (&Method::POST, [_, "merge"]) => Some("POST /api/locations/:id/merge"),
+        (&Method::PUT, [_, "customers"]) => Some("PUT /api/locations/:id/customers"),
+        (&Method::PUT, [_, "carriers"]) => Some("PUT /api/locations/:id/carriers"),
+        (&Method::PUT, [_, "documents"]) => Some("PUT /api/locations/:id/documents"),
+        (&Method::PUT, [_, "instructions"]) => Some("PUT /api/locations/:id/instructions"),
+        (&Method::POST, [_, "contacts"]) => Some("POST /api/locations/:id/contacts"),
+        (&Method::PATCH, [_, "contacts", _]) => {
+            Some("PATCH /api/locations/:id/contacts/:contact_id")
+        }
+        (&Method::PUT, [_, "hours"]) => Some("PUT /api/locations/:id/hours"),
+        (&Method::PUT, [_, "calendar"]) => Some("PUT /api/locations/:id/calendar"),
+        (&Method::PUT, [_, "appointment-rules"]) => {
+            Some("PUT /api/locations/:id/appointment-rules")
+        }
+        (&Method::PUT, [_, "access-rules"]) => Some("PUT /api/locations/:id/access-rules"),
+        (&Method::PUT, [_, "geofence"]) => Some("PUT /api/locations/:id/geofence"),
+        (&Method::PUT, [_, "restricted-instructions"]) => {
+            Some("PUT /api/locations/:id/restricted-instructions")
+        }
+        _ => None,
+    }
+}
+
+fn location_idempotency_key(headers: &HeaderMap, body: &[u8]) -> Result<String, Response> {
+    let from_header = headers
+        .get(LOCATION_IDEMPOTENCY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let from_body = || {
+        serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|value| value.get("idempotency_key").cloned())
+            .and_then(|value| value.as_str().map(str::to_string))
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    let key = from_header
+        .map(str::to_string)
+        .or_else(from_body)
+        .ok_or_else(|| {
+            location_api_error(
+                headers,
+                StatusCode::BAD_REQUEST,
+                "location_idempotency_required",
+            )
+        })?;
+
+    if !location_idempotency_key_valid(&key) {
+        return Err(location_api_error(
+            headers,
+            StatusCode::BAD_REQUEST,
+            "location_idempotency_required",
+        ));
+    }
+
+    Ok(key)
+}
+
+fn location_idempotency_key_valid(value: &str) -> bool {
+    (8..=128).contains(&value.len())
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
+}
+
+fn location_request_hash(
+    method: &str,
+    route: &str,
+    path: &str,
+    query: Option<&str>,
+    body: &[u8],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(method.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(route.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(path.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(query.unwrap_or_default().as_bytes());
+    hasher.update(b"\n");
+    hasher.update(body);
+    hex::encode(hasher.finalize())
+}
+
+async fn location_idempotency_claim(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    company_name: &str,
+    headers: &HeaderMap,
+    route: &'static str,
+    request_hash: &str,
+    body: &[u8],
+) -> Result<LocationIdempotencyClaim, Response> {
+    let key = location_idempotency_key(headers, body)?;
+
+    if let Some(existing) = sqlx::query_as::<_, LocationIdempotencyStoredResponse>(
+        r#"
+        select request_hash,
+               response_body,
+               response_text,
+               response_content_type,
+               response_filename,
+               http_status
+        from dashboard_idempotency_keys
+        where user_id = $1
+          and route = $2
+          and idempotency_key = $3
+          and expires_at > now()
+        "#,
+    )
+    .bind(user.id)
+    .bind(route)
+    .bind(&key)
+    .fetch_optional(db)
+    .await
+    .map_err(|_| {
+        location_api_error(
+            headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_idempotency_failed",
+        )
+    })? {
+        if existing.request_hash != request_hash {
+            return Err(location_api_error(
+                headers,
+                StatusCode::CONFLICT,
+                "location_idempotency_conflict",
+            ));
+        }
+        if let Some(response) = location_idempotency_replay_response(existing) {
+            return Ok(LocationIdempotencyClaim::Replay(response));
+        }
+        return Err(location_api_error(
+            headers,
+            StatusCode::CONFLICT,
+            "location_idempotency_in_progress",
+        ));
+    }
+
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        r#"
+        insert into dashboard_idempotency_keys (
+            id,
+            user_id,
+            company_name,
+            route,
+            idempotency_key,
+            request_hash,
+            expires_at
+        )
+        values ($1, $2, $3, $4, $5, $6, now() + ($7::int * interval '1 hour'))
+        on conflict (user_id, route, idempotency_key) do update
+        set id = excluded.id,
+            company_name = excluded.company_name,
+            request_hash = excluded.request_hash,
+            response_body = null,
+            response_text = null,
+            response_content_type = null,
+            response_filename = null,
+            http_status = null,
+            completed_at = null,
+            expires_at = excluded.expires_at,
+            created_at = now()
+        where dashboard_idempotency_keys.expires_at <= now()
+        "#,
+    )
+    .bind(id)
+    .bind(user.id)
+    .bind(company_name)
+    .bind(route)
+    .bind(&key)
+    .bind(request_hash)
+    .bind(LOCATION_IDEMPOTENCY_TTL_HOURS)
+    .execute(db)
+    .await
+    .map_err(|_| {
+        location_api_error(
+            headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_idempotency_failed",
+        )
+    })?;
+
+    if inserted.rows_affected() == 0 {
+        return Err(location_api_error(
+            headers,
+            StatusCode::CONFLICT,
+            "location_idempotency_in_progress",
+        ));
+    }
+
+    Ok(LocationIdempotencyClaim::Reserved(
+        LocationIdempotencyReservation { id },
+    ))
+}
+
+fn location_idempotency_replay_response(
+    existing: LocationIdempotencyStoredResponse,
+) -> Option<Response> {
+    let status = existing
+        .http_status
+        .and_then(|status| u16::try_from(status).ok())
+        .and_then(|status| StatusCode::from_u16(status).ok())
+        .unwrap_or(StatusCode::OK);
+    let mut response = if let Some(body) = existing.response_body {
+        (status, Json(body)).into_response()
+    } else if let Some(text) = existing.response_text {
+        let content_type = existing
+            .response_content_type
+            .unwrap_or_else(|| "text/plain; charset=utf-8".to_string());
+        let mut response = (status, text).into_response();
+        if let Ok(value) = HeaderValue::from_str(&content_type) {
+            response.headers_mut().insert(header::CONTENT_TYPE, value);
+        }
+        if let Some(filename) = existing.response_filename {
+            let disposition = format!("attachment; filename=\"{filename}\"");
+            if let Ok(value) = HeaderValue::from_str(&disposition) {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_DISPOSITION, value);
+            }
+        }
+        response
+    } else {
+        return None;
+    };
+    response.headers_mut().insert(
+        LOCATION_IDEMPOTENCY_REPLAY_HEADER,
+        HeaderValue::from_static("true"),
+    );
+    Some(response)
+}
+
+async fn location_store_idempotent_response(
+    db: &sqlx::PgPool,
+    reservation: &LocationIdempotencyReservation,
+    response: Response,
+    request_headers: &HeaderMap,
+) -> Response {
+    let (parts, body) = response.into_parts();
+    let status = parts.status;
+    let content_type = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let filename = parts
+        .headers
+        .get(header::CONTENT_DISPOSITION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(location_content_disposition_filename);
+    let body_bytes = match to_bytes(body, usize::MAX).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return location_api_error(
+                request_headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_idempotency_store_failed",
+            )
+        }
+    };
+    let body_text = String::from_utf8_lossy(&body_bytes).to_string();
+    let body_json = if content_type.starts_with("application/json") {
+        serde_json::from_slice::<Value>(&body_bytes).ok()
+    } else {
+        None
+    };
+    let store_result = sqlx::query(
+        r#"
+        update dashboard_idempotency_keys
+        set response_body = $2,
+            response_text = $3,
+            response_content_type = $4,
+            response_filename = $5,
+            http_status = $6,
+            completed_at = now()
+        where id = $1
+        "#,
+    )
+    .bind(reservation.id)
+    .bind(body_json)
+    .bind(if content_type.starts_with("application/json") {
+        None
+    } else {
+        Some(body_text)
+    })
+    .bind(&content_type)
+    .bind(filename)
+    .bind(i32::from(status.as_u16()))
+    .execute(db)
+    .await;
+    if store_result.is_err() {
+        return location_api_error(
+            request_headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_idempotency_store_failed",
+        );
+    }
+
+    Response::from_parts(parts, Body::from(body_bytes))
+}
+
+fn location_content_disposition_filename(value: &str) -> Option<String> {
+    value
+        .split(';')
+        .map(str::trim)
+        .find_map(|part| part.strip_prefix("filename="))
+        .map(|value| value.trim_matches('"').trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 #[derive(Clone, Debug, Serialize, FromRow)]
@@ -1809,15 +2264,19 @@ async fn create_location(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(error) = validate_location_create_request(&request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return location_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
     let address_validation = match validate_location_address(
         request.address.as_deref(),
@@ -1827,7 +2286,7 @@ async fn create_location(
         request.country.as_deref(),
     ) {
         Ok(validation) => validation,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let facility_name =
@@ -1852,10 +2311,13 @@ async fn create_location(
     )
     .await
     {
-        Ok(true) => return api_error(StatusCode::CONFLICT, "duplicate_location"),
+        Ok(true) => {
+            return location_api_error(&headers, StatusCode::CONFLICT, "duplicate_location")
+        }
         Ok(false) => {}
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_duplicate_check_failed",
             );
@@ -1912,7 +2374,13 @@ async fn create_location(
 
     let location = match inserted {
         Ok(record) => record,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_create_failed"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_create_failed",
+            )
+        }
     };
 
     if write_location_create_audit(
@@ -1926,7 +2394,8 @@ async fn create_location(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_create_audit_failed",
         );
@@ -1959,20 +2428,25 @@ async fn validate_location_import(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match validate_location_import_csv(db, company_name, &request.csv).await {
         Ok(response) => Json(response).into_response(),
-        Err("location_import_duplicate_lookup_failed") => api_error(
+        Err("location_import_duplicate_lookup_failed") => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_import_duplicate_lookup_failed",
         ),
-        Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     }
 }
 
@@ -1996,21 +2470,27 @@ async fn import_locations(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let Some(idempotency_key) = location_import_idempotency_key(&headers, &request) else {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "location_import_idempotency_key_required",
         );
     };
     if !location_import_idempotency_key_valid(&idempotency_key) {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "invalid_location_import_idempotency_key",
         );
@@ -2022,7 +2502,8 @@ async fn import_locations(
         .map(str::trim)
         .filter(|token| !token.is_empty())
     else {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "location_import_validation_token_required",
         );
@@ -2030,7 +2511,8 @@ async fn import_locations(
 
     let expected_token = location_import_validation_token(&request.csv);
     if validation_token != expected_token {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "location_import_validation_token_invalid",
         );
@@ -2044,11 +2526,16 @@ async fn import_locations(
             return Json(response).into_response();
         }
         Ok(Some(_)) => {
-            return api_error(StatusCode::CONFLICT, "location_import_idempotency_conflict")
+            return location_api_error(
+                &headers,
+                StatusCode::CONFLICT,
+                "location_import_idempotency_conflict",
+            )
         }
         Ok(None) => {}
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_import_idempotency_lookup_failed",
             )
@@ -2058,20 +2545,25 @@ async fn import_locations(
     let validation = match validate_location_import_csv(db, company_name, &request.csv).await {
         Ok(response) => response,
         Err("location_import_duplicate_lookup_failed") => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_import_duplicate_lookup_failed",
             )
         }
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     if !validation.valid {
-        return api_error(StatusCode::BAD_REQUEST, "location_import_validation_failed");
+        return location_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "location_import_validation_failed",
+        );
     }
 
     let rows = match location_import_rows_from_csv(&request.csv) {
         Ok(rows) => rows,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     match execute_location_import(
@@ -2088,10 +2580,13 @@ async fn import_locations(
     .await
     {
         Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
-        Err(LocationImportExecutionError::Import) => {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_import_failed")
-        }
-        Err(LocationImportExecutionError::Audit) => api_error(
+        Err(LocationImportExecutionError::Import) => location_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "location_import_failed",
+        ),
+        Err(LocationImportExecutionError::Audit) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_import_audit_failed",
         ),
@@ -2118,17 +2613,22 @@ async fn export_locations(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let records = match fetch_location_export_records(db, company_name, &query).await {
         Ok(records) => records,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_export_query_failed",
             )
@@ -2150,7 +2650,8 @@ async fn export_locations(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_export_audit_failed",
         );
@@ -2180,19 +2681,24 @@ async fn update_location(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(error) = validate_location_update_request(&request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return location_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
     if request.restricted_instructions.is_some() && !location_restricted_instructions_allowed(&user)
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::FORBIDDEN,
             "location_restricted_instructions_forbidden",
         );
@@ -2206,7 +2712,7 @@ async fn update_location(
             request.country.as_deref(),
         ) {
             Ok(validation) => Some(validation),
-            Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+            Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
         }
     } else {
         None
@@ -2214,8 +2720,14 @@ async fn update_location(
 
     let before = match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     let changes = location_update_changes(&before, &request);
@@ -2254,10 +2766,13 @@ async fn update_location(
     )
     .await
     {
-        Ok(true) => return api_error(StatusCode::CONFLICT, "location_update_duplicate"),
+        Ok(true) => {
+            return location_api_error(&headers, StatusCode::CONFLICT, "location_update_duplicate")
+        }
         Ok(false) => {}
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_duplicate_check_failed",
             );
@@ -2343,9 +2858,15 @@ async fn update_location(
 
     let Some(after) = (match updated {
         Ok(location) => location,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_update_failed"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_update_failed",
+            )
+        }
     }) else {
-        return api_error(StatusCode::NOT_FOUND, "not_found");
+        return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found");
     };
 
     let restricted_instructions_reason =
@@ -2363,7 +2884,8 @@ async fn update_location(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_update_audit_failed",
         );
@@ -2401,15 +2923,19 @@ async fn correct_location_address(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(error) = validate_location_address_correction_request(&request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return location_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
     let address_validation = match validate_location_address(
@@ -2420,13 +2946,19 @@ async fn correct_location_address(
         request.country.as_deref(),
     ) {
         Ok(validation) => validation,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     let updated = sqlx::query_as::<_, LocationRecord>(
@@ -2478,13 +3010,14 @@ async fn correct_location_address(
     let Some(after) = (match updated {
         Ok(location) => location,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_address_correction_failed",
             );
         }
     }) else {
-        return api_error(StatusCode::NOT_FOUND, "not_found");
+        return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found");
     };
 
     if write_location_address_correction_audit(
@@ -2500,7 +3033,8 @@ async fn correct_location_address(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_address_correction_audit_failed",
         );
@@ -2538,11 +3072,15 @@ async fn update_location_geocode(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let mut validation = match validate_location_geocode(
@@ -2552,14 +3090,20 @@ async fn update_location_geocode(
         request.geocode_source.as_deref(),
     ) {
         Ok(validation) => validation,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     validation.geocoded_at = request.geocoded_at.or(validation.geocoded_at);
 
     let before = match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     let updated = sqlx::query_as::<_, LocationRecord>(
@@ -2592,13 +3136,14 @@ async fn update_location_geocode(
     let Some(after) = (match updated {
         Ok(location) => location,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_geocode_update_failed",
             );
         }
     }) else {
-        return api_error(StatusCode::NOT_FOUND, "not_found");
+        return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found");
     };
 
     if write_location_geocode_update_audit(
@@ -2613,7 +3158,8 @@ async fn update_location_geocode(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_geocode_update_audit_failed",
         );
@@ -2660,21 +3206,37 @@ async fn update_location_timezone(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let before = match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
     let geocode = match fetch_location_geocode_for_company(db, id, company_name).await {
         Ok(summary) => summary,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
     let derived =
         derive_location_timezone(geocode.latitude, geocode.longitude, before.state.as_deref());
@@ -2699,7 +3261,7 @@ async fn update_location_timezone(
             }
             validation
         }
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let updated = sqlx::query_as::<_, LocationRecord>(
@@ -2728,13 +3290,14 @@ async fn update_location_timezone(
     let Some(after) = (match updated {
         Ok(location) => location,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_timezone_update_failed",
             );
         }
     }) else {
-        return api_error(StatusCode::NOT_FOUND, "not_found");
+        return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found");
     };
 
     if write_location_timezone_update_audit(
@@ -2749,7 +3312,8 @@ async fn update_location_timezone(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_timezone_update_audit_failed",
         );
@@ -2788,18 +3352,23 @@ async fn list_location_duplicate_candidates(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let profile = match fetch_location_duplicate_profile(db, id, company_name).await {
         Ok(Some(profile)) => profile,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_duplicate_lookup_failed",
             );
@@ -2809,7 +3378,8 @@ async fn list_location_duplicate_candidates(
     let candidates = match fetch_location_duplicate_candidates(db, id, company_name).await {
         Ok(candidates) => candidates,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_duplicate_lookup_failed",
             );
@@ -2845,37 +3415,68 @@ async fn review_location_duplicate_candidate(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let Some(candidate_location_id) = request.candidate_location_id else {
-        return api_error(StatusCode::BAD_REQUEST, "duplicate_candidate_required");
+        return location_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "duplicate_candidate_required",
+        );
     };
     if candidate_location_id == id {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "duplicate_candidate_self_reference",
         );
     }
     let Some(action) = normalize_duplicate_review_action(request.action.as_deref()) else {
-        return api_error(StatusCode::BAD_REQUEST, "invalid_duplicate_review_action");
+        return location_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "invalid_duplicate_review_action",
+        );
     };
     let reason = normalize_location_text(request.reason.as_deref());
 
     let profile = match fetch_location_duplicate_profile(db, id, company_name).await {
         Ok(Some(profile)) => profile,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
     let candidate =
         match fetch_location_duplicate_profile(db, candidate_location_id, company_name).await {
             Ok(Some(profile)) => profile,
-            Ok(None) => return api_error(StatusCode::NOT_FOUND, "duplicate_candidate_not_found"),
-            Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+            Ok(None) => {
+                return location_api_error(
+                    &headers,
+                    StatusCode::NOT_FOUND,
+                    "duplicate_candidate_not_found",
+                )
+            }
+            Err(_) => {
+                return location_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_query_failed",
+                )
+            }
         };
     let candidate_match = location_duplicate_candidate_match(&profile, &candidate).unwrap_or(
         LocationDuplicateCandidate {
@@ -2916,7 +3517,8 @@ async fn review_location_duplicate_candidate(
     .await;
 
     if inserted.is_err() {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_duplicate_review_failed",
         );
@@ -2936,7 +3538,8 @@ async fn review_location_duplicate_candidate(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_duplicate_review_audit_failed",
         );
@@ -2966,7 +3569,11 @@ async fn merge_location(
         return response;
     }
     if !location_can_merge(&user) {
-        return api_error(StatusCode::FORBIDDEN, "location_merge_admin_required");
+        return location_api_error(
+            &headers,
+            StatusCode::FORBIDDEN,
+            "location_merge_admin_required",
+        );
     }
 
     let Some(company_name) = user
@@ -2975,28 +3582,50 @@ async fn merge_location(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let decision = match validate_location_merge_request(id, &request) {
         Ok(decision) => decision,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let retained = match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
     let duplicate =
         match fetch_location_for_company(db, decision.duplicate_location_id, company_name).await {
             Ok(Some(location)) => location,
-            Ok(None) => return api_error(StatusCode::NOT_FOUND, "duplicate_location_not_found"),
-            Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+            Ok(None) => {
+                return location_api_error(
+                    &headers,
+                    StatusCode::NOT_FOUND,
+                    "duplicate_location_not_found",
+                )
+            }
+            Err(_) => {
+                return location_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_query_failed",
+                )
+            }
         };
 
     let impact =
@@ -3005,7 +3634,8 @@ async fn merge_location(
         {
             Ok(impact) => impact,
             Err(_) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "location_merge_impact_failed",
                 );
@@ -3027,7 +3657,8 @@ async fn merge_location(
         .await
         .is_err()
         {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_merge_audit_failed",
             );
@@ -3069,7 +3700,8 @@ async fn merge_location(
     .await;
 
     if inserted.is_err() {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_merge_commit_failed",
         );
@@ -3089,7 +3721,8 @@ async fn merge_location(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_merge_audit_failed",
         );
@@ -3125,23 +3758,34 @@ async fn list_location_customers(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     let customers = match fetch_location_customer_links(db, company_name, id).await {
         Ok(customers) => customers,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_customers_query_failed",
             )
@@ -3176,28 +3820,41 @@ async fn update_location_customers(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let location = match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
     let links = match validate_location_customer_links_update(&request) {
         Ok(links) => links,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     if let Err(error) = validate_location_customer_company_scope(db, company_name, &links).await {
         return match error {
-            LocationCustomerScopeError::NotFound => {
-                api_error(StatusCode::NOT_FOUND, "location_customer_not_found")
-            }
-            LocationCustomerScopeError::QueryFailed => api_error(
+            LocationCustomerScopeError::NotFound => location_api_error(
+                &headers,
+                StatusCode::NOT_FOUND,
+                "location_customer_not_found",
+            ),
+            LocationCustomerScopeError::QueryFailed => location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_customer_scope_query_failed",
             ),
@@ -3207,7 +3864,8 @@ async fn update_location_customers(
     let before = match fetch_location_customer_links(db, company_name, id).await {
         Ok(customers) => customers,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_customers_query_failed",
             )
@@ -3215,7 +3873,13 @@ async fn update_location_customers(
     };
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "transaction_failed",
+            )
+        }
     };
     if sqlx::query(
         "delete from location_customer_links where company_name = $1 and location_id = $2",
@@ -3226,7 +3890,8 @@ async fn update_location_customers(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_customers_update_failed",
         );
@@ -3255,7 +3920,8 @@ async fn update_location_customers(
         .await
         .is_err()
         {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_customers_update_failed",
             );
@@ -3280,13 +3946,15 @@ async fn update_location_customers(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_customers_update_failed",
         );
     }
     if tx.commit().await.is_err() {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "transaction_commit_failed",
         );
@@ -3295,7 +3963,8 @@ async fn update_location_customers(
     let after = match fetch_location_customer_links(db, company_name, id).await {
         Ok(customers) => customers,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_customers_query_failed",
             )
@@ -3315,7 +3984,8 @@ async fn update_location_customers(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_customers_audit_failed",
         );
@@ -3349,23 +4019,34 @@ async fn list_location_carriers(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     let carriers = match fetch_location_carrier_links(db, company_name, id).await {
         Ok(carriers) => carriers,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_carriers_query_failed",
             )
@@ -3400,28 +4081,41 @@ async fn update_location_carriers(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let location = match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
     let links = match validate_location_carrier_links_update(&request) {
         Ok(links) => links,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     if let Err(error) = validate_location_carrier_company_scope(db, company_name, &links).await {
         return match error {
-            LocationCarrierScopeError::NotFound => {
-                api_error(StatusCode::NOT_FOUND, "location_carrier_not_found")
-            }
-            LocationCarrierScopeError::QueryFailed => api_error(
+            LocationCarrierScopeError::NotFound => location_api_error(
+                &headers,
+                StatusCode::NOT_FOUND,
+                "location_carrier_not_found",
+            ),
+            LocationCarrierScopeError::QueryFailed => location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_carrier_scope_query_failed",
             ),
@@ -3431,7 +4125,8 @@ async fn update_location_carriers(
     let before = match fetch_location_carrier_links(db, company_name, id).await {
         Ok(carriers) => carriers,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_carriers_query_failed",
             )
@@ -3439,7 +4134,13 @@ async fn update_location_carriers(
     };
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "transaction_failed",
+            )
+        }
     };
     if sqlx::query(
         "delete from location_carrier_links where company_name = $1 and location_id = $2",
@@ -3450,7 +4151,8 @@ async fn update_location_carriers(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_carriers_update_failed",
         );
@@ -3480,7 +4182,8 @@ async fn update_location_carriers(
         .await
         .is_err()
         {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_carriers_update_failed",
             );
@@ -3502,13 +4205,15 @@ async fn update_location_carriers(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_carriers_update_failed",
         );
     }
     if tx.commit().await.is_err() {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "transaction_commit_failed",
         );
@@ -3517,7 +4222,8 @@ async fn update_location_carriers(
     let after = match fetch_location_carrier_links(db, company_name, id).await {
         Ok(carriers) => carriers,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_carriers_query_failed",
             )
@@ -3537,7 +4243,8 @@ async fn update_location_carriers(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_carriers_audit_failed",
         );
@@ -3572,17 +4279,27 @@ async fn list_location_load_history(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     let load_history = match fetch_location_load_history(
@@ -3595,7 +4312,8 @@ async fn list_location_load_history(
     {
         Ok(load_history) => load_history,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_load_history_query_failed",
             )
@@ -3630,22 +4348,32 @@ async fn list_location_open_loads(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let activity = match normalize_location_open_load_activity(query.activity.as_deref()) {
         Ok(activity) => activity,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     let open_loads = match fetch_location_open_loads(
@@ -3659,7 +4387,8 @@ async fn list_location_open_loads(
     {
         Ok(open_loads) => open_loads,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_open_loads_query_failed",
             )
@@ -3687,7 +4416,7 @@ async fn list_location_documents(
         return response;
     }
     if !location_documents_allowed(&user) {
-        return api_error(StatusCode::FORBIDDEN, "forbidden");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "forbidden");
     }
 
     let Some(company_name) = user
@@ -3696,17 +4425,27 @@ async fn list_location_documents(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     match fetch_location_documents(db, company_name, id).await {
@@ -3715,7 +4454,8 @@ async fn list_location_documents(
             documents,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_documents_query_failed",
         ),
@@ -3737,7 +4477,7 @@ async fn update_location_documents(
         return response;
     }
     if !location_documents_allowed(&user) {
-        return api_error(StatusCode::FORBIDDEN, "forbidden");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "forbidden");
     }
 
     let Some(company_name) = user
@@ -3746,30 +4486,43 @@ async fn update_location_documents(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let links = match validate_location_documents_update(&request) {
         Ok(links) => links,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let location = match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     if let Err(error) = validate_location_document_company_scope(db, company_name, &links).await {
         return match error {
-            LocationDocumentScopeError::NotFound => {
-                api_error(StatusCode::NOT_FOUND, "location_document_not_found")
-            }
-            LocationDocumentScopeError::QueryFailed => api_error(
+            LocationDocumentScopeError::NotFound => location_api_error(
+                &headers,
+                StatusCode::NOT_FOUND,
+                "location_document_not_found",
+            ),
+            LocationDocumentScopeError::QueryFailed => location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_document_scope_query_failed",
             ),
@@ -3779,7 +4532,8 @@ async fn update_location_documents(
     let before = match fetch_location_documents(db, company_name, id).await {
         Ok(documents) => documents,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_documents_query_failed",
             )
@@ -3788,7 +4542,13 @@ async fn update_location_documents(
 
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "transaction_failed"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "transaction_failed",
+            )
+        }
     };
 
     if sqlx::query(
@@ -3800,7 +4560,8 @@ async fn update_location_documents(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_documents_update_failed",
         );
@@ -3826,7 +4587,8 @@ async fn update_location_documents(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_documents_update_failed",
         );
@@ -3853,7 +4615,8 @@ async fn update_location_documents(
         .await
         .is_err()
         {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_documents_update_failed",
             );
@@ -3883,7 +4646,8 @@ async fn update_location_documents(
         .await
         .is_err()
         {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_documents_update_failed",
             );
@@ -3891,7 +4655,8 @@ async fn update_location_documents(
     }
 
     if tx.commit().await.is_err() {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "transaction_commit_failed",
         );
@@ -3900,7 +4665,8 @@ async fn update_location_documents(
     let after = match fetch_location_documents(db, company_name, id).await {
         Ok(documents) => documents,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_documents_query_failed",
             )
@@ -3920,7 +4686,8 @@ async fn update_location_documents(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_documents_audit_failed",
         );
@@ -3954,17 +4721,27 @@ async fn list_location_contacts(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     match sqlx::query_as::<_, LocationContactRecord>(
@@ -3993,7 +4770,8 @@ async fn list_location_contacts(
     .await
     {
         Ok(contacts) => Json(LocationContactListResponse { contacts }).into_response(),
-        Err(_) => api_error(
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_contacts_query_failed",
         ),
@@ -4021,21 +4799,31 @@ async fn create_location_contact(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(error) = validate_location_contact_create_request(&request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return location_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     let contact_id = Uuid::new_v4();
@@ -4084,7 +4872,8 @@ async fn create_location_contact(
     let contact = match inserted {
         Ok(contact) => contact,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_contact_create_failed",
             );
@@ -4102,7 +4891,8 @@ async fn create_location_contact(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_contact_create_audit_failed",
         );
@@ -4136,31 +4926,42 @@ async fn update_location_contact(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(error) = validate_location_contact_update_request(&request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return location_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
     if let Err(error) = validate_location_contact_update_permission(&user, &request) {
-        return api_error(StatusCode::FORBIDDEN, error);
+        return location_api_error(&headers, StatusCode::FORBIDDEN, error);
     }
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     let before = match fetch_location_contact_for_company(db, company_name, id, contact_id).await {
         Ok(Some(contact)) => contact,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_contact_query_failed",
             )
@@ -4228,18 +5029,20 @@ async fn update_location_contact(
     let Some(after) = (match updated {
         Ok(contact) => contact,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_contact_update_failed",
             )
         }
     }) else {
-        return api_error(StatusCode::NOT_FOUND, "not_found");
+        return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found");
     };
 
     let changes = location_contact_record_changes(&before, &after);
     if changes.is_empty() {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "location_contact_update_no_changes",
         );
@@ -4258,7 +5061,8 @@ async fn update_location_contact(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_contact_update_audit_failed",
         );
@@ -4296,17 +5100,27 @@ async fn get_location_hours(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     match fetch_location_hours_for_company(db, company_name, id).await {
@@ -4320,7 +5134,8 @@ async fn get_location_hours(
             setup_blockers: vec!["missing_location_hours"],
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_hours_query_failed",
         ),
@@ -4348,28 +5163,39 @@ async fn update_location_hours(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let normalized = match validate_location_hours_update_request(&request) {
         Ok(normalized) => normalized,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     let before = match fetch_location_hours_for_company(db, company_name, id).await {
         Ok(row) => row.map(location_hours_record_from_row),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_hours_query_failed",
             )
@@ -4379,7 +5205,11 @@ async fn update_location_hours(
     if let Some(existing) = &before {
         let projected = location_hours_project_update(existing, &normalized);
         if location_hours_record_changes(Some(existing), &projected).is_empty() {
-            return api_error(StatusCode::BAD_REQUEST, "location_hours_update_no_changes");
+            return location_api_error(
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "location_hours_update_no_changes",
+            );
         }
     }
 
@@ -4471,7 +5301,8 @@ async fn update_location_hours(
     let after = match updated {
         Ok(row) => location_hours_record_from_row(row),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_hours_update_failed",
             )
@@ -4480,7 +5311,11 @@ async fn update_location_hours(
 
     let changes = location_hours_record_changes(before.as_ref(), &after);
     if changes.is_empty() {
-        return api_error(StatusCode::BAD_REQUEST, "location_hours_update_no_changes");
+        return location_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "location_hours_update_no_changes",
+        );
     }
 
     if write_location_hours_update_audit(
@@ -4496,7 +5331,8 @@ async fn update_location_hours(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_hours_update_audit_failed",
         );
@@ -4533,17 +5369,27 @@ async fn get_location_calendar(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     match fetch_location_calendar_for_company(db, company_name, id).await {
@@ -4559,7 +5405,8 @@ async fn get_location_calendar(
             linked_workflows: location_calendar_linked_workflows(),
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_calendar_query_failed",
         ),
@@ -4587,28 +5434,39 @@ async fn update_location_calendar(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let normalized = match validate_location_calendar_update_request(&request) {
         Ok(normalized) => normalized,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     let before = match fetch_location_calendar_for_company(db, company_name, id).await {
         Ok(row) => row.map(location_calendar_record_from_row),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_calendar_query_failed",
             )
@@ -4618,7 +5476,8 @@ async fn update_location_calendar(
     if let Some(existing) = &before {
         let projected = location_calendar_project_update(existing, &normalized);
         if location_calendar_record_changes(Some(existing), &projected).is_empty() {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::BAD_REQUEST,
                 "location_calendar_update_no_changes",
             );
@@ -4683,7 +5542,8 @@ async fn update_location_calendar(
     let after = match updated {
         Ok(row) => location_calendar_record_from_row(row),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_calendar_update_failed",
             )
@@ -4692,7 +5552,8 @@ async fn update_location_calendar(
 
     let changes = location_calendar_record_changes(before.as_ref(), &after);
     if changes.is_empty() {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "location_calendar_update_no_changes",
         );
@@ -4711,7 +5572,8 @@ async fn update_location_calendar(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_calendar_update_audit_failed",
         );
@@ -4749,17 +5611,27 @@ async fn get_location_appointment_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     match fetch_location_appointment_rules_for_company(db, company_name, id).await {
@@ -4776,7 +5648,8 @@ async fn get_location_appointment_rules(
             setup_blockers: vec!["missing_location_appointment_rules"],
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_appointment_rules_query_failed",
         ),
@@ -4804,21 +5677,26 @@ async fn update_location_appointment_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let normalized = match validate_location_appointment_rules_update_request(&request) {
         Ok(normalized) => normalized,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     if normalized.credentials_reference.is_some()
         && !location_appointment_credentials_allowed(&user)
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::FORBIDDEN,
             "location_appointment_credentials_forbidden",
         );
@@ -4826,21 +5704,29 @@ async fn update_location_appointment_rules(
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     if let Some(contact_id) = normalized.appointment_contact_id {
         match fetch_location_contact_for_company(db, company_name, id, contact_id).await {
             Ok(Some(_)) => {}
             Ok(None) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::BAD_REQUEST,
                     "linked_appointment_contact_not_found",
                 )
             }
             Err(_) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "linked_appointment_contact_lookup_failed",
                 )
@@ -4851,7 +5737,8 @@ async fn update_location_appointment_rules(
     let before = match fetch_location_appointment_rules_for_company(db, company_name, id).await {
         Ok(row) => row.map(location_appointment_rules_record_from_row),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_appointment_rules_query_failed",
             )
@@ -4861,7 +5748,8 @@ async fn update_location_appointment_rules(
     if let Some(existing) = &before {
         let projected = location_appointment_rules_project_update(existing, &normalized);
         if location_appointment_rules_record_changes(Some(existing), &projected).is_empty() {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::BAD_REQUEST,
                 "location_appointment_rules_update_no_changes",
             );
@@ -4962,7 +5850,8 @@ async fn update_location_appointment_rules(
     let after = match updated {
         Ok(row) => location_appointment_rules_record_from_row(row),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_appointment_rules_update_failed",
             )
@@ -4971,7 +5860,8 @@ async fn update_location_appointment_rules(
 
     let changes = location_appointment_rules_record_changes(before.as_ref(), &after);
     if changes.is_empty() {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "location_appointment_rules_update_no_changes",
         );
@@ -4990,7 +5880,8 @@ async fn update_location_appointment_rules(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_appointment_rules_update_audit_failed",
         );
@@ -5027,17 +5918,27 @@ async fn get_location_access_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     match fetch_location_access_rules_for_company(db, company_name, id).await {
@@ -5054,7 +5955,8 @@ async fn get_location_access_rules(
             setup_blockers: vec!["missing_location_access_rules"],
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_access_rules_query_failed",
         ),
@@ -5082,28 +5984,39 @@ async fn update_location_access_rules(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let normalized = match validate_location_access_rules_update_request(&request) {
         Ok(normalized) => normalized,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     let before = match fetch_location_access_rules_for_company(db, company_name, id).await {
         Ok(row) => row.map(location_access_rules_record_from_row),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_access_rules_query_failed",
             )
@@ -5113,7 +6026,8 @@ async fn update_location_access_rules(
     if let Some(existing) = &before {
         let projected = location_access_rules_project_update(existing, &normalized);
         if location_access_rules_record_changes(Some(existing), &projected).is_empty() {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::BAD_REQUEST,
                 "location_access_rules_update_no_changes",
             );
@@ -5229,7 +6143,8 @@ async fn update_location_access_rules(
     let after = match updated {
         Ok(row) => location_access_rules_record_from_row(row),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_access_rules_update_failed",
             )
@@ -5238,7 +6153,8 @@ async fn update_location_access_rules(
 
     let changes = location_access_rules_record_changes(before.as_ref(), &after);
     if changes.is_empty() {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "location_access_rules_update_no_changes",
         );
@@ -5257,7 +6173,8 @@ async fn update_location_access_rules(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_access_rules_update_audit_failed",
         );
@@ -5294,17 +6211,22 @@ async fn get_location_geofence(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_geofence_for_company(db, company_name, id).await {
         Ok(Some(geofence)) => Json(LocationGeofenceResponse { geofence }).into_response(),
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => api_error(
+        Ok(None) => location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_geofence_query_failed",
         ),
@@ -5332,23 +6254,28 @@ async fn update_location_geofence(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let normalized = match validate_location_geofence_update_request(&request) {
         Ok(normalized) => normalized,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_location_geofence_for_company(db, company_name, id).await {
         Ok(Some(geofence)) => geofence,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_geofence_query_failed",
             )
@@ -5357,10 +6284,11 @@ async fn update_location_geofence(
 
     let projected = location_geofence_project_update(&before, &normalized);
     if let Err(error) = validate_projected_location_geofence(&projected) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return location_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
     if location_geofence_record_changes(&before, &projected).is_empty() {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "location_geofence_update_no_changes",
         );
@@ -5407,18 +6335,20 @@ async fn update_location_geofence(
     let Some(after) = (match updated {
         Ok(geofence) => geofence,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_geofence_update_failed",
             )
         }
     }) else {
-        return api_error(StatusCode::NOT_FOUND, "not_found");
+        return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found");
     };
 
     let changes = location_geofence_record_changes(&before, &after);
     if changes.is_empty() {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "location_geofence_update_no_changes",
         );
@@ -5437,7 +6367,8 @@ async fn update_location_geofence(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_geofence_update_audit_failed",
         );
@@ -5473,17 +6404,27 @@ async fn get_location_restricted_instructions(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     match fetch_location_restricted_instructions_for_company(db, company_name, id).await {
@@ -5500,7 +6441,8 @@ async fn get_location_restricted_instructions(
             restricted_instructions: None,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_restricted_instructions_query_failed",
         ),
@@ -5522,7 +6464,8 @@ async fn update_location_restricted_instructions(
         return response;
     }
     if !location_restricted_instructions_allowed(&user) {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::FORBIDDEN,
             "location_restricted_instructions_forbidden",
         );
@@ -5534,29 +6477,40 @@ async fn update_location_restricted_instructions(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let normalized = match validate_location_restricted_instructions_update_request(&request) {
         Ok(normalized) => normalized,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     let before =
         match fetch_location_restricted_instructions_for_company(db, company_name, id).await {
             Ok(row) => row.map(location_restricted_instructions_record_from_row),
             Err(_) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "location_restricted_instructions_query_failed",
                 )
@@ -5566,7 +6520,8 @@ async fn update_location_restricted_instructions(
     if let Some(existing) = &before {
         let projected = location_restricted_instructions_project_update(existing, &normalized);
         if location_restricted_instructions_record_changes(Some(existing), &projected).is_empty() {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::BAD_REQUEST,
                 "location_restricted_instructions_update_no_changes",
             );
@@ -5626,7 +6581,8 @@ async fn update_location_restricted_instructions(
     let after = match updated {
         Ok(row) => location_restricted_instructions_record_from_row(row),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_restricted_instructions_update_failed",
             )
@@ -5635,7 +6591,8 @@ async fn update_location_restricted_instructions(
 
     let changes = location_restricted_instructions_record_changes(before.as_ref(), &after);
     if changes.is_empty() {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "location_restricted_instructions_update_no_changes",
         );
@@ -5655,7 +6612,8 @@ async fn update_location_restricted_instructions(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_restricted_instructions_update_audit_failed",
         );
@@ -5691,17 +6649,27 @@ async fn get_location_instructions(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     match fetch_location_instructions_for_company(db, company_name, id).await {
@@ -5710,7 +6678,8 @@ async fn get_location_instructions(
         })
         .into_response(),
         Ok(None) => Json(LocationInstructionsResponse { instructions: None }).into_response(),
-        Err(_) => api_error(
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_instructions_query_failed",
         ),
@@ -5733,7 +6702,8 @@ async fn update_location_instructions(
     }
     if request.restricted_instructions.is_some() && !location_restricted_instructions_allowed(&user)
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::FORBIDDEN,
             "location_restricted_instructions_forbidden",
         );
@@ -5741,7 +6711,7 @@ async fn update_location_instructions(
 
     let normalized = match validate_location_instructions_update_request(&request) {
         Ok(normalized) => normalized,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let Some(company_name) = user
@@ -5750,23 +6720,34 @@ async fn update_location_instructions(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let location = match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     let before = match fetch_location_instructions_for_company(db, company_name, id).await {
         Ok(row) => row,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_instructions_query_failed",
             )
@@ -5776,7 +6757,8 @@ async fn update_location_instructions(
     if let Some(existing) = &before {
         let projected = location_instructions_project_update(existing, &normalized);
         if location_instructions_record_changes(Some(existing), &projected).is_empty() {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::BAD_REQUEST,
                 "location_instructions_update_no_changes",
             );
@@ -5844,7 +6826,8 @@ async fn update_location_instructions(
     let after = match updated {
         Ok(row) => row,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_instructions_update_failed",
             )
@@ -5852,7 +6835,8 @@ async fn update_location_instructions(
     };
     let changes = location_instructions_record_changes(before.as_ref(), &after);
     if changes.is_empty() {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "location_instructions_update_no_changes",
         );
@@ -5872,7 +6856,8 @@ async fn update_location_instructions(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_instructions_audit_failed",
         );
@@ -5908,11 +6893,15 @@ async fn get_location_risk_flags(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_risk_flag_inputs(db, company_name, id).await {
@@ -5929,8 +6918,9 @@ async fn get_location_risk_flags(
             })
             .into_response()
         }
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => api_error(
+        Ok(None) => location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_risk_flags_query_failed",
         ),
@@ -5957,11 +6947,15 @@ async fn get_location_data_quality(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_data_quality_inputs(db, company_name, id).await {
@@ -5975,8 +6969,9 @@ async fn get_location_data_quality(
             })
             .into_response()
         }
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => api_error(
+        Ok(None) => location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_data_quality_query_failed",
         ),
@@ -6003,17 +6998,27 @@ async fn get_location_block(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let location = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     match fetch_location_block(db, company_name, id).await {
@@ -6026,7 +7031,8 @@ async fn get_location_block(
             block,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_block_query_failed",
         ),
@@ -6054,28 +7060,39 @@ async fn post_location_block(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match validate_location_block_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     let block = match block_location(db, company_name, id, &values).await {
         Ok(block) => block,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_block_update_failed",
             )
@@ -6084,8 +7101,20 @@ async fn post_location_block(
 
     let after = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     if write_location_block_audit(
@@ -6100,7 +7129,8 @@ async fn post_location_block(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_block_audit_failed",
         );
@@ -6139,29 +7169,46 @@ async fn post_location_block_restore(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match validate_location_block_restore_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     let active_block = match fetch_location_block(db, company_name, id).await {
         Ok(Some(block)) => block,
-        Ok(None) => return api_error(StatusCode::BAD_REQUEST, "location_block_not_active"),
+        Ok(None) => {
+            return location_api_error(
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "location_block_not_active",
+            )
+        }
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_block_query_failed",
             )
@@ -6171,7 +7218,8 @@ async fn post_location_block_restore(
     let block = match restore_location_block(db, company_name, id, active_block.id, &values).await {
         Ok(block) => block,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_block_restore_failed",
             )
@@ -6180,8 +7228,20 @@ async fn post_location_block_restore(
 
     let after = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     if write_location_block_restore_audit(
@@ -6196,7 +7256,8 @@ async fn post_location_block_restore(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_block_restore_audit_failed",
         );
@@ -6238,17 +7299,27 @@ async fn get_location_needs_review(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let location = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     match fetch_location_needs_review(db, company_name, id).await {
@@ -6258,7 +7329,8 @@ async fn get_location_needs_review(
             task_route: location_needs_review_task_route(id),
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_needs_review_query_failed",
         ),
@@ -6286,28 +7358,39 @@ async fn post_location_needs_review(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match validate_location_needs_review_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     let review = match mark_location_needs_review(db, company_name, id, &values).await {
         Ok(review) => review,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_needs_review_update_failed",
             )
@@ -6316,8 +7399,20 @@ async fn post_location_needs_review(
 
     let after = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     let task_route = location_needs_review_task_route(id);
@@ -6334,7 +7429,8 @@ async fn post_location_needs_review(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_needs_review_audit_failed",
         );
@@ -6370,34 +7466,49 @@ async fn post_location_needs_review_complete(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match validate_location_needs_review_complete_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     let Some(active_review) = (match fetch_location_needs_review(db, company_name, id).await {
         Ok(review) => review,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_needs_review_query_failed",
             )
         }
     }) else {
-        return api_error(StatusCode::BAD_REQUEST, "location_needs_review_not_active");
+        return location_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "location_needs_review_not_active",
+        );
     };
 
     let review =
@@ -6405,7 +7516,8 @@ async fn post_location_needs_review_complete(
         {
             Ok(review) => review,
             Err(_) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "location_needs_review_complete_failed",
                 )
@@ -6414,8 +7526,20 @@ async fn post_location_needs_review_complete(
 
     let after = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     if write_location_needs_review_complete_audit(
@@ -6430,7 +7554,8 @@ async fn post_location_needs_review_complete(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_needs_review_complete_audit_failed",
         );
@@ -6475,17 +7600,27 @@ async fn get_location_archive(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let location = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     match fetch_location_archive(db, company_name, id).await {
@@ -6498,7 +7633,8 @@ async fn get_location_archive(
             archive,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_archive_query_failed",
         ),
@@ -6526,28 +7662,39 @@ async fn post_location_archive(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match validate_location_archive_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     let archive = match archive_location(db, company_name, id, &values).await {
         Ok(archive) => archive,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_archive_update_failed",
             )
@@ -6556,8 +7703,20 @@ async fn post_location_archive(
 
     let after = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     if write_location_archive_audit(
@@ -6572,7 +7731,8 @@ async fn post_location_archive(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_archive_audit_failed",
         );
@@ -6608,41 +7768,57 @@ async fn post_location_archive_restore(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let values = match validate_location_archive_restore_request(&request) {
         Ok(values) => values,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return location_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     let Some(active_archive) = (match fetch_location_archive(db, company_name, id).await {
         Ok(archive) => archive,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_archive_query_failed",
             )
         }
     }) else {
-        return api_error(StatusCode::BAD_REQUEST, "location_archive_not_active");
+        return location_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "location_archive_not_active",
+        );
     };
 
     let archive =
         match restore_location_archive(db, company_name, id, active_archive.id, &values).await {
             Ok(archive) => archive,
             Err(_) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "location_archive_restore_failed",
                 )
@@ -6651,8 +7827,20 @@ async fn post_location_archive_restore(
 
     let after = match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(location)) => location,
-        Ok(None) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     if write_location_archive_restore_audit(
@@ -6667,7 +7855,8 @@ async fn post_location_archive_restore(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_archive_restore_audit_failed",
         );
@@ -6711,17 +7900,27 @@ async fn list_location_tasks(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     let include_closed = query.include_closed.unwrap_or(false);
@@ -6729,7 +7928,8 @@ async fn list_location_tasks(
     let tasks = match fetch_location_tasks(db, company_name, id, limit, include_closed).await {
         Ok(tasks) => tasks,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_tasks_query_failed",
             )
@@ -6738,7 +7938,8 @@ async fn list_location_tasks(
     let open_task_count = match count_open_location_tasks(db, company_name, id).await {
         Ok(count) => count,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_tasks_query_failed",
             )
@@ -6769,7 +7970,7 @@ async fn create_location_task(
         return response;
     }
     if !location_task_create_allowed(&user) {
-        return api_error(StatusCode::FORBIDDEN, "forbidden");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "forbidden");
     }
 
     let Some(company_name) = user
@@ -6778,45 +7979,83 @@ async fn create_location_task(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_location_status_record_for_company(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     }
 
     let title = request.title.trim();
     if title.is_empty() {
-        return api_error(StatusCode::BAD_REQUEST, "location_task_title_required");
+        return location_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "location_task_title_required",
+        );
     }
     let condition = match location_task_condition_token(&request.condition) {
         Some(condition) => condition,
-        None => return api_error(StatusCode::BAD_REQUEST, "invalid_location_task_condition"),
+        None => {
+            return location_api_error(
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "invalid_location_task_condition",
+            )
+        }
     };
     let priority = match request.priority.as_deref() {
         Some(value) => match location_task_priority_token(value) {
             Some(priority) => priority,
-            None => return api_error(StatusCode::BAD_REQUEST, "invalid_location_task_priority"),
+            None => {
+                return location_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_location_task_priority",
+                )
+            }
         },
         None => "normal",
     };
     let task_type = match request.task_type.as_deref() {
         Some(value) => match location_task_type_token(value) {
             Some(task_type) => task_type,
-            None => return api_error(StatusCode::BAD_REQUEST, "invalid_location_task_type"),
+            None => {
+                return location_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_location_task_type",
+                )
+            }
         },
         None => "location_follow_up",
     };
     let queue = match request.queue.as_deref() {
         Some(value) => match location_task_queue_token(value) {
             Some(queue) => Some(queue),
-            None => return api_error(StatusCode::BAD_REQUEST, "invalid_location_task_queue"),
+            None => {
+                return location_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_location_task_queue",
+                )
+            }
         },
         None => Some("location_operations"),
     };
@@ -6825,10 +8064,15 @@ async fn create_location_task(
         match location_task_assignee_belongs_to_company(db, company_name, assigned_user_id).await {
             Ok(true) => {}
             Ok(false) => {
-                return api_error(StatusCode::BAD_REQUEST, "invalid_location_task_assignee")
+                return location_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_location_task_assignee",
+                )
             }
             Err(_) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "location_task_assignee_validation_failed",
                 )
@@ -6838,10 +8082,17 @@ async fn create_location_task(
 
     let source_record_ref = location_task_source_record_ref(id, condition);
     match fetch_duplicate_active_location_task(db, company_name, id, &source_record_ref).await {
-        Ok(Some(_)) => return api_error(StatusCode::CONFLICT, "duplicate_active_location_task"),
+        Ok(Some(_)) => {
+            return location_api_error(
+                &headers,
+                StatusCode::CONFLICT,
+                "duplicate_active_location_task",
+            )
+        }
         Ok(None) => {}
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_task_duplicate_detection_failed",
             )
@@ -6865,7 +8116,8 @@ async fn create_location_task(
     {
         Ok(task) => task,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_task_create_failed",
             )
@@ -6884,7 +8136,8 @@ async fn create_location_task(
     .await
     .is_err()
     {
-        return api_error(
+        return location_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "location_task_create_audit_failed",
         );
@@ -7006,11 +8259,15 @@ async fn list_locations(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let normalized = normalize_location_list_query(query);
@@ -7514,7 +8771,7 @@ async fn list_locations(
             })
             .into_response()
         }
-        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Err(_) => location_api_error(&headers, StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
     }
 }
 
@@ -7538,22 +8795,38 @@ async fn get_location(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return location_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return location_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let location = match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(record)) => record,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     let geocode = match fetch_location_geocode_for_company(db, id, company_name).await {
         Ok(summary) => summary,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
+        Err(_) => {
+            return location_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_query_failed",
+            )
+        }
     };
 
     let can_manage_contacts = location_has_permission(&user, LOCATIONS_CONTACT);
@@ -7568,7 +8841,8 @@ async fn get_location(
         match fetch_location_contacts_limited(db, company_name, id, 25).await {
             Ok(contacts) => contacts,
             Err(_) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "location_detail_query_failed",
                 )
@@ -7582,7 +8856,8 @@ async fn get_location(
         match fetch_location_hours_for_company(db, company_name, id).await {
             Ok(row) => row.map(location_hours_record_from_row),
             Err(_) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "location_detail_query_failed",
                 )
@@ -7597,7 +8872,8 @@ async fn get_location(
         match fetch_location_calendar_for_company(db, company_name, id).await {
             Ok(row) => row.map(location_calendar_record_from_row),
             Err(_) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "location_detail_query_failed",
                 )
@@ -7614,7 +8890,8 @@ async fn get_location(
                 .map(location_appointment_rules_record_from_row)
                 .map(|rules| location_appointment_rules_response_record(&rules, &user)),
             Err(_) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "location_detail_query_failed",
                 )
@@ -7630,7 +8907,8 @@ async fn get_location(
         match fetch_location_access_rules_for_company(db, company_name, id).await {
             Ok(row) => row.map(location_access_rules_record_from_row),
             Err(_) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "location_detail_query_failed",
                 )
@@ -7645,7 +8923,8 @@ async fn get_location(
         match fetch_location_geofence_for_company(db, company_name, id).await {
             Ok(geofence) => geofence,
             Err(_) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "location_detail_query_failed",
                 )
@@ -7661,7 +8940,8 @@ async fn get_location(
             customers
         }
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_detail_query_failed",
             )
@@ -7674,7 +8954,8 @@ async fn get_location(
             carriers
         }
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_detail_query_failed",
             )
@@ -7684,7 +8965,8 @@ async fn get_location(
     let load_history = match fetch_location_load_history(db, company_name, id, 10).await {
         Ok(load_history) => load_history,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_detail_query_failed",
             )
@@ -7694,7 +8976,8 @@ async fn get_location(
     let open_loads = match fetch_location_open_loads(db, company_name, id, None, 10).await {
         Ok(open_loads) => open_loads,
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_detail_query_failed",
             )
@@ -7708,7 +8991,8 @@ async fn get_location(
                 documents
             }
             Err(_) => {
-                return api_error(
+                return location_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "location_detail_query_failed",
                 )
@@ -7731,9 +9015,10 @@ async fn get_location(
                 risk_flags,
             }
         }
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_detail_query_failed",
             )
@@ -7750,9 +9035,10 @@ async fn get_location(
                 issues,
             }
         }
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_detail_query_failed",
             )
@@ -7762,7 +9048,8 @@ async fn get_location(
     let audit_summary = match fetch_location_audit_summary(db, company_name, id, 10).await {
         Ok(events) => LocationAuditSummaryResponse { events, limit: 10 },
         Err(_) => {
-            return api_error(
+            return location_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "location_detail_query_failed",
             )
@@ -17534,10 +18821,43 @@ fn normalize_location_text(value: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use crate::api::permissions::SEARCH_NETWORK;
+    use crate::{
+        config::{AppConfig, DEFAULT_LOADBOARD_BASE_URL},
+        loadboard::client::LoadboardClient,
+        middleware::rate_limit::RateLimiter,
+    };
 
     use super::*;
     use chrono::TimeZone;
+    use std::{net::SocketAddr, time::Duration};
     use uuid::Uuid;
+
+    fn test_state() -> AppState {
+        AppState {
+            config: AppConfig {
+                bind_addr: SocketAddr::from(([127, 0, 0, 1], 3000)),
+                database_url: None,
+                database_schema: None,
+                run_migrations: false,
+                cookie_secure: false,
+                loadboard_base_url: DEFAULT_LOADBOARD_BASE_URL.to_string(),
+                public_base_url: None,
+                database_secret_ref: None,
+                session_secret_ref: None,
+                stloads_secret_ref: None,
+                stloads_provider_enabled: true,
+                operations_freeze_mode: false,
+                google_maps_api_key: None,
+                code_engine_app_name: None,
+                code_engine_project: None,
+                code_engine_region: None,
+                dev_admin_password: None,
+            },
+            db: None,
+            search_rate_limiter: RateLimiter::new(120, Duration::from_secs(60)),
+            loadboard_client: LoadboardClient::new(DEFAULT_LOADBOARD_BASE_URL, None),
+        }
+    }
 
     #[test]
     fn location_detail_response_preserves_address_fields() {
@@ -17588,7 +18908,7 @@ mod tests {
 
         for expected in [
             "fetch_location_for_company(db, id, company_name)",
-            "Ok(None) => return api_error(StatusCode::NOT_FOUND, \"not_found\")",
+            "Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, \"not_found\")",
             "fetch_location_contacts_limited(db, company_name, id, 25)",
             "fetch_location_load_history(db, company_name, id, 10)",
             "fetch_location_open_loads(db, company_name, id, None, 10)",
@@ -17629,6 +18949,330 @@ mod tests {
     }
 
     #[test]
+    fn location_error_handling_is_stable_redacted_and_correlated() {
+        let source = include_str!("locations.rs");
+        let production_source = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("locations source has production section");
+        let docs = include_str!("../../../apiroutes.md");
+
+        // Contract token: location_api_error(&headers, StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured")
+        for expected in [
+            "fn location_api_error(headers: &HeaderMap, status: StatusCode, code: &'static str) -> Response",
+            "api_error_with_correlation",
+            "correlation_id_from_headers(headers).as_deref()",
+            "location_api_error(&headers, StatusCode::FORBIDDEN, \"missing_company_scope\")",
+            "location_api_error(&headers, StatusCode::SERVICE_UNAVAILABLE, \"database_unconfigured\")",
+            "location_api_error(&headers, StatusCode::NOT_FOUND, \"not_found\")",
+            "location_detail_query_failed",
+            "location_query_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Location error handling contract {expected}"
+            );
+        }
+
+        let forbidden_values = [
+            ["debug", "_backtrace"].concat(),
+            ["std::", "backtrace"].concat(),
+            ["DATABASE", "_URL"].concat(),
+            ["password", "_hash"].concat(),
+            ["secret", "_key"].concat(),
+            ["bearer", " token"].concat(),
+        ];
+        for forbidden in forbidden_values {
+            assert!(
+                !production_source
+                    .to_ascii_lowercase()
+                    .contains(&forbidden.to_ascii_lowercase()),
+                "Location errors must not expose {forbidden}"
+            );
+        }
+
+        for expected in [
+            "Location error handling",
+            "stable machine error codes",
+            "correlation_id",
+            "No stack traces",
+        ] {
+            assert!(
+                docs.contains(expected),
+                "missing Location error handling docs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_idempotency_guards_retryable_actions_and_replays_responses() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "const LOCATION_IDEMPOTENCY_HEADER: &str = \"idempotency-key\"",
+            "const LOCATION_IDEMPOTENCY_REPLAY_HEADER: &str = \"x-sabertms-idempotency-replay\"",
+            "location_idempotency_middleware",
+            "location_idempotency_route",
+            "location_idempotency_claim",
+            "location_store_idempotent_response",
+            "dashboard_idempotency_keys",
+            "request_hash",
+            "response_body",
+            "response_text",
+            "response_content_type",
+            "response_filename",
+            "http_status",
+            "completed_at = now()",
+            "location_idempotency_required",
+            "location_idempotency_conflict",
+            "location_idempotency_in_progress",
+            "location_idempotency_failed",
+            "location_idempotency_store_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Location idempotency source contract {expected}"
+            );
+        }
+
+        let covered_routes = [
+            (Method::POST, "/api/locations", "POST /api/locations"),
+            (
+                Method::GET,
+                "/api/locations/export",
+                "GET /api/locations/export",
+            ),
+            (
+                Method::POST,
+                "/api/locations/import",
+                "POST /api/locations/import",
+            ),
+            (
+                Method::POST,
+                "/api/locations/import/validate",
+                "POST /api/locations/import/validate",
+            ),
+            (
+                Method::PATCH,
+                "/api/locations/00000000-0000-0000-0000-000000000001",
+                "PATCH /api/locations/:id",
+            ),
+            (
+                Method::PATCH,
+                "/api/locations/00000000-0000-0000-0000-000000000001/address-correction",
+                "PATCH /api/locations/:id/address-correction",
+            ),
+            (
+                Method::POST,
+                "/api/locations/00000000-0000-0000-0000-000000000001/geocode",
+                "POST /api/locations/:id/geocode",
+            ),
+            (
+                Method::POST,
+                "/api/locations/00000000-0000-0000-0000-000000000001/timezone",
+                "POST /api/locations/:id/timezone",
+            ),
+            (
+                Method::POST,
+                "/api/locations/00000000-0000-0000-0000-000000000001/block",
+                "POST /api/locations/:id/block",
+            ),
+            (
+                Method::POST,
+                "/api/locations/00000000-0000-0000-0000-000000000001/block/restore",
+                "POST /api/locations/:id/block/restore",
+            ),
+            (
+                Method::POST,
+                "/api/locations/00000000-0000-0000-0000-000000000001/needs-review",
+                "POST /api/locations/:id/needs-review",
+            ),
+            (
+                Method::POST,
+                "/api/locations/00000000-0000-0000-0000-000000000001/needs-review/complete",
+                "POST /api/locations/:id/needs-review/complete",
+            ),
+            (
+                Method::POST,
+                "/api/locations/00000000-0000-0000-0000-000000000001/archive",
+                "POST /api/locations/:id/archive",
+            ),
+            (
+                Method::POST,
+                "/api/locations/00000000-0000-0000-0000-000000000001/archive/restore",
+                "POST /api/locations/:id/archive/restore",
+            ),
+            (
+                Method::POST,
+                "/api/locations/00000000-0000-0000-0000-000000000001/tasks",
+                "POST /api/locations/:id/tasks",
+            ),
+            (
+                Method::POST,
+                "/api/locations/00000000-0000-0000-0000-000000000001/duplicate-review",
+                "POST /api/locations/:id/duplicate-review",
+            ),
+            (
+                Method::POST,
+                "/api/locations/00000000-0000-0000-0000-000000000001/merge",
+                "POST /api/locations/:id/merge",
+            ),
+            (
+                Method::PUT,
+                "/api/locations/00000000-0000-0000-0000-000000000001/customers",
+                "PUT /api/locations/:id/customers",
+            ),
+            (
+                Method::PUT,
+                "/api/locations/00000000-0000-0000-0000-000000000001/carriers",
+                "PUT /api/locations/:id/carriers",
+            ),
+            (
+                Method::PUT,
+                "/api/locations/00000000-0000-0000-0000-000000000001/documents",
+                "PUT /api/locations/:id/documents",
+            ),
+            (
+                Method::PUT,
+                "/api/locations/00000000-0000-0000-0000-000000000001/instructions",
+                "PUT /api/locations/:id/instructions",
+            ),
+            (
+                Method::POST,
+                "/api/locations/00000000-0000-0000-0000-000000000001/contacts",
+                "POST /api/locations/:id/contacts",
+            ),
+            (
+                Method::PATCH,
+                "/api/locations/00000000-0000-0000-0000-000000000001/contacts/00000000-0000-0000-0000-000000000002",
+                "PATCH /api/locations/:id/contacts/:contact_id",
+            ),
+            (
+                Method::PUT,
+                "/api/locations/00000000-0000-0000-0000-000000000001/hours",
+                "PUT /api/locations/:id/hours",
+            ),
+            (
+                Method::PUT,
+                "/api/locations/00000000-0000-0000-0000-000000000001/calendar",
+                "PUT /api/locations/:id/calendar",
+            ),
+            (
+                Method::PUT,
+                "/api/locations/00000000-0000-0000-0000-000000000001/appointment-rules",
+                "PUT /api/locations/:id/appointment-rules",
+            ),
+            (
+                Method::PUT,
+                "/api/locations/00000000-0000-0000-0000-000000000001/access-rules",
+                "PUT /api/locations/:id/access-rules",
+            ),
+            (
+                Method::PUT,
+                "/api/locations/00000000-0000-0000-0000-000000000001/geofence",
+                "PUT /api/locations/:id/geofence",
+            ),
+            (
+                Method::PUT,
+                "/api/locations/00000000-0000-0000-0000-000000000001/restricted-instructions",
+                "PUT /api/locations/:id/restricted-instructions",
+            ),
+        ];
+
+        for (method, path, route) in covered_routes {
+            assert_eq!(
+                super::location_idempotency_route(&method, path),
+                Some(route)
+            );
+            assert!(
+                route_docs.contains(route),
+                "missing documented Location route {route}"
+            );
+        }
+
+        assert_eq!(
+            super::location_idempotency_route(&Method::GET, "/api/locations"),
+            None
+        );
+        assert_eq!(
+            super::location_idempotency_route(
+                &Method::GET,
+                "/api/locations/00000000-0000-0000-0000-000000000001"
+            ),
+            None
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert("idempotency-key", "location-key-123".parse().unwrap());
+        assert_eq!(
+            super::location_idempotency_key(&headers, b"{}").unwrap(),
+            "location-key-123"
+        );
+        assert_eq!(
+            super::location_idempotency_key(
+                &HeaderMap::new(),
+                br#"{"idempotency_key":"location-body-123"}"#
+            )
+            .unwrap(),
+            "location-body-123"
+        );
+        assert!(super::location_idempotency_key_valid("location-key-123"));
+        assert!(!super::location_idempotency_key_valid("short"));
+        assert!(!super::location_idempotency_key_valid("location key"));
+        assert_eq!(
+            super::location_request_hash(
+                "POST",
+                "POST /api/locations",
+                "/api/locations",
+                None,
+                br#"{"name":"A"}"#
+            ),
+            super::location_request_hash(
+                "POST",
+                "POST /api/locations",
+                "/api/locations",
+                None,
+                br#"{"name":"A"}"#
+            )
+        );
+        assert_ne!(
+            super::location_request_hash(
+                "POST",
+                "POST /api/locations",
+                "/api/locations",
+                None,
+                br#"{"name":"A"}"#
+            ),
+            super::location_request_hash(
+                "POST",
+                "POST /api/locations",
+                "/api/locations",
+                None,
+                br#"{"name":"B"}"#
+            )
+        );
+
+        for expected in [
+            "Location idempotency",
+            "`dashboard_idempotency_keys`",
+            "`idempotency-key`",
+            "`x-sabertms-idempotency-replay`",
+            "`location_idempotency_required`",
+            "`location_idempotency_conflict`",
+            "`location_idempotency_in_progress`",
+            "`location_idempotency_failed`",
+            "`location_idempotency_store_failed`",
+            "prevents duplicate creates, updates, contacts, hours, calendar, appointment, access, geofence, link, document, block, archive, restore, import, merge, export, workflow, task, address, geocode, timezone, and instruction side effects",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing Location idempotency docs {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn location_routes_mount_detail_endpoint() {
         let source = include_str!("locations.rs");
         assert!(source.contains(".route(\"/\", get(list_locations).post(create_location))"));
@@ -17639,7 +19283,7 @@ mod tests {
         assert!(source.contains("offset $17"));
         assert!(source.contains("limit $18"));
         assert!(source.contains("next_cursor"));
-        let _routes = location_routes();
+        let _routes = location_routes(test_state());
     }
 
     #[test]
@@ -18325,8 +19969,8 @@ mod tests {
         }
 
         for expected in [
-            "Ok(None) => return api_error(StatusCode::NOT_FOUND, \"not_found\")",
-            "Ok(None) => api_error(StatusCode::NOT_FOUND, \"not_found\")",
+            "Ok(None) => return location_api_error(&headers, StatusCode::NOT_FOUND, \"not_found\")",
+            "Ok(None) => location_api_error(&headers, StatusCode::NOT_FOUND, \"not_found\")",
             "location_customer_not_found",
             "location_carrier_not_found",
             "location_document_not_found",
