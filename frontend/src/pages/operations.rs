@@ -42,6 +42,8 @@ struct CommandCenterModule {
 #[derive(Clone, Debug, Deserialize)]
 struct CommandCenterItem {
     id: String,
+    #[serde(default)]
+    record_id: String,
     module: String,
     label: String,
     source_route: String,
@@ -62,6 +64,14 @@ struct CommandCenterItem {
     assignment_state: String,
     assignment_source: String,
     blocked_state: String,
+    #[serde(default)]
+    sla_timer_kind: String,
+    #[serde(default)]
+    sla_timer_state: String,
+    #[serde(default)]
+    sla_timer_due_time: Option<String>,
+    #[serde(default)]
+    escalation_state: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -567,11 +577,21 @@ struct OperationsQueueTab {
     sort_token: Option<&'static str>,
 }
 
-fn operations_queue_tabs() -> [OperationsQueueTab; 5] {
+fn operations_queue_tabs() -> [OperationsQueueTab; 11] {
     [
         OperationsQueueTab {
             token: "all",
             label: "All",
+            sort_token: None,
+        },
+        OperationsQueueTab {
+            token: "my_work",
+            label: "My Work",
+            sort_token: Some("owner_asc"),
+        },
+        OperationsQueueTab {
+            token: "exceptions",
+            label: "Exceptions",
             sort_token: None,
         },
         OperationsQueueTab {
@@ -580,19 +600,39 @@ fn operations_queue_tabs() -> [OperationsQueueTab; 5] {
             sort_token: None,
         },
         OperationsQueueTab {
-            token: "due_soon",
-            label: "Due Soon",
+            token: "late_risk",
+            label: "Late Risk",
             sort_token: Some("due_asc"),
         },
         OperationsQueueTab {
-            token: "unassigned",
-            label: "Unassigned",
-            sort_token: Some("owner_asc"),
+            token: "stale",
+            label: "Stale",
+            sort_token: Some("due_asc"),
         },
         OperationsQueueTab {
-            token: "revenue",
-            label: "Revenue",
-            sort_token: Some("revenue_desc"),
+            token: "failed_handoffs",
+            label: "Failed Handoffs",
+            sort_token: Some("due_asc"),
+        },
+        OperationsQueueTab {
+            token: "missing_documents",
+            label: "Missing Documents",
+            sort_token: Some("due_asc"),
+        },
+        OperationsQueueTab {
+            token: "billing_holds",
+            label: "Billing Holds",
+            sort_token: Some("due_asc"),
+        },
+        OperationsQueueTab {
+            token: "data_quality",
+            label: "Data Quality",
+            sort_token: Some("due_asc"),
+        },
+        OperationsQueueTab {
+            token: "supervisor_review",
+            label: "Supervisor Review",
+            sort_token: Some("due_asc"),
         },
     ]
 }
@@ -609,10 +649,18 @@ fn command_center_route(
         operations_sort_token(sort)
     );
     match queue {
+        "my_work" => route.push_str("&owner=me"),
+        "exceptions" => route.push_str("&module=edi_tenders&unresolved_blockers=true"),
         "blocked" => route.push_str("&unresolved_blockers=true"),
-        "due_soon" => route.push_str("&due_window=due_soon"),
-        "unassigned" => route.push_str("&owner=unassigned"),
-        "revenue" => route = format!("{COMMAND_CENTER_BASE_ROUTE}&sort=revenue_desc"),
+        "late_risk" => route.push_str("&due_window=late_risk"),
+        "stale" => route.push_str("&due_window=stale"),
+        "failed_handoffs" => route.push_str("&module=load_boards&severity=failed_handoff"),
+        "missing_documents" => route.push_str("&module=documents&unresolved_blockers=true"),
+        "billing_holds" => {
+            route.push_str("&responsible_role=billing&blocked_state=ownership_blocked")
+        }
+        "data_quality" => route.push_str("&assignment_state=manual_assignment_required"),
+        "supervisor_review" => route.push_str("&responsible_role=manager&unresolved_blockers=true"),
         _ => {}
     }
     if let Some(module) = module.filter(|module| !module.trim().is_empty()) {
@@ -1600,6 +1648,7 @@ fn operations_large_data_contract_payload(row_count: usize) -> CommandCenterResp
             let (module, label) = module_tokens[index % module_tokens.len()];
             CommandCenterItem {
                 id: format!("ops-{index:03}"),
+                record_id: format!("record-{index:03}"),
                 module: module.to_string(),
                 label: label.to_string(),
                 source_route: format!("/{module}"),
@@ -1647,6 +1696,24 @@ fn operations_large_data_contract_payload(row_count: usize) -> CommandCenterResp
                     "ownership_blocked"
                 } else {
                     "clear"
+                }
+                .to_string(),
+                sla_timer_kind: "operations_deadline".to_string(),
+                sla_timer_state: if index % 3 == 0 {
+                    "due_soon"
+                } else {
+                    "scheduled"
+                }
+                .to_string(),
+                sla_timer_due_time: Some(format!(
+                    "2026-06-{:02}T{:02}:30:00Z",
+                    (index % 28) + 1,
+                    index % 24
+                )),
+                escalation_state: if index % 8 == 0 {
+                    "supervisor_review"
+                } else {
+                    "not_required"
                 }
                 .to_string(),
             }
@@ -1898,6 +1965,19 @@ fn operations_inspector(selected: Option<CommandCenterItem>, next_cursor: Option
         let due = optional_text(item.due_time);
         let customer = optional_text(item.customer);
         let carrier = optional_text(item.carrier);
+        let record_id = if item.record_id.trim().is_empty() {
+            item.id.clone()
+        } else {
+            item.record_id.clone()
+        };
+        let source_route = item.source_route.clone();
+        let source_module = item.label.clone();
+        let sla_timer = sla_timer_label(
+            &item.sla_timer_kind,
+            &item.sla_timer_state,
+            item.sla_timer_due_time.as_deref(),
+        );
+        let escalation = operator_label(&item.escalation_state);
         let ownership_detail = ownership_detail_label(
             &item.responsible_role,
             &item.assignment_state,
@@ -1911,20 +1991,64 @@ fn operations_inspector(selected: Option<CommandCenterItem>, next_cursor: Option
                     <p class="eyebrow">"Inspector"</p>
                     <h2>{item.title}</h2>
                 </div>
-                <dl class="inspector-list">
-                    <div><dt>"Module"</dt><dd>{item.label}</dd></div>
-                    <div><dt>"Customer"</dt><dd>{customer}</dd></div>
-                    <div><dt>"Carrier"</dt><dd>{carrier}</dd></div>
-                    <div><dt>"Owner"</dt><dd>{item.assigned_owner}</dd></div>
-                    <div><dt>"Ownership"</dt><dd>{ownership_detail}</dd></div>
-                    <div><dt>"Due"</dt><dd>{compact_datetime(&due)}</dd></div>
-                    <div><dt>"Status"</dt><dd>{status}</dd></div>
-                    <div><dt>"Urgency"</dt><dd>{urgency}</dd></div>
-                    <div><dt>"SLA"</dt><dd>{sla}</dd></div>
-                    <div><dt>"Priority"</dt><dd>{priority}</dd></div>
-                    <div><dt>"Blocker"</dt><dd>{blocker}</dd></div>
-                    <div><dt>"Next Action"</dt><dd>{item.next_action}</dd></div>
-                </dl>
+                <section class="operations-inspector-section">
+                    <h3>"Summary"</h3>
+                    <dl class="inspector-list">
+                        <div><dt>"Module"</dt><dd>{source_module.clone()}</dd></div>
+                        <div><dt>"Status"</dt><dd>{status}</dd></div>
+                        <div><dt>"Customer"</dt><dd>{customer}</dd></div>
+                        <div><dt>"Carrier"</dt><dd>{carrier}</dd></div>
+                    </dl>
+                </section>
+                <section class="operations-inspector-section">
+                    <h3>"Next Action"</h3>
+                    <p>{item.next_action}</p>
+                </section>
+                <section class="operations-inspector-section">
+                    <h3>"Assignment"</h3>
+                    <dl class="inspector-list">
+                        <div><dt>"Owner"</dt><dd>{item.assigned_owner}</dd></div>
+                        <div><dt>"Ownership"</dt><dd>{ownership_detail}</dd></div>
+                        <div><dt>"Role"</dt><dd>{operator_label(&item.responsible_role)}</dd></div>
+                    </dl>
+                </section>
+                <section class="operations-inspector-section">
+                    <h3>"SLA Timer"</h3>
+                    <dl class="inspector-list">
+                        <div><dt>"Due"</dt><dd>{compact_datetime(&due)}</dd></div>
+                        <div><dt>"State"</dt><dd>{sla}</dd></div>
+                        <div><dt>"Timer"</dt><dd>{sla_timer}</dd></div>
+                    </dl>
+                </section>
+                <section class="operations-inspector-section">
+                    <h3>"Blockers"</h3>
+                    <dl class="inspector-list">
+                        <div><dt>"Urgency"</dt><dd>{urgency}</dd></div>
+                        <div><dt>"Priority"</dt><dd>{priority}</dd></div>
+                        <div><dt>"Blocker"</dt><dd>{blocker}</dd></div>
+                        <div><dt>"Escalation"</dt><dd>{escalation}</dd></div>
+                    </dl>
+                </section>
+                <section class="operations-inspector-section">
+                    <h3>"Related Records"</h3>
+                    <dl class="inspector-list">
+                        <div><dt>"Record"</dt><dd>{record_id}</dd></div>
+                        <div><dt>"Source Module"</dt><dd>{source_module}</dd></div>
+                        <div><dt>"Source Route"</dt><dd>"Open view"</dd></div>
+                    </dl>
+                </section>
+                <section class="operations-inspector-section">
+                    <h3>"Audit"</h3>
+                    <p>"Audit evidence is retained with the source record."</p>
+                </section>
+                <section class="operations-inspector-section">
+                    <h3>"Activity"</h3>
+                    <p>"Recent activity is available through the Operations activity workflow."</p>
+                </section>
+                <section class="operations-inspector-section">
+                    <h3>"Permitted Actions"</h3>
+                    <a class="inspector-action" href=source_route>"Open view"</a>
+                </section>
             </div>
         }
         .into_view();
@@ -1968,6 +2092,21 @@ fn compact_datetime(value: &str) -> String {
         date.to_string()
     } else {
         format!("{date} {time}")
+    }
+}
+
+fn sla_timer_label(kind: &str, state: &str, due_time: Option<&str>) -> String {
+    let kind = operator_label(kind);
+    let state = operator_label(state);
+    let due = due_time
+        .map(compact_datetime)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "-".to_string());
+
+    if due == "-" {
+        format!("{kind} / {state}")
+    } else {
+        format!("{kind} / {state} / {due}")
     }
 }
 
@@ -2054,6 +2193,26 @@ mod tests {
 
     #[test]
     fn command_center_tabs_build_real_filter_routes() {
+        let tabs = operations_queue_tabs();
+        assert_eq!(tabs.len(), 11);
+        for token in [
+            "all",
+            "my_work",
+            "exceptions",
+            "blocked",
+            "late_risk",
+            "stale",
+            "failed_handoffs",
+            "missing_documents",
+            "billing_holds",
+            "data_quality",
+            "supervisor_review",
+        ] {
+            assert!(
+                tabs.iter().any(|tab| tab.token == token),
+                "missing Operations queue tab {token}"
+            );
+        }
         assert_eq!(
             command_center_route(
                 DEFAULT_SORT,
@@ -2067,32 +2226,42 @@ mod tests {
         assert_eq!(
             command_center_route(
                 DEFAULT_SORT,
-                "due_soon",
+                "late_risk",
                 None,
                 &OperationsOwnershipFilters::default(),
                 None,
             ),
-            "/api/operations/command-center?limit=75&sort=priority_desc&due_window=due_soon"
+            "/api/operations/command-center?limit=75&sort=priority_desc&due_window=late_risk"
         );
         assert_eq!(
             command_center_route(
                 DEFAULT_SORT,
-                "unassigned",
-                Some("loads"),
+                "my_work",
+                Some("tasks"),
                 &OperationsOwnershipFilters::default(),
                 None,
             ),
-            "/api/operations/command-center?limit=75&sort=priority_desc&owner=unassigned&module=loads"
+            "/api/operations/command-center?limit=75&sort=priority_desc&owner=me&module=tasks"
         );
         assert_eq!(
             command_center_route(
                 DEFAULT_SORT,
-                "revenue",
+                "failed_handoffs",
                 None,
                 &OperationsOwnershipFilters::default(),
                 None,
             ),
-            "/api/operations/command-center?limit=75&sort=revenue_desc"
+            "/api/operations/command-center?limit=75&sort=priority_desc&module=load_boards&severity=failed_handoff"
+        );
+        assert_eq!(
+            command_center_route(
+                DEFAULT_SORT,
+                "billing_holds",
+                None,
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
+            "/api/operations/command-center?limit=75&sort=priority_desc&responsible_role=billing&blocked_state=ownership_blocked"
         );
     }
 

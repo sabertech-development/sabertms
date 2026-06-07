@@ -1281,6 +1281,78 @@ mod tests {
     }
 
     #[test]
+    fn operations_search_planning_contract_is_documented() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let frontend = include_str!("../../../frontend/src/pages/search.rs");
+        let quality_page = include_str!("../../../frontend/src/pages/search_quality.rs");
+
+        for route in [
+            "GET  /api/search?q={query}&scope={scope}",
+            "GET  /api/search/export?q={query}&scope={scope}",
+            "POST /api/search/open",
+            "GET  /api/search/quality?hours={hours}",
+            "GET  /api/search/recent",
+            "GET  /api/search/recent/:id",
+            "POST /api/search/recent",
+            "DELETE /api/search/recent/:id",
+            "GET  /api/search/views",
+            "POST /api/search/views",
+            "PUT  /api/search/views/:id",
+            "POST /api/search/views/:id/apply",
+            "DELETE /api/search/views/:id",
+            "GET  /api/search/alerts",
+            "POST /api/search/alerts",
+            "PUT  /api/search/alerts/:id",
+            "DELETE /api/search/alerts/:id",
+            "POST /api/search/alerts/:id/test",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Operations Search route documentation for {route}"
+            );
+        }
+
+        for requirement in [
+            "Operations Search completion contract",
+            "loads, tasks, documents, messages, invoices, loadboard posts, audit events, customers, carriers, locations, and contacts",
+            "templates, tenders, tracking, shippers, and assets",
+            "company-scoped",
+            "stable filters and sort",
+            "export row limits",
+            "search_audit_log",
+            "search_quality_events",
+            "no browser-side unredaction",
+        ] {
+            assert!(
+                route_docs.contains(requirement),
+                "missing Operations Search planning requirement: {requirement}"
+            );
+        }
+
+        for ui_contract in [
+            "/api/search/views",
+            "/api/search/recent",
+            "/api/search/alerts",
+            "/api/search/alerts/{}/test",
+            "/api/search/export",
+            "permission-disabled",
+            "No recent searches",
+            "No saved views",
+            "No alerts",
+            "STLoads returned partial results",
+        ] {
+            assert!(
+                frontend.contains(ui_contract),
+                "missing Operations Search frontend contract: {ui_contract}"
+            );
+        }
+        assert!(
+            quality_page.contains("Search Quality"),
+            "missing Operations Search quality dashboard route label"
+        );
+    }
+
+    #[test]
     fn invalid_scope_falls_back_to_all() {
         assert_eq!(SearchScope::from_raw(Some("bananas")), SearchScope::All);
         assert_eq!(SearchScope::from_raw(None), SearchScope::All);

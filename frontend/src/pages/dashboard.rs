@@ -2426,6 +2426,8 @@ pub fn DashboardPage() -> impl IntoView {
     let section_errors = create_rw_signal(DashboardSectionErrors::new());
     let bulk_confirmation = create_rw_signal(None::<DashboardBulkConfirmation>);
     let bulk_feedback = create_rw_signal(None::<String>);
+    let export_loading = create_rw_signal(false);
+    let export_feedback = create_rw_signal(None::<String>);
     let bulk_mutation_token = create_rw_signal(0_u64);
     let dashboard_offline = create_rw_signal(!dashboard_browser_online());
     let preference_api_ready = create_rw_signal(false);
@@ -2769,6 +2771,52 @@ pub fn DashboardPage() -> impl IntoView {
         });
     });
 
+    let run_export = move |_| {
+        if dashboard_records.get_untracked().is_empty() || export_loading.get_untracked() {
+            return;
+        }
+        let url = dashboard_export_url_for_query(&query_map.get_untracked().to_query_string());
+        export_loading.set(true);
+        export_feedback.set(None);
+
+        spawn_local(async move {
+            let (csrf_header, csrf_token) = dashboard_csrf_header();
+            let (idempotency_header, idempotency_key) =
+                dashboard_idempotency_header("dashboard-export");
+            let response = Request::get(&url)
+                .header(csrf_header, csrf_token)
+                .header(idempotency_header, &idempotency_key)
+                .send()
+                .await;
+
+            match response {
+                Ok(response) if response.ok() => {
+                    let filename = response
+                        .headers()
+                        .get("content-disposition")
+                        .and_then(|value| dashboard_export_filename_from_disposition(&value))
+                        .unwrap_or_else(|| "saber-dashboard-export.csv".to_string());
+                    match response.text().await {
+                        Ok(csv) if dashboard_download_text_file(&filename, &csv) => {
+                            let _ = export_feedback.try_set(Some("Export ready".to_string()));
+                        }
+                        Ok(_) | Err(_) => {
+                            let _ = export_feedback
+                                .try_set(Some("Export download unavailable".to_string()));
+                        }
+                    }
+                }
+                Ok(response) if response.status() == 403 => {
+                    let _ = export_feedback.try_set(Some("Export unavailable".to_string()));
+                }
+                Ok(_) | Err(_) => {
+                    let _ = export_feedback.try_set(Some("Export unavailable".to_string()));
+                }
+            }
+            let _ = export_loading.try_set(false);
+        });
+    };
+
     view! {
         <section
             class=move || format!("dashboard-page {}", density.get().class_name())
@@ -2992,14 +3040,19 @@ pub fn DashboardPage() -> impl IntoView {
                         class="dashboard-command-button"
                         data-command="export"
                         aria-label=dashboard_accessibility_label("export")
-                        disabled=move || dashboard_records.get().is_empty()
+                        disabled=move || dashboard_records.get().is_empty() || export_loading.get()
                         title=move || {
-                            dashboard_command_reason("export", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0), dashboard_offline.get())
+                            if export_loading.get() {
+                                "Exporting"
+                            } else {
+                                dashboard_command_reason("export", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0), dashboard_offline.get())
                                 .unwrap_or("Export")
+                            }
                         }
+                        on:click=run_export
                     >
                         <span aria-hidden="true">"EX"</span>
-                        <strong>"Export"</strong>
+                        <strong>{move || if export_loading.get() { "Exporting" } else { "Export" }}</strong>
                     </button>
                     <button
                         type="button"
@@ -3221,6 +3274,10 @@ pub fn DashboardPage() -> impl IntoView {
 
             {move || bulk_feedback.get().map(|message| view! {
                 <div class="dashboard-bulk-feedback" role="status">{message}</div>
+            })}
+
+            {move || export_feedback.get().map(|message| view! {
+                <div class="dashboard-export-feedback" role="status">{message}</div>
             })}
 
             {move || preference_save_error.get().map(|message| view! {
@@ -7627,6 +7684,60 @@ fn dashboard_data_route_for_query(query: &str) -> String {
     }
 }
 
+fn dashboard_export_url_for_query(query: &str) -> String {
+    let section = dashboard_export_section_for_query(query);
+    let mut pairs = dashboard_query_pairs(query)
+        .into_iter()
+        .filter(|(key, value)| {
+            dashboard_export_query_keys().contains(&key.as_str())
+                && dashboard_backend_query_value_allowed(key, value)
+        })
+        .filter(|(key, _)| key != "cursor" && key != "selected_id" && key != "section")
+        .collect::<Vec<_>>();
+
+    pairs.insert(0, ("section".to_string(), section.to_string()));
+    dashboard_url_from_pairs_with_base("/api/dashboard/export", pairs)
+}
+
+fn dashboard_export_section_for_query(query: &str) -> &'static str {
+    match dashboard_query_value(query, "section")
+        .map(|value| dashboard_normalize_visual_key(&value))
+        .as_deref()
+    {
+        Some("exceptions") => "exceptions",
+        Some("my-work") | Some("tasks") => "tasks",
+        _ => "loads",
+    }
+}
+
+fn dashboard_export_query_keys() -> [&'static str; 23] {
+    [
+        "section",
+        "q",
+        "status",
+        "customer",
+        "carrier",
+        "loadboard_scope",
+        "date_field",
+        "date_from",
+        "date_to",
+        "owner",
+        "exception",
+        "sort",
+        "view",
+        "priority",
+        "queue",
+        "due",
+        "type",
+        "source",
+        "related_type",
+        "related",
+        "sla",
+        "escalation",
+        "cursor",
+    ]
+}
+
 fn dashboard_backend_query_keys() -> [&'static str; 16] {
     [
         "q",
@@ -7663,6 +7774,82 @@ fn dashboard_backend_query_value_allowed(key: &str, value: &str) -> bool {
         "selected_id" => dashboard_is_uuid(value),
         _ => true,
     }
+}
+
+fn dashboard_export_filename_from_disposition(disposition: &str) -> Option<String> {
+    disposition
+        .split(';')
+        .map(str::trim)
+        .find_map(|part| part.strip_prefix("filename="))
+        .map(|filename| filename.trim_matches('"'))
+        .map(dashboard_safe_download_filename)
+        .filter(|filename| !filename.is_empty())
+}
+
+fn dashboard_safe_download_filename(filename: &str) -> String {
+    let safe = filename
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+        .collect::<String>();
+    if safe.is_empty() {
+        "saber-dashboard-export.csv".to_string()
+    } else {
+        safe
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn dashboard_download_text_file(filename: &str, text: &str) -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let Some(document) = window.document() else {
+        return false;
+    };
+    let Ok(element) = document.create_element("a") else {
+        return false;
+    };
+    let href = format!(
+        "data:text/csv;charset=utf-8,{}",
+        dashboard_percent_encode_download_text(text)
+    );
+    if element.set_attribute("href", &href).is_err()
+        || element
+            .set_attribute("download", &dashboard_safe_download_filename(filename))
+            .is_err()
+    {
+        return false;
+    }
+    let Some(body) = document.body() else {
+        return false;
+    };
+    if body.append_child(&element).is_err() {
+        return false;
+    }
+    if let Ok(anchor) = element.dyn_into::<web_sys::HtmlElement>() {
+        anchor.click();
+        let _ = body.remove_child(&anchor);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dashboard_download_text_file(_filename: &str, _text: &str) -> bool {
+    false
+}
+
+fn dashboard_percent_encode_download_text(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            b' ' => "%20".to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 fn dashboard_query_value(query: &str, target_key: &str) -> Option<String> {
@@ -10096,6 +10283,65 @@ mod tests {
             dashboard_data_route_for_query("?q=SBR&sort=unknown"),
             "/api/dashboard?q=SBR"
         );
+    }
+
+    #[test]
+    fn dashboard_export_url_targets_existing_backend_route_with_safe_filters() {
+        assert_eq!(
+            dashboard_export_url_for_query(
+                "?section=exceptions&q=SBR&status=high&owner=dispatch%40sabertechlogistics.com&cursor=25&panel=saved",
+            ),
+            "/api/dashboard/export?section=exceptions&q=SBR&status=high&owner=dispatch%40sabertechlogistics.com"
+        );
+        assert_eq!(
+            dashboard_export_url_for_query(
+                "?section=my-work&q=Call&priority=high&queue=tracking&sort=due_asc&cursor=50",
+            ),
+            "/api/dashboard/export?section=tasks&q=Call&priority=high&queue=tracking"
+        );
+        assert_eq!(
+            dashboard_export_url_for_query("?section=summary&q=SBR&selected_id=bad"),
+            "/api/dashboard/export?section=loads&q=SBR"
+        );
+    }
+
+    #[test]
+    fn dashboard_export_filename_and_csv_encoding_are_safe() {
+        assert_eq!(
+            dashboard_export_filename_from_disposition(
+                "attachment; filename=\"saber-dashboard-loads.csv\""
+            )
+            .as_deref(),
+            Some("saber-dashboard-loads.csv")
+        );
+        assert_eq!(
+            dashboard_export_filename_from_disposition("attachment; filename=\"../../bad.csv\"")
+                .as_deref(),
+            Some("....bad.csv")
+        );
+        assert_eq!(
+            dashboard_percent_encode_download_text("a,b\nc"),
+            "a%2Cb%0Ac"
+        );
+    }
+
+    #[test]
+    fn dashboard_export_button_emits_backend_request_with_csrf_and_idempotency() {
+        let source = include_str!("dashboard.rs");
+
+        for required in [
+            "dashboard_export_url_for_query(&query_map.get_untracked().to_query_string())",
+            "Request::get(&url)",
+            ".header(csrf_header, csrf_token)",
+            ".header(idempotency_header, &idempotency_key)",
+            "dashboard_download_text_file(&filename, &csv)",
+            "dashboard-export-feedback",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing dashboard export frontend wiring {required}"
+            );
+        }
     }
 
     #[test]

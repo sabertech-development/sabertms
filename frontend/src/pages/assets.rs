@@ -1,7 +1,7 @@
 use gloo_net::http::Request;
 use leptos::*;
 use leptos_router::{use_navigate, use_params_map, use_query_map};
-use serde::{Deserialize, Serialize};
+use serde::{de::Deserializer, Deserialize, Serialize};
 use wasm_bindgen_futures::spawn_local;
 
 const ASSET_LIST_ROUTE: &str = "/api/assets?limit=25";
@@ -89,10 +89,31 @@ const PAGE_LIMITS: &[usize] = &[25, 50, 75, 100];
 const ASSIGNMENT_HISTORY_COLUMNS: &[&str] = &[
     "Type", "Target", "Status", "Start", "End", "Actor", "Reason", "Loads", "Tracking",
 ];
+const ASSET_INSPECTOR_SECTIONS: &[&str] = &[
+    "Profile",
+    "Availability",
+    "Assignments",
+    "Maintenance",
+    "Compliance",
+    "Documents",
+    "Telematics",
+    "Utilization",
+    "Loads",
+    "Activity",
+    "Audit",
+];
 
-#[derive(Clone, Debug, Deserialize)]
+fn empty_vec_on_null<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<Vec<T>>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 struct AssetListResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
     assets: Vec<AssetRow>,
 }
 
@@ -101,13 +122,13 @@ struct AssetCreateResponse {
     asset: AssetRow,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 struct AssetAssignmentListResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
     assignments: Vec<AssetAssignmentRow>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 struct AssetAssignmentRow {
     id: String,
     asset_id: String,
@@ -138,12 +159,12 @@ struct AssetAssignmentRow {
     tracking_href: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 struct AssetMaintenanceSummaryResponse {
     maintenance: AssetMaintenanceSummaryRow,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 struct AssetMaintenanceSummaryRow {
     #[allow(dead_code)]
     asset_id: String,
@@ -190,6 +211,808 @@ struct AssetMaintenanceSummaryRow {
     current_load: Option<String>,
     #[serde(default)]
     updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetDetailResponse {
+    profile: AssetProfileRecord,
+    availability: AssetDetailAvailability,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    assignments: Vec<AssetAssignmentRow>,
+    #[serde(default)]
+    maintenance: Option<AssetMaintenanceSummaryRow>,
+    #[serde(default)]
+    compliance: Option<AssetComplianceSummaryRow>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    documents: Vec<AssetDocumentRecord>,
+    #[serde(default)]
+    documents_restricted: bool,
+    #[serde(default)]
+    tracking_provider: Option<AssetTrackingProviderProfileResponse>,
+    #[serde(default)]
+    telematics: Option<AssetTelematicsReadModelResponse>,
+    #[serde(default)]
+    telematics_restricted: bool,
+    #[serde(default)]
+    location_history: AssetLocationHistoryResponse,
+    #[serde(default)]
+    utilization: Option<AssetUtilizationSummaryResponse>,
+    #[serde(default)]
+    load_history: AssetLoadHistoryResponse,
+    #[serde(default)]
+    risk_summary: Option<AssetRiskFlagsResponse>,
+    #[serde(default)]
+    audit_summary: AssetDetailAuditSummary,
+    #[serde(default)]
+    section_limits: AssetDetailSectionLimits,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetProfileRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    asset_type: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    status_reason: Option<String>,
+    #[serde(default)]
+    current_location: Option<String>,
+    #[serde(default)]
+    assigned_driver: Option<String>,
+    #[serde(default)]
+    assigned_carrier: Option<String>,
+    #[serde(default)]
+    terminal: Option<String>,
+    #[serde(default)]
+    home_base: Option<String>,
+    #[serde(default)]
+    yard: Option<String>,
+    #[serde(default)]
+    operating_region: Option<String>,
+    #[serde(default)]
+    current_load: Option<String>,
+    #[serde(default)]
+    next_planned_load: Option<String>,
+    #[serde(default)]
+    available_now: Option<bool>,
+    #[serde(default)]
+    available_after: Option<String>,
+    #[serde(default)]
+    out_of_service_reason: Option<String>,
+    #[serde(default)]
+    maintenance_hold: Option<bool>,
+    #[serde(default)]
+    compliance_hold: Option<bool>,
+    #[serde(default)]
+    dispatch_hold: Option<bool>,
+    #[serde(default)]
+    dispatch_blocked: Option<bool>,
+    #[serde(default)]
+    location_confidence: Option<String>,
+    #[serde(default)]
+    last_known_location: Option<String>,
+    #[serde(default)]
+    equipment_type: Option<String>,
+    #[serde(default)]
+    vin_or_serial: Option<String>,
+    #[serde(default)]
+    plate: Option<String>,
+    #[serde(default)]
+    plate_state: Option<String>,
+    #[serde(default)]
+    make: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    year: Option<String>,
+    #[serde(default)]
+    equipment_class: Option<String>,
+    #[serde(default)]
+    dimensions: Option<String>,
+    #[serde(default)]
+    weight_capacity: Option<String>,
+    #[serde(default)]
+    length_inches: Option<i32>,
+    #[serde(default)]
+    width_inches: Option<i32>,
+    #[serde(default)]
+    height_inches: Option<i32>,
+    #[serde(default)]
+    door_width_inches: Option<i32>,
+    #[serde(default)]
+    door_height_inches: Option<i32>,
+    #[serde(default)]
+    weight_capacity_lbs: Option<i32>,
+    #[serde(default)]
+    pallet_capacity: Option<i32>,
+    #[serde(default)]
+    volume_capacity_cuft: Option<i32>,
+    #[serde(default)]
+    temperature_min_f: Option<i32>,
+    #[serde(default)]
+    temperature_max_f: Option<i32>,
+    #[serde(default)]
+    capabilities: Option<String>,
+    #[serde(default)]
+    operational_capabilities: Option<String>,
+    #[serde(default)]
+    reefer_capable: Option<bool>,
+    #[serde(default)]
+    hazmat_capable: Option<bool>,
+    #[serde(default)]
+    liftgate: Option<bool>,
+    #[serde(default)]
+    pallet_jack: Option<bool>,
+    #[serde(default)]
+    straps: Option<bool>,
+    #[serde(default)]
+    e_track: Option<bool>,
+    #[serde(default)]
+    team_capable: Option<bool>,
+    #[serde(default)]
+    temperature_controlled: Option<bool>,
+    #[serde(default)]
+    high_value_capable: Option<bool>,
+    #[serde(default)]
+    oversized_capable: Option<bool>,
+    #[serde(default)]
+    ownership_type: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    lease_start: Option<String>,
+    #[serde(default)]
+    lease_end: Option<String>,
+    #[serde(default)]
+    lessor: Option<String>,
+    #[serde(default)]
+    ownership_notes: Option<String>,
+    #[serde(default)]
+    ownership_cost: Option<String>,
+    #[serde(default)]
+    compliance_flags: Option<String>,
+    #[serde(default)]
+    maintenance_due: Option<String>,
+    #[serde(default)]
+    last_inspection: Option<String>,
+    #[serde(default)]
+    last_movement: Option<String>,
+    #[serde(default)]
+    risk_flags: Option<String>,
+    #[serde(default)]
+    setup_blockers: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetDetailAvailability {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    available_now: Option<bool>,
+    #[serde(default)]
+    available_after: Option<String>,
+    #[serde(default)]
+    current_load: Option<String>,
+    #[serde(default)]
+    next_planned_load: Option<String>,
+    #[serde(default)]
+    maintenance_hold: Option<bool>,
+    #[serde(default)]
+    compliance_hold: Option<bool>,
+    #[serde(default)]
+    dispatch_hold: Option<bool>,
+    #[serde(default)]
+    dispatch_blocked: Option<bool>,
+    #[serde(default)]
+    out_of_service_reason: Option<String>,
+    #[serde(default)]
+    location_confidence: Option<String>,
+    #[serde(default)]
+    current_location: Option<String>,
+    #[serde(default)]
+    last_known_location: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetComplianceSummaryResponse {
+    compliance: AssetComplianceSummaryRow,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetComplianceSummaryRow {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    compliance_status: Option<String>,
+    #[serde(default)]
+    registration_status: Option<String>,
+    #[serde(default)]
+    registration_expires_at: Option<String>,
+    #[serde(default)]
+    registration_document_id: Option<String>,
+    #[serde(default)]
+    annual_inspection_status: Option<String>,
+    #[serde(default)]
+    annual_inspection_expires_at: Option<String>,
+    #[serde(default)]
+    annual_inspection_document_id: Option<String>,
+    #[serde(default)]
+    insurance_status: Option<String>,
+    #[serde(default)]
+    insurance_expires_at: Option<String>,
+    #[serde(default)]
+    insurance_document_id: Option<String>,
+    #[serde(default)]
+    lease_agreement_status: Option<String>,
+    #[serde(default)]
+    lease_agreement_expires_at: Option<String>,
+    #[serde(default)]
+    lease_agreement_document_id: Option<String>,
+    #[serde(default)]
+    ifta_status: Option<String>,
+    #[serde(default)]
+    ifta_expires_at: Option<String>,
+    #[serde(default)]
+    ifta_document_id: Option<String>,
+    #[serde(default)]
+    permits_status: Option<String>,
+    #[serde(default)]
+    permits_expires_at: Option<String>,
+    #[serde(default)]
+    permits_document_id: Option<String>,
+    #[serde(default)]
+    hazmat_cert_status: Option<String>,
+    #[serde(default)]
+    hazmat_cert_expires_at: Option<String>,
+    #[serde(default)]
+    hazmat_cert_document_id: Option<String>,
+    #[serde(default)]
+    reefer_calibration_status: Option<String>,
+    #[serde(default)]
+    reefer_calibration_expires_at: Option<String>,
+    #[serde(default)]
+    reefer_calibration_document_id: Option<String>,
+    #[serde(default)]
+    temperature_validation_status: Option<String>,
+    #[serde(default)]
+    temperature_validation_expires_at: Option<String>,
+    #[serde(default)]
+    temperature_validation_document_id: Option<String>,
+    #[serde(default)]
+    tire_brake_inspection_status: Option<String>,
+    #[serde(default)]
+    tire_brake_inspection_expires_at: Option<String>,
+    #[serde(default)]
+    tire_brake_inspection_document_id: Option<String>,
+    #[serde(default)]
+    dot_inspection_history: Option<String>,
+    #[serde(default)]
+    compliance_hold_reason: Option<String>,
+    #[serde(default)]
+    expired_items: Option<i32>,
+    #[serde(default)]
+    expiring_items: Option<i32>,
+    #[serde(default)]
+    compliance_due: Option<bool>,
+    #[serde(default)]
+    compliance_expired: Option<bool>,
+    #[serde(default)]
+    availability_status: Option<String>,
+    #[serde(default)]
+    available_now: Option<bool>,
+    #[serde(default)]
+    maintenance_hold: Option<bool>,
+    #[serde(default)]
+    compliance_hold: Option<bool>,
+    #[serde(default)]
+    dispatch_hold: Option<bool>,
+    #[serde(default)]
+    current_load: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetDocumentsResponse {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    documents: Vec<AssetDocumentRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetDocumentRecord {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    file_name: Option<String>,
+    #[serde(default)]
+    document_type: String,
+    #[serde(default)]
+    document_label: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    virus_scan_status: String,
+    #[serde(default)]
+    uploaded_at: String,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    document_url: Option<String>,
+    #[serde(default)]
+    link_source: String,
+    #[serde(default)]
+    sensitive: bool,
+    #[serde(default)]
+    restricted: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetTrackingProviderProfileResponse {
+    profile: AssetTrackingProviderProfileRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetTrackingProviderProfileRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    provider_key: String,
+    #[serde(default)]
+    provider_type: String,
+    #[serde(default)]
+    provider_status: String,
+    #[serde(default)]
+    device_id: Option<String>,
+    #[serde(default)]
+    provider_account_ref: Option<String>,
+    #[serde(default)]
+    provider_secret_ref_present: bool,
+    #[serde(default)]
+    last_sync_at: Option<String>,
+    #[serde(default)]
+    signal_health: String,
+    #[serde(default)]
+    provider_health_status: Option<String>,
+    #[serde(default)]
+    tracking_route: String,
+    #[serde(default)]
+    loads_route: String,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetTelematicsReadModelResponse {
+    telematics: AssetTelematicsReadModelView,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetTelematicsReadModelView {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    provider_key: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
+    #[serde(default)]
+    last_ping_at: Option<String>,
+    #[serde(default)]
+    ping_freshness: String,
+    #[serde(default)]
+    location_label: Option<String>,
+    #[serde(default)]
+    latitude: Option<f64>,
+    #[serde(default)]
+    longitude: Option<f64>,
+    #[serde(default)]
+    precise_location_restricted: bool,
+    #[serde(default)]
+    odometer_miles: Option<i64>,
+    #[serde(default)]
+    engine_hours: Option<i64>,
+    #[serde(default)]
+    reefer_temperature_f: Option<f64>,
+    #[serde(default)]
+    door_sensor_status: Option<String>,
+    #[serde(default)]
+    fuel_level_percent: Option<f64>,
+    #[serde(default)]
+    battery_state: Option<String>,
+    #[serde(default)]
+    provider_health: Option<String>,
+    #[serde(default)]
+    provider_status: Option<String>,
+    #[serde(default)]
+    signal_health: Option<String>,
+    #[serde(default)]
+    provider_state: String,
+    #[serde(default)]
+    tracking_route: String,
+    #[serde(default)]
+    loads_route: String,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetLocationHistoryResponse {
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    locations: Vec<AssetLocationHistoryRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetLocationHistoryRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    location_timestamp: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    confidence: String,
+    #[serde(default)]
+    city: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    location_label: String,
+    #[serde(default)]
+    latitude: Option<f64>,
+    #[serde(default)]
+    longitude: Option<f64>,
+    #[serde(default)]
+    precise_location_restricted: bool,
+    #[serde(default)]
+    related_load_id: Option<String>,
+    #[serde(default)]
+    load_route: Option<String>,
+    #[serde(default)]
+    tracking_route: String,
+    #[serde(default)]
+    created_by: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetUtilizationSummaryResponse {
+    utilization: AssetUtilizationSummaryView,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetUtilizationSummaryView {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    loads_completed: i64,
+    #[serde(default)]
+    total_miles: i64,
+    #[serde(default)]
+    loaded_miles: i64,
+    #[serde(default)]
+    empty_miles: i64,
+    #[serde(default)]
+    dwell_minutes: i64,
+    #[serde(default)]
+    maintenance_downtime_minutes: i64,
+    #[serde(default)]
+    utilization_percentage: f64,
+    #[serde(default)]
+    last_active_at: Option<String>,
+    #[serde(default)]
+    revenue_amount: Option<f64>,
+    #[serde(default)]
+    margin_amount: Option<f64>,
+    #[serde(default)]
+    operating_cost_amount: Option<f64>,
+    #[serde(default)]
+    financials_restricted: bool,
+    #[serde(default)]
+    loads_route: String,
+    #[serde(default)]
+    maintenance_route: String,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetLoadHistoryResponse {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    loads: Vec<AssetLoadHistoryRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetLoadHistoryRecord {
+    #[serde(default)]
+    assignment_id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    load_id: String,
+    #[serde(default)]
+    load_number: Option<String>,
+    #[serde(default)]
+    customer: Option<String>,
+    #[serde(default)]
+    lane: Option<String>,
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    destination: Option<String>,
+    #[serde(default)]
+    pickup_at: Option<String>,
+    #[serde(default)]
+    delivery_at: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    assigned_at: Option<String>,
+    #[serde(default)]
+    ended_at: Option<String>,
+    #[serde(default)]
+    assignment_status: Option<String>,
+    #[serde(default)]
+    load_route: String,
+    #[serde(default)]
+    tracking_route: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct AssetRiskFlagsResponse {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    risk_flags: Vec<AssetRiskFlagRecord>,
+    #[serde(default)]
+    risk_score: i64,
+    #[serde(default)]
+    table_route: String,
+    #[serde(default)]
+    inspector_route: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct AssetRiskFlagRecord {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    severity: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    route: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct AssetDetailAuditSummary {
+    #[serde(default)]
+    recent_event_count: i64,
+    #[serde(default)]
+    last_event_at: Option<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    operations: Vec<String>,
+    #[serde(default)]
+    audit_route: String,
+    #[serde(default)]
+    bounded_by: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct AssetDetailSectionLimits {
+    #[serde(default)]
+    assignments: usize,
+    #[serde(default)]
+    documents: usize,
+    #[serde(default)]
+    location_history: i64,
+    #[serde(default)]
+    load_history: i64,
+    #[serde(default)]
+    audit_events: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetMaintenanceHoldResponse {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    active_holds: Vec<AssetHoldRecord>,
+    #[serde(default)]
+    banner: Option<String>,
+    #[serde(default)]
+    asset: AssetProfileRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetComplianceHoldResponse {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    active_holds: Vec<AssetHoldRecord>,
+    #[serde(default)]
+    banner: Option<String>,
+    #[serde(default)]
+    asset: AssetProfileRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetDispatchHoldResponse {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    banner: Option<String>,
+    #[serde(default)]
+    dispatch_hold: Option<AssetHoldRecord>,
+    #[serde(default)]
+    loads_route: String,
+    #[serde(default)]
+    assignment_route: String,
+    #[serde(default)]
+    asset: AssetProfileRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetHoldRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    source_type: Option<String>,
+    #[serde(default)]
+    source_record_id: Option<String>,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    owner: String,
+    #[serde(default)]
+    expected_release: Option<String>,
+    #[serde(default)]
+    released_at: Option<String>,
+    #[serde(default)]
+    release_reason: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_by: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetInspectionsResponse {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    inspections: Vec<AssetInspectionRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetInspectionRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    inspection_date: String,
+    #[serde(default)]
+    inspector: String,
+    #[serde(default)]
+    result: String,
+    #[serde(default)]
+    defects: Option<String>,
+    #[serde(default)]
+    next_due_date: Option<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    document_ids: Vec<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    document_routes: Vec<String>,
+    #[serde(default)]
+    asset_hold_applied: bool,
+    #[serde(default)]
+    created_by: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct AssetApiError {
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    correlation_id: Option<String>,
+    #[serde(default)]
+    request_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -264,7 +1087,7 @@ struct AssetSessionUser {
     permissions: Vec<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 struct AssetRow {
     id: String,
     unit_number: String,
@@ -369,6 +1192,7 @@ enum AssetShellState {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct AssetFilters {
+    q: String,
     asset_type: String,
     status: String,
     equipment_type: String,
@@ -386,6 +1210,7 @@ struct AssetFilters {
     location_confidence: String,
     out_of_service: bool,
     retired: bool,
+    risk: String,
     selected_id: String,
     sort: String,
     limit: usize,
@@ -399,6 +1224,9 @@ pub fn AssetsPage() -> impl IntoView {
     let permissions = create_rw_signal(Vec::<String>::new());
     let create_draft = create_rw_signal(AssetCreateDraft::default());
     let create_feedback = create_rw_signal(Option::<String>::None);
+    let asset_detail = create_rw_signal(None::<AssetDetailResponse>);
+    let detail_state = create_rw_signal(AssetShellState::Empty);
+    let refresh_nonce = create_rw_signal(0_u64);
     let query = use_query_map();
     let navigate = use_navigate();
     let filters = create_memo(move |_| asset_filters_from_query(&query.get().to_query_string()));
@@ -407,6 +1235,7 @@ pub fn AssetsPage() -> impl IntoView {
     });
 
     create_effect(move |_| {
+        let _refresh_nonce = refresh_nonce.get();
         let route = asset_filtered_list_route(&filters.get());
         state.set(AssetShellState::Loading);
         assets.set(Vec::new());
@@ -429,7 +1258,12 @@ pub fn AssetsPage() -> impl IntoView {
                         state.try_set(AssetShellState::Error("Assets unavailable.".to_string()));
                     }
                 },
-                Ok(_) | Err(_) => {
+                Ok(response) => {
+                    let message =
+                        asset_response_error_message(response, "Assets unavailable.").await;
+                    state.try_set(AssetShellState::Error(message));
+                }
+                Err(_) => {
                     state.try_set(AssetShellState::Error("Assets unavailable.".to_string()));
                 }
             }
@@ -453,6 +1287,63 @@ pub fn AssetsPage() -> impl IntoView {
         });
     });
 
+    create_effect(move |_| {
+        let _refresh_nonce = refresh_nonce.get();
+        let selected_id = filters.get().selected_id;
+        let can_read = asset_can_read(&permissions.get());
+
+        if selected_id.trim().is_empty() {
+            asset_detail.set(None);
+            detail_state.set(AssetShellState::Empty);
+            return;
+        }
+
+        if !can_read {
+            asset_detail.set(None);
+            detail_state.set(AssetShellState::PermissionDenied);
+            return;
+        }
+
+        let route = asset_detail_route(&selected_id);
+        asset_detail.set(None);
+        detail_state.set(AssetShellState::Loading);
+
+        spawn_local(async move {
+            match Request::get(&route).send().await {
+                Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    detail_state.try_set(AssetShellState::PermissionDenied);
+                }
+                Ok(response) if response.ok() => match response.json::<AssetDetailResponse>().await
+                {
+                    Ok(payload) => {
+                        asset_detail.try_set(Some(payload));
+                        detail_state.try_set(AssetShellState::Ready);
+                    }
+                    Err(_) => {
+                        detail_state.try_set(AssetShellState::Error(
+                            "Asset detail unavailable.".to_string(),
+                        ));
+                    }
+                },
+                Ok(response) if response.status() == 404 => {
+                    let message =
+                        asset_response_error_message(response, "Asset detail unavailable.").await;
+                    detail_state.try_set(AssetShellState::Error(message));
+                }
+                Ok(response) => {
+                    let message =
+                        asset_response_error_message(response, "Asset detail unavailable.").await;
+                    detail_state.try_set(AssetShellState::Error(message));
+                }
+                Err(_) => {
+                    detail_state.try_set(AssetShellState::Error(
+                        "Asset detail unavailable.".to_string(),
+                    ));
+                }
+            }
+        });
+    });
+
     view! {
         <section class="feature-page">
             <div class="feature-heading">
@@ -461,7 +1352,16 @@ pub fn AssetsPage() -> impl IntoView {
                     <h1>"Assets"</h1>
                 </div>
                 <div class="header-actions">
-                    <button class="secondary-action" type="button">"Refresh"</button>
+                    <button
+                        class="secondary-action"
+                        type="button"
+                        disabled=move || !asset_can_read(&permissions.get())
+                        on:click=move |_| {
+                            refresh_nonce.update(|value| *value = value.saturating_add(1));
+                        }
+                    >
+                        "Refresh"
+                    </button>
                     {move || {
                         if asset_can_export(&permissions.get()) {
                             view! {
@@ -523,8 +1423,26 @@ pub fn AssetsPage() -> impl IntoView {
                         </div>
                         <div class="filter-bar" aria-label="Asset filters">
                             <label>
+                                <span>"Search"</span>
+                                <input
+                                    type="search"
+                                    placeholder="Search"
+                                    disabled=move || !asset_can_read(&permissions.get())
+                                    prop:value=move || filters.get().q
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        let query = query.clone();
+                                        move |event| {
+                                            let value = event_target_value(&event);
+                                            navigate(&asset_filter_url_with(&query.get_untracked().to_query_string(), "q", &value), Default::default());
+                                        }
+                                    }
+                                />
+                            </label>
+                            <label>
                                 <span>"Type"</span>
                                 <select
+                                    disabled=move || !asset_can_read(&permissions.get())
                                     prop:value=move || filters.get().asset_type
                                     on:change={
                                         let navigate = navigate.clone();
@@ -541,6 +1459,7 @@ pub fn AssetsPage() -> impl IntoView {
                             <label>
                                 <span>"Status"</span>
                                 <select
+                                    disabled=move || !asset_can_read(&permissions.get())
                                     prop:value=move || filters.get().status
                                     on:change={
                                         let navigate = navigate.clone();
@@ -559,6 +1478,7 @@ pub fn AssetsPage() -> impl IntoView {
                                 <input
                                     type="search"
                                     placeholder="Equipment"
+                                    disabled=move || !asset_can_read(&permissions.get())
                                     prop:value=move || filters.get().equipment_type
                                     on:change={
                                         let navigate = navigate.clone();
@@ -575,6 +1495,7 @@ pub fn AssetsPage() -> impl IntoView {
                                 <input
                                     type="search"
                                     placeholder="Terminal"
+                                    disabled=move || !asset_can_read(&permissions.get())
                                     prop:value=move || filters.get().terminal
                                     on:change={
                                         let navigate = navigate.clone();
@@ -591,6 +1512,7 @@ pub fn AssetsPage() -> impl IntoView {
                                 <input
                                     type="search"
                                     placeholder="Region"
+                                    disabled=move || !asset_can_read(&permissions.get())
                                     prop:value=move || filters.get().operating_region
                                     on:change={
                                         let navigate = navigate.clone();
@@ -605,6 +1527,7 @@ pub fn AssetsPage() -> impl IntoView {
                             <label>
                                 <span>"Assigned"</span>
                                 <select
+                                    disabled=move || !asset_can_read(&permissions.get())
                                     prop:value=move || filters.get().assigned_state
                                     on:change={
                                         let navigate = navigate.clone();
@@ -621,6 +1544,7 @@ pub fn AssetsPage() -> impl IntoView {
                             <label>
                                 <span>"Maintenance"</span>
                                 <select
+                                    disabled=move || !asset_can_read(&permissions.get())
                                     prop:value=move || filters.get().maintenance_due
                                     on:change={
                                         let navigate = navigate.clone();
@@ -649,6 +1573,7 @@ pub fn AssetsPage() -> impl IntoView {
                                     <label class="checkbox-filter">
                                         <input
                                             type="checkbox"
+                                            disabled=move || !asset_can_read(&permissions.get())
                                             prop:checked=move || asset_filter_flag(&filters.get(), key)
                                             on:change={
                                                 let navigate = navigate.clone();
@@ -668,6 +1593,7 @@ pub fn AssetsPage() -> impl IntoView {
                                 <input
                                     type="search"
                                     placeholder="Confidence"
+                                    disabled=move || !asset_can_read(&permissions.get())
                                     prop:value=move || filters.get().location_confidence
                                     on:change={
                                         let navigate = navigate.clone();
@@ -679,8 +1605,26 @@ pub fn AssetsPage() -> impl IntoView {
                                     }
                                 />
                             </label>
+                            <label>
+                                <span>"Risk"</span>
+                                <input
+                                    type="search"
+                                    placeholder="Risk"
+                                    disabled=move || !asset_can_read(&permissions.get())
+                                    prop:value=move || filters.get().risk
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        let query = query.clone();
+                                        move |event| {
+                                            let value = event_target_value(&event);
+                                            navigate(&asset_filter_url_with(&query.get_untracked().to_query_string(), "risk", &value), Default::default());
+                                        }
+                                    }
+                                />
+                            </label>
                             <button
                                 type="button"
+                                disabled=move || !asset_can_read(&permissions.get())
                                 on:click={
                                     let navigate = navigate.clone();
                                     let query = query.clone();
@@ -694,6 +1638,7 @@ pub fn AssetsPage() -> impl IntoView {
                             <label>
                                 <span>"Sort"</span>
                                 <select
+                                    disabled=move || !asset_can_read(&permissions.get())
                                     prop:value=move || filters.get().sort
                                     on:change={
                                         let navigate = navigate.clone();
@@ -710,6 +1655,7 @@ pub fn AssetsPage() -> impl IntoView {
                             <label>
                                 <span>"Rows"</span>
                                 <select
+                                    disabled=move || !asset_can_read(&permissions.get())
                                     prop:value=move || filters.get().limit.to_string()
                                     on:change={
                                         let navigate = navigate.clone();
@@ -726,7 +1672,7 @@ pub fn AssetsPage() -> impl IntoView {
                             <div class="carrier-page-actions">
                                 <button
                                     type="button"
-                                    disabled=move || filters.get().cursor == 0
+                                    disabled=move || !asset_can_read(&permissions.get()) || filters.get().cursor == 0
                                     on:click={
                                         let navigate = navigate.clone();
                                         let query = query.clone();
@@ -742,7 +1688,7 @@ pub fn AssetsPage() -> impl IntoView {
                                 <span>{move || format!("{}-{}", filters.get().cursor + 1, filters.get().cursor + filters.get().limit)}</span>
                                 <button
                                     type="button"
-                                    disabled=move || assets.get().len() < filters.get().limit
+                                    disabled=move || !asset_can_read(&permissions.get()) || assets.get().len() < filters.get().limit
                                     on:click={
                                         let navigate = navigate.clone();
                                         let query = query.clone();
@@ -837,12 +1783,18 @@ pub fn AssetsPage() -> impl IntoView {
                                                                 }
                                                             }
                                                             Ok(response) if response.status() == 409 => {
-                                                                create_feedback.try_set(Some("Unit number already exists.".to_string()));
+                                                                let message = asset_response_error_message(response, "Unit number already exists.").await;
+                                                                create_feedback.try_set(Some(message));
                                                             }
                                                             Ok(response) if response.status() == 401 || response.status() == 403 => {
-                                                                create_feedback.try_set(Some("Permission denied.".to_string()));
+                                                                let message = asset_response_error_message(response, "Permission denied.").await;
+                                                                create_feedback.try_set(Some(message));
                                                             }
-                                                            Ok(_) | Err(_) => {
+                                                            Ok(response) => {
+                                                                let message = asset_response_error_message(response, "Asset could not be created.").await;
+                                                                create_feedback.try_set(Some(message));
+                                                            }
+                                                            Err(_) => {
                                                                 create_feedback.try_set(Some("Asset could not be created.".to_string()));
                                                             }
                                                         }
@@ -1102,24 +2054,12 @@ pub fn AssetsPage() -> impl IntoView {
                         let rows = asset_visible_rows(&assets.get(), &filters.get());
                         let selected_id = filters.get().selected_id;
                         match selected_asset_row(&rows, &selected_id) {
-                            Some(asset) => view! {
-                                <div class="asset-profile-inspector">
-                                    <h2>{asset.unit_number.clone()}</h2>
-                                    <dl class="detail-list">
-                                        {asset_profile_rows(&asset, &permissions.get()).into_iter().map(|(label, value)| view! {
-                                            <>
-                                                <dt>{label}</dt>
-                                                <dd>{value}</dd>
-                                            </>
-                                        }).collect_view()}
-                                    </dl>
-                                    <nav class="carrier-profile-links" aria-label="Asset profile links">
-                                        {asset_profile_links(&asset, &permissions.get()).into_iter().map(|(label, href)| view! {
-                                            <a href=href>{label}</a>
-                                        }).collect_view()}
-                                    </nav>
-                                </div>
-                            }.into_view(),
+                            Some(asset) => asset_inspector_view(
+                                asset,
+                                asset_detail.get(),
+                                detail_state.get(),
+                                permissions.get(),
+                            ),
                             None => view! {
                                 <>
                                     <h2>{asset_shell_state_label(&state.get())}</h2>
@@ -1512,6 +2452,31 @@ fn asset_i32_cell(value: Option<i32>) -> String {
         .unwrap_or_else(|| "-".to_string())
 }
 
+fn asset_i64_cell(value: Option<i64>) -> String {
+    value
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn asset_f64_cell(value: Option<f64>) -> String {
+    value
+        .map(|value| format!("{value:.1}"))
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn asset_money_cell(value: Option<f64>) -> String {
+    value
+        .map(|value| format!("{value:.2}"))
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn asset_lat_lon_cell(latitude: Option<f64>, longitude: Option<f64>) -> String {
+    match (latitude, longitude) {
+        (Some(latitude), Some(longitude)) => format!("{latitude:.5}, {longitude:.5}"),
+        _ => "-".to_string(),
+    }
+}
+
 fn asset_assignment_load_href(assignment: &AssetAssignmentRow) -> Option<String> {
     if assignment
         .load_href
@@ -1630,6 +2595,787 @@ fn selected_asset_row(rows: &[AssetRow], selected_id: &str) -> Option<AssetRow> 
         .find(|asset| asset.id == selected_id)
         .cloned()
         .or_else(|| rows.first().cloned())
+}
+
+async fn asset_response_error_message(
+    response: gloo_net::http::Response,
+    fallback: &str,
+) -> String {
+    match response.json::<AssetApiError>().await {
+        Ok(error) => asset_api_error_copy(&error, fallback),
+        Err(_) => fallback.to_string(),
+    }
+}
+
+fn asset_api_error_copy(error: &AssetApiError, fallback: &str) -> String {
+    let code = error
+        .code
+        .as_deref()
+        .or_else(|| (!error.error.trim().is_empty()).then_some(error.error.as_str()))
+        .unwrap_or_default();
+
+    match code {
+        "authentication_required" | "invalid_session" => "Sign in again.".to_string(),
+        "forbidden" | "missing_company_scope" => "Permission denied.".to_string(),
+        "not_found" => "Asset not found.".to_string(),
+        "database_unconfigured" => "Assets unavailable.".to_string(),
+        "asset_unit_number_duplicate" => "Unit number already exists.".to_string(),
+        _ => error
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|message| asset_safe_error_message(message))
+            .map(ToString::to_string)
+            .unwrap_or_else(|| fallback.to_string()),
+    }
+}
+
+fn asset_safe_error_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    !message.is_empty()
+        && message.len() <= 120
+        && !lower.contains("stack")
+        && !lower.contains("sql")
+        && !lower.contains("token")
+        && !lower.contains("secret")
+        && !lower.contains("password")
+        && !lower.contains("database_url")
+}
+
+fn asset_inspector_view(
+    asset: AssetRow,
+    detail: Option<AssetDetailResponse>,
+    detail_state: AssetShellState,
+    permissions: Vec<String>,
+) -> View {
+    let detail =
+        detail.and_then(|detail| (detail.profile.id.trim() == asset.id.trim()).then_some(detail));
+    let sections = asset_inspector_sections(&asset, detail.as_ref(), &permissions, &detail_state);
+
+    view! {
+        <div
+            class="asset-profile-inspector asset-inspector-sections"
+            data-selected-id=asset.id.clone()
+            data-detail-route=asset_detail_route(&asset.id)
+        >
+            <h2>{asset.unit_number.clone()}</h2>
+            {asset_inspector_state_notice(&detail_state)}
+            {sections.into_iter().map(|(title, rows)| asset_inspector_section(title, rows)).collect_view()}
+            <nav class="carrier-profile-links" aria-label="Asset profile links">
+                {asset_profile_links(&asset, &permissions).into_iter().map(|(label, href)| view! {
+                    <a href=href>{label}</a>
+                }).collect_view()}
+            </nav>
+        </div>
+    }
+    .into_view()
+}
+
+fn asset_inspector_state_notice(state: &AssetShellState) -> View {
+    match state {
+        AssetShellState::Loading => {
+            view! { <p class="form-feedback">"Loading detail..."</p> }.into_view()
+        }
+        AssetShellState::Error(message) => {
+            view! { <p class="form-feedback">{message.clone()}</p> }.into_view()
+        }
+        AssetShellState::PermissionDenied => {
+            view! { <p class="form-feedback">"Detail permission denied."</p> }.into_view()
+        }
+        AssetShellState::Empty => {
+            view! { <p class="form-feedback">"Detail unavailable."</p> }.into_view()
+        }
+        AssetShellState::Ready => view! {}.into_view(),
+    }
+}
+
+fn asset_inspector_section(title: &'static str, rows: Vec<(String, String)>) -> View {
+    view! {
+        <section class="asset-inspector-section" data-section=title>
+            <h3>{title}</h3>
+            <dl class="detail-list">
+                {rows.into_iter().map(|(label, value)| view! {
+                    <>
+                        <dt>{label}</dt>
+                        <dd>{value}</dd>
+                    </>
+                }).collect_view()}
+            </dl>
+        </section>
+    }
+    .into_view()
+}
+
+fn asset_inspector_sections(
+    asset: &AssetRow,
+    detail: Option<&AssetDetailResponse>,
+    permissions: &[String],
+    detail_state: &AssetShellState,
+) -> Vec<(&'static str, Vec<(String, String)>)> {
+    ASSET_INSPECTOR_SECTIONS
+        .iter()
+        .copied()
+        .map(|section| {
+            let rows = match section {
+                "Profile" => detail
+                    .map(|detail| asset_profile_record_rows(&detail.profile, permissions))
+                    .unwrap_or_else(|| asset_profile_rows(asset, permissions)),
+                "Availability" => detail
+                    .map(|detail| asset_availability_rows(&detail.availability))
+                    .unwrap_or_else(|| asset_availability_rows_from_asset(asset)),
+                "Assignments" => detail
+                    .map(asset_assignment_summary_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Maintenance" => detail
+                    .map(asset_maintenance_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Compliance" => detail
+                    .map(asset_compliance_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Documents" => detail
+                    .map(asset_document_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Telematics" => detail
+                    .map(asset_telematics_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Utilization" => detail
+                    .map(asset_utilization_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Loads" => detail
+                    .map(asset_load_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Activity" => detail
+                    .map(asset_activity_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Audit" => detail
+                    .map(asset_audit_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                _ => asset_pending_detail_rows(detail_state),
+            };
+            (section, rows)
+        })
+        .collect()
+}
+
+fn asset_pending_detail_rows(state: &AssetShellState) -> Vec<(String, String)> {
+    vec![("State".to_string(), asset_shell_state_label(state))]
+}
+
+fn asset_profile_record_rows(
+    profile: &AssetProfileRecord,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    let can_view_sensitive = asset_has_permission(permissions, "assets.sensitive")
+        || asset_has_permission(permissions, "assets.admin")
+        || asset_has_permission(permissions, "search.admin");
+    let sensitive = |value: Option<String>| {
+        if can_view_sensitive {
+            asset_cell(value)
+        } else {
+            "Restricted".to_string()
+        }
+    };
+
+    vec![
+        (
+            "Unit".to_string(),
+            asset_cell(Some(profile.unit_number.clone())),
+        ),
+        (
+            "VIN / Serial".to_string(),
+            asset_cell(profile.vin_or_serial.clone()),
+        ),
+        ("Plate".to_string(), asset_cell(profile.plate.clone())),
+        (
+            "Plate state".to_string(),
+            asset_cell(profile.plate_state.clone()),
+        ),
+        ("Make".to_string(), asset_cell(profile.make.clone())),
+        ("Model".to_string(), asset_cell(profile.model.clone())),
+        ("Year".to_string(), asset_cell(profile.year.clone())),
+        ("Type".to_string(), asset_cell(profile.asset_type.clone())),
+        (
+            "Equipment class".to_string(),
+            asset_cell(profile.equipment_class.clone()),
+        ),
+        (
+            "Dimensions".to_string(),
+            asset_cell(profile.dimensions.clone()),
+        ),
+        (
+            "Length inches".to_string(),
+            asset_i32_cell(profile.length_inches),
+        ),
+        (
+            "Weight capacity".to_string(),
+            asset_cell(profile.weight_capacity.clone()),
+        ),
+        (
+            "Capabilities".to_string(),
+            asset_cell(profile.capabilities.clone()),
+        ),
+        (
+            "Ownership type".to_string(),
+            asset_cell(profile.ownership_type.clone()),
+        ),
+        ("Owner".to_string(), asset_cell(profile.owner.clone())),
+        ("Lessor".to_string(), sensitive(profile.lessor.clone())),
+        (
+            "Lease start".to_string(),
+            asset_cell(profile.lease_start.clone()),
+        ),
+        (
+            "Lease end".to_string(),
+            asset_cell(profile.lease_end.clone()),
+        ),
+        ("Terminal".to_string(), asset_cell(profile.terminal.clone())),
+        (
+            "Home base".to_string(),
+            asset_cell(profile.home_base.clone()),
+        ),
+        ("Yard".to_string(), asset_cell(profile.yard.clone())),
+        (
+            "Region".to_string(),
+            asset_cell(profile.operating_region.clone()),
+        ),
+        (
+            "Ownership notes".to_string(),
+            asset_cell(profile.ownership_notes.clone()),
+        ),
+        (
+            "Ownership cost".to_string(),
+            sensitive(profile.ownership_cost.clone()),
+        ),
+        (
+            "Setup blockers".to_string(),
+            asset_cell(profile.setup_blockers.clone()),
+        ),
+        (
+            "Updated".to_string(),
+            asset_cell(profile.updated_at.clone()),
+        ),
+    ]
+}
+
+fn asset_availability_rows(availability: &AssetDetailAvailability) -> Vec<(String, String)> {
+    vec![
+        (
+            "Status".to_string(),
+            asset_cell(availability.status.clone()),
+        ),
+        (
+            "Available now".to_string(),
+            asset_bool_cell(availability.available_now, "Yes", "No"),
+        ),
+        (
+            "Available after".to_string(),
+            asset_cell(availability.available_after.clone()),
+        ),
+        (
+            "Current load".to_string(),
+            asset_cell(availability.current_load.clone()),
+        ),
+        (
+            "Next planned load".to_string(),
+            asset_cell(availability.next_planned_load.clone()),
+        ),
+        (
+            "Maintenance hold".to_string(),
+            asset_bool_cell(availability.maintenance_hold, "Yes", "No"),
+        ),
+        (
+            "Compliance hold".to_string(),
+            asset_bool_cell(availability.compliance_hold, "Yes", "No"),
+        ),
+        (
+            "Dispatch hold".to_string(),
+            asset_bool_cell(availability.dispatch_hold, "Yes", "No"),
+        ),
+        (
+            "Dispatch blocked".to_string(),
+            asset_bool_cell(availability.dispatch_blocked, "Yes", "No"),
+        ),
+        (
+            "Out-of-service reason".to_string(),
+            asset_cell(availability.out_of_service_reason.clone()),
+        ),
+        (
+            "Location confidence".to_string(),
+            asset_cell(availability.location_confidence.clone()),
+        ),
+        (
+            "Current location".to_string(),
+            asset_cell(availability.current_location.clone()),
+        ),
+        (
+            "Last known location".to_string(),
+            asset_cell(availability.last_known_location.clone()),
+        ),
+    ]
+}
+
+fn asset_availability_rows_from_asset(asset: &AssetRow) -> Vec<(String, String)> {
+    vec![
+        ("Status".to_string(), asset_cell(asset.status.clone())),
+        (
+            "Available now".to_string(),
+            asset_bool_cell(asset.available_now, "Yes", "No"),
+        ),
+        (
+            "Available after".to_string(),
+            asset_cell(asset.available_after.clone()),
+        ),
+        (
+            "Current load".to_string(),
+            asset_cell(asset.current_load.clone()),
+        ),
+        (
+            "Next planned load".to_string(),
+            asset_cell(asset.next_planned_load.clone()),
+        ),
+        ("Availability holds".to_string(), asset_hold_cell(asset)),
+        (
+            "Out-of-service reason".to_string(),
+            asset_cell(asset.out_of_service_reason.clone()),
+        ),
+        (
+            "Location confidence".to_string(),
+            asset_cell(asset.location_confidence.clone()),
+        ),
+        (
+            "Current location".to_string(),
+            asset_cell(asset.current_location.clone()),
+        ),
+        (
+            "Last known location".to_string(),
+            asset_cell(asset.last_known_location.clone()),
+        ),
+    ]
+}
+
+fn asset_assignment_summary_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let mut rows = vec![(
+        "Assignments shown".to_string(),
+        format!(
+            "{} of {}",
+            detail.assignments.len(),
+            detail.section_limits.assignments
+        ),
+    )];
+
+    if detail.assignments.is_empty() {
+        rows.push(("Latest".to_string(), "None".to_string()));
+    } else {
+        rows.extend(detail.assignments.iter().take(5).map(|assignment| {
+            (
+                format!(
+                    "{} {}",
+                    asset_cell(Some(assignment.assignment_type.clone())),
+                    asset_cell(assignment.assigned_at.clone())
+                ),
+                format!(
+                    "{} / {}",
+                    asset_assignment_target(assignment),
+                    asset_cell(assignment.status.clone())
+                ),
+            )
+        }));
+    }
+
+    rows
+}
+
+fn asset_maintenance_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    detail
+        .maintenance
+        .as_ref()
+        .map(asset_maintenance_rows)
+        .unwrap_or_else(|| vec![("State".to_string(), "No maintenance summary".to_string())])
+}
+
+fn asset_compliance_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(summary) = detail.compliance.as_ref() else {
+        return vec![("State".to_string(), "No compliance summary".to_string())];
+    };
+
+    vec![
+        (
+            "Compliance status".to_string(),
+            asset_cell(summary.compliance_status.clone()),
+        ),
+        (
+            "Registration".to_string(),
+            format!(
+                "{} / {}",
+                asset_cell(summary.registration_status.clone()),
+                asset_cell(summary.registration_expires_at.clone())
+            ),
+        ),
+        (
+            "Annual inspection".to_string(),
+            format!(
+                "{} / {}",
+                asset_cell(summary.annual_inspection_status.clone()),
+                asset_cell(summary.annual_inspection_expires_at.clone())
+            ),
+        ),
+        (
+            "Insurance".to_string(),
+            format!(
+                "{} / {}",
+                asset_cell(summary.insurance_status.clone()),
+                asset_cell(summary.insurance_expires_at.clone())
+            ),
+        ),
+        (
+            "IFTA".to_string(),
+            format!(
+                "{} / {}",
+                asset_cell(summary.ifta_status.clone()),
+                asset_cell(summary.ifta_expires_at.clone())
+            ),
+        ),
+        (
+            "Permits".to_string(),
+            format!(
+                "{} / {}",
+                asset_cell(summary.permits_status.clone()),
+                asset_cell(summary.permits_expires_at.clone())
+            ),
+        ),
+        (
+            "Hazmat cert".to_string(),
+            format!(
+                "{} / {}",
+                asset_cell(summary.hazmat_cert_status.clone()),
+                asset_cell(summary.hazmat_cert_expires_at.clone())
+            ),
+        ),
+        (
+            "Expired items".to_string(),
+            asset_i32_cell(summary.expired_items),
+        ),
+        (
+            "Expiring items".to_string(),
+            asset_i32_cell(summary.expiring_items),
+        ),
+        (
+            "Compliance due".to_string(),
+            asset_bool_cell(summary.compliance_due, "Yes", "No"),
+        ),
+        (
+            "Compliance expired".to_string(),
+            asset_bool_cell(summary.compliance_expired, "Yes", "No"),
+        ),
+        (
+            "Hold reason".to_string(),
+            asset_cell(summary.compliance_hold_reason.clone()),
+        ),
+        (
+            "Updated".to_string(),
+            asset_cell(summary.updated_at.clone()),
+        ),
+    ]
+}
+
+fn asset_document_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let mut rows = vec![
+        (
+            "Documents shown".to_string(),
+            format!(
+                "{} of {}",
+                detail.documents.len(),
+                detail.section_limits.documents
+            ),
+        ),
+        (
+            "Restricted".to_string(),
+            asset_bool_cell(Some(detail.documents_restricted), "Yes", "No"),
+        ),
+    ];
+
+    if detail.documents.is_empty() {
+        rows.push(("Latest".to_string(), "None".to_string()));
+    } else {
+        rows.extend(detail.documents.iter().take(5).map(|document| {
+            (
+                asset_cell(Some(document.document_label.clone())),
+                format!(
+                    "{} / {} / {}",
+                    asset_cell(Some(document.status.clone())),
+                    asset_cell(Some(document.virus_scan_status.clone())),
+                    asset_cell(Some(document.uploaded_at.clone()))
+                ),
+            )
+        }));
+    }
+
+    rows
+}
+
+fn asset_telematics_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let mut rows = vec![(
+        "Restricted".to_string(),
+        asset_bool_cell(Some(detail.telematics_restricted), "Yes", "No"),
+    )];
+
+    if let Some(provider) = detail.tracking_provider.as_ref() {
+        let provider = &provider.profile;
+        rows.extend([
+            (
+                "Provider".to_string(),
+                asset_cell(Some(provider.provider_key.clone())),
+            ),
+            (
+                "Provider status".to_string(),
+                asset_cell(Some(provider.provider_status.clone())),
+            ),
+            ("Device".to_string(), asset_cell(provider.device_id.clone())),
+            (
+                "Signal".to_string(),
+                asset_cell(Some(provider.signal_health.clone())),
+            ),
+            (
+                "Last sync".to_string(),
+                asset_cell(provider.last_sync_at.clone()),
+            ),
+        ]);
+    } else {
+        rows.push(("Provider".to_string(), "Not configured".to_string()));
+    }
+
+    if let Some(telematics) = detail.telematics.as_ref() {
+        let telematics = &telematics.telematics;
+        rows.extend([
+            (
+                "Ping freshness".to_string(),
+                asset_cell(Some(telematics.ping_freshness.clone())),
+            ),
+            (
+                "Last ping".to_string(),
+                asset_cell(telematics.last_ping_at.clone()),
+            ),
+            (
+                "Location".to_string(),
+                asset_cell(telematics.location_label.clone()),
+            ),
+            (
+                "Precise location".to_string(),
+                if telematics.precise_location_restricted {
+                    "Restricted".to_string()
+                } else {
+                    asset_lat_lon_cell(telematics.latitude, telematics.longitude)
+                },
+            ),
+            (
+                "Odometer".to_string(),
+                asset_i64_cell(telematics.odometer_miles),
+            ),
+            (
+                "Engine hours".to_string(),
+                asset_i64_cell(telematics.engine_hours),
+            ),
+            (
+                "Reefer temp".to_string(),
+                asset_f64_cell(telematics.reefer_temperature_f),
+            ),
+            (
+                "Fuel".to_string(),
+                asset_f64_cell(telematics.fuel_level_percent),
+            ),
+            (
+                "Updated".to_string(),
+                asset_cell(telematics.updated_at.clone()),
+            ),
+        ]);
+    }
+
+    rows
+}
+
+fn asset_utilization_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(utilization) = detail
+        .utilization
+        .as_ref()
+        .map(|payload| &payload.utilization)
+    else {
+        return vec![("State".to_string(), "No utilization summary".to_string())];
+    };
+
+    vec![
+        (
+            "Loads completed".to_string(),
+            utilization.loads_completed.to_string(),
+        ),
+        (
+            "Total miles".to_string(),
+            utilization.total_miles.to_string(),
+        ),
+        (
+            "Loaded miles".to_string(),
+            utilization.loaded_miles.to_string(),
+        ),
+        (
+            "Empty miles".to_string(),
+            utilization.empty_miles.to_string(),
+        ),
+        (
+            "Dwell minutes".to_string(),
+            utilization.dwell_minutes.to_string(),
+        ),
+        (
+            "Maintenance downtime".to_string(),
+            utilization.maintenance_downtime_minutes.to_string(),
+        ),
+        (
+            "Utilization".to_string(),
+            format!("{:.1}%", utilization.utilization_percentage),
+        ),
+        (
+            "Last active".to_string(),
+            asset_cell(utilization.last_active_at.clone()),
+        ),
+        (
+            "Financials".to_string(),
+            if utilization.financials_restricted {
+                "Restricted".to_string()
+            } else {
+                format!(
+                    "Revenue {} / Margin {} / Cost {}",
+                    asset_money_cell(utilization.revenue_amount),
+                    asset_money_cell(utilization.margin_amount),
+                    asset_money_cell(utilization.operating_cost_amount)
+                )
+            },
+        ),
+        (
+            "Updated".to_string(),
+            asset_cell(utilization.updated_at.clone()),
+        ),
+    ]
+}
+
+fn asset_load_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let mut rows = vec![(
+        "Loads shown".to_string(),
+        format!(
+            "{} of {}",
+            detail.load_history.loads.len(),
+            detail.section_limits.load_history
+        ),
+    )];
+
+    if detail.load_history.loads.is_empty() {
+        rows.push(("Latest".to_string(), "None".to_string()));
+    } else {
+        rows.extend(detail.load_history.loads.iter().take(5).map(|load| {
+            (
+                asset_cell(
+                    load.load_number
+                        .clone()
+                        .or_else(|| Some(load.load_id.clone())),
+                ),
+                format!(
+                    "{} / {} / {}",
+                    asset_cell(load.lane.clone()),
+                    asset_cell(load.status.clone()),
+                    asset_cell(load.assigned_at.clone())
+                ),
+            )
+        }));
+    }
+
+    rows
+}
+
+fn asset_activity_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let mut rows = vec![(
+        "Location events shown".to_string(),
+        format!(
+            "{} of {}",
+            detail.location_history.locations.len(),
+            detail.section_limits.location_history
+        ),
+    )];
+
+    if detail.location_history.locations.is_empty() {
+        rows.push(("Latest".to_string(), "None".to_string()));
+    } else {
+        rows.extend(
+            detail
+                .location_history
+                .locations
+                .iter()
+                .take(5)
+                .map(|event| {
+                    (
+                        asset_cell(Some(event.location_timestamp.clone())),
+                        format!(
+                            "{} / {} / {}",
+                            asset_cell(Some(event.location_label.clone())),
+                            asset_cell(Some(event.confidence.clone())),
+                            if event.precise_location_restricted {
+                                "Restricted".to_string()
+                            } else {
+                                asset_lat_lon_cell(event.latitude, event.longitude)
+                            }
+                        ),
+                    )
+                }),
+        );
+    }
+
+    if let Some(risk) = detail.risk_summary.as_ref() {
+        rows.push(("Risk score".to_string(), risk.risk_score.to_string()));
+        rows.push((
+            "Risk flags".to_string(),
+            if risk.risk_flags.is_empty() {
+                "None".to_string()
+            } else {
+                risk.risk_flags
+                    .iter()
+                    .take(5)
+                    .map(|flag| format!("{}: {}", flag.severity, flag.label))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            },
+        ));
+    }
+
+    rows
+}
+
+fn asset_audit_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    vec![
+        (
+            "Recent events".to_string(),
+            detail.audit_summary.recent_event_count.to_string(),
+        ),
+        (
+            "Last event".to_string(),
+            asset_cell(detail.audit_summary.last_event_at.clone()),
+        ),
+        (
+            "Operations".to_string(),
+            if detail.audit_summary.operations.is_empty() {
+                "None".to_string()
+            } else {
+                detail.audit_summary.operations.join(", ")
+            },
+        ),
+        (
+            "Bounded by".to_string(),
+            detail.audit_summary.bounded_by.to_string(),
+        ),
+        (
+            "Audit route".to_string(),
+            asset_cell(Some(detail.audit_summary.audit_route.clone())),
+        ),
+    ]
+}
+
+fn asset_inspector_section_titles() -> &'static [&'static str] {
+    ASSET_INSPECTOR_SECTIONS
 }
 
 fn asset_profile_rows(asset: &AssetRow, permissions: &[String]) -> Vec<(String, String)> {
@@ -1805,6 +3551,10 @@ fn asset_can_export(permissions: &[String]) -> bool {
     asset_has_any_permission(permissions, "assets.export", &["search.network"])
 }
 
+fn asset_can_read(permissions: &[String]) -> bool {
+    asset_has_any_permission(permissions, "assets.read", &["search.network"])
+}
+
 fn asset_can_assign(permissions: &[String]) -> bool {
     asset_has_any_permission(permissions, "assets.assign", &["search.network"])
 }
@@ -1835,6 +3585,10 @@ fn asset_list_route() -> &'static str {
 
 fn asset_create_route() -> &'static str {
     "/api/assets"
+}
+
+fn asset_detail_route(asset_id: &str) -> String {
+    format!("/api/assets/{}", urlencoding::encode(asset_id.trim()))
 }
 
 fn asset_create_mode_url() -> &'static str {
@@ -1941,6 +3695,7 @@ fn asset_filtered_list_route(filters: &AssetFilters) -> String {
 fn asset_filters_from_query(query: &str) -> AssetFilters {
     let value = |key: &str| asset_query_value(query, key);
     AssetFilters {
+        q: value("q"),
         asset_type: value("asset_type"),
         status: value("status"),
         equipment_type: value("equipment_type"),
@@ -1958,6 +3713,7 @@ fn asset_filters_from_query(query: &str) -> AssetFilters {
         location_confidence: value("location_confidence"),
         out_of_service: asset_query_bool(query, "out_of_service"),
         retired: asset_query_bool(query, "retired"),
+        risk: value("risk"),
         selected_id: value("selected_id"),
         sort: asset_sort_key(&value("sort")),
         limit: asset_bounded_limit(&value("limit")),
@@ -1968,6 +3724,7 @@ fn asset_filters_from_query(query: &str) -> AssetFilters {
 fn asset_filter_url_with(query: &str, key: &str, value: &str) -> String {
     let mut filters = asset_filters_from_query(query);
     match key {
+        "q" => filters.q = value.trim().to_string(),
         "asset_type" => filters.asset_type = value.trim().to_string(),
         "status" => filters.status = value.trim().to_string(),
         "equipment_type" => filters.equipment_type = value.trim().to_string(),
@@ -1985,6 +3742,7 @@ fn asset_filter_url_with(query: &str, key: &str, value: &str) -> String {
         "location_confidence" => filters.location_confidence = value.trim().to_string(),
         "out_of_service" => filters.out_of_service = asset_bool_value(value),
         "retired" => filters.retired = asset_bool_value(value),
+        "risk" => filters.risk = value.trim().to_string(),
         "selected_id" => filters.selected_id = value.trim().to_string(),
         "sort" => {
             filters.sort = asset_sort_key(value);
@@ -2020,6 +3778,7 @@ fn asset_filters_clear_url(query: &str) -> String {
 
 fn asset_browser_url(filters: &AssetFilters) -> String {
     let mut params = Vec::new();
+    asset_push_param(&mut params, "q", &filters.q);
     asset_push_param(&mut params, "asset_type", &filters.asset_type);
     asset_push_param(&mut params, "status", &filters.status);
     asset_push_param(&mut params, "equipment_type", &filters.equipment_type);
@@ -2045,6 +3804,7 @@ fn asset_browser_url(filters: &AssetFilters) -> String {
     );
     asset_push_bool_param(&mut params, "out_of_service", filters.out_of_service);
     asset_push_bool_param(&mut params, "retired", filters.retired);
+    asset_push_param(&mut params, "risk", &filters.risk);
     if !filters.sort.is_empty() && filters.sort != "unit_number_asc" {
         asset_push_param(&mut params, "sort", &filters.sort);
     }
@@ -2156,7 +3916,11 @@ fn asset_sort_key(value: &str) -> String {
 }
 
 fn asset_visible_rows(rows: &[AssetRow], filters: &AssetFilters) -> Vec<AssetRow> {
-    let mut rows = rows.to_vec();
+    let mut rows = rows
+        .iter()
+        .filter(|asset| asset_matches_command_bar(asset, filters))
+        .cloned()
+        .collect::<Vec<_>>();
     rows.sort_by(|left, right| {
         let ordering = match filters.sort.as_str() {
             "unit_number_asc" | "unit_number_desc" => left.unit_number.cmp(&right.unit_number),
@@ -2200,6 +3964,63 @@ fn asset_visible_rows(rows: &[AssetRow], filters: &AssetFilters) -> Vec<AssetRow
         .skip(filters.cursor)
         .take(filters.limit)
         .collect()
+}
+
+fn asset_matches_command_bar(asset: &AssetRow, filters: &AssetFilters) -> bool {
+    let query = filters.q.trim().to_ascii_lowercase();
+    let risk = filters.risk.trim().to_ascii_lowercase();
+    (query.is_empty() || asset_search_blob(asset).contains(&query))
+        && (risk.is_empty()
+            || asset
+                .risk_flags
+                .as_deref()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .contains(&risk))
+}
+
+fn asset_search_blob(asset: &AssetRow) -> String {
+    [
+        Some(asset.id.as_str()),
+        Some(asset.unit_number.as_str()),
+        asset.asset_type.as_deref(),
+        asset.status.as_deref(),
+        asset.current_location.as_deref(),
+        asset.assigned_driver.as_deref(),
+        asset.assigned_carrier.as_deref(),
+        asset.terminal.as_deref(),
+        asset.home_base.as_deref(),
+        asset.yard.as_deref(),
+        asset.operating_region.as_deref(),
+        asset.current_load.as_deref(),
+        asset.next_planned_load.as_deref(),
+        asset.location_confidence.as_deref(),
+        asset.last_known_location.as_deref(),
+        asset.equipment_type.as_deref(),
+        asset.vin_or_serial.as_deref(),
+        asset.plate.as_deref(),
+        asset.compliance_flags.as_deref(),
+        asset.maintenance_due.as_deref(),
+        asset.last_inspection.as_deref(),
+        asset.last_movement.as_deref(),
+        asset.owner.as_deref(),
+        asset.risk_flags.as_deref(),
+        asset.setup_blockers.as_deref(),
+        asset.plate_state.as_deref(),
+        asset.make.as_deref(),
+        asset.model.as_deref(),
+        asset.year.as_deref(),
+        asset.equipment_class.as_deref(),
+        asset.dimensions.as_deref(),
+        asset.weight_capacity.as_deref(),
+        asset.capabilities.as_deref(),
+        asset.ownership_type.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ")
+    .to_ascii_lowercase()
 }
 
 fn asset_sort_value(value: &Option<String>) -> String {
@@ -2264,6 +4085,339 @@ mod tests {
         assert_eq!(
             asset_shell_state_label(&AssetShellState::Ready),
             "Assets ready"
+        );
+    }
+
+    #[test]
+    fn asset_frontend_api_types_deserialize_backend_envelopes_with_default_arrays() {
+        let list: AssetListResponse = serde_json::from_value(serde_json::json!({
+            "assets": null
+        }))
+        .expect("asset list response should default null assets to empty");
+        assert!(list.assets.is_empty());
+
+        let detail: AssetDetailResponse = serde_json::from_value(serde_json::json!({
+            "profile": {
+                "id": "asset-100",
+                "unit_number": "TRK-100",
+                "asset_type": "tractor",
+                "status": "available",
+                "ownership_cost": null,
+                "dispatch_blocked": false,
+                "length_inches": 636,
+                "reefer_capable": true
+            },
+            "availability": {
+                "status": "available",
+                "available_now": true,
+                "current_load": null
+            },
+            "assignments": null,
+            "maintenance": null,
+            "compliance": {
+                "asset_id": "asset-100",
+                "unit_number": "TRK-100",
+                "compliance_status": "clear",
+                "insurance_expires_at": null,
+                "expired_items": 0
+            },
+            "documents": null,
+            "documents_restricted": true,
+            "tracking_provider": null,
+            "telematics": {
+                "telematics": {
+                    "asset_id": "asset-100",
+                    "unit_number": "TRK-100",
+                    "ping_freshness": "current",
+                    "latitude": null,
+                    "longitude": null,
+                    "precise_location_restricted": true,
+                    "provider_state": "healthy",
+                    "tracking_route": "/tracking?asset=TRK-100",
+                    "loads_route": "/loads?asset=TRK-100"
+                }
+            },
+            "telematics_restricted": false,
+            "location_history": { "locations": null },
+            "utilization": {
+                "utilization": {
+                    "asset_id": "asset-100",
+                    "unit_number": "TRK-100",
+                    "loads_completed": 12,
+                    "total_miles": 1200,
+                    "loaded_miles": 900,
+                    "empty_miles": 300,
+                    "dwell_minutes": 45,
+                    "maintenance_downtime_minutes": 0,
+                    "utilization_percentage": 82.5,
+                    "revenue_amount": null,
+                    "margin_amount": null,
+                    "operating_cost_amount": null,
+                    "financials_restricted": true,
+                    "loads_route": "/loads?asset=TRK-100",
+                    "maintenance_route": "/assets/asset-100/maintenance"
+                }
+            },
+            "load_history": {
+                "asset_id": "asset-100",
+                "unit_number": "TRK-100",
+                "loads": null
+            },
+            "risk_summary": {
+                "asset_id": "asset-100",
+                "unit_number": "TRK-100",
+                "risk_flags": null,
+                "risk_score": 0,
+                "table_route": "/assets",
+                "inspector_route": "/assets?selected_id=asset-100"
+            },
+            "audit_summary": {
+                "recent_event_count": 0,
+                "last_event_at": null,
+                "operations": null,
+                "audit_route": "/assets/asset-100/audit",
+                "bounded_by": 10
+            },
+            "section_limits": {
+                "assignments": 25,
+                "documents": 25,
+                "location_history": 25,
+                "load_history": 25,
+                "audit_events": 10
+            }
+        }))
+        .expect("asset detail response should deserialize");
+
+        assert_eq!(detail.profile.id, "asset-100");
+        assert_eq!(detail.profile.ownership_cost, None);
+        assert!(detail.assignments.is_empty());
+        assert!(detail.documents.is_empty());
+        assert!(detail.location_history.locations.is_empty());
+        assert!(detail.load_history.loads.is_empty());
+        assert_eq!(detail.compliance.unwrap().insurance_expires_at, None);
+        assert_eq!(
+            detail
+                .telematics
+                .unwrap()
+                .telematics
+                .precise_location_restricted,
+            true
+        );
+        assert!(detail.risk_summary.unwrap().risk_flags.is_empty());
+        assert!(detail.audit_summary.operations.is_empty());
+        assert_eq!(detail.section_limits.audit_events, 10);
+    }
+
+    #[test]
+    fn asset_inspector_sections_cover_required_detail_panels() {
+        assert_eq!(
+            asset_inspector_section_titles(),
+            &[
+                "Profile",
+                "Availability",
+                "Assignments",
+                "Maintenance",
+                "Compliance",
+                "Documents",
+                "Telematics",
+                "Utilization",
+                "Loads",
+                "Activity",
+                "Audit",
+            ]
+        );
+        assert_eq!(asset_detail_route(" asset 100 "), "/api/assets/asset%20100");
+
+        let mut detail = AssetDetailResponse {
+            profile: AssetProfileRecord {
+                id: "asset-100".to_string(),
+                unit_number: "TRK-100".to_string(),
+                asset_type: Some("tractor".to_string()),
+                terminal: Some("DFW".to_string()),
+                ownership_cost: Some("$1,250/mo".to_string()),
+                ..Default::default()
+            },
+            availability: AssetDetailAvailability {
+                status: Some("available".to_string()),
+                available_now: Some(true),
+                dispatch_blocked: Some(false),
+                current_location: Some("Dallas, TX".to_string()),
+                ..Default::default()
+            },
+            section_limits: AssetDetailSectionLimits {
+                assignments: 25,
+                documents: 25,
+                location_history: 25,
+                load_history: 25,
+                audit_events: 10,
+            },
+            audit_summary: AssetDetailAuditSummary {
+                recent_event_count: 2,
+                operations: vec!["asset_updated".to_string()],
+                audit_route: "/assets/asset-100/audit".to_string(),
+                bounded_by: 10,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        detail.assignments.push(AssetAssignmentRow {
+            assignment_type: "load".to_string(),
+            load_id: Some("LD-77".to_string()),
+            status: Some("active".to_string()),
+            assigned_at: Some("2026-06-06T12:00:00Z".to_string()),
+            ..Default::default()
+        });
+        detail.documents.push(AssetDocumentRecord {
+            document_label: "Registration".to_string(),
+            status: "ready".to_string(),
+            virus_scan_status: "clean".to_string(),
+            uploaded_at: "2026-06-06T12:00:00Z".to_string(),
+            ..Default::default()
+        });
+
+        let sections = asset_inspector_sections(
+            &asset_profile_test_row(),
+            Some(&detail),
+            &["assets.sensitive".to_string()],
+            &AssetShellState::Ready,
+        );
+
+        assert_eq!(sections.len(), ASSET_INSPECTOR_SECTIONS.len());
+        assert!(sections.iter().all(|(_, rows)| !rows.is_empty()));
+        assert!(sections
+            .iter()
+            .find(|(section, _)| *section == "Profile")
+            .unwrap()
+            .1
+            .contains(&("Ownership cost".to_string(), "$1,250/mo".to_string())));
+        assert!(sections
+            .iter()
+            .find(|(section, _)| *section == "Assignments")
+            .unwrap()
+            .1
+            .iter()
+            .any(|(_, value)| value.contains("LD-77 / active")));
+        assert!(sections
+            .iter()
+            .find(|(section, _)| *section == "Documents")
+            .unwrap()
+            .1
+            .iter()
+            .any(|(label, value)| label == "Registration" && value.contains("ready / clean")));
+        assert!(sections
+            .iter()
+            .find(|(section, _)| *section == "Audit")
+            .unwrap()
+            .1
+            .contains(&("Recent events".to_string(), "2".to_string())));
+    }
+
+    #[test]
+    fn asset_section_api_types_deserialize_null_arrays_and_nullable_fields() {
+        let assignments: AssetAssignmentListResponse = serde_json::from_value(serde_json::json!({
+            "assignments": null
+        }))
+        .expect("asset assignment response should default null assignments to empty");
+        assert!(assignments.assignments.is_empty());
+
+        let documents: AssetDocumentsResponse = serde_json::from_value(serde_json::json!({
+            "asset_id": "asset-100",
+            "documents": [{
+                "id": null,
+                "asset_id": "asset-100",
+                "file_name": null,
+                "document_type": "registration",
+                "document_label": "Registration",
+                "status": "uploaded",
+                "virus_scan_status": "clean",
+                "uploaded_at": "2026-06-06T12:00:00Z",
+                "updated_at": "2026-06-06T12:00:00Z",
+                "document_url": null,
+                "link_source": "direct",
+                "sensitive": true,
+                "restricted": true
+            }]
+        }))
+        .expect("asset document response should deserialize nullable document fields");
+        assert_eq!(documents.documents[0].id, None);
+        assert_eq!(documents.documents[0].file_name, None);
+
+        let maintenance_hold: AssetMaintenanceHoldResponse =
+            serde_json::from_value(serde_json::json!({
+                "asset_id": "asset-100",
+                "unit_number": "TRK-100",
+                "active_holds": null,
+                "banner": null,
+                "asset": { "id": "asset-100", "unit_number": "TRK-100" }
+            }))
+            .expect("asset maintenance hold response should default active holds");
+        assert!(maintenance_hold.active_holds.is_empty());
+        assert_eq!(maintenance_hold.banner, None);
+
+        let inspections: AssetInspectionsResponse = serde_json::from_value(serde_json::json!({
+            "asset_id": "asset-100",
+            "unit_number": "TRK-100",
+            "inspections": [{
+                "id": "inspection-1",
+                "asset_id": "asset-100",
+                "unit_number": "TRK-100",
+                "inspection_date": "2026-06-06",
+                "inspector": "Fleet",
+                "result": "passed",
+                "defects": null,
+                "next_due_date": null,
+                "document_ids": null,
+                "document_routes": null,
+                "asset_hold_applied": false
+            }]
+        }))
+        .expect("asset inspection response should deserialize nullable arrays");
+        assert_eq!(inspections.inspections[0].defects, None);
+        assert!(inspections.inspections[0].document_ids.is_empty());
+        assert!(inspections.inspections[0].document_routes.is_empty());
+    }
+
+    #[test]
+    fn asset_api_error_deserializes_stable_machine_fields() {
+        let error: AssetApiError = serde_json::from_value(serde_json::json!({
+            "error": "asset_detail_query_failed",
+            "code": "asset_detail_query_failed",
+            "message": "Asset detail unavailable",
+            "correlation_id": "corr-1"
+        }))
+        .expect("asset api error should deserialize");
+
+        assert_eq!(error.error, "asset_detail_query_failed");
+        assert_eq!(error.code.as_deref(), Some("asset_detail_query_failed"));
+        assert_eq!(error.correlation_id.as_deref(), Some("corr-1"));
+        assert_eq!(error.request_id, None);
+        assert_eq!(
+            asset_api_error_copy(&error, "Asset detail unavailable."),
+            "Asset detail unavailable"
+        );
+
+        let forbidden = AssetApiError {
+            error: "forbidden".to_string(),
+            code: Some("forbidden".to_string()),
+            message: Some("stack trace with token should not render".to_string()),
+            correlation_id: Some("corr-2".to_string()),
+            request_id: None,
+        };
+        assert_eq!(
+            asset_api_error_copy(&forbidden, "Fallback."),
+            "Permission denied."
+        );
+
+        let unsafe_message = AssetApiError {
+            error: "asset_update_failed".to_string(),
+            code: Some("asset_update_failed".to_string()),
+            message: Some("SQL stack contains secret".to_string()),
+            correlation_id: Some("corr-3".to_string()),
+            request_id: None,
+        };
+        assert_eq!(
+            asset_api_error_copy(&unsafe_message, "Fallback."),
+            "Fallback."
         );
     }
 
@@ -2400,12 +4554,24 @@ mod tests {
     #[test]
     fn asset_filtered_list_route_forwards_supported_filters() {
         let filters = asset_filters_from_query(
-            "asset_type=trailer&status=maintenance&equipment_type=reefer&terminal=LAX&operating_region=West&assigned_state=unassigned&maintenance_due=overdue&expired_compliance=true&available_now=true&maintenance_hold=true&location_confidence=manual",
+            "q=trk&asset_type=trailer&status=maintenance&equipment_type=reefer&terminal=LAX&operating_region=West&assigned_state=unassigned&maintenance_due=overdue&expired_compliance=true&available_now=true&maintenance_hold=true&location_confidence=manual&risk=overdue",
         );
 
         assert_eq!(
             asset_filtered_list_route(&filters),
             "/api/assets?limit=25&asset_type=trailer&status=maintenance&equipment_type=reefer&terminal=LAX&operating_region=West&assigned_state=unassigned&maintenance_due=overdue&expired_compliance=true&available_now=true&maintenance_hold=true&location_confidence=manual"
+        );
+        assert_eq!(
+            asset_filter_url_with("selected_id=asset-1", "q", "TRK 100"),
+            "/assets?q=TRK%20100&selected_id=asset-1"
+        );
+        assert_eq!(
+            asset_filter_url_with("q=TRK%20100&selected_id=asset-1", "risk", "maintenance"),
+            "/assets?q=TRK%20100&risk=maintenance&selected_id=asset-1"
+        );
+        assert_eq!(
+            asset_export_route(&filters),
+            "/api/assets/export?limit=25&asset_type=trailer&status=maintenance&equipment_type=reefer&terminal=LAX&operating_region=West&assigned_state=unassigned&maintenance_due=overdue&expired_compliance=true&available_now=true&maintenance_hold=true&location_confidence=manual"
         );
     }
 
@@ -2549,6 +4715,42 @@ mod tests {
     }
 
     #[test]
+    fn asset_command_bar_search_and_risk_filter_visible_rows() {
+        let rows = vec![
+            AssetRow {
+                id: "asset-a".to_string(),
+                unit_number: "TRK-100".to_string(),
+                asset_type: Some("tractor".to_string()),
+                status: Some("available".to_string()),
+                terminal: Some("DFW".to_string()),
+                owner: Some("Fleet Ops".to_string()),
+                risk_flags: Some("maintenance due".to_string()),
+                ..asset_profile_test_row()
+            },
+            AssetRow {
+                id: "asset-b".to_string(),
+                unit_number: "TRL-200".to_string(),
+                asset_type: Some("trailer".to_string()),
+                status: Some("available".to_string()),
+                terminal: Some("LAX".to_string()),
+                owner: Some("Compliance".to_string()),
+                risk_flags: Some("registration expired".to_string()),
+                ..asset_profile_test_row()
+            },
+        ];
+
+        let filters = asset_filters_from_query("q=fleet&risk=maintenance&limit=25");
+        let visible = asset_visible_rows(&rows, &filters);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, "asset-a");
+
+        let filters = asset_filters_from_query("q=registration&risk=expired&limit=25");
+        let visible = asset_visible_rows(&rows, &filters);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, "asset-b");
+    }
+
+    #[test]
     fn asset_profile_rows_gate_sensitive_ownership_and_cost_fields() {
         let asset = asset_profile_test_row();
         let readonly = Vec::<String>::new();
@@ -2652,6 +4854,8 @@ mod tests {
         assert!(!asset_can_create(&export));
         assert!(asset_can_export(&export));
         assert!(!asset_can_export(&none));
+        assert!(asset_can_read(&legacy));
+        assert!(!asset_can_read(&none));
         assert!(asset_can_create(&legacy));
         assert!(asset_can_export(&legacy));
         assert_eq!(

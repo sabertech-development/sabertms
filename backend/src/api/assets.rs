@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::{
-    api::auth::{api_error, require_user, AuthUser},
+    api::auth::{api_error, api_error_with_correlation, require_user, AuthUser},
     api::permissions::{
         has_permission, ASSETS_ADMIN, ASSETS_ASSIGN, ASSETS_COMPLIANCE, ASSETS_COST, ASSETS_CREATE,
         ASSETS_DOCUMENT, ASSETS_EXPORT, ASSETS_MAINTENANCE, ASSETS_READ, ASSETS_RETIRE,
@@ -133,6 +133,11 @@ pub fn asset_routes() -> Router<AppState> {
             "/:id/assignments/:assignment_id",
             patch(unassign_asset_assignment),
         )
+}
+
+fn asset_api_error(headers: &HeaderMap, status: StatusCode, code: &'static str) -> Response {
+    let correlation_id = correlation_id_from_headers(headers);
+    api_error_with_correlation(status, code, correlation_id.as_deref())
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1915,11 +1920,15 @@ async fn list_assets(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let filters = AssetDirectoryFilters::from_query(query);
@@ -1928,7 +1937,11 @@ async fn list_assets(
             redact_asset_list_records(&mut assets, &user);
             Json(AssetListResponse { assets }).into_response()
         }
-        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_list_query_failed"),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_list_query_failed",
+        ),
     }
 }
 
@@ -1953,17 +1966,22 @@ async fn get_asset_detail(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match asset_detail_response(db, company_name, id, &user, Utc::now()).await {
         Ok(Some(response)) => Json(response).into_response(),
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => api_error(
+        Ok(None) => asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_detail_query_failed",
         ),
@@ -1990,18 +2008,23 @@ async fn export_assets(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let filters = AssetDirectoryFilters::from_query(query.clone());
     let records = match asset_export_records(db, company_name, &filters).await {
         Ok(records) => records,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_export_query_failed",
             );
@@ -2025,7 +2048,8 @@ async fn export_assets(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_export_audit_failed",
         );
@@ -2055,11 +2079,15 @@ async fn get_asset_risk_flags(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_risk_evidence(db, company_name, id).await {
@@ -2067,8 +2095,9 @@ async fn get_asset_risk_flags(
             let risk_flags = asset_risk_flags_from_evidence(&evidence);
             Json(asset_risk_flags_response(evidence, risk_flags)).into_response()
         }
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => api_error(
+        Ok(None) => asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_risk_flags_query_failed",
         ),
@@ -2096,17 +2125,22 @@ async fn get_asset_setup_completeness(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_setup_completeness_evidence(db, company_name, id).await {
         Ok(Some(evidence)) => Json(asset_setup_completeness_response(evidence)).into_response(),
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => api_error(
+        Ok(None) => asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_setup_completeness_query_failed",
         ),
@@ -2134,17 +2168,27 @@ async fn get_asset_duplicate_candidates(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     match fetch_asset_duplicate_candidates(db, company_name, id).await {
@@ -2156,7 +2200,8 @@ async fn get_asset_duplicate_candidates(
             auto_merge_allowed: false,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_duplicate_candidates_query_failed",
         ),
@@ -2185,22 +2230,28 @@ async fn review_asset_duplicate_candidate(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let Some(candidate_id) = request.candidate_id else {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_duplicate_candidate_required",
         );
     };
 
     if id == candidate_id {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_duplicate_candidate_required",
         );
@@ -2208,7 +2259,8 @@ async fn review_asset_duplicate_candidate(
 
     let Some(action) = normalize_asset_duplicate_review_action(Some(request.action.as_str()))
     else {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "invalid_asset_duplicate_review_action",
         );
@@ -2216,25 +2268,38 @@ async fn review_asset_duplicate_candidate(
 
     let note = match normalize_asset_duplicate_review_note(request.note.as_deref()) {
         Ok(note) => note,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     match fetch_asset_record(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     }
 
     match fetch_asset_record(db, company_name, candidate_id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     }
 
     let detected_candidates = match fetch_asset_duplicate_candidates(db, company_name, id).await {
         Ok(candidates) => candidates,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_duplicate_candidates_query_failed",
             )
@@ -2244,7 +2309,8 @@ async fn review_asset_duplicate_candidate(
         .iter()
         .find(|candidate| candidate.candidate_id == candidate_id)
     else {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::CONFLICT,
             "asset_duplicate_candidate_not_detected",
         );
@@ -2268,7 +2334,8 @@ async fn review_asset_duplicate_candidate(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_duplicate_review_failed",
         );
@@ -2288,7 +2355,8 @@ async fn review_asset_duplicate_candidate(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_duplicate_review_audit_failed",
         );
@@ -2327,20 +2395,25 @@ async fn validate_asset_import(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match validate_asset_import_csv(db, company_name, &request.csv).await {
         Ok(response) => Json(response).into_response(),
-        Err("asset_import_duplicate_lookup_failed") => api_error(
+        Err("asset_import_duplicate_lookup_failed") => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_import_duplicate_lookup_failed",
         ),
-        Err(error) => api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     }
 }
 
@@ -2365,21 +2438,27 @@ async fn import_assets(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let Some(idempotency_key) = asset_import_idempotency_key(&headers, &request) else {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_import_idempotency_key_required",
         );
     };
     if !asset_import_idempotency_key_valid(&idempotency_key) {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "invalid_asset_import_idempotency_key",
         );
@@ -2391,7 +2470,8 @@ async fn import_assets(
         .map(str::trim)
         .filter(|token| !token.is_empty())
     else {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_import_validation_token_required",
         );
@@ -2399,7 +2479,8 @@ async fn import_assets(
 
     let expected_token = asset_import_validation_token(&request.csv);
     if validation_token != expected_token {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_import_validation_token_invalid",
         );
@@ -2412,10 +2493,17 @@ async fn import_assets(
             response.replayed = true;
             return Json(response).into_response();
         }
-        Ok(Some(_)) => return api_error(StatusCode::CONFLICT, "asset_import_idempotency_conflict"),
+        Ok(Some(_)) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::CONFLICT,
+                "asset_import_idempotency_conflict",
+            )
+        }
         Ok(None) => {}
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_import_idempotency_lookup_failed",
             )
@@ -2425,20 +2513,25 @@ async fn import_assets(
     let validation = match validate_asset_import_csv(db, company_name, &request.csv).await {
         Ok(response) => response,
         Err("asset_import_duplicate_lookup_failed") => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_import_duplicate_lookup_failed",
             )
         }
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
     if !validation.valid {
-        return api_error(StatusCode::BAD_REQUEST, "asset_import_validation_failed");
+        return asset_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "asset_import_validation_failed",
+        );
     }
 
     let rows = match asset_import_rows_from_csv(&request.csv) {
         Ok(rows) => rows,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     match execute_asset_import(
@@ -2455,10 +2548,13 @@ async fn import_assets(
     .await
     {
         Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
-        Err(AssetImportExecutionError::Import) => {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_import_failed")
-        }
-        Err(AssetImportExecutionError::Audit) => api_error(
+        Err(AssetImportExecutionError::Import) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_import_failed",
+        ),
+        Err(AssetImportExecutionError::Audit) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_import_audit_failed",
         ),
@@ -2485,15 +2581,19 @@ async fn create_asset(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(error) = validate_asset_create_request(&request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
     let unit_number = normalize_asset_text(request.unit_number.as_deref()).unwrap_or_default();
@@ -2562,10 +2662,17 @@ async fn create_asset(
     let capabilities = (!capabilities.is_empty()).then_some(capabilities);
 
     match asset_duplicate_unit_exists(db, company_name, &unit_number).await {
-        Ok(true) => return api_error(StatusCode::CONFLICT, "asset_unit_number_duplicate"),
+        Ok(true) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::CONFLICT,
+                "asset_unit_number_duplicate",
+            )
+        }
         Ok(false) => {}
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_duplicate_check_failed",
             )
@@ -2722,7 +2829,13 @@ async fn create_asset(
 
     let mut asset = match inserted {
         Ok(asset) => asset,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_create_failed"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_create_failed",
+            )
+        }
     };
 
     if write_asset_create_audit(
@@ -2735,7 +2848,8 @@ async fn create_asset(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_create_audit_failed",
         );
@@ -2767,25 +2881,35 @@ async fn update_asset(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(error) = validate_asset_update_request(&request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
     let before = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     if let Err(error) = validate_asset_assignment_status(&before, &request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
     let next_status = normalize_asset_status(request.status.as_deref());
@@ -3009,9 +3133,15 @@ async fn update_asset(
 
     let Some(mut asset) = (match updated {
         Ok(asset) => asset,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_update_failed"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_update_failed",
+            )
+        }
     }) else {
-        return api_error(StatusCode::NOT_FOUND, "not_found");
+        return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found");
     };
 
     let changes = asset_update_changes(&before, &asset);
@@ -3027,7 +3157,8 @@ async fn update_asset(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_update_audit_failed",
         );
@@ -3058,23 +3189,34 @@ async fn list_asset_assignments(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_record(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     }
 
     let assignments = match fetch_asset_assignments(db, company_name, id).await {
         Ok(assignments) => assignments,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_assignments_lookup_failed",
             )
@@ -3105,39 +3247,54 @@ async fn create_asset_assignment(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(error) = validate_asset_assignment_create_request(&request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
     let before = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     if let Err(error) = validate_asset_assignment_workflow_allowed(&before, &request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
     let setup = match fetch_asset_setup_completeness_evidence(db, company_name, id).await {
         Ok(Some(setup)) => setup,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_setup_completeness_query_failed",
             )
         }
     };
     if !asset_setup_complete(&setup) {
-        return api_error(StatusCode::BAD_REQUEST, "asset_assignment_setup_incomplete");
+        return asset_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "asset_assignment_setup_incomplete",
+        );
     }
 
     let assignment_type = normalize_asset_assignment_type(request.assignment_type.as_deref())
@@ -3152,7 +3309,8 @@ async fn create_asset_assignment(
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_assignment_create_failed",
             )
@@ -3193,7 +3351,7 @@ async fn create_asset_assignment(
     {
         Ok(assignment) => assignment,
         Err(_) => {
-            return api_error(
+            return asset_api_error(&headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_assignment_create_failed",
             )
@@ -3214,9 +3372,10 @@ async fn create_asset_assignment(
     .await
     {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_assignment_apply_failed",
             )
@@ -3224,7 +3383,8 @@ async fn create_asset_assignment(
     };
 
     if tx.commit().await.is_err() {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_assignment_create_failed",
         );
@@ -3242,7 +3402,8 @@ async fn create_asset_assignment(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_assignment_audit_failed",
         );
@@ -3279,26 +3440,37 @@ async fn unassign_asset_assignment(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let reason = normalize_asset_text(request.reason.as_deref());
 
     let before = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let existing = match fetch_asset_assignment(db, company_name, id, assignment_id).await {
         Ok(Some(assignment)) => assignment,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_assignment_lookup_failed",
             )
@@ -3306,7 +3478,8 @@ async fn unassign_asset_assignment(
     };
 
     if existing.status.as_deref() == Some("active") && reason.is_none() {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_unassignment_reason_required",
         );
@@ -3315,7 +3488,8 @@ async fn unassign_asset_assignment(
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_unassignment_failed",
             )
@@ -3325,9 +3499,10 @@ async fn unassign_asset_assignment(
     let assignment =
         match end_asset_assignment(&mut tx, company_name, id, assignment_id, &reason).await {
             Ok(Some(assignment)) => assignment,
-            Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+            Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_unassignment_failed",
                 )
@@ -3336,9 +3511,10 @@ async fn unassign_asset_assignment(
 
     let updated = match clear_asset_assignment(&mut tx, company_name, id, &existing).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_unassignment_apply_failed",
             )
@@ -3346,7 +3522,8 @@ async fn unassign_asset_assignment(
     };
 
     if tx.commit().await.is_err() {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_unassignment_failed",
         );
@@ -3364,7 +3541,8 @@ async fn unassign_asset_assignment(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_unassignment_audit_failed",
         );
@@ -3396,18 +3574,23 @@ async fn get_asset_maintenance_summary(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let maintenance = match fetch_asset_maintenance_summary(db, company_name, id).await {
         Ok(Some(maintenance)) => maintenance,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_maintenance_summary_lookup_failed",
             )
@@ -3438,27 +3621,38 @@ async fn create_asset_maintenance_issue(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(error) = validate_asset_maintenance_issue_create_request(&request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
     let before = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_maintenance_issue_create_failed",
             )
@@ -3469,7 +3663,8 @@ async fn create_asset_maintenance_issue(
         match insert_asset_maintenance_issue(&mut tx, company_name, id, &request, &user).await {
             Ok(issue) => issue,
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_maintenance_issue_create_failed",
                 )
@@ -3480,7 +3675,8 @@ async fn create_asset_maintenance_issue(
         .await
         .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_summary_update_failed",
         );
@@ -3491,7 +3687,8 @@ async fn create_asset_maintenance_issue(
             .await
             .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_hold_update_failed",
         );
@@ -3502,9 +3699,10 @@ async fn create_asset_maintenance_issue(
             .await
         {
             Ok(Some(asset)) => asset,
-            Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+            Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_maintenance_hold_update_failed",
                 )
@@ -3512,7 +3710,8 @@ async fn create_asset_maintenance_issue(
         };
 
     if tx.commit().await.is_err() {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_issue_create_failed",
         );
@@ -3520,9 +3719,10 @@ async fn create_asset_maintenance_issue(
 
     let maintenance = match fetch_asset_maintenance_summary(db, company_name, id).await {
         Ok(Some(maintenance)) => maintenance,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_maintenance_summary_lookup_failed",
             )
@@ -3541,7 +3741,8 @@ async fn create_asset_maintenance_issue(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_issue_audit_failed",
         );
@@ -3582,29 +3783,40 @@ async fn update_asset_maintenance_issue(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(error) = validate_asset_maintenance_issue_update_request(&request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let before_issue =
         match fetch_asset_maintenance_issue(db, company_name, id, maintenance_id).await {
             Ok(Some(issue)) => issue,
-            Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+            Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_maintenance_issue_lookup_failed",
                 )
@@ -3614,7 +3826,8 @@ async fn update_asset_maintenance_issue(
     if asset_maintenance_issue_update_requires_reason(&before_issue, &request)
         && normalize_asset_text(request.reason.as_deref()).is_none()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_maintenance_issue_reason_required",
         );
@@ -3623,7 +3836,8 @@ async fn update_asset_maintenance_issue(
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_maintenance_issue_update_failed",
             )
@@ -3641,9 +3855,10 @@ async fn update_asset_maintenance_issue(
     .await
     {
         Ok(Some(issue)) => issue,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_maintenance_issue_update_failed",
             )
@@ -3654,7 +3869,8 @@ async fn update_asset_maintenance_issue(
         .await
         .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_summary_update_failed",
         );
@@ -3664,7 +3880,8 @@ async fn update_asset_maintenance_issue(
         .await
         .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_hold_update_failed",
         );
@@ -3672,9 +3889,10 @@ async fn update_asset_maintenance_issue(
 
     let updated_asset = match apply_asset_maintenance_hold_update(&mut tx, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_maintenance_hold_update_failed",
             )
@@ -3682,7 +3900,8 @@ async fn update_asset_maintenance_issue(
     };
 
     if tx.commit().await.is_err() {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_issue_update_failed",
         );
@@ -3690,9 +3909,10 @@ async fn update_asset_maintenance_issue(
 
     let maintenance = match fetch_asset_maintenance_summary(db, company_name, id).await {
         Ok(Some(maintenance)) => maintenance,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_maintenance_summary_lookup_failed",
             )
@@ -3714,7 +3934,8 @@ async fn update_asset_maintenance_issue(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_issue_update_audit_failed",
         );
@@ -3752,22 +3973,33 @@ async fn get_asset_maintenance_hold(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     match fetch_active_asset_maintenance_holds(db, company_name, id).await {
         Ok(holds) => Json(asset_maintenance_hold_response(id, asset, holds)).into_response(),
-        Err(_) => api_error(
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_hold_query_failed",
         ),
@@ -3796,32 +4028,47 @@ async fn update_asset_maintenance_hold(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let update = match validate_asset_maintenance_hold_update_request(&request) {
         Ok(update) => update,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let record_id =
         match apply_asset_maintenance_hold_workflow(db, company_name, id, &update, &user).await {
             Ok(record_id) => record_id,
             Err(sqlx::Error::RowNotFound) => {
-                return api_error(StatusCode::BAD_REQUEST, "asset_maintenance_hold_not_active")
+                return asset_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "asset_maintenance_hold_not_active",
+                )
             }
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_maintenance_hold_update_failed",
                 )
@@ -3830,13 +4077,20 @@ async fn update_asset_maintenance_hold(
 
     let after_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
     let record = match fetch_asset_maintenance_hold_record(db, company_name, record_id).await {
         Ok(Some(record)) => record,
         _ => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_maintenance_hold_query_failed",
             )
@@ -3856,7 +4110,8 @@ async fn update_asset_maintenance_hold(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_hold_audit_failed",
         );
@@ -3865,7 +4120,8 @@ async fn update_asset_maintenance_hold(
     let holds = match fetch_active_asset_maintenance_holds(db, company_name, id).await {
         Ok(holds) => holds,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_maintenance_hold_query_failed",
             )
@@ -3896,22 +4152,33 @@ async fn get_asset_compliance_hold(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     match fetch_active_asset_compliance_holds(db, company_name, id).await {
         Ok(holds) => Json(asset_compliance_hold_response(id, asset, holds)).into_response(),
-        Err(_) => api_error(
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_compliance_hold_query_failed",
         ),
@@ -3940,32 +4207,47 @@ async fn update_asset_compliance_hold(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let update = match validate_asset_compliance_hold_update_request(&request) {
         Ok(update) => update,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let record_id =
         match apply_asset_compliance_hold_workflow(db, company_name, id, &update, &user).await {
             Ok(record_id) => record_id,
             Err(sqlx::Error::RowNotFound) => {
-                return api_error(StatusCode::BAD_REQUEST, "asset_compliance_hold_not_active")
+                return asset_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "asset_compliance_hold_not_active",
+                )
             }
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_compliance_hold_update_failed",
                 )
@@ -3974,13 +4256,20 @@ async fn update_asset_compliance_hold(
 
     let after_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
     let record = match fetch_asset_compliance_hold_record(db, company_name, record_id).await {
         Ok(Some(record)) => record,
         _ => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_compliance_hold_query_failed",
             )
@@ -4000,7 +4289,8 @@ async fn update_asset_compliance_hold(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_compliance_hold_audit_failed",
         );
@@ -4009,7 +4299,8 @@ async fn update_asset_compliance_hold(
     let holds = match fetch_active_asset_compliance_holds(db, company_name, id).await {
         Ok(holds) => holds,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_compliance_hold_query_failed",
             )
@@ -4040,22 +4331,33 @@ async fn get_asset_dispatch_hold(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     match fetch_active_asset_dispatch_hold(db, company_name, id).await {
         Ok(record) => Json(asset_dispatch_hold_response(id, asset, record)).into_response(),
-        Err(_) => api_error(
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_dispatch_hold_query_failed",
         ),
@@ -4084,32 +4386,47 @@ async fn update_asset_dispatch_hold(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let update = match validate_asset_dispatch_hold_update_request(&request) {
         Ok(update) => update,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let record_id =
         match apply_asset_dispatch_hold_workflow(db, company_name, id, &update, &user).await {
             Ok(record_id) => record_id,
             Err(sqlx::Error::RowNotFound) => {
-                return api_error(StatusCode::BAD_REQUEST, "asset_dispatch_hold_not_active")
+                return asset_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "asset_dispatch_hold_not_active",
+                )
             }
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_dispatch_hold_update_failed",
                 )
@@ -4118,13 +4435,20 @@ async fn update_asset_dispatch_hold(
 
     let after_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
     let record = match fetch_asset_dispatch_hold_record(db, company_name, record_id).await {
         Ok(Some(record)) => record,
         _ => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_dispatch_hold_query_failed",
             )
@@ -4144,7 +4468,8 @@ async fn update_asset_dispatch_hold(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_dispatch_hold_audit_failed",
         );
@@ -4153,7 +4478,8 @@ async fn update_asset_dispatch_hold(
     let current = match fetch_active_asset_dispatch_hold(db, company_name, id).await {
         Ok(record) => record,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_dispatch_hold_query_failed",
             )
@@ -4184,22 +4510,33 @@ async fn get_asset_retirement(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     match fetch_active_asset_retirement(db, company_name, id).await {
         Ok(record) => Json(asset_retirement_response(id, asset, record)).into_response(),
-        Err(_) => api_error(
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_retirement_query_failed",
         ),
@@ -4228,32 +4565,47 @@ async fn retire_asset(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let retirement = match validate_asset_retirement_request(&request) {
         Ok(retirement) => retirement,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let record_id =
         match apply_asset_retirement_workflow(db, company_name, id, &retirement, &user).await {
             Ok(record_id) => record_id,
             Err(sqlx::Error::RowNotFound) => {
-                return api_error(StatusCode::BAD_REQUEST, "asset_retirement_already_active")
+                return asset_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "asset_retirement_already_active",
+                )
             }
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_retirement_update_failed",
                 )
@@ -4262,13 +4614,20 @@ async fn retire_asset(
 
     let after_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
     let record = match fetch_asset_retirement_record(db, company_name, record_id).await {
         Ok(Some(record)) => record,
         _ => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_retirement_query_failed",
             )
@@ -4288,7 +4647,8 @@ async fn retire_asset(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_retirement_audit_failed",
         );
@@ -4313,7 +4673,8 @@ async fn restore_retired_asset(
         return response;
     }
     if !asset_restore_admin_allowed(&user) {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::FORBIDDEN,
             "asset_retirement_restore_admin_required",
         );
@@ -4325,25 +4686,36 @@ async fn restore_retired_asset(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let restore = match validate_asset_retirement_restore_request(&request) {
         Ok(restore) => restore,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
     if before_asset.status.as_deref() != Some("retired") {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_retirement_restore_not_retired",
         );
@@ -4351,16 +4723,18 @@ async fn restore_retired_asset(
 
     let compliance = match fetch_asset_compliance_summary(db, company_name, id).await {
         Ok(Some(compliance)) => compliance,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_retirement_restore_compliance_lookup_failed",
             )
         }
     };
     if !asset_compliance_ready_for_retirement_restore(&compliance) {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_retirement_restore_compliance_not_ready",
         );
@@ -4377,13 +4751,15 @@ async fn restore_retired_asset(
     {
         Ok(record_id) => record_id,
         Err(sqlx::Error::RowNotFound) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::BAD_REQUEST,
                 "asset_retirement_restore_not_active",
             )
         }
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_retirement_restore_failed",
             )
@@ -4392,13 +4768,20 @@ async fn restore_retired_asset(
 
     let after_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
     let record = match fetch_asset_retirement_record(db, company_name, record_id).await {
         Ok(Some(record)) => record,
         _ => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_retirement_query_failed",
             )
@@ -4419,7 +4802,8 @@ async fn restore_retired_asset(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_retirement_restore_audit_failed",
         );
@@ -4455,28 +4839,39 @@ async fn update_asset_preventive_maintenance_schedule(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(error) = validate_asset_preventive_maintenance_schedule_request(&request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
     let before = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let computation = compute_asset_preventive_maintenance_schedule(&request);
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_pm_schedule_update_failed",
             )
@@ -4495,7 +4890,8 @@ async fn update_asset_preventive_maintenance_schedule(
     {
         Ok(schedule) => schedule,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_pm_schedule_update_failed",
             )
@@ -4512,7 +4908,8 @@ async fn update_asset_preventive_maintenance_schedule(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_summary_update_failed",
         );
@@ -4530,14 +4927,16 @@ async fn update_asset_preventive_maintenance_schedule(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_pm_reminder_task_create_failed",
         );
     }
 
     if tx.commit().await.is_err() {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_pm_schedule_update_failed",
         );
@@ -4545,9 +4944,10 @@ async fn update_asset_preventive_maintenance_schedule(
 
     let maintenance = match fetch_asset_maintenance_summary(db, company_name, id).await {
         Ok(Some(maintenance)) => maintenance,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_maintenance_summary_lookup_failed",
             )
@@ -4566,7 +4966,8 @@ async fn update_asset_preventive_maintenance_schedule(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_pm_schedule_audit_failed",
         );
@@ -4594,7 +4995,8 @@ async fn list_asset_maintenance_documents(
         return response;
     }
     if !asset_document_permission_allowed(&user, false) {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::FORBIDDEN,
             "asset_maintenance_document_permission_required",
         );
@@ -4606,22 +5008,33 @@ async fn list_asset_maintenance_documents(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_record(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     }
 
     match fetch_asset_maintenance_documents(db, company_name, id, &user).await {
         Ok(documents) => Json(AssetMaintenanceDocumentsResponse { documents }).into_response(),
-        Err(_) => api_error(
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_documents_lookup_failed",
         ),
@@ -4643,7 +5056,11 @@ async fn list_asset_documents(
         return response;
     }
     if !asset_document_permission_allowed(&user, false) {
-        return api_error(StatusCode::FORBIDDEN, "asset_document_permission_required");
+        return asset_api_error(
+            &headers,
+            StatusCode::FORBIDDEN,
+            "asset_document_permission_required",
+        );
     }
 
     let Some(company_name) = user
@@ -4652,23 +5069,34 @@ async fn list_asset_documents(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_record(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     }
 
     let rows = match fetch_asset_documents(db, company_name, id).await {
         Ok(rows) => rows,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_documents_query_failed",
             )
@@ -4702,7 +5130,11 @@ async fn upload_asset_document(
         return response;
     }
     if !asset_document_permission_allowed(&user, true) {
-        return api_error(StatusCode::FORBIDDEN, "asset_document_permission_required");
+        return asset_api_error(
+            &headers,
+            StatusCode::FORBIDDEN,
+            "asset_document_permission_required",
+        );
     }
 
     let Some(company_name) = user
@@ -4711,29 +5143,40 @@ async fn upload_asset_document(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let upload = match validate_asset_document_upload_request(&request) {
         Ok(upload) => upload,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_record(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     }
 
     let document_id = Uuid::new_v4();
     let row = match insert_asset_document(db, company_name, id, document_id, &upload).await {
         Ok(row) => row,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_document_upload_failed",
             )
@@ -4752,7 +5195,8 @@ async fn upload_asset_document(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_document_upload_audit_failed",
         );
@@ -4760,7 +5204,8 @@ async fn upload_asset_document(
 
     match asset_document_upload_response(row, &user) {
         Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
-        Err(_) => api_error(
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_document_upload_failed",
         ),
@@ -4788,28 +5233,40 @@ async fn get_asset_tracking_provider_profile(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_record(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     }
 
     match fetch_asset_tracking_provider_profile(db, company_name, id).await {
         Ok(Some(profile)) => {
             Json(asset_tracking_provider_profile_response(profile)).into_response()
         }
-        Ok(None) => api_error(
+        Ok(None) => asset_api_error(
+            &headers,
             StatusCode::NOT_FOUND,
             "asset_tracking_provider_profile_not_found",
         ),
-        Err(_) => api_error(
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_tracking_provider_profile_query_failed",
         ),
@@ -4838,28 +5295,39 @@ async fn update_asset_tracking_provider_profile(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let profile = match validate_asset_tracking_provider_profile_update(&request) {
         Ok(profile) => profile,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_record(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     }
 
     let before = match fetch_asset_tracking_provider_profile(db, company_name, id).await {
         Ok(profile) => profile,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_tracking_provider_profile_query_failed",
             )
@@ -4870,7 +5338,8 @@ async fn update_asset_tracking_provider_profile(
         match upsert_asset_tracking_provider_profile(db, company_name, id, &profile, &user).await {
             Ok(profile) => profile,
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_tracking_provider_profile_update_failed",
                 )
@@ -4890,7 +5359,8 @@ async fn update_asset_tracking_provider_profile(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_tracking_provider_profile_audit_failed",
         );
@@ -4920,17 +5390,27 @@ async fn get_asset_telematics_read_model(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_record(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     }
 
     match fetch_asset_telematics_read_model(db, company_name, id).await {
@@ -4940,11 +5420,13 @@ async fn get_asset_telematics_read_model(
             Utc::now(),
         ))
         .into_response(),
-        Ok(None) => api_error(
+        Ok(None) => asset_api_error(
+            &headers,
             StatusCode::NOT_FOUND,
             "asset_telematics_read_model_not_found",
         ),
-        Err(_) => api_error(
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_telematics_read_model_query_failed",
         ),
@@ -4973,23 +5455,34 @@ async fn list_asset_location_history(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_record(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     }
 
     let limit = query.limit.unwrap_or(25).clamp(1, 100);
     match fetch_asset_location_history(db, company_name, id, limit).await {
         Ok(locations) => Json(asset_location_history_response(locations, &user)).into_response(),
-        Err(_) => api_error(
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_location_history_query_failed",
         ),
@@ -5018,29 +5511,40 @@ async fn create_asset_location_history(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let location = match validate_asset_location_history_create_request(&request) {
         Ok(location) => location,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let created = match insert_asset_location_history(db, company_name, id, &location, &user).await
     {
         Ok(location) => location,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_location_history_create_failed",
             )
@@ -5051,7 +5555,8 @@ async fn create_asset_location_history(
         match update_asset_location_from_history(db, company_name, id, &location).await {
             Ok(asset) => asset,
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_location_history_asset_update_failed",
                 )
@@ -5071,7 +5576,8 @@ async fn create_asset_location_history(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_location_history_audit_failed",
         );
@@ -5105,25 +5611,40 @@ async fn get_asset_utilization_summary(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_record(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     }
 
     match fetch_asset_utilization_summary(db, company_name, id).await {
         Ok(Some(summary)) => {
             Json(asset_utilization_summary_response(summary, &user)).into_response()
         }
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "asset_utilization_summary_not_found"),
-        Err(_) => api_error(
+        Ok(None) => asset_api_error(
+            &headers,
+            StatusCode::NOT_FOUND,
+            "asset_utilization_summary_not_found",
+        ),
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_utilization_summary_query_failed",
         ),
@@ -5151,23 +5672,38 @@ async fn get_asset_cost_profile(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_record(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     }
 
     match fetch_asset_cost_profile(db, company_name, id).await {
         Ok(Some(costs)) => Json(asset_cost_profile_response(costs, &user)).into_response(),
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "asset_cost_profile_not_found"),
-        Err(_) => api_error(
+        Ok(None) => asset_api_error(
+            &headers,
+            StatusCode::NOT_FOUND,
+            "asset_cost_profile_not_found",
+        ),
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_cost_profile_query_failed",
         ),
@@ -5190,7 +5726,11 @@ async fn update_asset_cost_profile(
         return response;
     }
     if !asset_can_view_utilization_financials(&user) {
-        return api_error(StatusCode::FORBIDDEN, "asset_cost_permission_required");
+        return asset_api_error(
+            &headers,
+            StatusCode::FORBIDDEN,
+            "asset_cost_permission_required",
+        );
     }
 
     let Some(company_name) = user
@@ -5199,28 +5739,39 @@ async fn update_asset_cost_profile(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let costs = match validate_asset_cost_profile_update_request(&request) {
         Ok(costs) => costs,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_record(db, company_name, id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     }
 
     let before = match fetch_asset_cost_profile(db, company_name, id).await {
         Ok(costs) => costs,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_cost_profile_query_failed",
             )
@@ -5230,7 +5781,8 @@ async fn update_asset_cost_profile(
     let after = match upsert_asset_cost_profile(db, company_name, id, &costs, &user).await {
         Ok(costs) => costs,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_cost_profile_update_failed",
             )
@@ -5251,7 +5803,8 @@ async fn update_asset_cost_profile(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_cost_profile_audit_failed",
         );
@@ -5282,17 +5835,27 @@ async fn get_asset_load_history(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
@@ -5300,7 +5863,8 @@ async fn get_asset_load_history(
         Ok(loads) => {
             Json(asset_load_history_response(id, asset.unit_number, loads)).into_response()
         }
-        Err(_) => api_error(
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_load_history_query_failed",
         ),
@@ -5329,17 +5893,27 @@ async fn list_asset_inspections(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
@@ -5350,7 +5924,8 @@ async fn list_asset_inspections(
             inspections,
         })
         .into_response(),
-        Err(_) => api_error(
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_inspections_query_failed",
         ),
@@ -5379,20 +5954,25 @@ async fn create_asset_inspection(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let inspection = match validate_asset_inspection_create_request(&request) {
         Ok(inspection) => inspection,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     if !inspection.document_ids.is_empty() && !asset_document_permission_allowed(&user, true) {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::FORBIDDEN,
             "asset_inspection_document_permission_required",
         );
@@ -5400,8 +5980,14 @@ async fn create_asset_inspection(
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let document_ids = asset_inspection_document_request_ids(&inspection);
@@ -5409,14 +5995,16 @@ async fn create_asset_inspection(
         match fetch_asset_maintenance_document_candidates(db, company_name, &document_ids).await {
             Ok(candidates) => candidates,
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_inspection_document_lookup_failed",
                 )
             }
         };
     if candidates.len() != document_ids.len() {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_inspection_document_not_found",
         );
@@ -5425,7 +6013,8 @@ async fn create_asset_inspection(
         .iter()
         .any(|candidate| asset_maintenance_document_blocked_state(candidate).is_some())
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_inspection_document_scan_blocked",
         );
@@ -5435,7 +6024,8 @@ async fn create_asset_inspection(
         match insert_asset_inspection(db, company_name, id, &inspection, &user).await {
             Ok(inspection_id) => inspection_id,
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     if inspection.result == "failed" {
                         "asset_inspection_hold_update_failed"
@@ -5449,8 +6039,14 @@ async fn create_asset_inspection(
     let after_asset = if inspection.result == "failed" {
         match fetch_asset_record(db, company_name, id).await {
             Ok(Some(asset)) => asset,
-            Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-            Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+            Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_lookup_failed",
+                )
+            }
         }
     } else {
         before_asset.clone()
@@ -5459,13 +6055,15 @@ async fn create_asset_inspection(
     let created = match fetch_asset_inspection(db, company_name, inspection_id).await {
         Ok(Some(inspection)) => inspection,
         Ok(None) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_inspection_lookup_failed",
             )
         }
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_inspection_lookup_failed",
             )
@@ -5485,7 +6083,8 @@ async fn create_asset_inspection(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_inspection_audit_failed",
         );
@@ -5522,22 +6121,33 @@ async fn get_asset_out_of_service(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     match fetch_active_asset_out_of_service(db, company_name, id).await {
         Ok(record) => Json(asset_out_of_service_response(id, asset, record)).into_response(),
-        Err(_) => api_error(
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_out_of_service_query_failed",
         ),
@@ -5566,32 +6176,47 @@ async fn update_asset_out_of_service(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let update = match validate_asset_out_of_service_update_request(&request) {
         Ok(update) => update,
-        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let record_id =
         match apply_asset_out_of_service_update(db, company_name, id, &update, &user).await {
             Ok(record_id) => record_id,
             Err(sqlx::Error::RowNotFound) => {
-                return api_error(StatusCode::BAD_REQUEST, "asset_out_of_service_not_active")
+                return asset_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "asset_out_of_service_not_active",
+                )
             }
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_out_of_service_update_failed",
                 )
@@ -5600,19 +6225,27 @@ async fn update_asset_out_of_service(
 
     let after_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
     let record = match fetch_asset_out_of_service_record(db, company_name, record_id).await {
         Ok(Some(record)) => record,
         Ok(None) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_out_of_service_query_failed",
             )
         }
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_out_of_service_query_failed",
             )
@@ -5632,7 +6265,8 @@ async fn update_asset_out_of_service(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_out_of_service_audit_failed",
         );
@@ -5661,7 +6295,8 @@ async fn update_asset_maintenance_documents(
         return response;
     }
     if !asset_document_permission_allowed(&user, true) {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::FORBIDDEN,
             "asset_maintenance_document_permission_required",
         );
@@ -5673,21 +6308,31 @@ async fn update_asset_maintenance_documents(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(error) = validate_asset_maintenance_documents_request(&request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
 
     let document_ids = asset_maintenance_document_request_ids(&request);
@@ -5695,14 +6340,16 @@ async fn update_asset_maintenance_documents(
         match fetch_asset_maintenance_document_candidates(db, company_name, &document_ids).await {
             Ok(candidates) => candidates,
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_maintenance_document_lookup_failed",
                 )
             }
         };
     if candidates.len() != document_ids.len() {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_maintenance_document_not_found",
         );
@@ -5711,7 +6358,8 @@ async fn update_asset_maintenance_documents(
         .iter()
         .any(|candidate| asset_maintenance_document_blocked_state(candidate).is_some())
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_maintenance_document_scan_blocked",
         );
@@ -5720,7 +6368,8 @@ async fn update_asset_maintenance_documents(
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_maintenance_documents_update_failed",
             )
@@ -5731,7 +6380,8 @@ async fn update_asset_maintenance_documents(
         .await
         .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_documents_update_failed",
         );
@@ -5740,14 +6390,16 @@ async fn update_asset_maintenance_documents(
         .await
         .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_summary_update_failed",
         );
     }
 
     if tx.commit().await.is_err() {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_documents_update_failed",
         );
@@ -5756,7 +6408,8 @@ async fn update_asset_maintenance_documents(
     let documents = match fetch_asset_maintenance_documents(db, company_name, id, &user).await {
         Ok(documents) => documents,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_maintenance_documents_lookup_failed",
             )
@@ -5764,9 +6417,10 @@ async fn update_asset_maintenance_documents(
     };
     let maintenance = match fetch_asset_maintenance_summary(db, company_name, id).await {
         Ok(Some(maintenance)) => maintenance,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_maintenance_summary_lookup_failed",
             )
@@ -5786,7 +6440,8 @@ async fn update_asset_maintenance_documents(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_documents_audit_failed",
         );
@@ -5819,17 +6474,22 @@ async fn get_asset_compliance_summary(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     match fetch_asset_compliance_summary(db, company_name, id).await {
         Ok(Some(compliance)) => Json(AssetComplianceSummaryResponse { compliance }).into_response(),
-        Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => api_error(
+        Ok(None) => asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_compliance_summary_lookup_failed",
         ),
@@ -5857,21 +6517,26 @@ async fn update_asset_compliance_summary(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     if let Err(error) = validate_asset_compliance_summary_update_request(&request) {
-        return api_error(StatusCode::BAD_REQUEST, error);
+        return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
     if asset_compliance_update_requires_hold_reason(&request)
         && normalize_asset_text(request.compliance_hold_reason.as_deref()).is_none()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_compliance_hold_reason_required",
         );
@@ -5879,13 +6544,20 @@ async fn update_asset_compliance_summary(
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "asset_lookup_failed"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
     };
     let before_compliance = match fetch_asset_compliance_summary(db, company_name, id).await {
         Ok(compliance) => compliance,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_compliance_summary_lookup_failed",
             )
@@ -5897,14 +6569,16 @@ async fn update_asset_compliance_summary(
         match fetch_asset_maintenance_document_candidates(db, company_name, &document_ids).await {
             Ok(candidates) => candidates,
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_compliance_document_lookup_failed",
                 )
             }
         };
     if candidates.len() != document_ids.len() {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_compliance_document_link_invalid",
         );
@@ -5913,7 +6587,8 @@ async fn update_asset_compliance_summary(
         .iter()
         .any(|candidate| asset_maintenance_document_blocked_state(candidate).is_some())
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::BAD_REQUEST,
             "asset_compliance_document_link_invalid",
         );
@@ -5924,7 +6599,8 @@ async fn update_asset_compliance_summary(
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_compliance_update_failed",
             )
@@ -5942,7 +6618,8 @@ async fn update_asset_compliance_summary(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_compliance_update_failed",
         );
@@ -5958,7 +6635,8 @@ async fn update_asset_compliance_summary(
     .await
     {
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_compliance_hold_update_failed",
             )
@@ -5969,9 +6647,10 @@ async fn update_asset_compliance_summary(
     let updated_asset = match recompute_asset_compliance_hold_state(&mut tx, company_name, id).await
     {
         Ok(Some(asset)) => asset,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_compliance_hold_update_failed",
             )
@@ -5979,7 +6658,8 @@ async fn update_asset_compliance_summary(
     };
 
     if tx.commit().await.is_err() {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_compliance_update_failed",
         );
@@ -5987,9 +6667,10 @@ async fn update_asset_compliance_summary(
 
     let compliance = match fetch_asset_compliance_summary(db, company_name, id).await {
         Ok(Some(compliance)) => compliance,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_compliance_summary_lookup_failed",
             )
@@ -6008,7 +6689,8 @@ async fn update_asset_compliance_summary(
         {
             Ok(result) => result,
             Err(_) => {
-                return api_error(
+                return asset_api_error(
+                    &headers,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "asset_compliance_alert_task_failed",
                 )
@@ -6029,7 +6711,8 @@ async fn update_asset_compliance_summary(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_compliance_update_audit_failed",
         );
@@ -6068,18 +6751,23 @@ async fn sync_asset_compliance_expiration_alerts(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
     };
 
     let Some(db) = &state.db else {
-        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
     };
 
     let alert_days_before = asset_compliance_alert_days_before(&request);
     let summaries = match fetch_asset_compliance_alert_summaries(db, company_name).await {
         Ok(summaries) => summaries,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_compliance_alert_lookup_failed",
             )
@@ -6098,7 +6786,8 @@ async fn sync_asset_compliance_expiration_alerts(
     {
         Ok(result) => result,
         Err(_) => {
-            return api_error(
+            return asset_api_error(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_compliance_alert_task_failed",
             )
@@ -6118,7 +6807,8 @@ async fn sync_asset_compliance_expiration_alerts(
     .await
     .is_err()
     {
-        return api_error(
+        return asset_api_error(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_compliance_alert_audit_failed",
         );
@@ -18247,6 +18937,68 @@ mod tests {
     }
 
     #[test]
+    fn asset_error_handling_contract_uses_stable_safe_correlation_responses() {
+        let source = include_str!("assets.rs");
+        let docs = include_str!("../../../apiroutes.md");
+        let route_error_region = source
+            .split("async fn list_assets")
+            .nth(1)
+            .and_then(|value| value.split("fn validate_asset_create_request").next())
+            .expect("asset route handler region should be present");
+
+        assert!(source.contains("fn asset_api_error"));
+        assert!(source.contains("api_error_with_correlation(status, code"));
+        assert!(source.contains("correlation_id_from_headers(headers)"));
+        assert!(route_error_region.contains("asset_api_error(&headers"));
+        assert!(
+            !route_error_region.contains("return api_error("),
+            "route-level asset errors should preserve request correlation ids"
+        );
+
+        for expected in [
+            "missing_company_scope",
+            "database_unconfigured",
+            "not_found",
+            "asset_list_query_failed",
+            "asset_detail_query_failed",
+            "asset_export_query_failed",
+            "asset_create_failed",
+            "asset_update_failed",
+            "asset_assignment_create_failed",
+            "asset_maintenance_summary_lookup_failed",
+            "asset_compliance_summary_lookup_failed",
+            "asset_document_lookup_failed",
+            "asset_telematics_query_failed",
+            "asset_location_history_query_failed",
+            "asset_utilization_summary_query_failed",
+            "asset_load_history_query_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing stable asset error code {expected}"
+            );
+        }
+
+        for expected in [
+            "Asset error handling",
+            "stable machine error codes",
+            "correlation_id",
+            "x-correlation-id",
+            "no stack traces",
+            "no secrets",
+            "GET /api/assets",
+            "GET /api/assets/:id",
+            "POST /api/assets",
+            "PATCH /api/assets/:id",
+        ] {
+            assert!(
+                docs.contains(expected),
+                "missing asset error handling doc {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn asset_tenant_isolation_contract_scopes_all_route_families() {
         let source = include_str!("assets.rs");
         let docs = include_str!("../../../apiroutes.md");
@@ -18280,8 +19032,8 @@ mod tests {
             "fetch_asset_record(db, company_name, id)",
             "asset_detail_response(db, company_name, id, &user",
             "fetch_asset_record(db, company_name, candidate_id)",
-            "Ok(None) => return api_error(StatusCode::NOT_FOUND, \"not_found\")",
-            "Ok(None) => api_error(StatusCode::NOT_FOUND, \"not_found\")",
+            "Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, \"not_found\")",
+            "Ok(None) => asset_api_error(&headers, StatusCode::NOT_FOUND, \"not_found\")",
             "asset_lookup_failed",
             "missing_company_scope",
             "asset_export_records(db, company_name, &filters)",

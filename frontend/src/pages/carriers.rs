@@ -1553,6 +1553,9 @@ fn carrier_api_error_message(status: u16, label: &str, error: Option<CarrierApiE
         "forbidden" | "missing_company_scope" => "Not permitted".to_string(),
         "authentication_required" | "invalid_session" => "Sign in again".to_string(),
         "database_unconfigured" => "Service unavailable".to_string(),
+        code if carrier_validation_error_copy(code).is_some() => {
+            carrier_validation_error_copy(code).unwrap().to_string()
+        }
         _ => error
             .message
             .filter(|message| carrier_error_message_is_safe(message))
@@ -1568,6 +1571,32 @@ fn carrier_api_error_message(status: u16, label: &str, error: Option<CarrierApiE
     }
 
     message
+}
+
+fn carrier_validation_error_copy(code: &str) -> Option<&'static str> {
+    match code {
+        "missing_carrier_legal_name" => Some("Carrier name is required."),
+        "invalid_carrier_status" => Some("Choose a valid carrier status."),
+        "duplicate_carrier_mc_number" | "carrier_update_duplicate_mc_number" => {
+            Some("MC number already belongs to another carrier.")
+        }
+        "duplicate_carrier_dot_number" | "carrier_update_duplicate_dot_number" => {
+            Some("DOT number already belongs to another carrier.")
+        }
+        "carrier_contact_name_required" => Some("Contact name is required."),
+        "invalid_carrier_contact_email" => Some("Enter a valid contact email."),
+        "invalid_carrier_contact_role" => Some("Choose a valid contact role."),
+        "invalid_carrier_compliance_state" => Some("Choose a valid compliance state."),
+        "invalid_carrier_insurance_state" | "invalid_carrier_insurance_policy_type" => {
+            Some("Enter valid carrier insurance details.")
+        }
+        "invalid_carrier_lane_type" => Some("Choose a valid lane type."),
+        "invalid_carrier_equipment_profile" => Some("Choose valid carrier equipment."),
+        "carrier_status_blocked" => Some("Carrier is blocked for assignment."),
+        "forbidden" | "missing_company_scope" => Some("Not permitted."),
+        "not_found" => Some("Carrier not found."),
+        _ => None,
+    }
 }
 
 fn carrier_error_message_is_safe(message: &str) -> bool {
@@ -3417,6 +3446,63 @@ mod tests {
         assert!(!carrier_error_message_is_safe("stack trace"));
         assert!(!carrier_error_message_is_safe("database_url"));
         assert!(carrier_error_message_is_safe("Service unavailable"));
+    }
+
+    #[test]
+    fn carrier_validation_error_copy_uses_backend_stable_tokens() {
+        for (code, copy) in [
+            ("missing_carrier_legal_name", "Carrier name is required."),
+            ("invalid_carrier_status", "Choose a valid carrier status."),
+            (
+                "duplicate_carrier_mc_number",
+                "MC number already belongs to another carrier.",
+            ),
+            (
+                "duplicate_carrier_dot_number",
+                "DOT number already belongs to another carrier.",
+            ),
+            ("carrier_contact_name_required", "Contact name is required."),
+            (
+                "invalid_carrier_contact_email",
+                "Enter a valid contact email.",
+            ),
+            (
+                "invalid_carrier_contact_role",
+                "Choose a valid contact role.",
+            ),
+            (
+                "invalid_carrier_compliance_state",
+                "Choose a valid compliance state.",
+            ),
+            (
+                "invalid_carrier_insurance_policy_type",
+                "Enter valid carrier insurance details.",
+            ),
+            ("invalid_carrier_lane_type", "Choose a valid lane type."),
+            (
+                "invalid_carrier_equipment_profile",
+                "Choose valid carrier equipment.",
+            ),
+            (
+                "carrier_status_blocked",
+                "Carrier is blocked for assignment.",
+            ),
+        ] {
+            assert_eq!(carrier_validation_error_copy(code), Some(copy));
+            assert_eq!(
+                carrier_api_error_message(
+                    400,
+                    "Carrier",
+                    Some(CarrierApiError {
+                        error: Some(code.to_string()),
+                        code: Some(code.to_string()),
+                        message: Some("Request could not be processed.".to_string()),
+                        correlation_id: None,
+                    }),
+                ),
+                copy
+            );
+        }
     }
 
     #[test]

@@ -43,6 +43,23 @@ const CARRIER_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
 const CARRIER_IDEMPOTENCY_TTL_HOURS: i32 = 24;
 const CARRIER_CSRF_HEADER: &str = "x-sabertms-csrf";
 const CARRIER_CSRF_TOKEN: &str = "carriers.v1";
+const CARRIER_VALIDATION_ERRORS: &[&str] = &[
+    "missing_carrier_legal_name",
+    "invalid_carrier_status",
+    "duplicate_carrier_mc_number",
+    "duplicate_carrier_dot_number",
+    "carrier_contact_name_required",
+    "invalid_carrier_contact_email",
+    "invalid_carrier_contact_role",
+    "invalid_carrier_compliance_state",
+    "invalid_carrier_insurance_state",
+    "invalid_carrier_insurance_policy_type",
+    "invalid_carrier_lane_type",
+    "invalid_carrier_equipment_profile",
+    "carrier_status_blocked",
+    "forbidden",
+    "not_found",
+];
 
 pub fn carrier_routes() -> Router<AppState> {
     Router::new()
@@ -507,6 +524,7 @@ struct CarrierSetupCompleteness {
 
 struct CarrierIdempotencyReservation {
     id: Uuid,
+    key: String,
 }
 
 enum CarrierIdempotencyClaim {
@@ -2487,6 +2505,7 @@ async fn create_carrier(
         &user,
         company_name,
         &carrier,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -2959,6 +2978,7 @@ async fn review_carrier_duplicate(
         &action,
         &reviewed_match_fields,
         request.note.as_deref(),
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -3095,6 +3115,7 @@ async fn merge_carrier(
         &duplicate,
         &preview,
         reason.as_deref().unwrap_or_default(),
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -3337,6 +3358,7 @@ async fn update_carrier_compliance(
         &before,
         &after,
         &changes,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -3501,6 +3523,7 @@ async fn verify_carrier_insurance(
         &before,
         &after,
         &changes,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -3665,6 +3688,7 @@ async fn verify_carrier_authority(
         &before,
         &after,
         &changes,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -4012,6 +4036,7 @@ async fn create_carrier_task(
         id,
         &task,
         condition,
+        Some(&idempotency.key),
         correlation_id.as_deref(),
     )
     .await
@@ -4169,6 +4194,7 @@ async fn run_carrier_onboarding_action(
         &before,
         &after,
         &changes,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -4351,6 +4377,7 @@ async fn run_carrier_approval_action(
         &before,
         &after,
         &changed_fields,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -4523,6 +4550,7 @@ async fn block_carrier(
         before.as_ref(),
         &after,
         &changed_fields,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -4653,6 +4681,7 @@ async fn restore_carrier_block(
         Some(&before),
         &after,
         &changed_fields,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -4796,6 +4825,7 @@ async fn restore_carrier(
         &after,
         &restore_record,
         &assignment,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -5069,6 +5099,7 @@ async fn update_carrier_packet(
         &before,
         &after,
         &changes,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -5217,6 +5248,7 @@ async fn upload_carrier_document(
         id,
         document_id,
         &upload,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -5377,6 +5409,7 @@ async fn create_carrier_lane(
         company_name,
         id,
         &record,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -5500,6 +5533,7 @@ async fn update_carrier_lane(
         &before,
         &after,
         &changes,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -5848,6 +5882,7 @@ async fn update_carrier(
         &before,
         &after,
         &changes,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -6051,6 +6086,7 @@ async fn create_carrier_contact(
         company_name,
         id,
         &contact,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -6221,6 +6257,7 @@ async fn update_carrier_contact(
         &before,
         &after,
         &changes,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -6367,6 +6404,7 @@ async fn put_carrier_claims_incidents(
         id,
         &before,
         &after,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -6509,6 +6547,7 @@ async fn put_carrier_rates(
         id,
         &before,
         &after,
+        Some(&idempotency.key),
         correlation_id_from_headers(&headers).as_deref(),
     )
     .await
@@ -6723,35 +6762,41 @@ async fn write_carrier_rates_audit(
     carrier_id: Uuid,
     before: &[CarrierRateAgreementRecord],
     after: &[CarrierRateAgreementRecord],
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        SearchAuditEvent::new(
-            Some(user.id),
-            None,
-            "carriers",
-            json!({
-                "actor_email": user.email,
-                "company": company_name,
-                "carrier_id": carrier_id,
-                "before": carrier_rate_agreements_audit_snapshot(before),
-                "after": carrier_rate_agreements_audit_snapshot(after),
-                "changed_fields": [
-                    "agreement_type", "title", "lane", "effective_date", "expiration_date",
-                    "rate_cents", "accessorial_terms", "fuel_expectation", "detention_terms",
-                    "layover_terms", "minimum_charge_cents", "document_id", "last_quote_load_id",
-                    "notes"
-                ]
-            }),
-            after.len(),
-            0,
-        )
-        .for_company(Some(company_name))
-        .with_route("PUT /api/carriers/:id/rates")
-        .with_operation("carrier_rates_update")
-        .with_record(Some("carrier"), Some(&carrier_id.to_string()))
-        .with_correlation_id(correlation_id),
+        carrier_audit_enrich(
+            SearchAuditEvent::new(
+                Some(user.id),
+                None,
+                "carriers",
+                json!({
+                    "actor_email": user.email,
+                    "company": company_name,
+                    "carrier_id": carrier_id,
+                    "before": carrier_rate_agreements_audit_snapshot(before),
+                    "after": carrier_rate_agreements_audit_snapshot(after),
+                    "changed_fields": [
+                        "agreement_type", "title", "lane", "effective_date", "expiration_date",
+                        "rate_cents", "accessorial_terms", "fuel_expectation", "detention_terms",
+                        "layover_terms", "minimum_charge_cents", "document_id", "last_quote_load_id",
+                        "notes"
+                    ]
+                }),
+                after.len(),
+                0,
+            )
+            .for_company(Some(company_name))
+            .with_route("PUT /api/carriers/:id/rates")
+            .with_operation("carrier_rates_update")
+            .with_record(Some("carrier"), Some(&carrier_id.to_string()))
+            .with_correlation_id(correlation_id),
+            user,
+            company_name,
+            idempotency_key,
+        ),
     )
     .await
 }
@@ -6993,17 +7038,23 @@ async fn write_carrier_claims_incidents_audit(
     carrier_id: Uuid,
     before: &[CarrierClaimIncidentRecord],
     after: &[CarrierClaimIncidentRecord],
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_claims_incidents_audit_event(
+        carrier_audit_enrich(
+            carrier_claims_incidents_audit_event(
+                user,
+                company_name,
+                carrier_id,
+                before,
+                after,
+                correlation_id,
+            ),
             user,
             company_name,
-            carrier_id,
-            before,
-            after,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -7110,6 +7161,10 @@ fn require_carrier_csrf(headers: &HeaderMap) -> Result<(), Response> {
     } else {
         Err(api_error(StatusCode::FORBIDDEN, "carrier_csrf_required"))
     }
+}
+
+fn carrier_validation_errors() -> &'static [&'static str] {
+    CARRIER_VALIDATION_ERRORS
 }
 
 fn carrier_idempotency_key(headers: &HeaderMap) -> Result<String, Response> {
@@ -7246,8 +7301,45 @@ async fn carrier_idempotency_claim<T: Serialize>(
     }
 
     Ok(CarrierIdempotencyClaim::Reserved(
-        CarrierIdempotencyReservation { id },
+        CarrierIdempotencyReservation { id, key },
     ))
+}
+
+fn carrier_audit_enrich(
+    mut event: SearchAuditEvent,
+    actor: &AuthUser,
+    company_name: &str,
+    idempotency_key: Option<&str>,
+) -> SearchAuditEvent {
+    if let serde_json::Value::Object(filters) = &mut event.filters {
+        filters.insert("actor_id".to_string(), json!(actor.id));
+        filters.insert("actor_email".to_string(), json!(actor.email));
+        filters.insert("company".to_string(), json!(company_name));
+        filters.insert("route".to_string(), json!(event.route.clone()));
+        filters.insert("operation".to_string(), json!(event.operation.clone()));
+        filters.insert("result_type".to_string(), json!(event.result_type.clone()));
+        filters.insert("record_id".to_string(), json!(event.record_id.clone()));
+        filters.insert(
+            "correlation_id".to_string(),
+            json!(event.correlation_id.clone()),
+        );
+        filters.insert(
+            "idempotency_key".to_string(),
+            json!(idempotency_key
+                .map(str::trim)
+                .filter(|value| !value.is_empty())),
+        );
+        filters.insert(
+            "audit_timestamp_utc".to_string(),
+            json!(Utc::now().to_rfc3339()),
+        );
+        for sensitive_key in ["tax_id", "banking_profile"] {
+            if filters.contains_key(sensitive_key) {
+                filters.insert(sensitive_key.to_string(), json!("[redacted]"));
+            }
+        }
+    }
+    event
 }
 
 fn carrier_idempotency_replay_response(
@@ -8280,8 +8372,12 @@ async fn execute_carrier_import(
         created_carrier_ids,
         errors: Vec::new(),
     };
-    let event =
-        carrier_import_audit_event(actor, company_name, &response, request_hash, correlation_id);
+    let event = carrier_audit_enrich(
+        carrier_import_audit_event(actor, company_name, &response, request_hash, correlation_id),
+        actor,
+        company_name,
+        Some(idempotency_key),
+    );
     write_carrier_import_audit_in_transaction(&mut tx, event)
         .await
         .map_err(|_| CarrierImportExecutionError::Audit)?;
@@ -10993,36 +11089,42 @@ async fn write_carrier_task_create_audit(
     carrier_id: Uuid,
     task: &CarrierTaskRecord,
     condition: &str,
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        SearchAuditEvent::new(
-            Some(user.id),
-            None,
-            "carriers",
-            json!({
-                "actor_email": user.email,
-                "company": company_name,
-                "carrier_id": carrier_id,
-                "task_id": task.task_id,
-                "title": task.title,
-                "condition": condition,
-                "task_type": task.task_type,
-                "priority": task.priority,
-                "queue": task.queue,
-                "assigned_user_id": task.assigned_user_id,
-                "due_at": task.due_at,
-                "duplicate_rule": "active carrier_inspector task per carrier condition"
-            }),
-            1,
-            0,
-        )
-        .for_company(Some(company_name))
-        .with_route("POST /api/carriers/:id/tasks")
-        .with_operation("carrier_task_create")
-        .with_record(Some("task"), Some(&task.task_id.to_string()))
-        .with_correlation_id(correlation_id),
+        carrier_audit_enrich(
+            SearchAuditEvent::new(
+                Some(user.id),
+                None,
+                "carriers",
+                json!({
+                    "actor_email": user.email,
+                    "company": company_name,
+                    "carrier_id": carrier_id,
+                    "task_id": task.task_id,
+                    "title": task.title,
+                    "condition": condition,
+                    "task_type": task.task_type,
+                    "priority": task.priority,
+                    "queue": task.queue,
+                    "assigned_user_id": task.assigned_user_id,
+                    "due_at": task.due_at,
+                    "duplicate_rule": "active carrier_inspector task per carrier condition"
+                }),
+                1,
+                0,
+            )
+            .for_company(Some(company_name))
+            .with_route("POST /api/carriers/:id/tasks")
+            .with_operation("carrier_task_create")
+            .with_record(Some("task"), Some(&task.task_id.to_string()))
+            .with_correlation_id(correlation_id),
+            user,
+            company_name,
+            idempotency_key,
+        ),
     )
     .await
 }
@@ -13161,11 +13263,17 @@ async fn write_carrier_create_audit(
     actor: &AuthUser,
     company_name: &str,
     carrier: &CarrierRecord,
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_create_audit_event(actor, company_name, carrier, correlation_id),
+        carrier_audit_enrich(
+            carrier_create_audit_event(actor, company_name, carrier, correlation_id),
+            actor,
+            company_name,
+            idempotency_key,
+        ),
     )
     .await
 }
@@ -13179,19 +13287,25 @@ async fn write_carrier_duplicate_review_audit(
     action: &str,
     match_fields: &[String],
     note: Option<&str>,
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_duplicate_review_audit_event(
+        carrier_audit_enrich(
+            carrier_duplicate_review_audit_event(
+                actor,
+                company_name,
+                carrier_id,
+                candidate_id,
+                action,
+                match_fields,
+                note,
+                correlation_id,
+            ),
             actor,
             company_name,
-            carrier_id,
-            candidate_id,
-            action,
-            match_fields,
-            note,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -13242,18 +13356,24 @@ async fn write_carrier_merge_audit(
     duplicate: &CarrierRecord,
     preview: &CarrierMergePreview,
     reason: &str,
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_merge_audit_event(
+        carrier_audit_enrich(
+            carrier_merge_audit_event(
+                actor,
+                company_name,
+                survivor,
+                duplicate,
+                preview,
+                reason,
+                correlation_id,
+            ),
             actor,
             company_name,
-            survivor,
-            duplicate,
-            preview,
-            reason,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -14379,16 +14499,22 @@ async fn write_carrier_contact_create_audit(
     company_name: &str,
     carrier_id: Uuid,
     contact: &CarrierContactRecord,
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_contact_create_audit_event(
+        carrier_audit_enrich(
+            carrier_contact_create_audit_event(
+                actor,
+                company_name,
+                carrier_id,
+                contact,
+                correlation_id,
+            ),
             actor,
             company_name,
-            carrier_id,
-            contact,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -14446,18 +14572,24 @@ async fn write_carrier_contact_update_audit(
     before: &CarrierContactRecord,
     after: &CarrierContactRecord,
     changes: &[CarrierContactFieldChange],
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_contact_update_audit_event(
+        carrier_audit_enrich(
+            carrier_contact_update_audit_event(
+                actor,
+                company_name,
+                carrier_id,
+                before,
+                after,
+                changes,
+                correlation_id,
+            ),
             actor,
             company_name,
-            carrier_id,
-            before,
-            after,
-            changes,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -14520,18 +14652,24 @@ async fn write_carrier_compliance_update_audit(
     before: &CarrierComplianceSummary,
     after: &CarrierComplianceSummary,
     changes: &[CarrierComplianceFieldChange],
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_compliance_update_audit_event(
+        carrier_audit_enrich(
+            carrier_compliance_update_audit_event(
+                actor,
+                company_name,
+                carrier_id,
+                before,
+                after,
+                changes,
+                correlation_id,
+            ),
             actor,
             company_name,
-            carrier_id,
-            before,
-            after,
-            changes,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -14623,18 +14761,24 @@ async fn write_carrier_insurance_verification_audit(
     before: &CarrierInsuranceSummary,
     after: &CarrierInsuranceSummary,
     changes: &[CarrierInsuranceFieldChange],
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_insurance_verification_audit_event(
+        carrier_audit_enrich(
+            carrier_insurance_verification_audit_event(
+                actor,
+                company_name,
+                carrier_id,
+                before,
+                after,
+                changes,
+                correlation_id,
+            ),
             actor,
             company_name,
-            carrier_id,
-            before,
-            after,
-            changes,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -14712,18 +14856,24 @@ async fn write_carrier_authority_verification_audit(
     before: &CarrierAuthoritySummary,
     after: &CarrierAuthoritySummary,
     changes: &[CarrierAuthorityFieldChange],
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_authority_verification_audit_event(
+        carrier_audit_enrich(
+            carrier_authority_verification_audit_event(
+                actor,
+                company_name,
+                carrier_id,
+                before,
+                after,
+                changes,
+                correlation_id,
+            ),
             actor,
             company_name,
-            carrier_id,
-            before,
-            after,
-            changes,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -14806,18 +14956,24 @@ async fn write_carrier_packet_update_audit(
     before: &CarrierPacketSummary,
     after: &CarrierPacketSummary,
     changes: &[CarrierPacketFieldChange],
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_packet_update_audit_event(
+        carrier_audit_enrich(
+            carrier_packet_update_audit_event(
+                actor,
+                company_name,
+                carrier_id,
+                before,
+                after,
+                changes,
+                correlation_id,
+            ),
             actor,
             company_name,
-            carrier_id,
-            before,
-            after,
-            changes,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -14835,22 +14991,28 @@ async fn write_carrier_onboarding_action_audit(
     before: &CarrierPacketSummary,
     after: &CarrierPacketSummary,
     changes: &[CarrierPacketFieldChange],
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_onboarding_action_audit_event(
+        carrier_audit_enrich(
+            carrier_onboarding_action_audit_event(
+                actor,
+                company_name,
+                carrier_id,
+                action,
+                reason,
+                status_before,
+                status_after,
+                before,
+                after,
+                changes,
+                correlation_id,
+            ),
             actor,
             company_name,
-            carrier_id,
-            action,
-            reason,
-            status_before,
-            status_after,
-            before,
-            after,
-            changes,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -14866,20 +15028,26 @@ async fn write_carrier_approval_audit(
     before: &CarrierApprovalRecord,
     after: &CarrierApprovalRecord,
     changed_fields: &[String],
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_approval_audit_event(
+        carrier_audit_enrich(
+            carrier_approval_audit_event(
+                actor,
+                company_name,
+                carrier_id,
+                action,
+                reason,
+                before,
+                after,
+                changed_fields,
+                correlation_id,
+            ),
             actor,
             company_name,
-            carrier_id,
-            action,
-            reason,
-            before,
-            after,
-            changed_fields,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -14895,20 +15063,26 @@ async fn write_carrier_block_audit(
     before: Option<&CarrierBlockRecord>,
     after: &CarrierBlockRecord,
     changed_fields: &[String],
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_block_audit_event(
+        carrier_audit_enrich(
+            carrier_block_audit_event(
+                actor,
+                company_name,
+                carrier_id,
+                operation,
+                reason,
+                before,
+                after,
+                changed_fields,
+                correlation_id,
+            ),
             actor,
             company_name,
-            carrier_id,
-            operation,
-            reason,
-            before,
-            after,
-            changed_fields,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -14922,18 +15096,24 @@ async fn write_carrier_restore_audit(
     after: &CarrierRecord,
     restore: &CarrierRestoreRecord,
     assignment: &CarrierAssignmentEligibilityDecision,
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_restore_audit_event(
+        carrier_audit_enrich(
+            carrier_restore_audit_event(
+                actor,
+                company_name,
+                before,
+                after,
+                restore,
+                assignment,
+                correlation_id,
+            ),
             actor,
             company_name,
-            before,
-            after,
-            restore,
-            assignment,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -14946,17 +15126,23 @@ async fn write_carrier_document_upload_audit(
     carrier_id: Uuid,
     document_id: Uuid,
     upload: &NormalizedCarrierDocumentUpload,
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_document_upload_audit_event(
+        carrier_audit_enrich(
+            carrier_document_upload_audit_event(
+                actor,
+                company_name,
+                carrier_id,
+                document_id,
+                upload,
+                correlation_id,
+            ),
             actor,
             company_name,
-            carrier_id,
-            document_id,
-            upload,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -15007,11 +15193,17 @@ async fn write_carrier_lane_create_audit(
     company_name: &str,
     carrier_id: Uuid,
     lane: &CarrierLaneRecord,
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_lane_create_audit_event(actor, company_name, carrier_id, lane, correlation_id),
+        carrier_audit_enrich(
+            carrier_lane_create_audit_event(actor, company_name, carrier_id, lane, correlation_id),
+            actor,
+            company_name,
+            idempotency_key,
+        ),
     )
     .await
 }
@@ -15066,18 +15258,24 @@ async fn write_carrier_lane_update_audit(
     before: &CarrierLaneRecord,
     after: &CarrierLaneRecord,
     changes: &[CarrierLaneFieldChange],
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_lane_update_audit_event(
+        carrier_audit_enrich(
+            carrier_lane_update_audit_event(
+                actor,
+                company_name,
+                carrier_id,
+                before,
+                after,
+                changes,
+                correlation_id,
+            ),
             actor,
             company_name,
-            carrier_id,
-            before,
-            after,
-            changes,
-            correlation_id,
+            idempotency_key,
         ),
     )
     .await
@@ -15998,11 +16196,17 @@ async fn write_carrier_update_audit(
     before: &CarrierRecord,
     after: &CarrierRecord,
     changes: &[CarrierFieldChange],
+    idempotency_key: Option<&str>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        carrier_update_audit_event(actor, company_name, before, after, changes, correlation_id),
+        carrier_audit_enrich(
+            carrier_update_audit_event(actor, company_name, before, after, changes, correlation_id),
+            actor,
+            company_name,
+            idempotency_key,
+        ),
     )
     .await
 }
@@ -18716,6 +18920,319 @@ mod tests {
 
         request.mc_number = Some(" MC-123456 ".to_string());
         assert!(validate_carrier_create_request(&request).is_ok());
+    }
+
+    #[test]
+    fn carrier_validation_errors_are_stable_across_backend_frontend_and_docs() {
+        let source = include_str!("carriers.rs");
+        let frontend = include_str!("../../../frontend/src/pages/carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in carrier_validation_errors() {
+            assert!(
+                source.contains(expected),
+                "missing carrier validation backend token {expected}"
+            );
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier validation route doc token {expected}"
+            );
+        }
+
+        for expected in [
+            "missing_carrier_legal_name",
+            "invalid_carrier_status",
+            "duplicate_carrier_mc_number",
+            "duplicate_carrier_dot_number",
+            "carrier_contact_name_required",
+            "invalid_carrier_contact_email",
+            "invalid_carrier_contact_role",
+            "invalid_carrier_compliance_state",
+            "invalid_carrier_insurance_state",
+            "invalid_carrier_insurance_policy_type",
+            "invalid_carrier_lane_type",
+            "invalid_carrier_equipment_profile",
+            "carrier_status_blocked",
+            "forbidden",
+            "not_found",
+        ] {
+            assert!(
+                frontend.contains(expected),
+                "missing carrier validation frontend token {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_validation_negative_cases_cover_required_error_classes() {
+        let missing_name = CarrierCreateRequest {
+            legal_name: Some(" ".to_string()),
+            status: Some("active".to_string()),
+            owner: Some("Ops".to_string()),
+            carrier_type: Some("motor carrier".to_string()),
+            dispatch_contact: Some("dispatch@saber.test".to_string()),
+            mc_number: Some("123456".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_carrier_create_request(&missing_name).unwrap_err(),
+            "missing_carrier_legal_name"
+        );
+
+        let invalid_status = CarrierCreateRequest {
+            legal_name: Some("Blue Line".to_string()),
+            status: Some("carrier jail".to_string()),
+            owner: Some("Ops".to_string()),
+            carrier_type: Some("motor carrier".to_string()),
+            dispatch_contact: Some("dispatch@saber.test".to_string()),
+            mc_number: Some("123456".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_carrier_create_request(&invalid_status).unwrap_err(),
+            "invalid_carrier_status"
+        );
+
+        let invalid_equipment = CarrierCreateRequest {
+            legal_name: Some("Blue Line".to_string()),
+            status: Some("active".to_string()),
+            owner: Some("Ops".to_string()),
+            carrier_type: Some("motor carrier".to_string()),
+            dispatch_contact: Some("dispatch@saber.test".to_string()),
+            mc_number: Some("123456".to_string()),
+            equipment_profile: vec!["rocket trailer".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_carrier_create_request(&invalid_equipment).unwrap_err(),
+            "invalid_carrier_equipment_profile"
+        );
+
+        let invalid_contact = CarrierContactCreateRequest {
+            name: Some("Dispatch".to_string()),
+            role: Some("driver".to_string()),
+            email: Some("dispatch@saber.test".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_carrier_contact_create_request(&invalid_contact).unwrap_err(),
+            "invalid_carrier_contact_role"
+        );
+
+        let invalid_compliance = CarrierComplianceUpdateRequest {
+            compliance_state: Some("maybe".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_carrier_compliance_update_request(&invalid_compliance).unwrap_err(),
+            "invalid_carrier_compliance_state"
+        );
+
+        let invalid_insurance_state = CarrierComplianceUpdateRequest {
+            cargo_insurance: Some("almost".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_carrier_compliance_update_request(&invalid_insurance_state).unwrap_err(),
+            "invalid_carrier_insurance_state"
+        );
+
+        let invalid_policy = CarrierInsuranceVerificationRequest {
+            policies: vec![CarrierInsurancePolicyInput {
+                policy_type: Some("mystery".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_carrier_insurance_verification_request(&invalid_policy).unwrap_err(),
+            "invalid_carrier_insurance_policy_type"
+        );
+
+        let invalid_lane = CarrierLaneCreateRequest {
+            lane_type: Some("maybe".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_carrier_lane_create_request(&invalid_lane).unwrap_err(),
+            "invalid_carrier_lane_type"
+        );
+
+        assert!(carrier_status_blocks_dispatch("blocked"));
+        assert!(carrier_assignment_eligibility_decision(
+            &CarrierRecord {
+                status: "blocked".to_string(),
+                approval_state: Some("approved".to_string()),
+                insurance_state: Some("clear".to_string()),
+                authority_state: Some("active".to_string()),
+                compliance_state: Some("eligible".to_string()),
+                setup_state: Some("complete".to_string()),
+                ..carrier_test_record()
+            },
+            &CarrierAssignmentEligibilityRequest::default(),
+        )
+        .blockers
+        .contains(&"carrier_status_blocked".to_string()));
+
+        let read_only = AuthUser {
+            id: Uuid::from_u128(812),
+            email: "readonly@saber.test".to_string(),
+            display_name: "Read Only".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        assert!(!carrier_permission_allowed(
+            &read_only,
+            CARRIER_PERMISSION_CREATE
+        ));
+
+        for expected in [
+            "duplicate_carrier_mc_number",
+            "duplicate_carrier_dot_number",
+            "where company_name = $1",
+            "api_error(StatusCode::NOT_FOUND, \"not_found\")",
+        ] {
+            assert!(
+                include_str!("carriers.rs").contains(expected),
+                "missing database-backed validation contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn carrier_audit_enrichment_adds_actor_idempotency_correlation_and_timestamp() {
+        let user = AuthUser {
+            id: Uuid::from_u128(8801),
+            email: "audit@saber.test".to_string(),
+            display_name: "Audit".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let event = SearchAuditEvent::new(
+            Some(user.id),
+            None,
+            "carriers",
+            json!({
+                "carrier_id": Uuid::from_u128(8802),
+                "tax_id": "12-3456789",
+                "banking_profile": "routing 123 account 456",
+            }),
+            1,
+            0,
+        )
+        .for_company(Some("Saber Logistics"))
+        .with_route("PATCH /api/carriers/:id")
+        .with_operation("carrier_update")
+        .with_record(
+            Some("carrier"),
+            Some("00000000-0000-0000-0000-000000002262"),
+        )
+        .with_correlation_id(Some("corr-audit-1"));
+
+        let enriched =
+            carrier_audit_enrich(event, &user, "Saber Logistics", Some("carrier-audit-key-1"));
+
+        assert_eq!(enriched.filters["actor_id"], json!(user.id));
+        assert_eq!(enriched.filters["actor_email"], "audit@saber.test");
+        assert_eq!(enriched.filters["company"], "Saber Logistics");
+        assert_eq!(enriched.filters["route"], "PATCH /api/carriers/:id");
+        assert_eq!(enriched.filters["operation"], "carrier_update");
+        assert_eq!(enriched.filters["result_type"], "carrier");
+        assert_eq!(
+            enriched.filters["record_id"],
+            "00000000-0000-0000-0000-000000002262"
+        );
+        assert_eq!(enriched.filters["correlation_id"], "corr-audit-1");
+        assert_eq!(enriched.filters["idempotency_key"], "carrier-audit-key-1");
+        assert!(enriched
+            .filters
+            .get("audit_timestamp_utc")
+            .and_then(|value| value.as_str())
+            .is_some_and(|value| value.ends_with('Z') || value.contains("+00:00")));
+        assert_eq!(enriched.filters["tax_id"], "[redacted]");
+        assert_eq!(enriched.filters["banking_profile"], "[redacted]");
+    }
+
+    #[test]
+    fn carrier_mutation_audit_contract_covers_routes_idempotency_and_redaction() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "fn carrier_audit_enrich(",
+            "\"actor_id\"",
+            "\"actor_email\"",
+            "\"company\"",
+            "\"route\"",
+            "\"operation\"",
+            "\"record_id\"",
+            "\"correlation_id\"",
+            "\"idempotency_key\"",
+            "\"audit_timestamp_utc\"",
+            "SearchAuditEvent::new(",
+            "write_search_audit(",
+            "carrier_create_audit_event",
+            "carrier_update_audit_event",
+            "carrier_contact_create_audit_event",
+            "carrier_contact_update_audit_event",
+            "carrier_compliance_update_audit_event",
+            "carrier_insurance_verification_audit_event",
+            "carrier_authority_verification_audit_event",
+            "carrier_document_upload_audit_event",
+            "carrier_lane_create_audit_event",
+            "carrier_lane_update_audit_event",
+            "carrier_packet_update_audit_event",
+            "carrier_onboarding_action_audit_event",
+            "carrier_approval_audit_event",
+            "carrier_block_audit_event",
+            "carrier_restore_audit_event",
+            "carrier_task_create_audit",
+            "carrier_claims_incidents_audit_event",
+            "carrier_rates_update",
+            "carrier_import_audit_event",
+            "sanitize_audit_value",
+            "is_sensitive_text",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing carrier audit source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Carrier audit events",
+            "GET /api/carriers",
+            "POST /api/carriers",
+            "PATCH /api/carriers/:id",
+            "POST /api/carriers/import",
+            "POST /api/carriers/:id/contacts",
+            "PATCH /api/carriers/:id/contacts/:contact_id",
+            "PUT /api/carriers/:id/compliance",
+            "PUT /api/carriers/:id/insurance",
+            "PUT /api/carriers/:id/authority",
+            "POST /api/carriers/:id/documents",
+            "POST /api/carriers/:id/lanes",
+            "PATCH /api/carriers/:id/lanes/:lane_id",
+            "PUT /api/carriers/:id/packet",
+            "POST /api/carriers/:id/onboarding/actions",
+            "POST /api/carriers/:id/approval",
+            "POST /api/carriers/:id/block",
+            "POST /api/carriers/:id/block/restore",
+            "POST /api/carriers/:id/restore",
+            "POST /api/carriers/:id/tasks",
+            "POST /api/carriers/:id/duplicate-review",
+            "POST /api/carriers/:id/merge",
+            "PUT /api/carriers/:id/claims-incidents",
+            "PUT /api/carriers/:id/rates",
+            "idempotency_key",
+            "audit_timestamp_utc",
+            "redact sensitive",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing carrier audit route doc {expected}"
+            );
+        }
     }
 
     #[test]

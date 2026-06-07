@@ -632,6 +632,75 @@ struct ShipperApiError {
     request_id: Option<String>,
 }
 
+const SHIPPER_VALIDATION_ERROR_CODES: &[&str] = &[
+    "missing_shipper_name",
+    "invalid_shipper_type",
+    "invalid_shipper_status",
+    "duplicate_shipper_name",
+    "invalid_linked_customer",
+    "linked_customer_not_found",
+    "missing_shipper_pickup_location",
+    "invalid_shipper_location_role",
+    "linked_location_not_found",
+    "invalid_shipper_contact_email",
+    "invalid_shipper_contact_phone",
+    "invalid_shipper_contact_method",
+    "shipper_contact_channel_required",
+    "invalid_shipper_pickup_rule_time",
+    "invalid_shipper_pickup_rule_window",
+    "invalid_shipper_access_dock_count",
+    "invalid_shipper_geofence_state",
+    "invalid_shipper_commodity_hazmat_state",
+    "invalid_shipper_commodity_packaging_type",
+    "invalid_shipper_commodity_temperature_range",
+    "invalid_shipper_document_id",
+    "invalid_shipper_document_type",
+    "invalid_shipper_load_default_mode",
+    "invalid_shipper_load_default_customer_id",
+    "invalid_shipper_load_default_pickup_contact_id",
+    "shipper_block_active",
+    "forbidden",
+    "shipper_cross_company_forbidden",
+];
+
+fn shipper_validation_error_message(code: &str) -> &'static str {
+    match code {
+        "missing_shipper_name" => "Shipper name is required.",
+        "invalid_shipper_type" => "Choose a valid Shipper type.",
+        "invalid_shipper_status" => "Choose a valid Shipper status.",
+        "duplicate_shipper_name" => "A Shipper with this name already exists.",
+        "invalid_linked_customer" | "linked_customer_not_found" => {
+            "Choose a valid linked customer."
+        }
+        "missing_shipper_pickup_location" | "linked_location_not_found" => {
+            "Choose a valid pickup location."
+        }
+        "invalid_shipper_contact_email"
+        | "invalid_shipper_contact_phone"
+        | "invalid_shipper_contact_method"
+        | "shipper_contact_channel_required" => "Enter a valid Shipper contact.",
+        "invalid_shipper_pickup_rule_time" | "invalid_shipper_pickup_rule_window" => {
+            "Enter valid pickup rules."
+        }
+        "invalid_shipper_access_dock_count" | "invalid_shipper_geofence_state" => {
+            "Enter valid access rules."
+        }
+        "invalid_shipper_commodity_hazmat_state"
+        | "invalid_shipper_commodity_packaging_type"
+        | "invalid_shipper_commodity_temperature_range" => "Enter valid commodity rules.",
+        "invalid_shipper_document_id" | "invalid_shipper_document_type" => {
+            "Choose valid document requirements."
+        }
+        "invalid_shipper_load_default_mode"
+        | "invalid_shipper_load_default_customer_id"
+        | "invalid_shipper_load_default_pickup_contact_id" => "Enter valid load defaults.",
+        "shipper_block_active" => "Shipper is blocked.",
+        "forbidden" => "Not permitted.",
+        "shipper_cross_company_forbidden" => "Shipper belongs to another company.",
+        _ => "Shipper request could not be processed.",
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct ShipperSessionResponse {
     user: Option<ShipperSessionUser>,
@@ -2920,6 +2989,41 @@ mod tests {
         .unwrap();
         assert_eq!(activity.actor_email, None);
         assert_eq!(activity.metadata["source"], "test");
+    }
+
+    #[test]
+    fn shipper_validation_errors_are_shared_with_backend_contract() {
+        for expected in [
+            "missing_shipper_name",
+            "invalid_shipper_type",
+            "invalid_shipper_status",
+            "duplicate_shipper_name",
+            "invalid_linked_customer",
+            "missing_shipper_pickup_location",
+            "invalid_shipper_contact_email",
+            "invalid_shipper_pickup_rule_time",
+            "invalid_shipper_access_dock_count",
+            "invalid_shipper_commodity_hazmat_state",
+            "invalid_shipper_document_type",
+            "invalid_shipper_load_default_mode",
+            "shipper_block_active",
+            "forbidden",
+            "shipper_cross_company_forbidden",
+        ] {
+            assert!(
+                SHIPPER_VALIDATION_ERROR_CODES.contains(&expected),
+                "missing frontend Shipper validation code {expected}"
+            );
+        }
+
+        assert_eq!(
+            shipper_validation_error_message("missing_shipper_name"),
+            "Shipper name is required."
+        );
+        assert_eq!(
+            shipper_validation_error_message("shipper_cross_company_forbidden"),
+            "Shipper belongs to another company."
+        );
     }
 
     #[test]

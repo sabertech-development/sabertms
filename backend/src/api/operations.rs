@@ -2860,7 +2860,8 @@ async fn operations_command_center_from_db(
 ) -> Result<OperationsCommandCenterResponse, sqlx::Error> {
     let saved_preferences = operations_preferences_from_db(db, company_name, user.id).await?;
     let visibility = operations_visibility_contract_for_user(user);
-    let filters = normalize_command_center_filters(query, &saved_preferences);
+    let mut filters = normalize_command_center_filters(query, &saved_preferences);
+    apply_command_center_user_aliases(&mut filters, user);
     let fetch_limit = (filters.limit + filters.cursor + 75).clamp(75, 250);
     let mut rows = Vec::new();
 
@@ -5011,6 +5012,24 @@ fn operations_search_is_too_broad(filters: &OperationsCommandCenterFilters) -> b
         && filters.assignment_source.is_none()
         && filters.blocked_state.is_none()
         && filters.unresolved_blockers != Some(true)
+}
+
+fn apply_command_center_user_aliases(
+    filters: &mut OperationsCommandCenterFilters,
+    user: &AuthUser,
+) {
+    if filters.owner.as_deref() != Some("me") {
+        return;
+    }
+
+    let owner = user
+        .display_name
+        .trim()
+        .to_lowercase()
+        .is_empty()
+        .then(|| user.email.trim().to_lowercase())
+        .unwrap_or_else(|| user.display_name.trim().to_lowercase());
+    filters.owner = (!owner.is_empty()).then_some(owner);
 }
 
 fn operations_filter_item(
@@ -10647,7 +10666,7 @@ mod tests {
     #[test]
     fn command_center_ownership_filters_normalize_and_narrow_searches() {
         let saved_preferences = OperationsUserPreferences::default();
-        let filters = normalize_command_center_filters(
+        let mut filters = normalize_command_center_filters(
             OperationsCommandCenterQuery {
                 q: Some("x".to_string()),
                 responsible_role: Some(" DISPATCHER ".to_string()),
@@ -10671,6 +10690,19 @@ mod tests {
         assert_eq!(filters.sort, "owner_asc");
         assert_eq!(filters.cursor, 25);
         assert!(!operations_search_is_too_broad(&filters));
+
+        filters.owner = Some("me".to_string());
+        apply_command_center_user_aliases(
+            &mut filters,
+            &AuthUser {
+                id: uuid::Uuid::nil(),
+                email: "operator@saber.test".to_string(),
+                display_name: "Dispatcher One".to_string(),
+                company_name: Some("XYZ XPRESS LTD".to_string()),
+                permissions: vec!["search.read".to_string()],
+            },
+        );
+        assert_eq!(filters.owner.as_deref(), Some("dispatcher one"));
     }
 
     #[test]

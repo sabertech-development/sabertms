@@ -61539,6 +61539,165 @@ mod tests {
     }
 
     #[test]
+    fn loads_workspace_completion_contract_is_documented_and_ui_backed() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let frontend = include_str!("../../../frontend/src/pages/loads.rs");
+
+        for route in [
+            "GET   /api/loadboard/loads",
+            "POST  /api/loadboard/loads",
+            "GET   /api/loadboard/loads/:id",
+            "PATCH /api/loadboard/loads/:id/status",
+            "GET   /api/loadboard/loads/:id/events?category={all|status|assignment|document|tracking|accounting|stloads|user_action}",
+            "GET   /api/loadboard/loads/export",
+            "GET   /api/loadboard/search?q={query}&limit={limit}",
+            "GET   /api/loadboard/loads/:id/documents",
+            "POST  /api/loadboard/loads/:id/documents",
+            "PATCH /api/loadboard/loads/:id/documents/:document_id",
+            "DELETE /api/loadboard/loads/:id/documents/:document_id",
+            "GET   /api/loadboard/loads/tenders",
+            "GET   /api/loadboard/loads/requirements",
+            "PUT   /api/loadboard/loads/requirements",
+            "GET   /api/loadboard/loads/:id/accounting",
+            "GET   /api/loadboard/loads/:id/tracking",
+            "GET   /api/loadboard/loads/:id/stloads",
+            "GET   /api/loadboard/loads/:id/notes",
+            "GET   /api/loadboard/loads/:id/attachments",
+            "GET   /api/loadboard/loads/:id/rate-confirmation",
+            "GET   /api/loadboard/loads/notifications",
+            "GET   /api/loadboard/loads/notifications/preferences",
+            "PUT   /api/loadboard/loads/notifications/preferences",
+            "GET   /api/loadboard/loads/service-level",
+            "GET   /api/loadboard/loads/feature-flags",
+            "PUT   /api/loadboard/loads/feature-flags",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Loads workspace route documentation for {route}"
+            );
+        }
+
+        for requirement in [
+            "Loads workspace completion contract",
+            "loads table with filters, saved views, search, sorting, pagination, export, bulk actions, selected load inspector, and no fake rows",
+            "Overview, Stops, Rates, Carrier Assignment, Documents, Messages, Tasks, Accounting, Tracking, Loadboard, Events, and Audit",
+            "partial failure without blanking usable load rows",
+            "stale, unavailable, permission restricted, and not configured",
+            "Related records deep-link to Tracking, Documents, Tasks, Accounting, Load Boards, Messages, and EDI / Tenders",
+            "Accounting, tracking, documents, messages, tasks, STLoads, and audit sections are separately degradable",
+            "company-scoped feature flags",
+            "redacted audited exports",
+        ] {
+            assert!(
+                route_docs.contains(requirement),
+                "missing Loads workspace requirement documentation for {requirement}"
+            );
+        }
+
+        for ui_contract in [
+            "LOADS_DATA_ROUTE",
+            "LOADS_EXPORT_ROUTE",
+            "LOADS_PREFERENCES_ROUTE",
+            "LOADS_COMMAND_CONTROLS",
+            "LOADS_FRONTEND_CONTRACT_AREAS",
+            "loads_data_url(&filters)",
+            "loads_export_url(&filters)",
+            "load_inspector_section_titles()",
+            "load_bulk_actions_build_routes_and_partial_feedback",
+            "load_partial_section_errors_preserve_selection_and_mark_only_failed_sections",
+            "load_refresh_failure_keeps_rows_and_marks_table_and_inspector_stale",
+            "load_feature_degradation_policy",
+            "builtin_load_saved_filters",
+            "LoadDetailPage",
+        ] {
+            assert!(
+                frontend.contains(ui_contract),
+                "missing Loads frontend contract for {ui_contract}"
+            );
+        }
+    }
+
+    #[test]
+    fn new_load_completion_contract_is_documented_and_ui_backed() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let frontend = include_str!("../../../frontend/src/pages/loads.rs");
+
+        for route in [
+            "Browser route: /loads/new",
+            "Session route: GET /api/auth/session",
+            "POST /api/loadboard/loads",
+            "POST /api/loadboard/loads/import/validate",
+            "GET /api/loadboard/loads/requirements",
+            "PUT /api/loadboard/loads/requirements",
+            "GET /api/loadboard/loads/templates",
+            "POST /api/loadboard/loads/templates/:template_id/create-load",
+            "GET /api/loadboard/loads/tenders",
+            "POST /api/loadboard/loads/tenders/:tender_id/accept",
+            "POST /api/loadboard/loads/tenders/:tender_id/create-load",
+            "GET /api/carriers?q={query}&limit={limit}",
+            "GET /api/customers/:id",
+            "GET /api/locations?q={query}&limit={limit}",
+            "GET /api/contacts/:id",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/loads/:id/documents",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing New Load route documentation for {route}"
+            );
+        }
+
+        for requirement in [
+            "New Load completion contract",
+            "Customer, Shipper/origin, Consignee/destination, Stops, Equipment, Commodity, Freight Details, Pickup and Delivery Windows, Carrier Assignment, Rate/Financials, Documents Required, Requirements, Accessorials, Tender Import/Validation, STLoads Readiness Review, Review and Submit",
+            "dirty-state protection, validation-only mode, duplicate load number warning, section blockers, submit success route to load detail, submit failure states with field-level operator-safe errors",
+            "BOL, rate confirmation, customer packet, carrier packet, labels, and accessorial evidence are generated from the form",
+            "created loads stay local to Saber until explicit STLoads push/queue",
+            "browser never writes directly to STLoads",
+            "carrier assignment rejects blocked or ineligible carriers",
+            "company scope, duplicates, party data, schedule, equipment, financial permission, documents, and carrier rules",
+        ] {
+            assert!(
+                route_docs.contains(requirement),
+                "missing New Load requirement documentation for {requirement}"
+            );
+        }
+
+        for ui_contract in [
+            "NEW_LOAD_BROWSER_ROUTE",
+            "NEW_LOAD_CREATE_ROUTE",
+            "NEW_LOAD_IMPORT_VALIDATE_ROUTE",
+            "NEW_LOAD_TEMPLATE_LIST_ROUTE",
+            "NEW_LOAD_TEMPLATE_CREATE_CONTRACT",
+            "NEW_LOAD_TENDER_LIST_ROUTE",
+            "NEW_LOAD_TENDER_ACCEPT_CONTRACT",
+            "NEW_LOAD_TENDER_REJECT_CONTRACT",
+            "NEW_LOAD_REQUIREMENTS_ROUTE",
+            "NEW_LOAD_DOCUMENTS_ATTACH_CONTRACT",
+            "NEW_LOAD_CSRF_HEADER",
+            "NEW_LOAD_IDEMPOTENCY_HEADER",
+            "new_load_workspace_sections",
+            "new_load_validation_only_plan",
+            "new_load_create_submission_plan",
+            "new_load_success_route_target",
+            "new_load_failure_message",
+            "new_load_discard_draft",
+            "new_load_template_create_plan",
+            "new_load_tender_decision_plan",
+            "new_load_carrier_assignment_errors",
+            "new_load_generated_document_rows",
+            "new_load_generated_document_export_action",
+            "new_load_generated_document_audit_event",
+        ] {
+            assert!(
+                frontend.contains(ui_contract),
+                "missing New Load frontend contract for {ui_contract}"
+            );
+        }
+    }
+
+    #[test]
     fn load_accessorial_workflow_is_event_backed_route_owned_and_documented() {
         let source = include_str!("loadboard.rs");
 

@@ -377,6 +377,58 @@ pub struct LocationAddressCorrectionResponse {
 pub struct LocationDetailResponse {
     pub location: LocationRecord,
     pub geocode: serde_json::Value,
+    pub contacts: Vec<LocationContactRecord>,
+    pub hours: Option<LocationHoursRecord>,
+    pub hours_setup_blockers: Vec<&'static str>,
+    pub calendar: Option<LocationCalendarRecord>,
+    pub calendar_setup_blockers: Vec<&'static str>,
+    pub appointment_rules: Option<LocationAppointmentRulesRecord>,
+    pub appointment_setup_blockers: Vec<&'static str>,
+    pub access_rules: Option<LocationAccessRulesRecord>,
+    pub access_setup_blockers: Vec<&'static str>,
+    pub geofence: Option<LocationGeofenceRecord>,
+    pub customers: Vec<LocationCustomerLinkRecord>,
+    pub carriers: Vec<LocationCarrierLinkRecord>,
+    pub load_history: Vec<LocationLoadHistoryRecord>,
+    pub open_loads: Vec<LocationOpenLoadRecord>,
+    pub documents: Vec<LocationDocumentRecord>,
+    pub risk_summary: LocationRiskFlagsResponse,
+    pub data_quality: LocationDataQualityResponse,
+    pub audit_summary: LocationAuditSummaryResponse,
+    pub permissions: LocationDetailPermissions,
+    pub section_limits: serde_json::Value,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationDetailPermissions {
+    pub can_read: bool,
+    pub can_update: bool,
+    pub can_manage_contacts: bool,
+    pub can_manage_hours: bool,
+    pub can_manage_calendar: bool,
+    pub can_manage_appointments: bool,
+    pub can_manage_access: bool,
+    pub can_manage_geofence: bool,
+    pub can_manage_documents: bool,
+    pub can_view_restricted_instructions: bool,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, PartialEq)]
+pub struct LocationAuditSummaryRecord {
+    pub id: Uuid,
+    pub route: String,
+    pub operation: String,
+    pub result_type: Option<String>,
+    pub record_id: Option<String>,
+    pub actor_user_id: Option<Uuid>,
+    pub correlation_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocationAuditSummaryResponse {
+    pub events: Vec<LocationAuditSummaryRecord>,
+    pub limit: i64,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -7457,7 +7509,7 @@ async fn list_locations(
                 next_cursor,
                 limit: normalized.limit,
                 cursor: normalized.cursor,
-                sort: normalized.sort,
+                sort: normalized.sort.clone(),
                 filters: normalized.filters_json(),
             })
             .into_response()
@@ -7493,18 +7545,7 @@ async fn get_location(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    let location = match sqlx::query_as::<_, LocationRecord>(
-        r#"
-        select id, name, city, state, postal_code, country, created_at, updated_at
-        from locations
-        where id = $1 and company_name = $2
-        "#,
-    )
-    .bind(id)
-    .bind(company_name)
-    .fetch_optional(db)
-    .await
-    {
+    let location = match fetch_location_for_company(db, id, company_name).await {
         Ok(Some(record)) => record,
         Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
@@ -7515,9 +7556,261 @@ async fn get_location(
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "location_query_failed"),
     };
 
+    let can_manage_contacts = location_has_permission(&user, LOCATIONS_CONTACT);
+    let can_manage_hours = location_has_permission(&user, LOCATIONS_HOURS);
+    let can_manage_appointments = location_has_permission(&user, LOCATIONS_APPOINTMENT);
+    let can_manage_access = location_has_permission(&user, LOCATIONS_ACCESS);
+    let can_manage_geofence = location_has_permission(&user, LOCATIONS_GEOFENCE);
+    let can_manage_documents = location_documents_allowed(&user);
+    let can_view_restricted_instructions = location_restricted_instructions_allowed(&user);
+
+    let contacts = if can_manage_contacts {
+        match fetch_location_contacts_limited(db, company_name, id, 25).await {
+            Ok(contacts) => contacts,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_detail_query_failed",
+                )
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    let hours = if can_manage_hours {
+        match fetch_location_hours_for_company(db, company_name, id).await {
+            Ok(row) => row.map(location_hours_record_from_row),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_detail_query_failed",
+                )
+            }
+        }
+    } else {
+        None
+    };
+    let hours_setup_blockers = location_hours_setup_blockers(hours.as_ref());
+
+    let calendar = if can_manage_hours {
+        match fetch_location_calendar_for_company(db, company_name, id).await {
+            Ok(row) => row.map(location_calendar_record_from_row),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_detail_query_failed",
+                )
+            }
+        }
+    } else {
+        None
+    };
+    let calendar_setup_blockers = location_calendar_setup_blockers(calendar.as_ref());
+
+    let appointment_rules = if can_manage_appointments {
+        match fetch_location_appointment_rules_for_company(db, company_name, id).await {
+            Ok(row) => row
+                .map(location_appointment_rules_record_from_row)
+                .map(|rules| location_appointment_rules_response_record(&rules, &user)),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_detail_query_failed",
+                )
+            }
+        }
+    } else {
+        None
+    };
+    let appointment_setup_blockers =
+        location_appointment_rule_setup_blockers(appointment_rules.as_ref());
+
+    let access_rules = if can_manage_access {
+        match fetch_location_access_rules_for_company(db, company_name, id).await {
+            Ok(row) => row.map(location_access_rules_record_from_row),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_detail_query_failed",
+                )
+            }
+        }
+    } else {
+        None
+    };
+    let access_setup_blockers = location_access_rule_setup_blockers(access_rules.as_ref());
+
+    let geofence = if can_manage_geofence {
+        match fetch_location_geofence_for_company(db, company_name, id).await {
+            Ok(geofence) => geofence,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_detail_query_failed",
+                )
+            }
+        }
+    } else {
+        None
+    };
+
+    let customers = match fetch_location_customer_links(db, company_name, id).await {
+        Ok(mut customers) => {
+            customers.truncate(100);
+            customers
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_detail_query_failed",
+            )
+        }
+    };
+
+    let carriers = match fetch_location_carrier_links(db, company_name, id).await {
+        Ok(mut carriers) => {
+            carriers.truncate(100);
+            carriers
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_detail_query_failed",
+            )
+        }
+    };
+
+    let load_history = match fetch_location_load_history(db, company_name, id, 10).await {
+        Ok(load_history) => load_history,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_detail_query_failed",
+            )
+        }
+    };
+
+    let open_loads = match fetch_location_open_loads(db, company_name, id, None, 10).await {
+        Ok(open_loads) => open_loads,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_detail_query_failed",
+            )
+        }
+    };
+
+    let documents = if can_manage_documents {
+        match fetch_location_documents(db, company_name, id).await {
+            Ok(mut documents) => {
+                documents.truncate(25);
+                documents
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_detail_query_failed",
+                )
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    let risk_summary = match fetch_location_risk_flag_inputs(db, company_name, id).await {
+        Ok(Some((location_name, inputs))) => {
+            let risk_flags = location_risk_flags_from_inputs(id, &inputs);
+            LocationRiskFlagsResponse {
+                location_id: id,
+                location_name,
+                risk_score: location_risk_score(&risk_flags),
+                detention_risk: location_detention_risk_label(&inputs),
+                table_route: "/locations".to_string(),
+                inspector_route: format!("/locations/{id}"),
+                risk_flags,
+            }
+        }
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_detail_query_failed",
+            )
+        }
+    };
+
+    let data_quality = match fetch_location_data_quality_inputs(db, company_name, id).await {
+        Ok(Some((location_name, inputs))) => {
+            let issues = location_data_quality_issues_from_inputs(id, &inputs);
+            LocationDataQualityResponse {
+                location_id: id,
+                location_name,
+                issue_count: issues.len(),
+                issues,
+            }
+        }
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_detail_query_failed",
+            )
+        }
+    };
+
+    let audit_summary = match fetch_location_audit_summary(db, company_name, id, 10).await {
+        Ok(events) => LocationAuditSummaryResponse { events, limit: 10 },
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "location_detail_query_failed",
+            )
+        }
+    };
+
     Json(LocationDetailResponse {
         location,
         geocode: location_geocode_response(&geocode, &user),
+        contacts,
+        hours,
+        hours_setup_blockers,
+        calendar,
+        calendar_setup_blockers,
+        appointment_rules,
+        appointment_setup_blockers,
+        access_rules,
+        access_setup_blockers,
+        geofence,
+        customers,
+        carriers,
+        load_history,
+        open_loads,
+        documents,
+        risk_summary,
+        data_quality,
+        audit_summary,
+        permissions: LocationDetailPermissions {
+            can_read: true,
+            can_update: location_has_permission(&user, LOCATIONS_UPDATE),
+            can_manage_contacts,
+            can_manage_hours,
+            can_manage_calendar: can_manage_hours,
+            can_manage_appointments,
+            can_manage_access,
+            can_manage_geofence,
+            can_manage_documents,
+            can_view_restricted_instructions,
+        },
+        section_limits: json!({
+            "contacts": 25,
+            "customers": 100,
+            "carriers": 100,
+            "load_history": 10,
+            "open_loads": 10,
+            "documents": 25,
+            "audit_summary": 10,
+        }),
     })
     .into_response()
 }
@@ -7537,6 +7830,76 @@ async fn fetch_location_for_company(
     .bind(id)
     .bind(company_name)
     .fetch_optional(db)
+    .await
+}
+
+async fn fetch_location_contacts_limited(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    limit: i64,
+) -> Result<Vec<LocationContactRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationContactRecord>(
+        r#"
+        select id,
+               entity_id,
+               name,
+               email,
+               phone,
+               role,
+               preferred_communication_method,
+               active,
+               do_not_contact,
+               created_at,
+               updated_at
+        from contacts
+        where company_name = $1
+          and entity_type = 'location'
+          and entity_id = $2
+        order by active desc, do_not_contact asc, lower(name), created_at desc, id
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(limit.clamp(1, 25))
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_location_audit_summary(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    limit: i64,
+) -> Result<Vec<LocationAuditSummaryRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationAuditSummaryRecord>(
+        r#"
+        select id,
+               route,
+               operation,
+               result_type,
+               record_id,
+               user_id as actor_user_id,
+               correlation_id,
+               created_at
+        from search_audit_log
+        where company_name = $1
+          and scope = 'locations'
+          and (
+              record_id = $2::text
+              or filters->>'location_id' = $2::text
+              or filters->>'id' = $2::text
+              or filters->>'result_id' = $2::text
+          )
+        order by created_at desc, id desc
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(limit.clamp(1, 10))
+    .fetch_all(db)
     .await
 }
 
@@ -8614,6 +8977,20 @@ fn location_hours_record_from_row(row: LocationHoursRow) -> LocationHoursRecord 
     }
 }
 
+fn location_hours_setup_blockers(hours: Option<&LocationHoursRecord>) -> Vec<&'static str> {
+    let Some(hours) = hours else {
+        return vec!["missing_location_hours"];
+    };
+    let mut blockers = Vec::new();
+    if hours.timezone.is_none() {
+        blockers.push("missing_location_hours_timezone");
+    }
+    if hours.standard_business_hours == json!({}) && hours.shipping_hours == json!({}) {
+        blockers.push("missing_location_operating_hours");
+    }
+    blockers
+}
+
 fn location_hours_project_update(
     before: &LocationHoursRecord,
     update: &NormalizedLocationHoursUpdate,
@@ -8730,6 +9107,19 @@ fn location_calendar_project_update(
 
 fn location_calendar_linked_workflows() -> Vec<&'static str> {
     vec!["appointments", "detention", "tracking", "tasks"]
+}
+
+fn location_calendar_setup_blockers(
+    calendar: Option<&LocationCalendarRecord>,
+) -> Vec<&'static str> {
+    let Some(calendar) = calendar else {
+        return vec!["missing_location_calendar"];
+    };
+    let mut blockers = Vec::new();
+    if calendar.timezone.is_none() {
+        blockers.push("missing_location_calendar_timezone");
+    }
+    blockers
 }
 
 async fn fetch_location_appointment_rules_for_company(
@@ -14201,7 +14591,7 @@ fn location_export_audit_event(
     query: &LocationExportQuery,
     correlation_id: Option<&str>,
 ) -> SearchAuditEvent {
-    SearchAuditEvent::new(
+    let mut event = SearchAuditEvent::new(
         Some(actor.id),
         None,
         "locations",
@@ -14222,7 +14612,11 @@ fn location_export_audit_event(
     .with_route("GET /api/locations/export")
     .with_operation("location_export")
     .with_record(Some("location_export"), None)
-    .with_correlation_id(correlation_id)
+    .with_correlation_id(correlation_id);
+    if let serde_json::Value::Object(filters) = &mut event.filters {
+        filters.insert("redacted_fields".to_string(), json!(redacted_fields));
+    }
+    event
 }
 
 fn location_export_active_filter_values(query: &LocationExportQuery) -> Vec<&'static str> {
@@ -17160,6 +17554,78 @@ mod tests {
 
         assert_eq!(record.city.as_deref(), Some("Dallas"));
         assert_eq!(record.country, "US");
+    }
+
+    #[test]
+    fn location_detail_route_hydrates_bounded_permissioned_sections() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "pub struct LocationDetailResponse",
+            "contacts: Vec<LocationContactRecord>",
+            "hours: Option<LocationHoursRecord>",
+            "calendar: Option<LocationCalendarRecord>",
+            "appointment_rules: Option<LocationAppointmentRulesRecord>",
+            "access_rules: Option<LocationAccessRulesRecord>",
+            "geofence: Option<LocationGeofenceRecord>",
+            "customers: Vec<LocationCustomerLinkRecord>",
+            "carriers: Vec<LocationCarrierLinkRecord>",
+            "load_history: Vec<LocationLoadHistoryRecord>",
+            "open_loads: Vec<LocationOpenLoadRecord>",
+            "documents: Vec<LocationDocumentRecord>",
+            "risk_summary: LocationRiskFlagsResponse",
+            "data_quality: LocationDataQualityResponse",
+            "audit_summary: LocationAuditSummaryResponse",
+            "permissions: LocationDetailPermissions",
+            "section_limits: serde_json::Value",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Location detail response section {expected}"
+            );
+        }
+
+        for expected in [
+            "fetch_location_for_company(db, id, company_name)",
+            "Ok(None) => return api_error(StatusCode::NOT_FOUND, \"not_found\")",
+            "fetch_location_contacts_limited(db, company_name, id, 25)",
+            "fetch_location_load_history(db, company_name, id, 10)",
+            "fetch_location_open_loads(db, company_name, id, None, 10)",
+            "documents.truncate(25)",
+            "fetch_location_audit_summary(db, company_name, id, 10)",
+            "location_detail_query_failed",
+            "location_has_permission(&user, LOCATIONS_CONTACT)",
+            "location_has_permission(&user, LOCATIONS_HOURS)",
+            "location_has_permission(&user, LOCATIONS_APPOINTMENT)",
+            "location_has_permission(&user, LOCATIONS_ACCESS)",
+            "location_has_permission(&user, LOCATIONS_GEOFENCE)",
+            "location_documents_allowed(&user)",
+            "location_restricted_instructions_allowed(&user)",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Location detail route behavior {expected}"
+            );
+        }
+
+        for expected in [
+            "GET /api/locations/:id",
+            "Hydrates profile, contacts, hours, calendar, appointment rules, access rules, geofence, linked customers, linked carriers, load history, open loads, documents, risk summary, data quality, and audit summary",
+            "contacts 25",
+            "load_history 10",
+            "open_loads 10",
+            "documents 25",
+            "audit_summary 10",
+            "missing, guessed, and cross-company ids return `not_found`",
+            "location_detail_query_failed",
+            "51",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing Location detail route doc {expected}"
+            );
+        }
     }
 
     #[test]

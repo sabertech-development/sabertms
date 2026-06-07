@@ -857,8 +857,8 @@ begin
 end $$;
 
 -- Rollback notes:
--- 1. This migration is additive. For a routine rollback, first export durable
---    audit and note evidence, then drop location_audit_events, location_notes,
+-- 1. This migration is additive. For a routine rollback, first export durable audit and note evidence,
+--    then drop location_audit_events, location_notes,
 --    location_geofence_events, and location_geofences if no later migration uses
 --    them.
 -- 2. Do not drop shared locations or contacts during routine rollback; they are
@@ -871,3 +871,5 @@ end $$;
 -- 4. Foreign keys are created as NOT VALID to avoid blocking rollout on legacy
 --    rows. Validate them after tenant cleanup with ALTER TABLE ... VALIDATE
 --    CONSTRAINT during a controlled maintenance window.
+--    Rollback operators must validate them after tenant cleanup before enabling
+--    stricter dependent Location workflows.

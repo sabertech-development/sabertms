@@ -44,6 +44,101 @@ const SHIPPER_CSRF_TOKEN: &str = "shippers.v1";
 const SHIPPER_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const SHIPPER_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
 const SHIPPER_IDEMPOTENCY_TTL_HOURS: i32 = 24;
+const SHIPPER_AUDIT_MUTATION_ROUTES: &[&str] = &[
+    "POST /api/shippers",
+    "POST /api/shippers/import",
+    "PATCH /api/shippers/:id",
+    "POST /api/shippers/:id/locations",
+    "PATCH /api/shippers/:id/locations/:location_id",
+    "PUT /api/shippers/:id/geofences",
+    "POST /api/shippers/:id/check-ins",
+    "PATCH /api/shippers/:id/check-ins/:check_in_id",
+    "POST /api/shippers/:id/block",
+    "POST /api/shippers/:id/block/restore",
+    "POST /api/shippers/:id/needs-review",
+    "POST /api/shippers/:id/needs-review/complete",
+    "POST /api/shippers/:id/archive",
+    "POST /api/shippers/:id/archive/restore",
+    "POST /api/shippers/:id/duplicate-review",
+    "POST /api/shippers/:id/merge",
+    "POST /api/shippers/:id/tasks",
+    "PUT /api/shippers/:id/pickup-rules",
+    "PUT /api/shippers/:id/appointment-rules",
+    "PUT /api/shippers/:id/access-rules",
+    "PUT /api/shippers/:id/restricted-instructions",
+    "PUT /api/shippers/:id/commodity-rules",
+    "PUT /api/shippers/:id/packaging-rules",
+    "PUT /api/shippers/:id/document-requirements",
+    "PUT /api/shippers/:id/documents",
+    "PUT /api/shippers/:id/load-defaults",
+    "PUT /api/shippers/:id/required-reference-rules",
+    "POST /api/shippers/:id/contacts",
+    "PATCH /api/shippers/:id/contacts/:contact_id",
+];
+const SHIPPER_VALIDATION_ERROR_CODES: &[&str] = &[
+    "missing_shipper_name",
+    "invalid_shipper_type",
+    "invalid_shipper_status",
+    "missing_shipper_status_reason",
+    "missing_shipper_owner",
+    "missing_shipper_primary_contact",
+    "duplicate_shipper_name",
+    "invalid_linked_customer",
+    "too_many_linked_customers",
+    "linked_customer_not_found",
+    "missing_shipper_pickup_location",
+    "shipper_location_facility_name_required",
+    "invalid_shipper_location_role",
+    "invalid_shipper_location_appointment_state",
+    "invalid_shipper_location_geofence_state",
+    "invalid_shipper_location_data_quality_state",
+    "linked_location_not_found",
+    "shipper_contact_name_required",
+    "shipper_contact_role_required",
+    "invalid_shipper_contact_method",
+    "invalid_shipper_contact_email",
+    "invalid_shipper_contact_phone",
+    "shipper_contact_channel_required",
+    "invalid_shipper_pickup_rule_time",
+    "invalid_shipper_pickup_rule_window",
+    "invalid_shipper_late_pickup_handling",
+    "invalid_shipper_pickup_reschedule_rule",
+    "invalid_shipper_appointment_method",
+    "invalid_shipper_appointment_portal_url",
+    "invalid_shipper_appointment_credentials_reference",
+    "invalid_shipper_appointment_lead_time",
+    "invalid_shipper_access_dock_count",
+    "invalid_shipper_geofence_pickup_location_id",
+    "invalid_shipper_tracking_geofence_id",
+    "invalid_shipper_geofence_confidence",
+    "invalid_shipper_geofence_state",
+    "shipper_geofence_override_reason_required",
+    "invalid_shipper_commodity_hazmat_state",
+    "invalid_shipper_commodity_packaging_type",
+    "invalid_shipper_commodity_temperature_range",
+    "invalid_shipper_packaging_type",
+    "invalid_shipper_document_id",
+    "duplicate_shipper_document_link",
+    "invalid_shipper_document_type",
+    "invalid_shipper_load_default_mode",
+    "invalid_shipper_load_default_customer_id",
+    "invalid_shipper_load_default_pickup_contact_id",
+    "shipper_required_reference_rule_name_required",
+    "duplicate_shipper_required_reference_rule",
+    "invalid_shipper_required_reference_length_rule",
+    "invalid_shipper_required_reference_effective_date",
+    "invalid_shipper_required_reference_effective_date_range",
+    "shipper_block_active",
+    "shipper_block_not_active",
+    "shipper_archive_not_active",
+    "shipper_merge_duplicate_archived",
+    "forbidden",
+    "shipper_documents_forbidden",
+    "shipper_contact_sensitive_forbidden",
+    "shipper_restricted_instructions_forbidden",
+    "not_found",
+    "shipper_cross_company_forbidden",
+];
 
 pub fn shipper_routes(state: AppState) -> Router<AppState> {
     Router::new()
@@ -1869,6 +1964,7 @@ pub struct ShipperContactUpdateResponse {
 
 struct ShipperIdempotencyReservation {
     id: Uuid,
+    key: String,
 }
 
 enum ShipperIdempotencyClaim {
@@ -1883,6 +1979,10 @@ struct ShipperIdempotencyStoredResponse {
     response_text: Option<String>,
     response_content_type: Option<String>,
     http_status: Option<i32>,
+}
+
+tokio::task_local! {
+    static SHIPPER_AUDIT_IDEMPOTENCY_KEY: Option<String>;
 }
 
 fn shipper_api_error(headers: &HeaderMap, status: StatusCode, code: &'static str) -> Response {
@@ -1966,7 +2066,9 @@ async fn shipper_idempotency_middleware(
         };
 
     let request = Request::from_parts(parts, Body::from(body_bytes));
-    let response = next.run(request).await;
+    let response = SHIPPER_AUDIT_IDEMPOTENCY_KEY
+        .scope(Some(idempotency.key.clone()), next.run(request))
+        .await;
     shipper_store_idempotent_response(db, &idempotency, response, &headers).await
 }
 
@@ -2186,7 +2288,7 @@ async fn shipper_idempotency_claim(
     }
 
     Ok(ShipperIdempotencyClaim::Reserved(
-        ShipperIdempotencyReservation { id },
+        ShipperIdempotencyReservation { id, key },
     ))
 }
 
@@ -2532,7 +2634,7 @@ async fn export_shippers(
             "internal_notes_restricted",
         ]
     };
-    if write_search_audit(
+    if write_shipper_mutation_audit(
         db,
         SearchAuditEvent::new(
             Some(user.id),
@@ -8711,6 +8813,7 @@ async fn write_shipper_import_audit_in_transaction(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     event: SearchAuditEvent,
 ) -> Result<(), sqlx::Error> {
+    let shipper_event = event.clone();
     sqlx::query(INSERT_SEARCH_AUDIT_SQL)
         .bind(Uuid::new_v4())
         .bind(event.user_id)
@@ -8729,7 +8832,53 @@ async fn write_shipper_import_audit_in_transaction(
         .bind(event.duration_ms)
         .execute(&mut **tx)
         .await
-        .map(|_| ())
+        .map(|_| ())?;
+
+    if !shipper_audit_event_persisted(&shipper_event) {
+        return Ok(());
+    }
+
+    let Some(company_name) = shipper_event.company_name.as_deref() else {
+        return Ok(());
+    };
+
+    sqlx::query(
+        r#"
+        insert into shipper_audit_events (
+            id,
+            company_name,
+            shipper_id,
+            operation,
+            route,
+            actor_user_id,
+            actor_email,
+            correlation_id,
+            before_snapshot,
+            after_snapshot,
+            changed_fields,
+            metadata
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(shipper_audit_event_shipper_id(&shipper_event))
+    .bind(&shipper_event.operation)
+    .bind(&shipper_event.route)
+    .bind(shipper_event.user_id)
+    .bind(shipper_audit_event_actor_email(&shipper_event))
+    .bind(shipper_event.correlation_id.as_deref())
+    .bind(shipper_audit_event_snapshot(&shipper_event, "before").map(|value| value.to_string()))
+    .bind(shipper_audit_event_snapshot(&shipper_event, "after").map(|value| value.to_string()))
+    .bind(shipper_audit_event_changed_fields(&shipper_event).to_string())
+    .bind(
+        shipper_audit_event_metadata(&shipper_event, shipper_current_audit_idempotency_key())
+            .to_string(),
+    )
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
 }
 
 fn validate_shipper_import_headers(
@@ -11473,7 +11622,54 @@ fn require_shipper_permission(
     }
 }
 
-#[cfg(test)]
+fn shipper_validation_error_codes() -> &'static [&'static str] {
+    SHIPPER_VALIDATION_ERROR_CODES
+}
+
+fn shipper_validation_error_message(code: &str) -> &'static str {
+    match code {
+        "missing_shipper_name" => "Shipper name is required.",
+        "invalid_shipper_type" => "Choose a valid Shipper type.",
+        "invalid_shipper_status" => "Choose a valid Shipper status.",
+        "duplicate_shipper_name" => "A Shipper with this name already exists.",
+        "invalid_linked_customer" | "linked_customer_not_found" => {
+            "Choose a valid linked customer."
+        }
+        "missing_shipper_pickup_location" | "linked_location_not_found" => {
+            "Choose a valid pickup location."
+        }
+        "invalid_shipper_contact_email"
+        | "invalid_shipper_contact_phone"
+        | "invalid_shipper_contact_method"
+        | "shipper_contact_channel_required" => "Enter a valid Shipper contact.",
+        "invalid_shipper_pickup_rule_time" | "invalid_shipper_pickup_rule_window" => {
+            "Enter valid pickup rules."
+        }
+        "invalid_shipper_access_dock_count" | "invalid_shipper_geofence_state" => {
+            "Enter valid access rules."
+        }
+        "invalid_shipper_commodity_hazmat_state"
+        | "invalid_shipper_commodity_packaging_type"
+        | "invalid_shipper_commodity_temperature_range" => "Enter valid commodity rules.",
+        "invalid_shipper_document_id" | "invalid_shipper_document_type" => {
+            "Choose valid document requirements."
+        }
+        "invalid_shipper_load_default_mode"
+        | "invalid_shipper_load_default_customer_id"
+        | "invalid_shipper_load_default_pickup_contact_id" => "Enter valid load defaults.",
+        "shipper_block_active" | "shipper_block_not_active" => {
+            "Shipper block state does not allow this action."
+        }
+        "forbidden"
+        | "shipper_documents_forbidden"
+        | "shipper_contact_sensitive_forbidden"
+        | "shipper_restricted_instructions_forbidden" => "Not permitted.",
+        "shipper_cross_company_forbidden" => "Shipper belongs to another company.",
+        "not_found" => "Shipper not found.",
+        _ => "Shipper request could not be processed.",
+    }
+}
+
 fn shipper_permission_name(permission: &str) -> &'static str {
     match permission {
         SHIPPER_PERMISSION_READ => "read",
@@ -12561,7 +12757,7 @@ async fn write_shipper_task_create_audit(
     condition: &str,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         SearchAuditEvent::new(
             Some(user.id),
@@ -17046,7 +17242,7 @@ async fn write_shipper_create_audit(
     approved_pending_setup: bool,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_create_audit_event(
             actor,
@@ -17057,6 +17253,159 @@ async fn write_shipper_create_audit(
         ),
     )
     .await
+}
+
+async fn write_shipper_mutation_audit(
+    db: &sqlx::PgPool,
+    event: SearchAuditEvent,
+) -> Result<(), sqlx::Error> {
+    write_search_audit(db, event.clone()).await?;
+    if !shipper_audit_event_persisted(&event) {
+        return Ok(());
+    }
+
+    insert_shipper_audit_event(db, &event, shipper_current_audit_idempotency_key()).await
+}
+
+async fn insert_shipper_audit_event(
+    db: &sqlx::PgPool,
+    event: &SearchAuditEvent,
+    idempotency_key: Option<String>,
+) -> Result<(), sqlx::Error> {
+    let Some(company_name) = event.company_name.as_deref() else {
+        return Ok(());
+    };
+
+    sqlx::query(
+        r#"
+        insert into shipper_audit_events (
+            id,
+            company_name,
+            shipper_id,
+            operation,
+            route,
+            actor_user_id,
+            actor_email,
+            correlation_id,
+            before_snapshot,
+            after_snapshot,
+            changed_fields,
+            metadata
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(shipper_audit_event_shipper_id(event))
+    .bind(&event.operation)
+    .bind(&event.route)
+    .bind(event.user_id)
+    .bind(shipper_audit_event_actor_email(event))
+    .bind(event.correlation_id.as_deref())
+    .bind(shipper_audit_event_snapshot(event, "before").map(|value| value.to_string()))
+    .bind(shipper_audit_event_snapshot(event, "after").map(|value| value.to_string()))
+    .bind(shipper_audit_event_changed_fields(event).to_string())
+    .bind(shipper_audit_event_metadata(event, idempotency_key).to_string())
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+fn shipper_audit_event_persisted(event: &SearchAuditEvent) -> bool {
+    event.success
+        && event.scope == "shippers"
+        && SHIPPER_AUDIT_MUTATION_ROUTES.contains(&event.route.as_str())
+}
+
+fn shipper_current_audit_idempotency_key() -> Option<String> {
+    SHIPPER_AUDIT_IDEMPOTENCY_KEY
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()
+}
+
+fn shipper_audit_event_shipper_id(event: &SearchAuditEvent) -> Option<Uuid> {
+    if event.result_type.as_deref() == Some("shipper") {
+        if let Some(id) = event
+            .record_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value).ok())
+        {
+            return Some(id);
+        }
+    }
+
+    ["shipper_id", "survivor_shipper_id"]
+        .into_iter()
+        .find_map(|key| {
+            event
+                .filters
+                .get(key)
+                .and_then(Value::as_str)
+                .and_then(|value| Uuid::parse_str(value).ok())
+        })
+}
+
+fn shipper_audit_event_actor_email(event: &SearchAuditEvent) -> Option<String> {
+    ["actor", "actor_email"]
+        .into_iter()
+        .find_map(|key| event.filters.get(key).and_then(Value::as_str))
+        .map(ToOwned::to_owned)
+}
+
+fn shipper_audit_event_snapshot(event: &SearchAuditEvent, key: &str) -> Option<Value> {
+    event.filters.get(key).cloned()
+}
+
+fn shipper_audit_event_changed_fields(event: &SearchAuditEvent) -> Value {
+    event
+        .filters
+        .get("changed_fields")
+        .or_else(|| event.filters.get("created_fields"))
+        .cloned()
+        .unwrap_or_else(|| json!([event.operation]))
+}
+
+fn shipper_audit_event_metadata(
+    event: &SearchAuditEvent,
+    idempotency_key: Option<String>,
+) -> Value {
+    let mut metadata = serde_json::Map::new();
+    metadata.insert("idempotency_key".to_string(), json!(idempotency_key));
+    metadata.insert("result_type".to_string(), json!(event.result_type));
+    metadata.insert("record_id".to_string(), json!(event.record_id));
+    metadata.insert("source".to_string(), json!(event.source));
+    metadata.insert("success".to_string(), json!(event.success));
+    metadata.insert("result_count".to_string(), json!(event.result_count));
+    metadata.insert("duration_ms".to_string(), json!(event.duration_ms));
+
+    for key in [
+        "request_hash",
+        "accepted_count",
+        "rejected_count",
+        "created_count",
+        "created_shipper_ids",
+        "candidate_id",
+        "action",
+        "match_fields",
+        "auto_merged",
+        "affected_loads",
+        "affected_customers",
+        "affected_locations",
+        "affected_contacts",
+        "affected_documents",
+        "affected_tasks",
+        "affected_rules",
+        "affected_defaults",
+        "affected_audit_records",
+    ] {
+        if let Some(value) = event.filters.get(key) {
+            metadata.insert(key.to_string(), value.clone());
+        }
+    }
+
+    Value::Object(metadata)
 }
 
 fn shipper_create_audit_event(
@@ -17123,7 +17472,7 @@ async fn write_shipper_update_audit(
     changes: &[ShipperFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_update_audit_event(actor, company_name, before, after, changes, correlation_id),
     )
@@ -17139,7 +17488,7 @@ async fn write_shipper_block_audit(
     block: &ShipperBlockRecord,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_block_audit_event(actor, company_name, before, after, block, correlation_id),
     )
@@ -17155,7 +17504,7 @@ async fn write_shipper_block_restore_audit(
     block: &ShipperBlockRecord,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_block_restore_audit_event(
             actor,
@@ -17179,7 +17528,7 @@ async fn write_shipper_needs_review_audit(
     task_route: &str,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_needs_review_audit_event(
             actor,
@@ -17203,7 +17552,7 @@ async fn write_shipper_needs_review_complete_audit(
     review: &ShipperNeedsReviewRecord,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_needs_review_complete_audit_event(
             actor,
@@ -17226,7 +17575,7 @@ async fn write_shipper_archive_audit(
     archive: &ShipperArchiveRecord,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_archive_audit_event(actor, company_name, before, after, archive, correlation_id),
     )
@@ -17242,7 +17591,7 @@ async fn write_shipper_archive_restore_audit(
     archive: &ShipperArchiveRecord,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_archive_restore_audit_event(
             actor,
@@ -17287,7 +17636,7 @@ async fn write_shipper_duplicate_review_audit(
     .execute(db)
     .await?;
 
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_duplicate_review_audit_event(
             actor,
@@ -17313,7 +17662,7 @@ async fn write_shipper_merge_audit(
     reason: &str,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_merge_audit_event(
             actor,
@@ -17335,7 +17684,7 @@ async fn write_shipper_pickup_location_create_audit(
     location: &ShipperPickupLocationRecord,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_pickup_location_create_audit_event(actor, company_name, location, correlation_id),
     )
@@ -17351,7 +17700,7 @@ async fn write_shipper_pickup_location_update_audit(
     changes: &[ShipperFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_pickup_location_update_audit_event(
             actor,
@@ -17374,7 +17723,7 @@ async fn write_shipper_pickup_rules_audit(
     changes: &[ShipperFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_pickup_rules_audit_event(
             actor,
@@ -17397,7 +17746,7 @@ async fn write_shipper_appointment_rules_audit(
     changes: &[ShipperFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_appointment_rules_audit_event(
             actor,
@@ -17420,7 +17769,7 @@ async fn write_shipper_access_rules_audit(
     changes: &[ShipperFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_access_rules_audit_event(
             actor,
@@ -17443,7 +17792,7 @@ async fn write_shipper_restricted_instructions_audit(
     changes: &[ShipperFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_restricted_instructions_audit_event(
             actor,
@@ -17466,7 +17815,7 @@ async fn write_shipper_commodity_rules_audit(
     changes: &[ShipperFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_commodity_rules_audit_event(
             actor,
@@ -17489,7 +17838,7 @@ async fn write_shipper_packaging_rules_audit(
     changes: &[ShipperFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_packaging_rules_audit_event(
             actor,
@@ -17512,7 +17861,7 @@ async fn write_shipper_document_requirements_audit(
     changes: &[ShipperFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_document_requirements_audit_event(
             actor,
@@ -17536,7 +17885,7 @@ async fn write_shipper_documents_update_audit(
     changes: &[&'static str],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_documents_update_audit_event(
             actor,
@@ -17561,7 +17910,7 @@ async fn write_shipper_geofence_profiles_audit(
     changes: &[ShipperFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_geofence_profiles_audit_event(
             actor,
@@ -17586,7 +17935,7 @@ async fn write_shipper_check_in_audit(
     route: &'static str,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_check_in_audit_event(
             actor,
@@ -17610,7 +17959,7 @@ async fn write_shipper_load_defaults_audit(
     changes: &[ShipperFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_load_defaults_audit_event(
             actor,
@@ -17634,7 +17983,7 @@ async fn write_shipper_required_reference_rules_audit(
     changes: &[ShipperFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_required_reference_rules_audit_event(
             actor,
@@ -17656,7 +18005,7 @@ async fn write_shipper_contact_create_audit(
     contact: &ShipperContactRecord,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_contact_create_audit_event(actor, company_name, contact, correlation_id),
     )
@@ -17672,7 +18021,7 @@ async fn write_shipper_contact_update_audit(
     changes: &[ShipperFieldChange],
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    write_search_audit(
+    write_shipper_mutation_audit(
         db,
         shipper_contact_update_audit_event(
             actor,
@@ -21300,6 +21649,174 @@ mod tests {
             assert!(
                 route_docs.contains(expected),
                 "missing Shipper CSRF route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_validation_errors_define_stable_backend_frontend_and_route_contract() {
+        let source = include_str!("shippers.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        let frontend = include_str!("../../../frontend/src/pages/shippers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "SHIPPER_VALIDATION_ERROR_CODES",
+            "fn shipper_validation_error_codes() -> &'static [&'static str]",
+            "fn shipper_validation_error_message(code: &str) -> &'static str",
+        ] {
+            assert!(
+                production.contains(expected),
+                "missing Shipper validation source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "missing_shipper_name",
+            "invalid_shipper_type",
+            "invalid_shipper_status",
+            "duplicate_shipper_name",
+            "invalid_linked_customer",
+            "linked_customer_not_found",
+            "missing_shipper_pickup_location",
+            "invalid_shipper_contact_email",
+            "invalid_shipper_pickup_rule_time",
+            "invalid_shipper_access_dock_count",
+            "invalid_shipper_commodity_hazmat_state",
+            "invalid_shipper_document_type",
+            "invalid_shipper_load_default_mode",
+            "shipper_block_active",
+            "forbidden",
+            "shipper_cross_company_forbidden",
+        ] {
+            assert!(
+                super::shipper_validation_error_codes().contains(&expected),
+                "missing stable Shipper validation code {expected}"
+            );
+            assert!(
+                frontend.contains(expected),
+                "frontend missing stable Shipper validation code {expected}"
+            );
+            assert!(
+                route_docs.contains(expected),
+                "route docs missing stable Shipper validation code {expected}"
+            );
+        }
+
+        assert_eq!(
+            super::shipper_validation_error_message("missing_shipper_name"),
+            "Shipper name is required."
+        );
+        assert_eq!(
+            super::shipper_validation_error_message("shipper_cross_company_forbidden"),
+            "Shipper belongs to another company."
+        );
+
+        for expected in [
+            "Shipper validation errors",
+            "missing name",
+            "invalid type",
+            "invalid status",
+            "duplicate shipper",
+            "invalid linked customer",
+            "invalid pickup location",
+            "invalid contact",
+            "invalid pickup rule",
+            "invalid access rule",
+            "invalid commodity rule",
+            "invalid document requirement",
+            "invalid load default",
+            "blocked shipper",
+            "permission denied",
+            "cross-company forbidden",
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "PATCH /api/shippers/:id",
+            "PUT /api/shippers/:id/load-defaults",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing Shipper validation docs contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipper_audit_events_persist_all_mutation_routes_with_safe_metadata() {
+        let source = include_str!("shippers.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "SHIPPER_AUDIT_MUTATION_ROUTES",
+            "tokio::task_local!",
+            "SHIPPER_AUDIT_IDEMPOTENCY_KEY",
+            "shipper_current_audit_idempotency_key()",
+            "async fn write_shipper_mutation_audit",
+            "async fn insert_shipper_audit_event",
+            "insert into shipper_audit_events",
+            "shipper_audit_event_shipper_id",
+            "shipper_audit_event_changed_fields",
+            "shipper_audit_event_metadata",
+            "idempotency_key",
+            "correlation_id",
+            "before_snapshot",
+            "after_snapshot",
+            "changed_fields",
+            "actor_email",
+            "write_shipper_import_audit_in_transaction",
+        ] {
+            assert!(
+                production.contains(expected),
+                "missing Shipper audit event source contract {expected}"
+            );
+        }
+
+        for route in super::SHIPPER_AUDIT_MUTATION_ROUTES {
+            assert!(
+                production.contains(route),
+                "missing Shipper audit mutation route in source {route}"
+            );
+            assert!(
+                route_docs.contains(route),
+                "missing Shipper audit mutation route in docs {route}"
+            );
+        }
+
+        for forbidden in ["password", "client_secret=", "token=", "authorization"] {
+            assert!(
+                !production.contains(&format!("\"{forbidden}\":")),
+                "Shipper audit source must not persist sensitive field {forbidden}"
+            );
+        }
+
+        for expected in [
+            "Shipper audit events",
+            "shipper_audit_events",
+            "search_audit_log",
+            "actor",
+            "company",
+            "route",
+            "operation",
+            "shipper id",
+            "field changes",
+            "idempotency key",
+            "correlation id",
+            "timestamp",
+            "redacts sensitive values",
+            "POST /api/shippers/import",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing Shipper audit route docs contract {expected}"
             );
         }
     }

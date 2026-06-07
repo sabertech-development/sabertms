@@ -1,7 +1,8 @@
 use gloo_net::http::Request;
 use leptos::*;
 use leptos_router::{use_navigate, use_params_map, use_query_map};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 use wasm_bindgen_futures::spawn_local;
 
 const LOCATION_LIST_ROUTE: &str = "/api/locations?q=&limit=25";
@@ -101,23 +102,120 @@ const COLUMNS: &[&str] = &[
     "Risk",
     "Owner",
 ];
-#[allow(dead_code)]
+fn location_default_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Clone, Debug, Deserialize)]
-struct LocationDetail {
+#[allow(dead_code)]
+struct LocationDetailResponse {
+    location: LocationDetailProfile,
+    #[serde(default)]
+    geocode: Option<LocationGeocode>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    contacts: Vec<LocationContact>,
+    #[serde(default, deserialize_with = "location_option_section")]
+    hours: Option<LocationHours>,
+    #[serde(default, deserialize_with = "location_option_section")]
+    calendar: Option<LocationCalendar>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    hours_setup_blockers: Vec<String>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    calendar_setup_blockers: Vec<String>,
+    #[serde(default, deserialize_with = "location_option_section")]
+    appointment_rules: Option<LocationAppointmentRules>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    appointment_setup_blockers: Vec<String>,
+    #[serde(default, deserialize_with = "location_option_section")]
+    access_rules: Option<LocationAccessRules>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    access_setup_blockers: Vec<String>,
+    #[serde(default)]
+    geofence: Option<LocationGeofence>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    customers: Vec<LocationLinkedCustomer>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    carriers: Vec<LocationLinkedCarrier>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    load_history: Vec<LocationLoadHistory>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    open_loads: Vec<LocationLoadHistory>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    documents: Vec<LocationDocument>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    risk_summary: Vec<String>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    data_quality: Vec<String>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    audit_summary: Vec<LocationActivityRecord>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    activity: Vec<LocationActivityRecord>,
+    #[serde(default)]
+    permissions: LocationDetailPermissions,
+    #[serde(default)]
+    section_limits: LocationSectionLimits,
+}
+
+fn location_option_section<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationDetailProfile {
     id: String,
     name: String,
+    #[serde(default)]
+    legal_name: Option<String>,
+    #[serde(default)]
+    location_type: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    status_reason: Option<String>,
+    #[serde(default)]
+    address: Option<String>,
     city: Option<String>,
     state: Option<String>,
     postal_code: Option<String>,
     country: String,
+    #[serde(default)]
+    timezone: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    dispatch_instructions: Option<String>,
+    #[serde(default)]
+    restricted_instructions: Option<String>,
     created_at: String,
     updated_at: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
 struct LocationListResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "location_default_vec")]
     locations: Vec<LocationRow>,
+    #[serde(default)]
+    next_cursor: Option<usize>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    cursor: Option<usize>,
+    #[serde(default)]
+    sort: Option<String>,
+    #[serde(default)]
+    filters: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -185,6 +283,288 @@ struct LocationRow {
     precise_coordinates: Option<String>,
     #[serde(default)]
     audit_summary: Option<String>,
+    #[serde(default)]
+    open_task_count: Option<i64>,
+    #[serde(default)]
+    tasks_route: Option<String>,
+    #[serde(default)]
+    can_update: Option<bool>,
+    #[serde(default)]
+    can_manage_contacts: Option<bool>,
+    #[serde(default)]
+    can_manage_hours: Option<bool>,
+    #[serde(default)]
+    can_manage_appointments: Option<bool>,
+    #[serde(default)]
+    can_manage_access: Option<bool>,
+    #[serde(default)]
+    can_manage_geofence: Option<bool>,
+    #[serde(default)]
+    can_export: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationGeocode {
+    #[serde(default)]
+    latitude: Option<f64>,
+    #[serde(default)]
+    longitude: Option<f64>,
+    #[serde(default)]
+    confidence: Option<f64>,
+    #[serde(default)]
+    geocode_state: Option<String>,
+    #[serde(default)]
+    coordinates_restricted: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationContact {
+    id: String,
+    #[serde(default)]
+    location_id: Option<String>,
+    name: String,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    phone: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    is_primary: Option<bool>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationHours {
+    #[serde(default)]
+    timezone: Option<String>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    weekly_hours: Vec<Value>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    exceptions: Vec<Value>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationCalendar {
+    #[serde(default)]
+    timezone: Option<String>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    holidays: Vec<Value>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    temporary_closures: Vec<Value>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    blackout_dates: Vec<Value>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    special_operating_windows: Vec<Value>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationAppointmentRules {
+    #[serde(default)]
+    appointment_required: Option<bool>,
+    #[serde(default)]
+    fcfs_allowed: Option<bool>,
+    #[serde(default)]
+    appointment_method: Option<String>,
+    #[serde(default)]
+    scheduling_lead_time_hours: Option<i64>,
+    #[serde(default)]
+    appointment_contact_id: Option<String>,
+    #[serde(default)]
+    appointment_contact: Option<String>,
+    #[serde(default)]
+    scheduling_portal_url: Option<String>,
+    #[serde(default)]
+    credentials_reference: Option<String>,
+    #[serde(default)]
+    credentials_reference_present: Option<bool>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    setup_blockers: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationAccessRules {
+    #[serde(default)]
+    dock_count: Option<i64>,
+    #[serde(default)]
+    dock_hours: Option<Value>,
+    #[serde(default)]
+    trailer_drop_allowed: Option<bool>,
+    #[serde(default)]
+    overnight_parking_allowed: Option<bool>,
+    #[serde(default)]
+    driver_restroom_available: Option<bool>,
+    #[serde(default)]
+    lumper_required: Option<bool>,
+    #[serde(default)]
+    scale_on_site: Option<bool>,
+    #[serde(default)]
+    pallet_exchange_required: Option<bool>,
+    #[serde(default)]
+    load_locks_required: Option<bool>,
+    #[serde(default)]
+    straps_required: Option<bool>,
+    #[serde(default)]
+    ppe_required: Option<bool>,
+    #[serde(default)]
+    ppe_requirements: Option<String>,
+    #[serde(default)]
+    truck_route_notes: Option<String>,
+    #[serde(default)]
+    hazmat_restrictions: Option<String>,
+    #[serde(default)]
+    reefer_plugin_available: Option<bool>,
+    #[serde(default)]
+    reefer_plugin_instructions: Option<String>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    setup_blockers: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationGeofence {
+    #[serde(default)]
+    location_id: Option<String>,
+    #[serde(default)]
+    center_latitude: Option<f64>,
+    #[serde(default)]
+    center_longitude: Option<f64>,
+    #[serde(default)]
+    radius_meters: Option<i64>,
+    #[serde(default)]
+    confidence: Option<f64>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationLinkedCustomer {
+    id: String,
+    name: String,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationLinkedCarrier {
+    id: String,
+    name: String,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationDocument {
+    id: String,
+    file_name: String,
+    #[serde(default)]
+    document_type: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationLoadHistory {
+    id: String,
+    #[serde(default)]
+    reference: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    pickup_at: Option<String>,
+    #[serde(default)]
+    delivery_at: Option<String>,
+    #[serde(default)]
+    completed_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationActivityRecord {
+    id: String,
+    #[serde(default)]
+    event_type: Option<String>,
+    #[serde(default)]
+    actor: Option<String>,
+    #[serde(default)]
+    route: Option<String>,
+    #[serde(default)]
+    operation: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct LocationDetailPermissions {
+    #[serde(default)]
+    can_update: Option<bool>,
+    #[serde(default)]
+    can_manage_contacts: Option<bool>,
+    #[serde(default)]
+    can_manage_hours: Option<bool>,
+    #[serde(default)]
+    can_manage_appointments: Option<bool>,
+    #[serde(default)]
+    can_manage_access: Option<bool>,
+    #[serde(default)]
+    can_manage_geofence: Option<bool>,
+    #[serde(default)]
+    can_export: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct LocationSectionLimits {
+    #[serde(default)]
+    contacts: Option<usize>,
+    #[serde(default)]
+    customers: Option<usize>,
+    #[serde(default)]
+    carriers: Option<usize>,
+    #[serde(default)]
+    load_history: Option<usize>,
+    #[serde(default)]
+    open_loads: Option<usize>,
+    #[serde(default)]
+    documents: Option<usize>,
+    #[serde(default)]
+    audit_summary: Option<usize>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+struct LocationApiError {
+    error: String,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    correlation_id: Option<String>,
+    #[serde(default)]
+    retryable: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -209,6 +589,7 @@ enum LocationShellState {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct LocationFilters {
+    q: String,
     location_type: String,
     status: String,
     state: String,
@@ -222,6 +603,7 @@ struct LocationFilters {
     blocked: bool,
     needs_review: bool,
     owner: String,
+    risk: String,
     selected_id: String,
     sort: String,
     limit: usize,
@@ -367,7 +749,13 @@ pub fn LocationsPage() -> impl IntoView {
                     <div class="grid-header">
                         <h2>"Location Directory"</h2>
                         <div class="grid-tools">
-                            <button type="button">"Columns"</button>
+                            <button
+                                type="button"
+                                disabled=move || !location_can_read(&permissions.get())
+                                aria-disabled=move || (!location_can_read(&permissions.get())).to_string()
+                            >
+                                "Columns"
+                            </button>
                             <button
                                 type="button"
                                 disabled=move || !location_can_export(&permissions.get())
@@ -384,7 +772,27 @@ pub fn LocationsPage() -> impl IntoView {
                             </button>
                         </div>
                     </div>
-                    <div class="filter-bar" aria-label="Location filters">
+                    <fieldset
+                        class="filter-bar"
+                        aria-label="Location filters"
+                        disabled=move || !location_can_read(&permissions.get())
+                    >
+                        <label>
+                            <span>"Search"</span>
+                            <input
+                                type="search"
+                                placeholder="Search locations"
+                                prop:value=move || filters.get().q
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        navigate(&location_filter_url_with(&query.get_untracked().to_query_string(), "q", &value), Default::default());
+                                    }
+                                }
+                            />
+                        </label>
                         <label>
                             <span>"Type"</span>
                             <select
@@ -513,8 +921,28 @@ pub fn LocationsPage() -> impl IntoView {
                                 }
                             />
                         </label>
-                    </div>
-                    <div class="filter-bar" aria-label="Location flag filters">
+                        <label>
+                            <span>"Risk"</span>
+                            <input
+                                type="search"
+                                placeholder="Risk"
+                                prop:value=move || filters.get().risk
+                                on:change={
+                                    let navigate = navigate.clone();
+                                    let query = query.clone();
+                                    move |event| {
+                                        let value = event_target_value(&event);
+                                        navigate(&location_filter_url_with(&query.get_untracked().to_query_string(), "risk", &value), Default::default());
+                                    }
+                                }
+                            />
+                        </label>
+                    </fieldset>
+                    <fieldset
+                        class="filter-bar"
+                        aria-label="Location flag filters"
+                        disabled=move || !location_can_read(&permissions.get())
+                    >
                         {LOCATION_FLAG_FILTERS.iter().map(|(key, label)| {
                             let query = query.clone();
                             let navigate = navigate.clone();
@@ -532,8 +960,12 @@ pub fn LocationsPage() -> impl IntoView {
                                 </label>
                             }
                         }).collect_view()}
-                    </div>
-                    <div class="filter-bar" aria-label="Location sorting and pagination">
+                    </fieldset>
+                    <fieldset
+                        class="filter-bar"
+                        aria-label="Location sorting and pagination"
+                        disabled=move || !location_can_read(&permissions.get())
+                    >
                         <label>
                             <span>"Sort"</span>
                             <select
@@ -592,7 +1024,7 @@ pub fn LocationsPage() -> impl IntoView {
                         >
                             "Next"
                         </button>
-                    </div>
+                    </fieldset>
                     <div class="table-wrap">
                         {move || {
                             let selected_id = query
@@ -631,7 +1063,7 @@ pub fn LocationDetailPage() -> impl IntoView {
             .cloned()
             .unwrap_or_else(|| "Unknown".to_string())
     });
-    let detail = create_rw_signal(None::<LocationDetail>);
+    let detail = create_rw_signal(None::<LocationDetailResponse>);
     let loading = create_rw_signal(true);
     let error = create_rw_signal(None::<String>);
     let auth_navigate = navigate.clone();
@@ -645,10 +1077,12 @@ pub fn LocationDetailPage() -> impl IntoView {
 
         spawn_local(async move {
             match Request::get(&format!("/api/locations/{id}")).send().await {
-                Ok(response) if response.ok() => match response.json::<LocationDetail>().await {
-                    Ok(record) => detail.set(Some(record)),
-                    Err(_) => error.set(Some("Location unavailable".to_string())),
-                },
+                Ok(response) if response.ok() => {
+                    match response.json::<LocationDetailResponse>().await {
+                        Ok(record) => detail.set(Some(record)),
+                        Err(_) => error.set(Some("Location unavailable".to_string())),
+                    }
+                }
                 Ok(response) => {
                     let status = response.status();
                     if status == 401 || status == 403 {
@@ -669,7 +1103,7 @@ pub fn LocationDetailPage() -> impl IntoView {
             <header class="feature-header">
                 <div>
                     <p class="eyebrow">"Network"</p>
-                    <h1>{move || detail.get().map(|record| record.name).unwrap_or_else(|| "Location".to_string())}</h1>
+                    <h1>{move || detail.get().map(|record| record.location.name).unwrap_or_else(|| "Location".to_string())}</h1>
                 </div>
                 <button class="primary-action" type="button">"Plan Stop"</button>
             </header>
@@ -691,12 +1125,12 @@ pub fn LocationDetailPage() -> impl IntoView {
                     loading.get(),
                     error.get(),
                     detail.get().map(|record| vec![
-                        ("City".to_string(), optional_value(record.city)),
-                        ("State".to_string(), optional_value(record.state)),
-                        ("Postal".to_string(), optional_value(record.postal_code)),
-                        ("Country".to_string(), record.country),
-                        ("Updated".to_string(), compact_date(&record.updated_at)),
-                        ("ID".to_string(), record.id),
+                        ("City".to_string(), optional_value(record.location.city)),
+                        ("State".to_string(), optional_value(record.location.state)),
+                        ("Postal".to_string(), optional_value(record.location.postal_code)),
+                        ("Country".to_string(), record.location.country),
+                        ("Updated".to_string(), compact_date(&record.location.updated_at)),
+                        ("ID".to_string(), record.location.id),
                     ]),
                 )}
             </section>
@@ -1169,6 +1603,7 @@ fn location_filter_url_with(query: &str, key: &str, value: &str) -> String {
 
 fn location_filters_from_query(query: &str) -> LocationFilters {
     LocationFilters {
+        q: location_query_value(query, "q"),
         location_type: location_query_value(query, "type"),
         status: location_query_value(query, "status"),
         state: location_query_value(query, "state"),
@@ -1182,6 +1617,7 @@ fn location_filters_from_query(query: &str) -> LocationFilters {
         blocked: location_bool_query_value(query, "blocked"),
         needs_review: location_bool_query_value(query, "needs_review"),
         owner: location_query_value(query, "owner"),
+        risk: location_query_value(query, "risk"),
         selected_id: location_query_value(query, "selected_id"),
         sort: location_sort_token(location_query_value(query, "sort")),
         limit: location_limit_value(query),
@@ -1190,13 +1626,15 @@ fn location_filters_from_query(query: &str) -> LocationFilters {
 }
 
 fn location_matches_filters(location: &LocationRow, filters: &LocationFilters) -> bool {
-    location_filter_matches(location.location_type.as_deref(), &filters.location_type)
+    location_search_matches(location, &filters.q)
+        && location_filter_matches(location.location_type.as_deref(), &filters.location_type)
         && location_filter_matches(location.status.as_deref(), &filters.status)
         && location_filter_matches(location.state.as_deref(), &filters.state)
         && location_region_matches(location, &filters.region)
         && location_filter_contains(location.linked_customer.as_deref(), &filters.customer)
         && location_filter_contains(location.linked_carrier.as_deref(), &filters.carrier)
         && location_filter_contains(location.owner.as_deref(), &filters.owner)
+        && location_filter_contains(location.risk_flags.as_deref(), &filters.risk)
         && location_appointment_matches(
             location.appointment_required,
             &filters.appointment_required,
@@ -1239,7 +1677,12 @@ fn location_filter_flag(filters: &LocationFilters, key: &str) -> bool {
 }
 
 fn location_list_route(filters: &LocationFilters) -> String {
-    let mut pairs = vec![("q".to_string(), String::new())];
+    let mut pairs = Vec::new();
+    if filters.q.trim().chars().count() >= 2 {
+        pairs.push(("q".to_string(), filters.q.trim().to_string()));
+    } else {
+        pairs.push(("q".to_string(), String::new()));
+    }
     for (key, value) in [
         ("type", filters.location_type.as_str()),
         ("status", filters.status.as_str()),
@@ -1279,6 +1722,9 @@ fn location_list_route(filters: &LocationFilters) -> String {
 
 fn location_export_route(filters: &LocationFilters) -> String {
     let mut pairs = Vec::new();
+    if filters.q.trim().chars().count() >= 2 {
+        pairs.push(("q".to_string(), filters.q.trim().to_string()));
+    }
     for (key, value) in [
         ("location_type", filters.location_type.as_str()),
         ("status", filters.status.as_str()),
@@ -1386,6 +1832,33 @@ fn location_filter_contains(value: Option<&str>, filter: &str) -> bool {
         || value
             .map(|value| location_filter_text_contains(value, filter))
             .unwrap_or(false)
+}
+
+fn location_search_matches(location: &LocationRow, filter: &str) -> bool {
+    let filter = filter.trim();
+    if filter.is_empty() {
+        return true;
+    }
+
+    [
+        Some(location.name.as_str()),
+        location.location_type.as_deref(),
+        location.status.as_deref(),
+        location.address.as_deref(),
+        location.city.as_deref(),
+        location.state.as_deref(),
+        location.postal_code.as_deref(),
+        Some(location.country.as_str()),
+        location.timezone.as_deref(),
+        location.primary_contact.as_deref(),
+        location.linked_customer.as_deref(),
+        location.linked_carrier.as_deref(),
+        location.owner.as_deref(),
+        location.risk_flags.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| location_filter_text_contains(value, filter))
 }
 
 fn location_appointment_matches(value: Option<bool>, filter: &str) -> bool {
@@ -1557,6 +2030,222 @@ mod tests {
     }
 
     #[test]
+    fn location_command_bar_exposes_required_controls_and_permission_gates() {
+        let source = include_str!("locations.rs");
+
+        for expected in [
+            "aria-label=\"Location command bar\"",
+            "\"Search\"",
+            "\"Type\"",
+            "\"Status\"",
+            "\"State\"",
+            "\"Region\"",
+            "\"Customer\"",
+            "\"Carrier\"",
+            "\"Appointment\"",
+            "\"Owner\"",
+            "\"Risk\"",
+            "\"Sort\"",
+            "\"Refresh\"",
+            "\"Export\"",
+            "\"New Location\"",
+            "missing_hours",
+            "missing_geocode",
+            "geofence_missing",
+            "disabled=move || !location_can_read(&permissions.get())",
+            "disabled=move || !location_can_export(&permissions.get())",
+            "disabled=move || !location_can_create(&permissions.get())",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing location command bar contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_api_types_deserialize_list_and_detail_contracts() {
+        let list: LocationListResponse = serde_json::from_str(
+            r#"{
+                "locations": [
+                    {
+                        "id": "location-1",
+                        "name": "Dallas Cold Dock",
+                        "location_type": "shipper",
+                        "status": "active",
+                        "address": "100 Cold Way",
+                        "city": "Dallas",
+                        "state": "TX",
+                        "postal_code": "75201",
+                        "country": "US",
+                        "timezone": "America/Chicago",
+                        "primary_contact": null,
+                        "linked_customer": "Acme Foods",
+                        "linked_carrier": null,
+                        "appointment_required": true,
+                        "hours_status": "Current",
+                        "dock_restrictions": "53 ft only",
+                        "geofence_status": "Enabled",
+                        "last_load": "SBR-1001",
+                        "open_loads": 4,
+                        "risk_flags": "Missing after-hours",
+                        "owner": "ops@saber.test",
+                        "geocode_state": "low confidence",
+                        "open_task_count": 2,
+                        "tasks_route": "/api/locations/location-1/tasks",
+                        "updated_at": "2026-05-28T12:00:00Z",
+                        "can_update": true,
+                        "can_manage_contacts": true,
+                        "can_manage_hours": false,
+                        "can_manage_appointments": true,
+                        "can_manage_access": false,
+                        "can_manage_geofence": true,
+                        "can_export": true
+                    }
+                ],
+                "next_cursor": 25,
+                "limit": 25,
+                "cursor": 0,
+                "sort": "updated_desc",
+                "filters": { "status": "active" }
+            }"#,
+        )
+        .expect("location list response should deserialize");
+
+        assert_eq!(list.locations.len(), 1);
+        assert_eq!(list.next_cursor, Some(25));
+        assert_eq!(list.limit, Some(25));
+        assert_eq!(list.locations[0].primary_contact, None);
+        assert_eq!(list.locations[0].can_update, Some(true));
+        assert_eq!(list.locations[0].open_task_count, Some(2));
+
+        let detail: LocationDetailResponse = serde_json::from_str(
+            r#"{
+                "location": {
+                    "id": "location-1",
+                    "name": "Dallas Cold Dock",
+                    "location_type": "shipper",
+                    "status": "active",
+                    "address": "100 Cold Way",
+                    "city": "Dallas",
+                    "state": "TX",
+                    "postal_code": "75201",
+                    "country": "US",
+                    "timezone": "America/Chicago",
+                    "created_at": "2026-05-01T12:00:00Z",
+                    "updated_at": "2026-05-28T12:00:00Z"
+                },
+                "geocode": {
+                    "latitude": null,
+                    "longitude": null,
+                    "coordinates_restricted": true,
+                    "geocode_state": "low confidence"
+                },
+                "contacts": [
+                    {
+                        "id": "contact-1",
+                        "location_id": "location-1",
+                        "name": "Dock desk",
+                        "email": null,
+                        "phone": "555-0100",
+                        "role": "shipping",
+                        "is_primary": true,
+                        "created_at": "2026-05-01T12:00:00Z",
+                        "updated_at": "2026-05-02T12:00:00Z"
+                    }
+                ],
+                "hours": {
+                    "timezone": "America/Chicago",
+                    "weekly_hours": [{ "day": "monday", "open": "08:00", "close": "17:00" }],
+                    "exceptions": null,
+                    "updated_at": "2026-05-28T12:00:00Z"
+                },
+                "calendar": {
+                    "timezone": "America/Chicago",
+                    "holidays": null,
+                    "temporary_closures": [],
+                    "blackout_dates": null,
+                    "special_operating_windows": null,
+                    "updated_at": "2026-05-28T12:00:00Z"
+                },
+                "appointment_rules": {
+                    "appointment_required": true,
+                    "fcfs_allowed": false,
+                    "appointment_method": "portal",
+                    "scheduling_lead_time_hours": 24,
+                    "credentials_reference": null,
+                    "credentials_reference_present": true,
+                    "setup_blockers": null
+                },
+                "access_rules": {
+                    "dock_count": 12,
+                    "trailer_drop_allowed": true,
+                    "overnight_parking_allowed": false,
+                    "ppe_required": true,
+                    "ppe_requirements": "Vest",
+                    "setup_blockers": null
+                },
+                "geofence": {
+                    "location_id": "location-1",
+                    "center_latitude": 32.7767,
+                    "center_longitude": -96.797,
+                    "radius_meters": 500,
+                    "confidence": 0.91,
+                    "enabled": true,
+                    "source": "operator",
+                    "updated_at": "2026-05-28T12:00:00Z"
+                },
+                "customers": [{ "id": "customer-1", "name": "Acme Foods", "status": "active" }],
+                "carriers": [{ "id": "carrier-1", "name": "Blue Line", "status": "active" }],
+                "load_history": [{ "id": "load-1", "reference": "SBR-1001", "status": "delivered", "completed_at": null }],
+                "open_loads": null,
+                "documents": [{ "id": "doc-1", "file_name": "dock.pdf", "document_type": "facility", "status": "ready", "updated_at": "2026-05-28T12:00:00Z" }],
+                "risk_summary": ["Missing after-hours"],
+                "data_quality": null,
+                "audit_summary": [{ "id": "audit-1", "event_type": "location_update", "actor": "ops@saber.test", "created_at": "2026-05-28T12:00:00Z" }],
+                "permissions": { "can_update": true, "can_export": true },
+                "section_limits": { "contacts": 25, "documents": 25 }
+            }"#,
+        )
+        .expect("location detail response should deserialize");
+
+        assert_eq!(detail.location.name, "Dallas Cold Dock");
+        assert_eq!(detail.contacts.len(), 1);
+        assert_eq!(detail.hours.as_ref().unwrap().weekly_hours.len(), 1);
+        assert!(detail.calendar.as_ref().unwrap().holidays.is_empty());
+        assert!(detail
+            .appointment_rules
+            .as_ref()
+            .unwrap()
+            .setup_blockers
+            .is_empty());
+        assert!(detail.open_loads.is_empty());
+        assert!(detail.activity.is_empty());
+        assert_eq!(detail.customers[0].name, "Acme Foods");
+        assert_eq!(detail.carriers[0].name, "Blue Line");
+        assert_eq!(detail.documents[0].file_name, "dock.pdf");
+        assert_eq!(detail.permissions.can_export, Some(true));
+    }
+
+    #[test]
+    fn location_api_error_deserializes_nullable_operator_fields() {
+        let error: LocationApiError = serde_json::from_str(
+            r#"{
+                "error": "location_detail_query_failed",
+                "message": null,
+                "correlation_id": "corr-123",
+                "retryable": false
+            }"#,
+        )
+        .expect("location api error should deserialize");
+
+        assert_eq!(error.error, "location_detail_query_failed");
+        assert_eq!(error.message, None);
+        assert_eq!(error.correlation_id, Some("corr-123".to_string()));
+        assert_eq!(error.retryable, Some(false));
+    }
+
+    #[test]
     fn location_directory_cells_map_all_required_columns() {
         let location = LocationRow {
             id: "location-1".to_string(),
@@ -1592,6 +2281,15 @@ mod tests {
             restricted_instructions: None,
             precise_coordinates: None,
             audit_summary: None,
+            open_task_count: None,
+            tasks_route: None,
+            can_update: None,
+            can_manage_contacts: None,
+            can_manage_hours: None,
+            can_manage_appointments: None,
+            can_manage_access: None,
+            can_manage_geofence: None,
+            can_export: None,
         };
 
         let cells = location_directory_cells(&location);
@@ -1674,26 +2372,45 @@ mod tests {
             restricted_instructions: None,
             precise_coordinates: None,
             audit_summary: None,
+            open_task_count: None,
+            tasks_route: None,
+            can_update: None,
+            can_manage_contacts: None,
+            can_manage_hours: None,
+            can_manage_appointments: None,
+            can_manage_access: None,
+            can_manage_geofence: None,
+            can_export: None,
         };
 
         let filters = location_filters_from_query(
-            "type=shipper&status=blocked&state=TX&region=South&customer=Acme&carrier=Blue&appointment_required=required&missing_hours=true&missing_geocode=true&geofence_missing=true&blocked=true&needs_review=true&owner=ops",
+            "q=cold&type=shipper&status=blocked&state=TX&region=South&customer=Acme&carrier=Blue&appointment_required=required&missing_hours=true&missing_geocode=true&geofence_missing=true&blocked=true&needs_review=true&owner=ops&risk=geocode",
         );
 
         assert!(location_matches_filters(&location, &filters));
+        assert_eq!(filters.q, "cold");
+        assert_eq!(filters.risk, "geocode");
         assert!(!location_matches_filters(
             &location,
             &location_filters_from_query("owner=risk")
+        ));
+        assert!(!location_matches_filters(
+            &location,
+            &location_filters_from_query("q=phoenix")
+        ));
+        assert!(!location_matches_filters(
+            &location,
+            &location_filters_from_query("risk=detention")
         ));
     }
 
     #[test]
     fn location_list_route_forwards_filter_contract() {
         let route = location_list_route(&location_filters_from_query(
-            "type=receiver&status=active&state=GA&region=Southeast&customer=Acme&carrier=Blue&appointment_required=not_required&missing_hours=true&missing_geocode=true&geofence_missing=true&blocked=true&needs_review=true&owner=ops",
+            "q=atl&type=receiver&status=active&state=GA&region=Southeast&customer=Acme&carrier=Blue&appointment_required=not_required&missing_hours=true&missing_geocode=true&geofence_missing=true&blocked=true&needs_review=true&owner=ops&risk=detention",
         ));
 
-        assert!(route.contains("q="));
+        assert!(route.contains("q=atl"));
         assert!(route.contains("limit=25"));
         assert!(route.contains("type=receiver"));
         assert!(route.contains("status=active"));
@@ -1708,6 +2425,11 @@ mod tests {
         assert!(route.contains("blocked=true"));
         assert!(route.contains("needs_review=true"));
         assert!(route.contains("owner=ops"));
+        assert!(!route.contains("risk=detention"));
+
+        let short_search_route = location_list_route(&location_filters_from_query("q=a"));
+        assert!(short_search_route.contains("q="));
+        assert!(!short_search_route.contains("q=a"));
     }
 
     #[test]
@@ -1747,6 +2469,15 @@ mod tests {
                 restricted_instructions: None,
                 precise_coordinates: None,
                 audit_summary: None,
+                open_task_count: None,
+                tasks_route: None,
+                can_update: None,
+                can_manage_contacts: None,
+                can_manage_hours: None,
+                can_manage_appointments: None,
+                can_manage_access: None,
+                can_manage_geofence: None,
+                can_export: None,
             },
             LocationRow {
                 id: "1".to_string(),
@@ -1782,6 +2513,15 @@ mod tests {
                 restricted_instructions: None,
                 precise_coordinates: None,
                 audit_summary: None,
+                open_task_count: None,
+                tasks_route: None,
+                can_update: None,
+                can_manage_contacts: None,
+                can_manage_hours: None,
+                can_manage_appointments: None,
+                can_manage_access: None,
+                can_manage_geofence: None,
+                can_export: None,
             },
         ];
 
@@ -1810,9 +2550,10 @@ mod tests {
     #[test]
     fn location_list_route_forwards_sort_and_cursor_contract() {
         let route = location_list_route(&location_filters_from_query(
-            "sort=updated_desc&limit=50&cursor=100&selected_id=loc-1",
+            "q=dallas&sort=updated_desc&limit=50&cursor=100&selected_id=loc-1",
         ));
 
+        assert!(route.contains("q=dallas"));
         assert!(route.contains("sort=updated_desc"));
         assert!(route.contains("limit=50"));
         assert!(route.contains("cursor=100"));
@@ -1955,15 +2696,17 @@ mod tests {
         }
 
         let route = location_export_route(&location_filters_from_query(
-            "type=warehouse&status=active&state=TX&owner=Ops&limit=50&customer=Acme",
+            "q=dallas&type=warehouse&status=active&state=TX&owner=Ops&limit=50&customer=Acme&risk=detention",
         ));
         assert!(route.starts_with("/api/locations/export?"));
+        assert!(route.contains("q=dallas"));
         assert!(route.contains("location_type=warehouse"));
         assert!(route.contains("status=active"));
         assert!(route.contains("state=TX"));
         assert!(route.contains("owner=Ops"));
         assert!(route.contains("limit=50"));
         assert!(!route.contains("customer=Acme"));
+        assert!(!route.contains("risk=detention"));
     }
 
     #[test]
@@ -2021,6 +2764,15 @@ mod tests {
             restricted_instructions: Some("Gate code in credential vault".to_string()),
             precise_coordinates: Some("32.7767,-96.7970".to_string()),
             audit_summary: Some("Updated by ops".to_string()),
+            open_task_count: Some(2),
+            tasks_route: Some("/api/locations/location-1/tasks".to_string()),
+            can_update: Some(true),
+            can_manage_contacts: Some(true),
+            can_manage_hours: Some(true),
+            can_manage_appointments: Some(true),
+            can_manage_access: Some(true),
+            can_manage_geofence: Some(true),
+            can_export: Some(true),
         }
     }
 }

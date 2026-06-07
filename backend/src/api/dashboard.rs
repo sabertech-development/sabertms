@@ -10860,6 +10860,83 @@ mod tests {
         assert!(response.health.is_empty());
     }
 
+    #[test]
+    fn dashboard_planning_completion_contract_is_documented() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let frontend = include_str!("../../../frontend/src/pages/dashboard.rs");
+
+        for route in [
+            "GET  /api/dashboard",
+            "GET  /api/dashboard/summary",
+            "GET  /api/dashboard/loads",
+            "GET  /api/dashboard/exceptions",
+            "GET  /api/dashboard/tasks",
+            "GET  /api/dashboard/health",
+            "GET  /api/dashboard/activity",
+            "GET  /api/dashboard/preferences",
+            "PUT  /api/dashboard/preferences",
+            "GET  /api/dashboard/layouts",
+            "POST /api/dashboard/layouts",
+            "PUT  /api/dashboard/layouts/:layout_id",
+            "DELETE /api/dashboard/layouts/:layout_id",
+            "POST /api/dashboard/refresh",
+            "GET  /api/dashboard/records/:record_kind/:record_id",
+            "POST /api/dashboard/actions/create-task",
+            "POST /api/dashboard/actions/assign",
+            "POST /api/dashboard/actions/status",
+            "POST /api/dashboard/actions/push-loadboard",
+            "POST /api/dashboard/bulk",
+            "GET  /api/dashboard/export",
+            "GET  /api/dashboard/stream",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Dashboard route documentation for {route}"
+            );
+        }
+
+        for requirement in [
+            "Dashboard completion contract",
+            "summary grid, Load Console, Exceptions, My Work, Operational Health, Activity, saved layouts, preferences, refresh controls, bulk actions, selected-record inspector, export, and polling-safe stream",
+            "Loads, Load Boards, Tracking, Tasks, EDI / Tenders, Documents, Doc Templates, and LTL Orders",
+            "load, task, exception, health, activity, document, document template, tender, STLoads handoff, tracking record, and LTL order",
+            "empty, loading, stale section, partial failure, health denied, and permission-restricted states",
+            "admin-only health data",
+            "export redaction",
+            "company-scoped",
+            "search_audit_log",
+        ] {
+            assert!(
+                route_docs.contains(requirement),
+                "missing Dashboard planning requirement: {requirement}"
+            );
+        }
+
+        for ui_contract in [
+            "Summary",
+            "Load Console",
+            "Exceptions",
+            "My Work",
+            "Operational Health",
+            "Activity",
+            "DASHBOARD_PREFERENCES_ROUTE",
+            "DASHBOARD_CSRF_TOKEN",
+            "dashboard_command_bar_state",
+            "dashboard_visible_sections_for_query",
+            "dashboard_section_count_badge",
+            "dashboard_bulk_confirmation_label",
+            "dashboard_export_url_for_query",
+            "dashboard_download_text_file",
+            "dashboard_data_route_for_query",
+            "dashboard-inspector",
+        ] {
+            assert!(
+                frontend.contains(ui_contract),
+                "missing Dashboard frontend contract: {ui_contract}"
+            );
+        }
+    }
+
     fn user(permissions: Vec<&str>) -> crate::api::auth::AuthUser {
         crate::api::auth::AuthUser {
             id: Uuid::new_v4(),

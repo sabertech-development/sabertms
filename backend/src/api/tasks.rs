@@ -19792,6 +19792,102 @@ mod tests {
     }
 
     #[test]
+    fn tasks_completion_contract_is_documented_and_ui_backed() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/tasks.rs");
+        let backend_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+
+        for expected in [
+            "TASK_TABLE_COLUMNS",
+            "TaskSavedView",
+            "tasks_saved_views",
+            "TaskCommandFilters",
+            "task_filter_params_for",
+            "task_table_route_for_view_and_filters",
+            "task_duplicate_warning_route",
+            "task_bulk_actions",
+            "task_bulk_review_route",
+            "task_assignment_items",
+            "task_sla_items",
+            "task_comments_api_route",
+            "task_activity_api_route",
+            "task_link_create_route",
+            "task_handoff_route",
+            "tasks_command_permissions",
+            "TASK_CSRF_HEADER",
+            "TASK_IDEMPOTENCY_HEADER",
+        ] {
+            assert!(
+                frontend_source.contains(expected),
+                "missing Tasks frontend completion contract {expected}"
+            );
+        }
+
+        for expected in [
+            "task_routes",
+            ".route(\"/\", get(list_tasks).post(create_task))",
+            ".route(\"/:id\", get(get_task).patch(update_task))",
+            "\"/:id/comments\"",
+            ".route(\"/:id/activity\", get(list_task_activity))",
+            "\"/:id/links\"",
+            "\"/:id/escalations\"",
+            "\"/:id/handoffs\"",
+            ".route(\"/bulk/review\", post(review_task_bulk_action))",
+            ".route(\"/templates\",",
+            ".route(\"/import/validate\", post(validate_task_import))",
+            "TASK_CSRF_HEADER",
+            "TASK_IDEMPOTENCY_HEADER",
+            "RateLimitTier",
+            "write_search_audit",
+        ] {
+            assert!(
+                backend_source.contains(expected),
+                "missing Tasks backend completion contract {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks completion contract:",
+            "Browser route: /tasks",
+            "Dense table plus inspector:",
+            "Saved views:",
+            "Filters:",
+            "Inspector actions:",
+            "Mutation safety:",
+            "STLoads-origin task boundary:",
+            "GET /api/tasks",
+            "POST /api/tasks",
+            "GET /api/tasks/:id",
+            "PATCH /api/tasks/:id",
+            "GET /api/tasks/:id/comments",
+            "POST /api/tasks/:id/comments",
+            "GET /api/tasks/:id/activity",
+            "PATCH /api/tasks/:task_id/assignment",
+            "PATCH /api/tasks/:task_id/priority",
+            "PATCH /api/tasks/:task_id/due-date",
+            "PATCH /api/tasks/:task_id/status",
+            "POST /api/tasks/:task_id/links",
+            "POST /api/tasks/:task_id/escalations",
+            "GET /api/tasks/:task_id/sla",
+            "PATCH /api/tasks/bulk/priority",
+            "PATCH /api/tasks/bulk/assignment",
+            "PATCH /api/tasks/bulk/status",
+            "POST /api/tasks/bulk/export",
+            "POST /api/tasks/:task_id/handoff",
+            "GET /api/tasks/duplicates",
+            "POST /api/tasks/duplicates/resolve",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing Tasks route completion documentation {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn task_export_audit_controls_document_permissions_redaction_counts_and_limits() {
         let route_docs = include_str!("../../../apiroutes.md");
         let export_docs = include_str!("../../../docs/tasks-export-audit-controls.md");

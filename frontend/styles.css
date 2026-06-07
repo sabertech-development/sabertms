@@ -3385,6 +3385,7 @@ tr:focus-visible td {
 }
 
 .dashboard-bulk-feedback,
+.dashboard-export-feedback,
 .dashboard-preference-feedback,
 .dashboard-bulk-confirmation {
   display: flex;
@@ -3398,6 +3399,7 @@ tr:focus-visible td {
 }
 
 .dashboard-bulk-feedback,
+.dashboard-export-feedback,
 .dashboard-preference-feedback {
   margin-bottom: 12px;
 }
@@ -5910,6 +5912,34 @@ tr:focus-visible td {
 .operations-inspector-empty,
 .operations-inspector-active {
   min-height: 100%;
+}
+
+.operations-inspector-active {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.operations-inspector-section {
+  border: 1px solid var(--ops-border-quiet);
+  background: rgba(7, 14, 20, 0.46);
+  padding: 12px;
+}
+
+.operations-inspector-section h3 {
+  margin: 0 0 8px;
+  color: var(--ops-text-muted);
+  font-size: 0.72rem;
+  font-weight: 850;
+  letter-spacing: 0;
+  text-transform: uppercase;
+}
+
+.operations-inspector-section p {
+  margin: 0;
+  color: var(--ops-text-primary);
+  font-size: 0.88rem;
+  line-height: 1.4;
 }
 
 .operations-state-empty,
