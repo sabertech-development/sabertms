@@ -13,9 +13,9 @@ use uuid::Uuid;
 use crate::{
     api::auth::{api_error, require_user, AuthUser},
     api::permissions::{
-        has_permission, SABERTECH_ADMIN, SABERTECH_ADMIN_ACCESS, SABERTECH_IMPERSONATION,
-        SABERTECH_LEADS_EXPORT, SABERTECH_LEADS_READ, SABERTECH_LEADS_UPDATE,
-        SABERTECH_SUPPRESSION, SABERTECH_SYSTEM_HEALTH,
+        has_permission, SABERTECH_ADMIN_ACCESS, SABERTECH_IMPERSONATION, SABERTECH_LEADS_EXPORT,
+        SABERTECH_LEADS_READ, SABERTECH_LEADS_UPDATE, SABERTECH_SUPPRESSION,
+        SABERTECH_SYSTEM_HEALTH,
     },
     middleware::rate_limit::RateLimitTier,
     search::audit::{correlation_id_for_request, write_search_audit, SearchAuditEvent},
@@ -1955,6 +1955,7 @@ const SABER_ADMIN_SYSTEM_HEALTH_SQL: &str = r#"
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::permissions::SABERTECH_ADMIN;
     use chrono::TimeZone;
 
     #[test]
