@@ -26,6 +26,10 @@ const SABER_ADMIN_CSRF_HEADER: &str = "x-sabertms-csrf";
 const SABER_ADMIN_CSRF_TOKEN: &str = "saber-admin.v1";
 const SABER_ADMIN_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const LEAD_WORKFLOW_AUDIT_ROUTE: &str = "PATCH /api/saber-admin/leads/:id/workflow";
+const LEAD_NOTE_AUDIT_ROUTE: &str = "POST /api/saber-admin/leads/:id/notes";
+const LEAD_FOLLOW_UP_SCHEDULE_AUDIT_ROUTE: &str = "POST /api/saber-admin/leads/:id/follow-ups";
+const LEAD_FOLLOW_UP_COMPLETE_AUDIT_ROUTE: &str =
+    "PATCH /api/saber-admin/leads/:id/follow-ups/:task_id/complete";
 const LEAD_CONTACT_EVENT_AUDIT_ROUTE: &str = "POST /api/saber-admin/leads/:id/contact-events";
 const LEAD_EXPORT_AUDIT_ROUTE: &str = "GET /api/saber-admin/leads/export";
 
@@ -36,6 +40,12 @@ pub fn saber_admin_routes() -> Router<AppState> {
         .route("/leads/:id", get(get_lead))
         .route("/leads/:id/usage", get(get_lead_usage))
         .route("/leads/:id/workflow", patch(update_lead_workflow))
+        .route("/leads/:id/notes", post(create_lead_note))
+        .route("/leads/:id/follow-ups", post(schedule_lead_follow_up))
+        .route(
+            "/leads/:id/follow-ups/:task_id/complete",
+            patch(complete_lead_follow_up),
+        )
         .route("/leads/:id/contact-events", post(create_lead_contact_event))
         .route("/system-health", get(get_system_health))
 }
@@ -142,6 +152,17 @@ pub struct LeadNote {
     pub author: String,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LeadNoteRequest {
+    pub body: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LeadNoteResponse {
+    pub lead_id: Uuid,
+    pub note: LeadNote,
+}
+
 #[derive(Clone, Debug, Serialize, FromRow, PartialEq, Eq)]
 pub struct LeadContactEvent {
     pub id: Uuid,
@@ -170,10 +191,35 @@ pub struct LeadContactEventResponse {
 
 #[derive(Clone, Debug, Serialize, FromRow, PartialEq, Eq)]
 pub struct LeadFollowUpTask {
+    pub id: Uuid,
     pub title: String,
     pub status: String,
     pub queue: String,
     pub due_at: Option<DateTime<Utc>>,
+    pub priority: String,
+    pub owner: String,
+    pub reminder_state: String,
+    pub due_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LeadFollowUpScheduleRequest {
+    pub owner: Option<String>,
+    pub due_at: Option<String>,
+    pub priority: Option<String>,
+    pub reminder_state: Option<String>,
+    pub allow_duplicate: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LeadFollowUpCompleteRequest {
+    pub outcome: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LeadFollowUpResponse {
+    pub lead_id: Uuid,
+    pub follow_up: LeadFollowUpTask,
 }
 
 #[derive(Clone, Debug, FromRow, PartialEq, Eq)]
@@ -351,6 +397,30 @@ fn saber_admin_route_policies() -> Vec<SaberAdminRoutePolicy> {
         },
         SaberAdminRoutePolicy {
             route: LEAD_WORKFLOW_AUDIT_ROUTE,
+            permission: SABERTECH_LEADS_UPDATE,
+            csrf_required: true,
+            idempotency_required: true,
+            rate_limit: Some(RateLimitTier::SavedViewMutation),
+            audited: true,
+        },
+        SaberAdminRoutePolicy {
+            route: LEAD_NOTE_AUDIT_ROUTE,
+            permission: SABERTECH_LEADS_UPDATE,
+            csrf_required: true,
+            idempotency_required: true,
+            rate_limit: Some(RateLimitTier::SavedViewMutation),
+            audited: true,
+        },
+        SaberAdminRoutePolicy {
+            route: LEAD_FOLLOW_UP_SCHEDULE_AUDIT_ROUTE,
+            permission: SABERTECH_LEADS_UPDATE,
+            csrf_required: true,
+            idempotency_required: true,
+            rate_limit: Some(RateLimitTier::SavedViewMutation),
+            audited: true,
+        },
+        SaberAdminRoutePolicy {
+            route: LEAD_FOLLOW_UP_COMPLETE_AUDIT_ROUTE,
             permission: SABERTECH_LEADS_UPDATE,
             csrf_required: true,
             idempotency_required: true,
@@ -966,6 +1036,402 @@ async fn update_lead_workflow(
     .into_response()
 }
 
+async fn create_lead_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LeadNoteRequest>,
+) -> Response {
+    if let Err(response) = require_saber_admin_csrf(&headers) {
+        return response;
+    }
+
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::LeadUpdate) {
+        return response;
+    }
+
+    if saber_admin_idempotency_key(&headers).is_err() {
+        return api_error(StatusCode::BAD_REQUEST, "saber_admin_idempotency_required");
+    }
+
+    if !check_saber_admin_rate_limit(&state, &user, RateLimitTier::SavedViewMutation) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+
+    if let Err(error) = validate_lead_note_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let body = normalize_optional_text(request.body.as_deref()).unwrap_or_default();
+    let note = match sqlx::query_as::<_, LeadNote>(LEAD_NOTE_INSERT_SQL)
+        .bind(Uuid::new_v4())
+        .bind(id)
+        .bind(&body)
+        .bind(user.id)
+        .fetch_optional(db)
+        .await
+    {
+        Ok(Some(note)) => note,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "saber_admin_lead_note_create_failed",
+            )
+        }
+    };
+
+    let correlation_id = correlation_id_for_request(&headers);
+    let audit = SearchAuditEvent::new(
+        Some(user.id),
+        None,
+        "saber_admin",
+        lead_note_audit_filters(&request),
+        1,
+        0,
+    )
+    .for_company(Some("Saber Tech"))
+    .with_route(LEAD_NOTE_AUDIT_ROUTE)
+    .with_operation("saber_admin_lead_note_create")
+    .with_record(Some("saber_admin_lead"), Some(&id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(Some(&correlation_id));
+
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_lead_note_audit_failed",
+        );
+    }
+
+    Json(LeadNoteResponse { lead_id: id, note }).into_response()
+}
+
+async fn schedule_lead_follow_up(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LeadFollowUpScheduleRequest>,
+) -> Response {
+    if let Err(response) = require_saber_admin_csrf(&headers) {
+        return response;
+    }
+
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::LeadUpdate) {
+        return response;
+    }
+
+    if saber_admin_idempotency_key(&headers).is_err() {
+        return api_error(StatusCode::BAD_REQUEST, "saber_admin_idempotency_required");
+    }
+
+    if !check_saber_admin_rate_limit(&state, &user, RateLimitTier::SavedViewMutation) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+
+    if let Err(error) = validate_lead_follow_up_schedule_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let before = match sqlx::query_as::<_, LeadWorkflowSnapshot>(LEAD_WORKFLOW_SNAPSHOT_SQL)
+        .bind(id)
+        .fetch_optional(db)
+        .await
+    {
+        Ok(Some(before)) => before,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "saber_admin_follow_up_lookup_failed",
+            )
+        }
+    };
+
+    if before.do_not_contact || before.lead_status == "suppressed" {
+        return api_error(StatusCode::FORBIDDEN, "saber_admin_follow_up_suppressed");
+    }
+
+    if !request.allow_duplicate.unwrap_or(false) {
+        match sqlx::query_scalar::<_, i64>(LEAD_FOLLOW_UP_ACTIVE_DUPLICATE_SQL)
+            .bind(id)
+            .fetch_one(db)
+            .await
+        {
+            Ok(count) if count > 0 => {
+                return api_error(
+                    StatusCode::CONFLICT,
+                    "saber_admin_follow_up_duplicate_active",
+                )
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "saber_admin_follow_up_duplicate_check_failed",
+                )
+            }
+        }
+    }
+
+    let owner = normalize_optional_text(request.owner.as_deref()).unwrap_or_default();
+    let due_at_text = normalize_optional_text(request.due_at.as_deref()).unwrap_or_default();
+    let due_at = match parse_utc_datetime(&due_at_text) {
+        Ok(value) => value,
+        Err(_) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "saber_admin_follow_up_due_at_invalid",
+            )
+        }
+    };
+    let priority = normalize_follow_up_priority(request.priority.as_deref()).unwrap_or("normal");
+    let reminder_state =
+        normalize_follow_up_reminder_state(request.reminder_state.as_deref()).unwrap_or("enabled");
+    let owner_user_id = match saber_admin_follow_up_owner_user_id(db, &owner).await {
+        Ok(owner_user_id) => owner_user_id,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "saber_admin_follow_up_owner_lookup_failed",
+            )
+        }
+    };
+
+    let after = match sqlx::query_as::<_, LeadWorkflowSnapshot>(LEAD_FOLLOW_UP_LEAD_UPDATE_SQL)
+        .bind(id)
+        .bind(&owner)
+        .bind(due_at)
+        .fetch_one(db)
+        .await
+    {
+        Ok(after) => after,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "saber_admin_follow_up_lead_update_failed",
+            )
+        }
+    };
+
+    let follow_up = match sqlx::query_as::<_, LeadFollowUpTask>(LEAD_FOLLOW_UP_SCHEDULE_SQL)
+        .bind(Uuid::new_v4())
+        .bind("Saber Tech")
+        .bind(id)
+        .bind(owner_user_id)
+        .bind(due_at)
+        .bind(priority)
+        .bind(user.id)
+        .bind(&owner)
+        .bind(reminder_state)
+        .fetch_one(db)
+        .await
+    {
+        Ok(follow_up) => follow_up,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "saber_admin_follow_up_create_failed",
+            )
+        }
+    };
+
+    let correlation_id = correlation_id_for_request(&headers);
+    if sqlx::query(LEAD_WORKFLOW_EVENT_SQL)
+        .bind(Uuid::new_v4())
+        .bind(id)
+        .bind(user.id)
+        .bind("follow_up_scheduled")
+        .bind(format!("Follow-up scheduled for {owner}"))
+        .bind(serde_json::to_value(&before).unwrap_or_default())
+        .bind(serde_json::to_value(&after).unwrap_or_default())
+        .bind(follow_up.id)
+        .bind(&correlation_id)
+        .execute(db)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_follow_up_event_failed",
+        );
+    }
+
+    let audit = SearchAuditEvent::new(
+        Some(user.id),
+        None,
+        "saber_admin",
+        lead_follow_up_audit_filters(
+            "scheduled",
+            Some(&owner),
+            Some(priority),
+            Some(reminder_state),
+            None,
+            request.allow_duplicate.unwrap_or(false),
+        ),
+        1,
+        0,
+    )
+    .for_company(Some("Saber Tech"))
+    .with_route(LEAD_FOLLOW_UP_SCHEDULE_AUDIT_ROUTE)
+    .with_operation("saber_admin_follow_up_schedule")
+    .with_record(Some("saber_admin_lead"), Some(&id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(Some(&correlation_id));
+
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_follow_up_audit_failed",
+        );
+    }
+
+    Json(LeadFollowUpResponse {
+        lead_id: id,
+        follow_up,
+    })
+    .into_response()
+}
+
+async fn complete_lead_follow_up(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, task_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<LeadFollowUpCompleteRequest>,
+) -> Response {
+    if let Err(response) = require_saber_admin_csrf(&headers) {
+        return response;
+    }
+
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::LeadUpdate) {
+        return response;
+    }
+
+    if saber_admin_idempotency_key(&headers).is_err() {
+        return api_error(StatusCode::BAD_REQUEST, "saber_admin_idempotency_required");
+    }
+
+    if !check_saber_admin_rate_limit(&state, &user, RateLimitTier::SavedViewMutation) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+
+    if let Err(error) = validate_lead_follow_up_complete_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let follow_up = match sqlx::query_as::<_, LeadFollowUpTask>(LEAD_FOLLOW_UP_COMPLETE_SQL)
+        .bind(id)
+        .bind(task_id)
+        .fetch_optional(db)
+        .await
+    {
+        Ok(Some(follow_up)) => follow_up,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "saber_admin_follow_up_complete_failed",
+            )
+        }
+    };
+
+    if sqlx::query(LEAD_FOLLOW_UP_RECALCULATE_LEAD_SQL)
+        .bind(id)
+        .execute(db)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_follow_up_recalculate_failed",
+        );
+    }
+
+    let outcome = normalize_optional_text(request.outcome.as_deref()).unwrap_or_default();
+    let correlation_id = correlation_id_for_request(&headers);
+    if sqlx::query(LEAD_WORKFLOW_EVENT_SQL)
+        .bind(Uuid::new_v4())
+        .bind(id)
+        .bind(user.id)
+        .bind("follow_up_completed")
+        .bind(&outcome)
+        .bind(serde_json::json!({ "task_id": task_id }))
+        .bind(serde_json::json!({ "status": "completed" }))
+        .bind(task_id)
+        .bind(&correlation_id)
+        .execute(db)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_follow_up_event_failed",
+        );
+    }
+
+    let audit = SearchAuditEvent::new(
+        Some(user.id),
+        None,
+        "saber_admin",
+        lead_follow_up_audit_filters(
+            "completed",
+            None,
+            Some(&follow_up.priority),
+            Some(&follow_up.reminder_state),
+            Some(&outcome),
+            false,
+        ),
+        1,
+        0,
+    )
+    .for_company(Some("Saber Tech"))
+    .with_route(LEAD_FOLLOW_UP_COMPLETE_AUDIT_ROUTE)
+    .with_operation("saber_admin_follow_up_complete")
+    .with_record(Some("saber_admin_lead"), Some(&id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(Some(&correlation_id));
+
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_follow_up_audit_failed",
+        );
+    }
+
+    Json(LeadFollowUpResponse {
+        lead_id: id,
+        follow_up,
+    })
+    .into_response()
+}
+
 async fn create_lead_contact_event(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1548,6 +2014,46 @@ fn validate_lead_contact_event_request(
     Ok(())
 }
 
+fn validate_lead_note_request(request: &LeadNoteRequest) -> Result<(), &'static str> {
+    if normalize_optional_text(request.body.as_deref()).is_none() {
+        return Err("saber_admin_lead_note_body_required");
+    }
+
+    Ok(())
+}
+
+fn validate_lead_follow_up_schedule_request(
+    request: &LeadFollowUpScheduleRequest,
+) -> Result<(), &'static str> {
+    if normalize_optional_text(request.owner.as_deref()).is_none() {
+        return Err("saber_admin_follow_up_owner_required");
+    }
+    let Some(due_at) = normalize_optional_text(request.due_at.as_deref()) else {
+        return Err("saber_admin_follow_up_due_at_required");
+    };
+    if parse_utc_datetime(&due_at).is_err() {
+        return Err("saber_admin_follow_up_due_at_invalid");
+    }
+    if normalize_follow_up_priority(request.priority.as_deref()).is_none() {
+        return Err("saber_admin_follow_up_priority_invalid");
+    }
+    if normalize_follow_up_reminder_state(request.reminder_state.as_deref()).is_none() {
+        return Err("saber_admin_follow_up_reminder_state_invalid");
+    }
+
+    Ok(())
+}
+
+fn validate_lead_follow_up_complete_request(
+    request: &LeadFollowUpCompleteRequest,
+) -> Result<(), &'static str> {
+    if normalize_optional_text(request.outcome.as_deref()).is_none() {
+        return Err("saber_admin_follow_up_outcome_required");
+    }
+
+    Ok(())
+}
+
 fn normalize_optional_text(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -1562,6 +2068,58 @@ fn normalize_contact_method(value: Option<&str>) -> Option<String> {
         "phone" | "email" | "meeting" | "text" | "demo" | "voicemail" | "no_answer"
     )
     .then_some(value)
+}
+
+fn normalize_follow_up_priority(value: Option<&str>) -> Option<&'static str> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "low" => Some("low"),
+        "normal" => Some("normal"),
+        "high" => Some("high"),
+        "urgent" => Some("urgent"),
+        "critical" => Some("critical"),
+        _ => None,
+    }
+}
+
+fn normalize_follow_up_reminder_state(value: Option<&str>) -> Option<&'static str> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "enabled" => Some("enabled"),
+        "disabled" => Some("disabled"),
+        "sent" => Some("sent"),
+        "snoozed" => Some("snoozed"),
+        _ => None,
+    }
+}
+
+async fn saber_admin_follow_up_owner_user_id(
+    db: &sqlx::PgPool,
+    owner: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    if !owner.contains('@') {
+        return Ok(None);
+    }
+
+    sqlx::query_scalar::<_, Uuid>(
+        r#"
+        select id
+        from users
+        where lower(email) = lower($1)
+          and (
+              company_name = 'Saber Tech'
+              or exists (
+                  select 1
+                  from user_roles
+                  join roles on roles.id = user_roles.role_id
+                  where user_roles.user_id = users.id
+                    and roles.name = 'sabertech_admin'
+              )
+          )
+        limit 1
+        "#,
+    )
+    .bind(owner)
+    .fetch_optional(db)
+    .await
 }
 
 fn contact_method_label(value: &str) -> &'static str {
@@ -1667,6 +2225,35 @@ fn lead_contact_event_audit_filters(
             .note_body
             .as_deref()
             .is_some_and(|value| !value.trim().is_empty()),
+    })
+}
+
+fn lead_note_audit_filters(request: &LeadNoteRequest) -> serde_json::Value {
+    let normalized = normalize_optional_text(request.body.as_deref());
+    serde_json::json!({
+        "note_present": normalized.is_some(),
+        "note_length": normalized.as_deref().map(str::len).unwrap_or_default(),
+    })
+}
+
+fn lead_follow_up_audit_filters(
+    action: &str,
+    owner: Option<&str>,
+    priority: Option<&str>,
+    reminder_state: Option<&str>,
+    outcome: Option<&str>,
+    duplicate_confirmed: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "action": action,
+        "owner": normalize_optional_text(owner),
+        "priority": priority.and_then(|value| normalize_follow_up_priority(Some(value))),
+        "reminder_state": reminder_state
+            .and_then(|value| normalize_follow_up_reminder_state(Some(value))),
+        "outcome_present": outcome
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty()),
+        "duplicate_confirmed": duplicate_confirmed,
     })
 }
 
@@ -1952,16 +2539,35 @@ const LEAD_CONTACT_EVENTS_SQL: &str = r#"
 
 const LEAD_FOLLOW_UP_TASKS_SQL: &str = r#"
     select
+        tasks.id,
         title,
         status,
-        queue,
-        due_at
+        coalesce(queue, 'sales_follow_up') as queue,
+        due_at,
+        coalesce(priority, 'normal') as priority,
+        coalesce(nullif(users.email, ''), 'Unassigned') as owner,
+        case
+            when status in ('completed', 'closed', 'done') then 'sent'
+            when due_at is null then 'disabled'
+            else 'enabled'
+        end as reminder_state,
+        case
+            when status in ('completed', 'closed', 'done') then 'completed'
+            when due_at < now() then 'overdue'
+            when due_at <= now() + interval '24 hours' then 'due_soon'
+            when due_at is null then 'unscheduled'
+            else 'scheduled'
+        end as due_state
     from tasks
+    left join users on users.id = tasks.assigned_user_id
     where entity_type = 'saber_admin_lead'
       and source = 'saber_admin'
       and source_record_ref = $1::text
       and company_name = 'Saber Tech'
-    order by created_at desc
+    order by
+        case when status not in ('completed', 'closed', 'done', 'cancelled', 'canceled') then 0 else 1 end,
+        due_at asc nulls last,
+        created_at desc
     limit 25
 "#;
 
@@ -2104,7 +2710,17 @@ const LEAD_NOTE_INSERT_SQL: &str = r#"
     insert into saber_admin_lead_notes (
         id, lead_id, note_body, created_by_user_id
     )
-    values ($1, $2, $3, $4)
+    select $1, leads.id, $3, $4
+    from saber_admin_trial_leads leads
+    where leads.id = $2
+    returning
+        note_body as body,
+        created_at,
+        (
+            select coalesce(nullif(users.email, ''), 'Saber Tech')
+            from users
+            where users.id = $4
+        ) as author
 "#;
 
 const LEAD_CONTACT_EVENT_INSERT_SQL: &str = r#"
@@ -2156,6 +2772,128 @@ const LEAD_FOLLOW_UP_TASK_SQL: &str = r#"
           and lead_status <> 'suppressed'
     )
     returning id
+"#;
+
+const LEAD_FOLLOW_UP_ACTIVE_DUPLICATE_SQL: &str = r#"
+    select count(*)::bigint
+    from tasks
+    where company_name = 'Saber Tech'
+      and entity_type = 'saber_admin_lead'
+      and source = 'saber_admin'
+      and source_record_ref = $1::text
+      and status not in ('completed', 'closed', 'done', 'cancelled', 'canceled')
+"#;
+
+const LEAD_FOLLOW_UP_LEAD_UPDATE_SQL: &str = r#"
+    update saber_admin_trial_leads
+    set lead_owner = $2,
+        follow_up_at = $3,
+        lead_status = case
+            when lead_status = 'new' then 'contacted'
+            else lead_status
+        end
+    where id = $1
+    returning
+        lead_owner,
+        lead_status,
+        follow_up_at,
+        lead_contact_state,
+        converted_at,
+        do_not_contact,
+        suppression_reason,
+        suppressed_at,
+        retention_classification
+"#;
+
+const LEAD_FOLLOW_UP_SCHEDULE_SQL: &str = r#"
+    insert into tasks (
+        id,
+        company_name,
+        entity_type,
+        entity_id,
+        source_record_ref,
+        title,
+        status,
+        assigned_user_id,
+        due_at,
+        priority,
+        source,
+        task_type,
+        queue,
+        created_by_user_id
+    )
+    values (
+        $1,
+        $2,
+        'saber_admin_lead',
+        $3,
+        $3::text,
+        'Follow up trial lead',
+        'open',
+        $4,
+        $5,
+        $6,
+        'saber_admin',
+        'internal_admin',
+        'sales_follow_up',
+        $7
+    )
+    returning
+        id,
+        title,
+        status,
+        queue,
+        due_at,
+        priority,
+        coalesce(
+            (select nullif(users.email, '') from users where users.id = $4),
+            $8
+        ) as owner,
+        $9::text as reminder_state,
+        case
+            when $5 < now() then 'overdue'
+            when $5 <= now() + interval '24 hours' then 'due_soon'
+            else 'scheduled'
+        end as due_state
+"#;
+
+const LEAD_FOLLOW_UP_COMPLETE_SQL: &str = r#"
+    update tasks
+    set status = 'completed',
+        updated_at = now()
+    where id = $2
+      and entity_type = 'saber_admin_lead'
+      and source = 'saber_admin'
+      and source_record_ref = $1::text
+      and company_name = 'Saber Tech'
+      and status not in ('completed', 'closed', 'done', 'cancelled', 'canceled')
+    returning
+        id,
+        title,
+        status,
+        queue,
+        due_at,
+        priority,
+        coalesce(
+            (select nullif(users.email, '') from users where users.id = tasks.assigned_user_id),
+            'Unassigned'
+        ) as owner,
+        'sent' as reminder_state,
+        'completed' as due_state
+"#;
+
+const LEAD_FOLLOW_UP_RECALCULATE_LEAD_SQL: &str = r#"
+    update saber_admin_trial_leads
+    set follow_up_at = (
+            select min(tasks.due_at)
+            from tasks
+            where tasks.company_name = 'Saber Tech'
+              and tasks.entity_type = 'saber_admin_lead'
+              and tasks.source = 'saber_admin'
+              and tasks.source_record_ref = saber_admin_trial_leads.id::text
+              and tasks.status not in ('completed', 'closed', 'done', 'cancelled', 'canceled')
+        )
+    where id = $1
 "#;
 
 const LEAD_WORKFLOW_EVENT_SQL: &str = r#"
@@ -2329,10 +3067,15 @@ mod tests {
                 created_at: created,
             }],
             vec![LeadFollowUpTask {
+                id: Uuid::from_u128(3),
                 title: "Follow up trial lead".to_string(),
                 status: "open".to_string(),
                 queue: "sales_follow_up".to_string(),
                 due_at: None,
+                priority: "normal".to_string(),
+                owner: "sales@sabertech.test".to_string(),
+                reminder_state: "enabled".to_string(),
+                due_state: "scheduled".to_string(),
             }],
             vec![LeadWorkflowActivityRow {
                 event_type: "contacted".to_string(),
@@ -2393,6 +3136,203 @@ mod tests {
             LEAD_CONTACT_EVENT_AUDIT_ROUTE,
             "POST /api/saber-admin/leads/:id/contact-events"
         );
+    }
+
+    #[test]
+    fn saber_admin_lead_note_route_requires_permission_csrf_idempotency_and_audit() {
+        let routes = format!("{:?}", saber_admin_routes());
+        let policies = saber_admin_route_policies();
+        let policy = policies
+            .iter()
+            .find(|policy| policy.route == LEAD_NOTE_AUDIT_ROUTE)
+            .expect("lead note route policy");
+
+        assert!(routes.contains("/leads/:id/notes"));
+        assert!(routes.contains("POST"));
+        assert_eq!(policy.permission, SABERTECH_LEADS_UPDATE);
+        assert!(policy.csrf_required);
+        assert!(policy.idempotency_required);
+        assert_eq!(policy.rate_limit, Some(RateLimitTier::SavedViewMutation));
+        assert!(policy.audited);
+        assert_eq!(
+            LEAD_NOTE_AUDIT_ROUTE,
+            "POST /api/saber-admin/leads/:id/notes"
+        );
+    }
+
+    #[test]
+    fn saber_admin_lead_note_validation_requires_internal_note_body() {
+        let missing = LeadNoteRequest {
+            body: Some("   ".to_string()),
+        };
+        assert_eq!(
+            validate_lead_note_request(&missing),
+            Err("saber_admin_lead_note_body_required")
+        );
+
+        let valid = LeadNoteRequest {
+            body: Some("  Call back after board meeting  ".to_string()),
+        };
+        assert!(validate_lead_note_request(&valid).is_ok());
+    }
+
+    #[test]
+    fn saber_admin_lead_note_sql_is_append_only_internal_and_audit_redacted() {
+        assert!(LEAD_NOTE_INSERT_SQL.contains("insert into saber_admin_lead_notes"));
+        assert!(LEAD_NOTE_INSERT_SQL.contains("select $1, leads.id"));
+        assert!(LEAD_NOTE_INSERT_SQL.contains("from saber_admin_trial_leads leads"));
+        assert!(LEAD_NOTE_INSERT_SQL.contains("returning"));
+        assert!(LEAD_NOTE_INSERT_SQL.contains("note_body as body"));
+        assert!(LEAD_NOTE_INSERT_SQL.contains("created_at"));
+        assert!(LEAD_NOTE_INSERT_SQL.contains("as author"));
+        assert!(!LEAD_NOTE_INSERT_SQL
+            .to_ascii_lowercase()
+            .contains("update "));
+        assert!(!LEAD_NOTE_INSERT_SQL.contains("submitted_email"));
+        assert!(!LEAD_NOTE_INSERT_SQL.contains("submitted_phone"));
+
+        let audit = lead_note_audit_filters(&LeadNoteRequest {
+            body: Some("Private note body with password".to_string()),
+        });
+        let rendered = audit.to_string();
+
+        assert!(rendered.contains("note_present"));
+        assert!(rendered.contains("note_length"));
+        assert!(!rendered.contains("Private note body"));
+        assert!(!rendered.contains("password"));
+    }
+
+    #[test]
+    fn saber_admin_follow_up_schedule_routes_require_permission_csrf_idempotency_and_audit() {
+        let routes = format!("{:?}", saber_admin_routes());
+        let policies = saber_admin_route_policies();
+        let schedule = policies
+            .iter()
+            .find(|policy| policy.route == LEAD_FOLLOW_UP_SCHEDULE_AUDIT_ROUTE)
+            .expect("follow-up schedule route policy");
+        let complete = policies
+            .iter()
+            .find(|policy| policy.route == LEAD_FOLLOW_UP_COMPLETE_AUDIT_ROUTE)
+            .expect("follow-up complete route policy");
+
+        assert!(routes.contains("/leads/:id/follow-ups"));
+        assert!(routes.contains("/leads/:id/follow-ups/:task_id/complete"));
+        for policy in [schedule, complete] {
+            assert_eq!(policy.permission, SABERTECH_LEADS_UPDATE);
+            assert!(policy.csrf_required);
+            assert!(policy.idempotency_required);
+            assert_eq!(policy.rate_limit, Some(RateLimitTier::SavedViewMutation));
+            assert!(policy.audited);
+        }
+    }
+
+    #[test]
+    fn saber_admin_follow_up_schedule_validation_requires_owner_due_priority_and_reminder() {
+        let missing_owner = LeadFollowUpScheduleRequest {
+            due_at: Some("2026-06-10T14:30:00Z".to_string()),
+            priority: Some("high".to_string()),
+            reminder_state: Some("enabled".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_follow_up_schedule_request(&missing_owner),
+            Err("saber_admin_follow_up_owner_required")
+        );
+
+        let invalid_due = LeadFollowUpScheduleRequest {
+            owner: Some("sales@sabertech.test".to_string()),
+            due_at: Some("soon".to_string()),
+            priority: Some("high".to_string()),
+            reminder_state: Some("enabled".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_follow_up_schedule_request(&invalid_due),
+            Err("saber_admin_follow_up_due_at_invalid")
+        );
+
+        let invalid_priority = LeadFollowUpScheduleRequest {
+            owner: Some("sales@sabertech.test".to_string()),
+            due_at: Some("2026-06-10T14:30:00Z".to_string()),
+            priority: Some("immediate".to_string()),
+            reminder_state: Some("enabled".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_follow_up_schedule_request(&invalid_priority),
+            Err("saber_admin_follow_up_priority_invalid")
+        );
+
+        let invalid_reminder = LeadFollowUpScheduleRequest {
+            owner: Some("sales@sabertech.test".to_string()),
+            due_at: Some("2026-06-10T14:30:00Z".to_string()),
+            priority: Some("high".to_string()),
+            reminder_state: Some("push".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_follow_up_schedule_request(&invalid_reminder),
+            Err("saber_admin_follow_up_reminder_state_invalid")
+        );
+
+        let valid = LeadFollowUpScheduleRequest {
+            owner: Some("sales@sabertech.test".to_string()),
+            due_at: Some("2026-06-10T14:30:00Z".to_string()),
+            priority: Some("high".to_string()),
+            reminder_state: Some("enabled".to_string()),
+            allow_duplicate: Some(false),
+            ..Default::default()
+        };
+        assert!(validate_lead_follow_up_schedule_request(&valid).is_ok());
+    }
+
+    #[test]
+    fn saber_admin_follow_up_schedule_sql_uses_existing_tasks_and_prevents_duplicates() {
+        assert!(LEAD_FOLLOW_UP_SCHEDULE_SQL.contains("insert into tasks"));
+        assert!(LEAD_FOLLOW_UP_SCHEDULE_SQL.contains("'saber_admin_lead'"));
+        assert!(LEAD_FOLLOW_UP_SCHEDULE_SQL.contains("'sales_follow_up'"));
+        assert!(LEAD_FOLLOW_UP_SCHEDULE_SQL.contains("assigned_user_id"));
+        assert!(LEAD_FOLLOW_UP_SCHEDULE_SQL.contains("priority"));
+        assert!(LEAD_FOLLOW_UP_SCHEDULE_SQL.contains("due_at"));
+        assert!(LEAD_FOLLOW_UP_ACTIVE_DUPLICATE_SQL.contains("status not in"));
+        assert!(LEAD_FOLLOW_UP_ACTIVE_DUPLICATE_SQL.contains("completed"));
+        assert!(LEAD_FOLLOW_UP_ACTIVE_DUPLICATE_SQL.contains("cancelled"));
+        assert!(LEAD_FOLLOW_UP_COMPLETE_SQL.contains("set status = 'completed'"));
+        assert!(LEAD_FOLLOW_UP_COMPLETE_SQL.contains("where id = $2"));
+        assert!(LEAD_FOLLOW_UP_COMPLETE_SQL.contains("entity_type = 'saber_admin_lead'"));
+    }
+
+    #[test]
+    fn saber_admin_follow_up_complete_validation_requires_outcome_and_redacts_audit() {
+        let missing = LeadFollowUpCompleteRequest {
+            outcome: Some(" ".to_string()),
+        };
+        assert_eq!(
+            validate_lead_follow_up_complete_request(&missing),
+            Err("saber_admin_follow_up_outcome_required")
+        );
+
+        let valid = LeadFollowUpCompleteRequest {
+            outcome: Some("Demo scheduled".to_string()),
+        };
+        assert!(validate_lead_follow_up_complete_request(&valid).is_ok());
+
+        let audit = lead_follow_up_audit_filters(
+            "scheduled",
+            Some("sales@sabertech.test"),
+            Some("high"),
+            Some("enabled"),
+            Some("Private password outcome"),
+            false,
+        );
+        let rendered = audit.to_string();
+        assert!(rendered.contains("scheduled"));
+        assert!(rendered.contains("sales@sabertech.test"));
+        assert!(rendered.contains("high"));
+        assert!(rendered.contains("enabled"));
+        assert!(rendered.contains("outcome_present"));
+        assert!(!rendered.contains("Private password outcome"));
+        assert!(!rendered.contains("password"));
     }
 
     #[test]

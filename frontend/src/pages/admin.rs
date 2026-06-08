@@ -6,17 +6,21 @@ use wasm_bindgen_futures::spawn_local;
 const SABER_ADMIN_ROUTE: &str = "/saber-admin";
 const SABER_ADMIN_PERMISSION: &str = "sabertech.admin.access";
 const SABER_ADMIN_SESSION_ROUTE: &str = "/api/auth/session";
+const SABER_ADMIN_LOGOUT_ROUTE: &str = "/api/auth/logout";
 const SABER_ADMIN_LEADS_ROUTE: &str = "/api/saber-admin/leads";
 const SABER_ADMIN_HEALTH_ROUTE: &str = "/api/saber-admin/system-health";
 const SABER_ADMIN_CSRF_HEADER: &str = "x-sabertms-csrf";
 const SABER_ADMIN_CSRF_TOKEN: &str = "saber-admin.v1";
 const SABER_ADMIN_IDEMPOTENCY_HEADER: &str = "idempotency-key";
-const SABER_ADMIN_API_ROUTES: [&str; 10] = [
+const SABER_ADMIN_API_ROUTES: [&str; 13] = [
     "GET /api/saber-admin/leads",
     "GET /api/saber-admin/leads/export",
     "GET /api/saber-admin/leads/:id",
     "GET /api/saber-admin/leads/:id/usage",
     "PATCH /api/saber-admin/leads/:id/workflow",
+    "POST /api/saber-admin/leads/:id/notes",
+    "POST /api/saber-admin/leads/:id/follow-ups",
+    "PATCH /api/saber-admin/leads/:id/follow-ups/:task_id/complete",
     "POST /api/saber-admin/leads/:id/contact-events",
     "GET /api/saber-admin/lead-status",
     "GET /api/saber-admin/system-health",
@@ -32,6 +36,10 @@ struct SaberAdminSessionResponse {
 
 #[derive(Clone, Debug, Deserialize)]
 struct SaberAdminSessionUser {
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    display_name: String,
     #[serde(default)]
     permissions: Vec<String>,
 }
@@ -127,10 +135,15 @@ struct SaberLeadContactEvent {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct SaberLeadTask {
+    id: String,
     title: String,
     status: String,
     queue: String,
     due_at: Option<String>,
+    priority: String,
+    owner: String,
+    reminder_state: String,
+    due_state: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -174,11 +187,48 @@ struct SaberLeadContactEventPayload {
     note_body: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+struct SaberLeadNotePayload {
+    body: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+struct SaberLeadFollowUpSchedulePayload {
+    owner: Option<String>,
+    due_at: Option<String>,
+    priority: Option<String>,
+    reminder_state: Option<String>,
+    allow_duplicate: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+struct SaberLeadFollowUpCompletePayload {
+    outcome: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SaberAdminAccessState {
     Loading,
     Allowed,
     Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SaberAdminLeadListState {
+    Loading,
+    Forbidden,
+    Empty,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SaberAdminTopBarItems {
+    title: &'static str,
+    identity: String,
+    sign_out_label: &'static str,
+    renders_tms_rail: bool,
+    renders_new_load: bool,
+    renders_workspace_branding: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -277,6 +327,28 @@ fn saber_admin_lead_workflow_route(id: &str) -> String {
     format!(
         "{SABER_ADMIN_LEADS_ROUTE}/{}/workflow",
         encode_path_segment(id)
+    )
+}
+
+fn saber_admin_lead_note_route(id: &str) -> String {
+    format!(
+        "{SABER_ADMIN_LEADS_ROUTE}/{}/notes",
+        encode_path_segment(id)
+    )
+}
+
+fn saber_admin_lead_follow_up_route(id: &str) -> String {
+    format!(
+        "{SABER_ADMIN_LEADS_ROUTE}/{}/follow-ups",
+        encode_path_segment(id)
+    )
+}
+
+fn saber_admin_lead_follow_up_complete_route(id: &str, task_id: &str) -> String {
+    format!(
+        "{SABER_ADMIN_LEADS_ROUTE}/{}/follow-ups/{}/complete",
+        encode_path_segment(id),
+        encode_path_segment(task_id)
     )
 }
 
@@ -460,19 +532,45 @@ fn lead_contact_method_label(value: &str) -> &'static str {
 
 fn lead_follow_up_task_rows(
     detail: &SaberLeadDetailResponse,
-) -> Vec<(String, String, String, String)> {
+) -> Vec<(
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+)> {
     detail
         .follow_up_tasks
         .iter()
         .map(|task| {
             (
+                lead_optional(Some(task.id.as_str())),
                 lead_optional(Some(task.title.as_str())),
                 lead_optional(Some(task.status.as_str())),
                 lead_optional(Some(task.queue.as_str())),
                 lead_optional(task.due_at.as_deref()),
+                lead_optional(Some(task.priority.as_str())),
+                lead_optional(Some(task.owner.as_str())),
+                lead_optional(Some(task.due_state.as_str())),
             )
         })
         .collect()
+}
+
+fn lead_first_active_follow_up_id(detail: &SaberLeadDetailResponse) -> Option<String> {
+    detail
+        .follow_up_tasks
+        .iter()
+        .find(|task| {
+            !matches!(
+                task.status.trim(),
+                "completed" | "closed" | "done" | "cancelled" | "canceled"
+            )
+        })
+        .map(|task| task.id.clone())
 }
 
 fn lead_activity_rows(detail: &SaberLeadDetailResponse) -> Vec<(String, String)> {
@@ -547,6 +645,34 @@ fn saber_admin_contact_event_payload(
     }
 }
 
+fn saber_admin_lead_note_payload(body: &str) -> SaberLeadNotePayload {
+    SaberLeadNotePayload {
+        body: optional_payload_text(body),
+    }
+}
+
+fn saber_admin_follow_up_schedule_payload(
+    owner: &str,
+    due_at: &str,
+    priority: &str,
+    reminder_state: &str,
+    allow_duplicate: bool,
+) -> SaberLeadFollowUpSchedulePayload {
+    SaberLeadFollowUpSchedulePayload {
+        owner: optional_payload_text(owner),
+        due_at: normalize_admin_contact_time(due_at),
+        priority: optional_payload_text(priority),
+        reminder_state: optional_payload_text(reminder_state),
+        allow_duplicate: Some(allow_duplicate),
+    }
+}
+
+fn saber_admin_follow_up_complete_payload(outcome: &str) -> SaberLeadFollowUpCompletePayload {
+    SaberLeadFollowUpCompletePayload {
+        outcome: optional_payload_text(outcome),
+    }
+}
+
 fn saber_admin_access_state(authenticated: bool, permissions: &[String]) -> SaberAdminAccessState {
     if authenticated && saber_admin_has_access(permissions) {
         SaberAdminAccessState::Allowed
@@ -617,6 +743,47 @@ fn saber_admin_unavailable_message(state: SaberAdminAccessState) -> &'static str
     }
 }
 
+fn saber_admin_top_bar_items(identity: &str) -> SaberAdminTopBarItems {
+    SaberAdminTopBarItems {
+        title: "Saber Tech Admin",
+        identity: lead_optional(Some(identity.trim())),
+        sign_out_label: "Sign out",
+        renders_tms_rail: false,
+        renders_new_load: false,
+        renders_workspace_branding: false,
+    }
+}
+
+fn saber_admin_identity_label(email: &str, display_name: &str) -> String {
+    let display_name = display_name.trim();
+    if !display_name.is_empty() {
+        display_name.to_string()
+    } else {
+        lead_optional(Some(email.trim()))
+    }
+}
+
+fn saber_admin_lead_list_state_copy(state: SaberAdminLeadListState) -> &'static str {
+    match state {
+        SaberAdminLeadListState::Loading => "Loading leads",
+        SaberAdminLeadListState::Forbidden => "Not permitted",
+        SaberAdminLeadListState::Empty => "No leads",
+        SaberAdminLeadListState::Error => "Leads unavailable",
+    }
+}
+
+fn saber_admin_selected_lead_sections() -> Vec<&'static str> {
+    vec![
+        "Contact information",
+        "Company information",
+        "Trial state",
+        "Activity",
+        "Notes",
+        "Contact history",
+        "Follow-up state",
+    ]
+}
+
 fn saber_admin_empty_selection_copy() -> &'static str {
     "Select a lead to review registration, contact, trial, and sales follow-up details."
 }
@@ -640,6 +807,15 @@ pub fn SaberAdminPage() -> impl IntoView {
     let workflow_reason = create_rw_signal(String::new());
     let workflow_create_task = create_rw_signal(false);
     let workflow_feedback = create_rw_signal(None::<String>);
+    let lead_note = create_rw_signal(String::new());
+    let lead_note_feedback = create_rw_signal(None::<String>);
+    let follow_up_owner = create_rw_signal(String::new());
+    let follow_up_due_at = create_rw_signal(String::new());
+    let follow_up_priority = create_rw_signal("normal".to_string());
+    let follow_up_reminder_state = create_rw_signal("enabled".to_string());
+    let follow_up_allow_duplicate = create_rw_signal(false);
+    let follow_up_complete_outcome = create_rw_signal(String::new());
+    let follow_up_feedback = create_rw_signal(None::<String>);
     let contact_method = create_rw_signal("phone".to_string());
     let contact_time = create_rw_signal(String::new());
     let contact_outcome = create_rw_signal(String::new());
@@ -649,6 +825,7 @@ pub fn SaberAdminPage() -> impl IntoView {
     let system_health = create_rw_signal(None::<SaberAdminSystemHealthResponse>);
     let health_loading = create_rw_signal(false);
     let health_error = create_rw_signal(false);
+    let admin_identity = create_rw_signal("Admin".to_string());
 
     create_effect(move |_| {
         spawn_local(async move {
@@ -664,10 +841,11 @@ pub fn SaberAdminPage() -> impl IntoView {
                 access_state.set(SaberAdminAccessState::Unavailable);
                 return;
             };
-            let permissions = session
-                .user
-                .map(|user| user.permissions)
-                .unwrap_or_default();
+            let user = session.user;
+            if let Some(user) = user.as_ref() {
+                admin_identity.set(saber_admin_identity_label(&user.email, &user.display_name));
+            }
+            let permissions = user.map(|user| user.permissions).unwrap_or_default();
             access_state.set(saber_admin_access_state(
                 session.authenticated,
                 &permissions,
@@ -766,9 +944,35 @@ pub fn SaberAdminPage() -> impl IntoView {
             {move || match access_state.get() {
                 SaberAdminAccessState::Allowed => view! {
                     <>
-                        <header class="page-heading">
-                            <p>"SABER TECH"</p>
-                            <h1>"Admin Center"</h1>
+                        <header class="saber-admin-top-bar">
+                            {move || {
+                                let items = saber_admin_top_bar_items(&admin_identity.get());
+                                view! {
+                                    <>
+                                        <div>
+                                            <p>"SABER TECH"</p>
+                                            <h1>{items.title}</h1>
+                                        </div>
+                                        <div class="saber-admin-top-bar-actions">
+                                            <span>{items.identity}</span>
+                                            <button
+                                                type="button"
+                                                class="secondary-action"
+                                                on:click=move |_| {
+                                                    spawn_local(async move {
+                                                        let _ = Request::post(SABER_ADMIN_LOGOUT_ROUTE).send().await;
+                                                        if let Some(window) = web_sys::window() {
+                                                            let _ = window.location().set_href("/saber-admin/login");
+                                                        }
+                                                    });
+                                                }
+                                            >
+                                                {items.sign_out_label}
+                                            </button>
+                                        </div>
+                                    </>
+                                }
+                            }}
                         </header>
                         <div class="saber-admin-shell">
                             <section class="data-panel saber-admin-work-area">
@@ -933,11 +1137,16 @@ pub fn SaberAdminPage() -> impl IntoView {
                                         <tbody>
                                             {move || {
                                                 if list_loading.get() {
-                                                    view! { <tr><td colspan="11">"Loading"</td></tr> }.into_view()
+                                                    view! { <tr><td colspan="11">{saber_admin_lead_list_state_copy(SaberAdminLeadListState::Loading)}</td></tr> }.into_view()
                                                 } else if let Some(message) = list_error.get() {
-                                                    view! { <tr><td colspan="11">{message}</td></tr> }.into_view()
+                                                    let state = if message == "Not permitted" {
+                                                        SaberAdminLeadListState::Forbidden
+                                                    } else {
+                                                        SaberAdminLeadListState::Error
+                                                    };
+                                                    view! { <tr><td colspan="11">{saber_admin_lead_list_state_copy(state)}</td></tr> }.into_view()
                                                 } else if leads.get().is_empty() {
-                                                    view! { <tr><td colspan="11">"No records"</td></tr> }.into_view()
+                                                    view! { <tr><td colspan="11">{saber_admin_lead_list_state_copy(SaberAdminLeadListState::Empty)}</td></tr> }.into_view()
                                                 } else {
                                                     leads.get().into_iter().map(|lead| {
                                                         let id = lead.id.clone();
@@ -971,7 +1180,7 @@ pub fn SaberAdminPage() -> impl IntoView {
                                 <h2>"Inspector"</h2>
                                 {move || {
                                     if detail_loading.get() {
-                                        view! { <p class="saber-admin-empty">"Loading"</p> }.into_view()
+                                        view! { <p class="saber-admin-empty">"Loading lead"</p> }.into_view()
                                     } else if let Some(message) = detail_error.get() {
                                         view! { <p class="saber-admin-empty">{message}</p> }.into_view()
                                     } else if let Some(detail) = selected_detail.get() {
@@ -1001,6 +1210,68 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                         }).collect_view().into_view()
                                                     }}
                                                 </section>
+                                                <section class="saber-admin-inspector-section saber-admin-workflow">
+                                                    <h3>"Add note"</h3>
+                                                    <textarea
+                                                        aria-label="Lead note"
+                                                        placeholder="Lead note"
+                                                        prop:value=move || lead_note.get()
+                                                        on:input=move |event| lead_note.set(event_target_value(&event))
+                                                    ></textarea>
+                                                    <button
+                                                        type="button"
+                                                        class="primary-action"
+                                                        on:click=move |_| {
+                                                            let Some(id) = selected_lead_id.get() else {
+                                                                lead_note_feedback.set(Some("Select a lead".to_string()));
+                                                                return;
+                                                            };
+                                                            let payload = saber_admin_lead_note_payload(&lead_note.get());
+                                                            if payload.body.is_none() {
+                                                                lead_note_feedback.set(Some("Note required".to_string()));
+                                                                return;
+                                                            }
+                                                            lead_note_feedback.set(Some("Saving".to_string()));
+                                                            spawn_local(async move {
+                                                                let route = saber_admin_lead_note_route(&id);
+                                                                let Ok(request) = Request::post(&route)
+                                                                    .header(SABER_ADMIN_CSRF_HEADER, SABER_ADMIN_CSRF_TOKEN)
+                                                                    .header(SABER_ADMIN_IDEMPOTENCY_HEADER, &format!("saber-admin-note-{id}"))
+                                                                    .json(&payload)
+                                                                else {
+                                                                    lead_note_feedback.set(Some("Notes unavailable".to_string()));
+                                                                    return;
+                                                                };
+                                                                match request.send().await {
+                                                                    Ok(response) if response.ok() => {
+                                                                        let detail_route = saber_admin_lead_detail_route(&id);
+                                                                        match Request::get(&detail_route).send().await {
+                                                                            Ok(response) if response.ok() => {
+                                                                                match response.json::<SaberLeadDetailResponse>().await {
+                                                                                    Ok(payload) => {
+                                                                                        selected_detail.set(Some(payload));
+                                                                                        lead_note.set(String::new());
+                                                                                        lead_note_feedback.set(Some("Saved".to_string()));
+                                                                                    }
+                                                                                    Err(_) => lead_note_feedback.set(Some("Saved; refresh detail".to_string())),
+                                                                                }
+                                                                            }
+                                                                            _ => lead_note_feedback.set(Some("Saved; refresh detail".to_string())),
+                                                                        }
+                                                                    }
+                                                                    Ok(response) if response.status() == 403 => lead_note_feedback.set(Some("Not permitted".to_string())),
+                                                                    Ok(response) if response.status() == 400 => lead_note_feedback.set(Some("Note required".to_string())),
+                                                                    Ok(_) | Err(_) => lead_note_feedback.set(Some("Notes unavailable".to_string())),
+                                                                }
+                                                            });
+                                                        }
+                                                    >
+                                                        "Add note"
+                                                    </button>
+                                                    {move || lead_note_feedback.get().map(|message| view! {
+                                                        <p class="saber-admin-empty">{message}</p>
+                                                    })}
+                                                </section>
                                                 <section class="saber-admin-inspector-section">
                                                     <h3>"Contact history"</h3>
                                                     {if detail.contact_events.is_empty() {
@@ -1012,14 +1283,177 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                     }}
                                                 </section>
                                                 <section class="saber-admin-inspector-section">
-                                                    <h3>"Follow-up tasks"</h3>
+                                                    <h3>"Follow-up state"</h3>
                                                     {if detail.follow_up_tasks.is_empty() {
                                                         view! { <p>"No records"</p> }.into_view()
                                                     } else {
-                                                        lead_follow_up_task_rows(&detail).into_iter().map(|(title, status, queue, due_at)| view! {
-                                                            <p>{title} <span>{status} " / " {queue} " / " {due_at}</span></p>
+                                                        lead_follow_up_task_rows(&detail).into_iter().map(|(_id, title, status, queue, due_at, priority, owner, due_state)| view! {
+                                                            <p>{title} <span>{status} " / " {owner} " / " {priority} " / " {queue} " / " {due_at} " / " {due_state}</span></p>
                                                         }).collect_view().into_view()
                                                     }}
+                                                </section>
+                                                <section class="saber-admin-inspector-section saber-admin-workflow">
+                                                    <h3>"Set follow-up"</h3>
+                                                    <input
+                                                        aria-label="Follow-up owner"
+                                                        placeholder="Owner"
+                                                        prop:value=move || follow_up_owner.get()
+                                                        on:input=move |event| follow_up_owner.set(event_target_value(&event))
+                                                    />
+                                                    <input
+                                                        aria-label="Follow-up due"
+                                                        type="datetime-local"
+                                                        prop:value=move || follow_up_due_at.get()
+                                                        on:input=move |event| follow_up_due_at.set(event_target_value(&event))
+                                                    />
+                                                    <select
+                                                        aria-label="Follow-up priority"
+                                                        prop:value=move || follow_up_priority.get()
+                                                        on:change=move |event| follow_up_priority.set(event_target_value(&event))
+                                                    >
+                                                        <option value="low">"Low"</option>
+                                                        <option value="normal">"Normal"</option>
+                                                        <option value="high">"High"</option>
+                                                        <option value="urgent">"Urgent"</option>
+                                                        <option value="critical">"Critical"</option>
+                                                    </select>
+                                                    <select
+                                                        aria-label="Follow-up reminder"
+                                                        prop:value=move || follow_up_reminder_state.get()
+                                                        on:change=move |event| follow_up_reminder_state.set(event_target_value(&event))
+                                                    >
+                                                        <option value="enabled">"Reminder on"</option>
+                                                        <option value="disabled">"Reminder off"</option>
+                                                        <option value="snoozed">"Snoozed"</option>
+                                                    </select>
+                                                    <label class="saber-admin-checkbox">
+                                                        <input
+                                                            type="checkbox"
+                                                            prop:checked=move || follow_up_allow_duplicate.get()
+                                                            on:change=move |event| follow_up_allow_duplicate.set(event_target_checked(&event))
+                                                        />
+                                                        <span>"Allow another active follow-up"</span>
+                                                    </label>
+                                                    <button
+                                                        type="button"
+                                                        class="primary-action"
+                                                        on:click=move |_| {
+                                                            let Some(id) = selected_lead_id.get() else {
+                                                                follow_up_feedback.set(Some("Select a lead".to_string()));
+                                                                return;
+                                                            };
+                                                            let payload = saber_admin_follow_up_schedule_payload(
+                                                                &follow_up_owner.get(),
+                                                                &follow_up_due_at.get(),
+                                                                &follow_up_priority.get(),
+                                                                &follow_up_reminder_state.get(),
+                                                                follow_up_allow_duplicate.get(),
+                                                            );
+                                                            follow_up_feedback.set(Some("Saving".to_string()));
+                                                            spawn_local(async move {
+                                                                let route = saber_admin_lead_follow_up_route(&id);
+                                                                let Ok(request) = Request::post(&route)
+                                                                    .header(SABER_ADMIN_CSRF_HEADER, SABER_ADMIN_CSRF_TOKEN)
+                                                                    .header(SABER_ADMIN_IDEMPOTENCY_HEADER, &format!("saber-admin-follow-up-{id}"))
+                                                                    .json(&payload)
+                                                                else {
+                                                                    follow_up_feedback.set(Some("Follow-up unavailable".to_string()));
+                                                                    return;
+                                                                };
+                                                                match request.send().await {
+                                                                    Ok(response) if response.ok() => {
+                                                                        let detail_route = saber_admin_lead_detail_route(&id);
+                                                                        match Request::get(&detail_route).send().await {
+                                                                            Ok(response) if response.ok() => {
+                                                                                match response.json::<SaberLeadDetailResponse>().await {
+                                                                                    Ok(payload) => {
+                                                                                        selected_detail.set(Some(payload));
+                                                                                        follow_up_feedback.set(Some("Saved".to_string()));
+                                                                                    }
+                                                                                    Err(_) => follow_up_feedback.set(Some("Saved; refresh detail".to_string())),
+                                                                                }
+                                                                            }
+                                                                            _ => follow_up_feedback.set(Some("Saved; refresh detail".to_string())),
+                                                                        }
+                                                                    }
+                                                                    Ok(response) if response.status() == 403 => follow_up_feedback.set(Some("Not permitted".to_string())),
+                                                                    Ok(response) if response.status() == 409 => follow_up_feedback.set(Some("Active follow-up exists".to_string())),
+                                                                    Ok(response) if response.status() == 400 => follow_up_feedback.set(Some("Required fields missing".to_string())),
+                                                                    Ok(_) | Err(_) => follow_up_feedback.set(Some("Follow-up unavailable".to_string())),
+                                                                }
+                                                            });
+                                                        }
+                                                    >
+                                                        "Set follow-up"
+                                                    </button>
+                                                    <input
+                                                        aria-label="Follow-up outcome"
+                                                        placeholder="Completion outcome"
+                                                        prop:value=move || follow_up_complete_outcome.get()
+                                                        on:input=move |event| follow_up_complete_outcome.set(event_target_value(&event))
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        class="secondary-action"
+                                                        on:click=move |_| {
+                                                            let Some(id) = selected_lead_id.get() else {
+                                                                follow_up_feedback.set(Some("Select a lead".to_string()));
+                                                                return;
+                                                            };
+                                                            let Some(detail) = selected_detail.get() else {
+                                                                follow_up_feedback.set(Some("Select a lead".to_string()));
+                                                                return;
+                                                            };
+                                                            let Some(task_id) = lead_first_active_follow_up_id(&detail) else {
+                                                                follow_up_feedback.set(Some("No active follow-up".to_string()));
+                                                                return;
+                                                            };
+                                                            let payload = saber_admin_follow_up_complete_payload(&follow_up_complete_outcome.get());
+                                                            if payload.outcome.is_none() {
+                                                                follow_up_feedback.set(Some("Outcome required".to_string()));
+                                                                return;
+                                                            }
+                                                            follow_up_feedback.set(Some("Saving".to_string()));
+                                                            spawn_local(async move {
+                                                                let route = saber_admin_lead_follow_up_complete_route(&id, &task_id);
+                                                                let Ok(request) = Request::patch(&route)
+                                                                    .header(SABER_ADMIN_CSRF_HEADER, SABER_ADMIN_CSRF_TOKEN)
+                                                                    .header(SABER_ADMIN_IDEMPOTENCY_HEADER, &format!("saber-admin-follow-up-complete-{task_id}"))
+                                                                    .json(&payload)
+                                                                else {
+                                                                    follow_up_feedback.set(Some("Follow-up unavailable".to_string()));
+                                                                    return;
+                                                                };
+                                                                match request.send().await {
+                                                                    Ok(response) if response.ok() => {
+                                                                        let detail_route = saber_admin_lead_detail_route(&id);
+                                                                        match Request::get(&detail_route).send().await {
+                                                                            Ok(response) if response.ok() => {
+                                                                                match response.json::<SaberLeadDetailResponse>().await {
+                                                                                    Ok(payload) => {
+                                                                                        selected_detail.set(Some(payload));
+                                                                                        follow_up_complete_outcome.set(String::new());
+                                                                                        follow_up_feedback.set(Some("Completed".to_string()));
+                                                                                    }
+                                                                                    Err(_) => follow_up_feedback.set(Some("Completed; refresh detail".to_string())),
+                                                                                }
+                                                                            }
+                                                                            _ => follow_up_feedback.set(Some("Completed; refresh detail".to_string())),
+                                                                        }
+                                                                    }
+                                                                    Ok(response) if response.status() == 403 => follow_up_feedback.set(Some("Not permitted".to_string())),
+                                                                    Ok(response) if response.status() == 400 => follow_up_feedback.set(Some("Outcome required".to_string())),
+                                                                    Ok(response) if response.status() == 404 => follow_up_feedback.set(Some("No active follow-up".to_string())),
+                                                                    Ok(_) | Err(_) => follow_up_feedback.set(Some("Follow-up unavailable".to_string())),
+                                                                }
+                                                            });
+                                                        }
+                                                    >
+                                                        "Complete follow-up"
+                                                    </button>
+                                                    {move || follow_up_feedback.get().map(|message| view! {
+                                                        <p class="saber-admin-empty">{message}</p>
+                                                    })}
                                                 </section>
                                                 <section class="saber-admin-inspector-section">
                                                     <h3>"Conversion"</h3>
@@ -1274,6 +1708,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saber_admin_simple_lead_desk_top_bar_excludes_tms_chrome() {
+        let items = saber_admin_top_bar_items("admin");
+
+        assert_eq!(items.title, "Saber Tech Admin");
+        assert_eq!(items.identity, "admin");
+        assert_eq!(items.sign_out_label, "Sign out");
+        assert!(!items.renders_tms_rail);
+        assert!(!items.renders_new_load);
+        assert!(!items.renders_workspace_branding);
+    }
+
+    #[test]
+    fn saber_admin_list_states_are_plain_and_placeholder_free() {
+        assert_eq!(
+            saber_admin_lead_list_state_copy(SaberAdminLeadListState::Loading),
+            "Loading leads"
+        );
+        assert_eq!(
+            saber_admin_lead_list_state_copy(SaberAdminLeadListState::Forbidden),
+            "Not permitted"
+        );
+        assert_eq!(
+            saber_admin_lead_list_state_copy(SaberAdminLeadListState::Empty),
+            "No leads"
+        );
+
+        for state in [
+            SaberAdminLeadListState::Loading,
+            SaberAdminLeadListState::Forbidden,
+            SaberAdminLeadListState::Empty,
+        ] {
+            let copy = saber_admin_lead_list_state_copy(state);
+            assert!(!copy.to_ascii_lowercase().contains("demo"));
+            assert!(!copy.contains("/api/"));
+            assert!(!copy.contains(SABER_ADMIN_PERMISSION));
+        }
+    }
+
+    #[test]
+    fn saber_admin_selected_lead_layout_covers_required_detail_sections() {
+        let sections = saber_admin_selected_lead_sections();
+
+        for required in [
+            "Contact information",
+            "Company information",
+            "Trial state",
+            "Activity",
+            "Notes",
+            "Contact history",
+            "Follow-up state",
+        ] {
+            assert!(sections.contains(&required), "missing {required}");
+        }
+    }
+
+    #[test]
     fn saber_admin_requires_explicit_internal_permission() {
         assert!(!saber_admin_has_access(&[]));
         assert!(!saber_admin_has_access(&["settings.admin".to_string()]));
@@ -1442,6 +1932,69 @@ mod tests {
     }
 
     #[test]
+    fn saber_admin_lead_note_route_and_payload_are_internal_and_plain() {
+        assert_eq!(
+            saber_admin_lead_note_route("abc/123"),
+            "/api/saber-admin/leads/abc123/notes"
+        );
+        assert!(SABER_ADMIN_API_ROUTES.contains(&"POST /api/saber-admin/leads/:id/notes"));
+
+        let payload = saber_admin_lead_note_payload("  Follow up with owner after demo  ");
+        assert_eq!(
+            payload.body.as_deref(),
+            Some("Follow up with owner after demo")
+        );
+
+        let empty_payload = saber_admin_lead_note_payload("   ");
+        assert_eq!(empty_payload.body, None);
+
+        let rendered = serde_json::to_string(&payload).unwrap();
+        assert!(!rendered.contains("password"));
+        assert!(!rendered.contains("token"));
+        assert!(!rendered.contains("margin"));
+    }
+
+    #[test]
+    fn saber_admin_follow_up_routes_and_payloads_are_internal_and_plain() {
+        assert_eq!(
+            saber_admin_lead_follow_up_route("abc/123"),
+            "/api/saber-admin/leads/abc123/follow-ups"
+        );
+        assert_eq!(
+            saber_admin_lead_follow_up_complete_route("abc/123", "task/456"),
+            "/api/saber-admin/leads/abc123/follow-ups/task456/complete"
+        );
+        assert!(SABER_ADMIN_API_ROUTES.contains(&"POST /api/saber-admin/leads/:id/follow-ups"));
+        assert!(SABER_ADMIN_API_ROUTES
+            .contains(&"PATCH /api/saber-admin/leads/:id/follow-ups/:task_id/complete"));
+
+        let schedule = saber_admin_follow_up_schedule_payload(
+            "  sales@sabertech.test  ",
+            "2026-06-10T14:30",
+            "high",
+            "enabled",
+            false,
+        );
+        assert_eq!(schedule.owner.as_deref(), Some("sales@sabertech.test"));
+        assert_eq!(schedule.due_at.as_deref(), Some("2026-06-10T14:30:00Z"));
+        assert_eq!(schedule.priority.as_deref(), Some("high"));
+        assert_eq!(schedule.reminder_state.as_deref(), Some("enabled"));
+        assert_eq!(schedule.allow_duplicate, Some(false));
+
+        let complete = saber_admin_follow_up_complete_payload("  Demo scheduled  ");
+        assert_eq!(complete.outcome.as_deref(), Some("Demo scheduled"));
+
+        let rendered = format!(
+            "{}{}",
+            serde_json::to_string(&schedule).unwrap(),
+            serde_json::to_string(&complete).unwrap()
+        );
+        assert!(!rendered.contains("password"));
+        assert!(!rendered.contains("token"));
+        assert!(!rendered.contains("margin"));
+    }
+
+    #[test]
     fn saber_admin_lead_detail_rows_are_safe_and_operator_plain() {
         let detail = SaberLeadDetailResponse {
             record: SaberLeadRecord {
@@ -1511,10 +2064,15 @@ mod tests {
                 created_at: "2026-06-02T13:01:00Z".to_string(),
             }],
             follow_up_tasks: vec![SaberLeadTask {
+                id: "task-1".to_string(),
                 title: "Follow up trial lead".to_string(),
                 status: "open".to_string(),
                 queue: "sales_follow_up".to_string(),
                 due_at: Some("2026-06-04T12:00:00Z".to_string()),
+                priority: "normal".to_string(),
+                owner: "sales@sabertech.test".to_string(),
+                reminder_state: "enabled".to_string(),
+                due_state: "scheduled".to_string(),
             }],
             conversion_state: "trial".to_string(),
         };

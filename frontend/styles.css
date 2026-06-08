@@ -152,6 +152,48 @@
   border-bottom: 1px solid var(--ops-border-quiet);
 }
 
+.saber-admin-top-bar {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: center;
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--ops-border-strong);
+}
+
+.saber-admin-top-bar p,
+.saber-admin-top-bar h1 {
+  margin: 0;
+}
+
+.saber-admin-top-bar p {
+  color: var(--ops-text-muted);
+  font-size: 0.76rem;
+  font-weight: 900;
+  letter-spacing: 0;
+}
+
+.saber-admin-top-bar h1 {
+  color: var(--ops-text-primary);
+  font-size: 1.45rem;
+  font-weight: 900;
+}
+
+.saber-admin-top-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.saber-admin-top-bar-actions span {
+  color: var(--ops-text-secondary);
+  font-size: 0.86rem;
+  font-weight: 800;
+}
+
 .saber-admin-work-area,
 .saber-admin-inspector {
   border: 1px solid var(--ops-border-strong);
@@ -343,6 +385,16 @@
 @media (max-width: 960px) {
   .saber-admin-standalone-shell .saber-admin-page {
     padding: 16px;
+  }
+
+  .saber-admin-top-bar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .saber-admin-top-bar-actions {
+    width: 100%;
+    justify-content: space-between;
   }
 
   .saber-admin-shell {
