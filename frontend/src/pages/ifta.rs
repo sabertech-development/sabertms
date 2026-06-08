@@ -1,19 +1,67 @@
 use crate::page_frame::{FeaturePage, PageSpec};
 use leptos::*;
 
-const TABS: &[&str] = &["Trips", "Fuel", "Jurisdictions", "Reports", "Exports"];
+const TABS: &[&str] = &[
+    "Periods",
+    "Jurisdictions",
+    "Exceptions",
+    "Evidence",
+    "Closed",
+    "Exports",
+];
 const COLUMNS: &[&str] = &[
-    "Trip",
-    "Unit",
+    "Period",
     "Jurisdiction",
     "Miles",
     "Fuel",
-    "Quarter",
+    "Tax Due",
+    "Units",
+    "Evidence",
     "Status",
 ];
-const INSPECTOR: &[&str] = &["Trip", "Unit", "Jurisdiction", "Miles", "Fuel"];
+const INSPECTOR: &[&str] = &[
+    "Period",
+    "Jurisdiction Summary",
+    "Trip Evidence",
+    "Fuel Purchases",
+    "Vehicle Units",
+    "Exceptions",
+    "Recalculate",
+    "Close",
+];
+const PRIMARY_ACTION: &str = "Recalculate";
 
 #[component]
 pub fn IftaPage() -> impl IntoView {
-    view! { <FeaturePage spec=PageSpec { title: "IFTA", eyebrow: "Finance", primary_action: "Export", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
+    view! { <FeaturePage spec=PageSpec { title: "IFTA", eyebrow: "Finance", primary_action: PRIMARY_ACTION, tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ifta_workspace_surfaces_period_closeout_controls() {
+        for required in [
+            "Periods",
+            "Jurisdictions",
+            "Exceptions",
+            "Evidence",
+            "Closed",
+            "Tax Due",
+            "Trip Evidence",
+            "Fuel Purchases",
+            "Vehicle Units",
+            "Recalculate",
+            "Close",
+        ] {
+            assert!(
+                TABS.contains(&required)
+                    || COLUMNS.contains(&required)
+                    || INSPECTOR.contains(&required)
+                    || PRIMARY_ACTION == required,
+                "missing IFTA UI control {required}"
+            );
+        }
+    }
 }

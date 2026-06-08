@@ -98,16 +98,102 @@ Stable errors: authentication_required, missing_company_scope, forbidden, financ
 No demo invoices, placeholder receivables, STLoads mutation route, IBM deployment route, external publication route, build step, commit, or push is added by these APIs.
 ```
 
+Finance Factoring production factoring workflow:
+
+```text
+Browser route: /factoring
+Backend owner: backend/src/api/finance_factoring.rs
+Route function: finance_factoring_routes
+Domain owner: backend/src/domain/factoring.rs
+Frontend owner: frontend/src/pages/factoring.rs
+Migration: backend/migrations/0293_finance_factoring_workspace.sql
+Routes implemented: GET /api/finance/factoring, GET /api/finance/factoring/:factoring_id, POST /api/finance/factoring/submissions, PATCH /api/finance/factoring/submissions/:submission_id, POST /api/finance/factoring/submissions/:submission_id/send, and GET /api/finance/factoring/export
+Permissions: finance.factoring.read for eligibility/submission reads, finance.factoring.write for submission create/update/send, finance.factoring.funding for funding state and advance/reserve updates, finance.factoring.export for exports, and finance.factoring.restricted for factor account, advance, reserve, and funding-sensitive visibility
+Permission constants: FINANCE_FACTORING_READ, FINANCE_FACTORING_WRITE, FINANCE_FACTORING_FUNDING, FINANCE_FACTORING_EXPORT, and FINANCE_FACTORING_RESTRICTED
+CSRF and idempotency: POST /api/finance/factoring/submissions, PATCH /api/finance/factoring/submissions/:submission_id, and POST /api/finance/factoring/submissions/:submission_id/send require x-sabertms-csrf: finance.v1 and idempotency-key after authentication and permission checks
+Data model: durable finance_factoring_submissions rows are company-scoped and include factor configuration, factor account reference, customer, eligible invoice ids/numbers, batch key, status, funding_status, advance/reserve rates, invoice/advance/reserve amounts, rejection reason, document packet references, eligibility snapshot, blockers, sent/funded/paid timestamps, idempotency evidence, actor ids, version, and timestamps
+Versioning: finance_factoring_submission_versions stores company-scoped immutable snapshots for finance_factoring_submission_create, finance_factoring_submission_update, finance_factoring_submission_send, and finance_factoring_funding_state operations
+Eligibility queue: GET /api/finance/factoring returns eligibility_queue, batch_builder, submitted, funded, rejected, and paid views without demo rows
+Eligibility rules: create and update normalize factor configuration, eligible invoice ids, invoice amount, and document packet references into eligibility_snapshot and blockers; missing factor configuration, missing invoices, missing document packet, and missing invoice amount block send
+Duplicate batch prevention: create and update reject duplicate company/batch_key identities with finance_factoring_duplicate_batch before mutation
+Funding state: PATCH /api/finance/factoring/submissions/:submission_id requires finance.factoring.funding when changing funding_status, advance_rate, reserve_rate, advance_amount, or reserve_amount; funded and paid transitions stamp funded_at and paid_at
+Submission send: POST /api/finance/factoring/submissions/:submission_id/send requires an eligible blocker-free batch, marks status/funding_status submitted, stamps sent_at, and writes finance_factoring_submission_send audit evidence
+Export: GET /api/finance/factoring/export returns CSV for company-scoped factoring batches; users without finance.factoring.restricted receive [redacted] for advance and reserve fields
+Redaction: list, detail, and export hide factor_account_ref, advance_rate, reserve_rate, advance_amount, and reserve_amount unless the session has finance.factoring.restricted; response rows include redaction_state funding_restricted or full
+Audit operations: finance_factoring_list, finance_factoring_submission_create, finance_factoring_submission_update, finance_factoring_submission_send, finance_factoring_funding_state, and finance_factoring_export write search_audit_log evidence with route, company, actor, record, correlation id, result count, and redacted filters
+Stable errors: authentication_required, missing_company_scope, forbidden, finance_csrf_required, finance_idempotency_required, finance_factoring_not_found, finance_factoring_duplicate_batch, finance_factoring_not_eligible, finance_factoring_funding_state, finance_factoring_query_failed, finance_factoring_create_failed, finance_factoring_update_failed, finance_factoring_send_failed, finance_factoring_export_failed, finance_factoring_audit_failed, and database_unconfigured
+No demo factoring batches, placeholder funding rows, bank secrets, STLoads mutation route, IBM deployment route, external publication route, build step, commit, or push is added by these APIs.
+```
+
+Finance Carrier Payments production payables workspace:
+
+```text
+Browser route: /carrier-payments
+Backend owner: backend/src/api/finance_carrier_payments.rs
+Route function: finance_carrier_payment_routes
+Domain owner: backend/src/domain/carrier_payments.rs
+Frontend owner: frontend/src/pages/carrier_payments.rs
+Migration: backend/migrations/0294_finance_carrier_payments_workspace.sql
+Routes implemented: GET /api/finance/carrier-payments, GET /api/finance/carrier-payments/:payment_id, POST /api/finance/carrier-payments/payment-runs, GET /api/finance/carrier-payments/payment-runs/:run_id, POST /api/finance/carrier-payments/payment-runs/:run_id/approve, POST /api/finance/carrier-payments/payment-runs/:run_id/release, and GET /api/finance/carrier-payments/export
+Permissions: finance.carrier_payments.read for payable and run reads, finance.carrier_payments.write for payment run creation, finance.carrier_payments.approve for approval decisions, finance.carrier_payments.release for release decisions, finance.carrier_payments.export for exports, and finance.carrier_payments.restricted for payment amount and deduction visibility
+Permission constants: FINANCE_CARRIER_PAYMENTS_READ, FINANCE_CARRIER_PAYMENTS_WRITE, FINANCE_CARRIER_PAYMENTS_APPROVE, FINANCE_CARRIER_PAYMENTS_RELEASE, FINANCE_CARRIER_PAYMENTS_EXPORT, and FINANCE_CARRIER_PAYMENTS_RESTRICTED
+CSRF and idempotency: POST /api/finance/carrier-payments/payment-runs, POST /api/finance/carrier-payments/payment-runs/:run_id/approve, and POST /api/finance/carrier-payments/payment-runs/:run_id/release require x-sabertms-csrf: finance.v1 and idempotency-key after authentication and permission checks
+Data model: durable finance_carrier_payments and finance_carrier_payment_runs rows are company-scoped and include carrier, load, payment number, payment amount, deduction amount, deduction reason, payment method, payment_state, status, POD requirement/receipt, rate-confirmation requirement/receipt, carrier invoice match state, hold reason, blockers, approval/release timestamps, idempotency evidence, actor ids, version, and timestamps
+Versioning: finance_carrier_payment_run_versions stores company-scoped immutable snapshots for finance_carrier_payment_run_create, finance_carrier_payment_approve, and finance_carrier_payment_release operations
+Payable queue: GET /api/finance/carrier-payments returns payable_queue, missing_docs, hold, approved, released, and payment_runs views without demo rows
+Eligibility rules: payment run creation normalizes carrier invoice matching, POD/rate-confirmation requirements, deduction fields, hold reason, and positive payment amount into blockers; missing POD, missing rate confirmation, unmatched carrier invoice, payment hold, and missing payment amount block approval
+Duplicate prevention: create rejects duplicate company/run_key identities with finance_carrier_payment_duplicate before mutation
+Approval separation: POST /api/finance/carrier-payments/payment-runs/:run_id/approve enforces segregation of duties and returns finance_carrier_payment_segregation_required when the creator attempts to approve the same run
+Release audit: POST /api/finance/carrier-payments/payment-runs/:run_id/release requires approved state, stamps released_by_user_id/released_at, writes finance_carrier_payment_release version and audit evidence, and blocks non-approved runs with finance_carrier_payment_release_blocked
+Export: GET /api/finance/carrier-payments/export returns CSV for company-scoped carrier payables; users without finance.carrier_payments.restricted receive [redacted] for payment amount and deduction fields
+Redaction: list, detail, and export hide payment_amount and deduction_amount unless the session has finance.carrier_payments.restricted; response rows include redaction_state payables_restricted or full
+Audit operations: finance_carrier_payment_list, finance_carrier_payment_run_create, finance_carrier_payment_approve, finance_carrier_payment_release, and finance_carrier_payment_export write search_audit_log evidence with route, company, actor, record, correlation id, result count, and redacted filters
+Stable errors: authentication_required, missing_company_scope, forbidden, finance_csrf_required, finance_idempotency_required, finance_carrier_payment_not_found, finance_carrier_payment_run_not_found, finance_carrier_payment_duplicate, finance_carrier_payment_not_eligible, finance_carrier_payment_segregation_required, finance_carrier_payment_release_blocked, finance_carrier_payment_query_failed, finance_carrier_payment_create_failed, finance_carrier_payment_approve_failed, finance_carrier_payment_release_failed, finance_carrier_payment_audit_failed, and database_unconfigured
+No demo carrier payments, placeholder payable rows, bank secrets, STLoads mutation route, IBM deployment route, external publication route, build step, commit, or push is added by these APIs.
+```
+
+Finance IFTA production fuel-tax workspace:
+
+```text
+Browser route: /ifta
+Backend owner: backend/src/api/finance_ifta.rs
+Route function: finance_ifta_routes
+Domain owner: backend/src/domain/ifta.rs
+Frontend owner: frontend/src/pages/ifta.rs
+Migration: backend/migrations/0295_finance_ifta_workspace.sql
+Routes implemented: GET /api/finance/ifta, GET /api/finance/ifta/periods/:period_id, POST /api/finance/ifta/periods, POST /api/finance/ifta/periods/:period_id/recalculate, POST /api/finance/ifta/periods/:period_id/close, and GET /api/finance/ifta/periods/:period_id/export
+Permissions: finance.ifta.read for period and jurisdiction reads, finance.ifta.write for period creation, finance.ifta.recalculate for recalculation, finance.ifta.close for period closeout, finance.ifta.export for exports, and finance.ifta.restricted for vehicle, driver, and trip-evidence visibility
+Permission constants: FINANCE_IFTA_READ, FINANCE_IFTA_WRITE, FINANCE_IFTA_RECALCULATE, FINANCE_IFTA_CLOSE, FINANCE_IFTA_EXPORT, and FINANCE_IFTA_RESTRICTED
+CSRF and idempotency: POST /api/finance/ifta/periods, POST /api/finance/ifta/periods/:period_id/recalculate, and POST /api/finance/ifta/periods/:period_id/close require x-sabertms-csrf: finance.v1 and idempotency-key after authentication and permission checks
+Data model: durable finance_ifta_periods rows are company-scoped and include period_key, status, date range, unit ids, driver ids, fuel purchase ids, trip evidence references, jurisdiction_summary, total_miles, total_fuel_gallons, tax_due, blockers, recalculation actor/timestamp, closeout actor/timestamp, idempotency evidence, version, and timestamps
+Versioning: finance_ifta_period_versions stores company-scoped immutable snapshots for finance_ifta_period_create, finance_ifta_period_recalculate, and finance_ifta_period_close operations
+Period workspace: GET /api/finance/ifta returns periods, jurisdiction_summary, exception_queue, evidence, and closed views without demo rows
+Jurisdiction aggregation: period creation normalizes jurisdiction miles, taxable gallons, and tax rate into jurisdiction_summary, total_miles, total_fuel_gallons, and tax_due
+Closeout blockers: missing jurisdiction miles, missing fuel purchases, missing vehicle unit links, and missing trip evidence block closeout with finance_ifta_period_not_ready
+Immutable closed periods: recalculation and closeout reject closed periods with finance_ifta_period_closed
+Duplicate prevention: create rejects duplicate company/period_key identities with finance_ifta_period_duplicate before mutation
+Export: GET /api/finance/ifta/periods/:period_id/export returns CSV for company-scoped IFTA periods; users without finance.ifta.restricted receive [redacted] for unit and driver counts
+Redaction: list, detail, and export hide unit_count, driver_count, and trip_evidence_refs unless the session has finance.ifta.restricted; response rows include redaction_state ifta_restricted or full
+Audit operations: finance_ifta_list, finance_ifta_period_create, finance_ifta_period_recalculate, finance_ifta_period_close, and finance_ifta_period_export write search_audit_log evidence with route, company, actor, record, correlation id, result count, and redacted filters
+Stable errors: authentication_required, missing_company_scope, forbidden, finance_csrf_required, finance_idempotency_required, finance_ifta_period_not_found, finance_ifta_period_duplicate, finance_ifta_period_not_ready, finance_ifta_period_closed, finance_ifta_query_failed, finance_ifta_create_failed, finance_ifta_recalculate_failed, finance_ifta_close_failed, finance_ifta_audit_failed, and database_unconfigured
+No demo IFTA periods, placeholder jurisdiction rows, driver private data leaks, STLoads mutation route, IBM deployment route, external publication route, build step, commit, or push is added by these APIs.
+```
+
 Saber Tech administrative center route shell:
 
 ```text
 Admin sign-in route: /saber-admin/login
 Browser route: /saber-admin
+Browser child route family: /saber-admin/*
 Frontend owner: frontend/src/pages/admin.rs
-Navigation owner: frontend/src/features.rs and frontend/src/nav.rs
+Shell owner: frontend/src/app.rs
+TMS launch owner: frontend/src/features.rs and frontend/src/nav.rs
 Required access permission: sabertech.admin.access
 Session gate: GET /api/auth/session
 Sign-in separation: /saber-admin/login uses the public auth shell and sends successful Saber Tech employee sign-in to /saber-admin, while /login and /signup continue to send ordinary TMS users to /dashboard
+Shell separation: /saber-admin and /saber-admin/* render inside saber-admin-standalone-shell, never app-shell
+TMS chrome exclusion: Saber Tech admin views do not render SideNav, TopCommand, New Load, Operations/Finance/Admin rail groups, customer workspace header, or customer-company branding
+TMS launch link: authorized TMS users with sabertech.admin.access may see a launch link, but the destination leaves the TMS shell and enters the standalone Saber Tech admin portal
 Visibility: hidden from ordinary customer, carrier, operator, and trial users unless the session includes sabertech.admin.access
 Direct-route denial: non-admin users receive a generic Page unavailable state without admin route details
 Bootstrap migration: backend/migrations/0288_sabertech_admin_role_boundary.sql creates the dedicated sabertech_admin role, grants explicit Saber Tech permissions, removes Saber Tech permissions from the legacy search_admin role, and assigns the disabled seeded admin account to the dedicated role
@@ -121,6 +207,7 @@ GET /api/saber-admin/leads/export
 GET /api/saber-admin/leads/:id
 GET /api/saber-admin/leads/:id/usage
 PATCH /api/saber-admin/leads/:id/workflow
+POST /api/saber-admin/leads/:id/contact-events
 GET /api/saber-admin/system-health
 ```
 
@@ -144,6 +231,7 @@ GET /api/saber-admin/leads/:id requires sabertech.admin.access plus sabertech.le
 GET /api/saber-admin/leads/:id/usage requires sabertech.admin.access plus sabertech.leads.read
 GET /api/saber-admin/leads/export requires sabertech.admin.access plus sabertech.leads.export, reason, export rate limiting, safe CSV/Excel formatting, and export audit
 PATCH /api/saber-admin/leads/:id/workflow requires sabertech.admin.access plus sabertech.leads.update, x-sabertms-csrf, idempotency-key, mutation rate limiting, reason, workflow event evidence, and audit logging
+POST /api/saber-admin/leads/:id/contact-events requires sabertech.admin.access plus sabertech.leads.update, x-sabertms-csrf, idempotency-key, mutation rate limiting, contacted_at, contact_method, outcome, contacted_by, note_body, append-only contact event storage, and audit logging
 Suppression through PATCH /api/saber-admin/leads/:id/workflow additionally requires sabertech.suppression and blocks follow-up task creation
 GET /api/saber-admin/system-health requires sabertech.admin.access plus sabertech.system_health and returns only sanitized status, database_configured, route_scope, and secrets=redacted
 GET /api/saber-admin/system-health health widgets: registration_volume, trial_activation_count, failed_signup_count, auth_failure_count, conversion_count, recent_deployment_state, widgets, status, message, and route_scope
@@ -165,11 +253,11 @@ Smoke checker: scripts/saber-admin-production-smoke-check.ps1
 Pinned test: saber_admin_production_smoke_coverage_is_repeatable_and_route_documented
 Browser route covered: /saber-admin
 Session route covered: GET /api/auth/session
-Admin API routes covered: GET /api/saber-admin/leads, GET /api/saber-admin/leads/export, GET /api/saber-admin/leads/:id, GET /api/saber-admin/leads/:id/usage, PATCH /api/saber-admin/leads/:id/workflow, GET /api/saber-admin/system-health
-Smoke workflow coverage: internal admin login, admin navigation, lead list, lead detail, lead update, export, suppression, and system health
+Admin API routes covered: GET /api/saber-admin/leads, GET /api/saber-admin/leads/export, GET /api/saber-admin/leads/:id, GET /api/saber-admin/leads/:id/usage, PATCH /api/saber-admin/leads/:id/workflow, POST /api/saber-admin/leads/:id/contact-events, GET /api/saber-admin/system-health
+Smoke workflow coverage: internal admin login, admin navigation, lead list, lead detail, lead contact event creation, lead update, export, suppression, and system health
 Forbidden access for a non-admin user must return a generic unavailable or forbidden response without lead data, admin details, credentials, tokens, private notes, or restricted customer data
 Browser console blockers: no panics, failed-resource loops, raw 403 spam, or auth redirect loops
-Button and tab coverage: Apply filters, Refresh, Export CSV, Export Excel, Save lead, Mark contacted, Mark converted, and Suppress must call implemented routes or stay unavailable with a plain reason
+Button and tab coverage: Apply filters, Refresh, Export CSV, Export Excel, Save contact, Save lead, Mark contacted, Mark converted, and Suppress must call implemented routes or stay unavailable with a plain reason
 Production data contract: no demo or placeholder lead data appears in production accounts unless explicitly seeded for an internal demo account
 Release blockers: stale admin route documentation, failed admin login, broken admin navigation, failed lead list/detail/update/export/suppression/system-health checks, non-admin data exposure, raw browser failure loops, or demo lead leakage
 This smoke gate adds no STLoads mutation route, IBM deployment route, external publication route, build step, commit, or push.
@@ -201,9 +289,10 @@ Export audit: every export writes search_audit_log with actor, route GET /api/sa
 Export redaction: exports include only safe lead identity, follow-up, and summary usage counts; exports exclude credentials, passwords, cookies, tokens, internal audit payloads, customer private notes, operational financials, margin, private documents, exact provider payloads, precise coordinates, and restricted tenant data
 Export empty state: empty exports return a valid header-only file without fake rows
 Detail route: GET /api/saber-admin/leads/:id
-Detail records: selected lead, safe registration activity, registration metadata, trial usage summary, safe notes with author and created time, follow-up tasks with status, queue, and due time, workflow activity, lead status, contact state, conversion state, and hot-lead state
-Detail activity sources: signup timestamp plus saber_admin_lead_workflow_events event_type, reason, and created_at rendered as plain activity labels
+Detail records: selected lead, safe registration activity, registration metadata, trial usage summary, safe notes with author and created time, append-only contact events, follow-up tasks with status, queue, and due time, workflow activity, lead status, contact state, conversion state, and hot-lead state
+Detail activity sources: signup timestamp plus saber_admin_lead_workflow_events event_type, reason, and created_at plus saber_admin_lead_contact_events contact_method, outcome, and contacted_at rendered as plain activity labels
 Detail notes source: saber_admin_lead_notes joined to safe user email fallback; note bodies are returned only through the Saber Tech admin route and are never exposed to trial/customer users
+Detail contact events source: saber_admin_lead_contact_events ordered by contacted_at desc and created_at desc; contact event note bodies are returned only through the Saber Tech admin route and are never exposed to trial/customer users
 Detail follow-up source: Tasks rows scoped to company_name Saber Tech, source saber_admin, entity_type saber_admin_lead, and selected lead id
 Detail privacy fields: marketing_contact_consent, phone_contact_consent, privacy_policy_version, do_not_contact, suppression_reason, suppressed_at, and retention_classification
 Usage route: GET /api/saber-admin/leads/:id/usage
@@ -245,6 +334,34 @@ Retention classes: active_trial_lead_retention, abandoned_trial_lead_retention, 
 Export protection: GET /api/saber-admin/leads/export excludes do_not_contact=true and lead_status=suppressed leads
 Stable errors: authentication_required, forbidden, rate_limited, saber_admin_csrf_required, saber_admin_idempotency_required, saber_admin_suppression_permission_required, database_unconfigured, not_found, saber_admin_lead_workflow_change_required, saber_admin_lead_status_invalid, saber_admin_lead_reason_required, saber_admin_lead_suppressed_follow_up_blocked, saber_admin_lead_workflow_lookup_failed, saber_admin_lead_workflow_update_failed, saber_admin_lead_note_create_failed, saber_admin_lead_follow_up_task_create_failed, saber_admin_lead_workflow_event_failed, saber_admin_lead_workflow_audit_failed
 No STLoads route, IBM route, external publication route, build step, commit, or push is added by this workflow.
+```
+
+Saber Tech lead contact events:
+
+```text
+Contact event route: POST /api/saber-admin/leads/:id/contact-events
+Backend owner: backend/src/api/saber_admin.rs
+Frontend owner: frontend/src/pages/admin.rs
+Migration: backend/migrations/0292_saber_admin_contact_events.sql
+Storage: saber_admin_lead_contact_events
+Required access permission: sabertech.admin.access
+Required update permission: sabertech.admin.access plus sabertech.leads.update
+Required CSRF: x-sabertms-csrf: saber-admin.v1
+Required idempotency: idempotency-key
+Mutation rate limit: RateLimitTier::SavedViewMutation per user and company
+Request fields: contact_method, contacted_at, outcome, contacted_by, note_body
+Contact methods: phone, email, meeting, text, demo, voicemail, and no_answer
+Timestamp contract: contacted_at must be RFC3339 and is stored as timestamptz
+Validation: contact_method, contacted_at, outcome, and note_body are required; contacted_by falls back to the authenticated Saber Tech admin display name when omitted
+Append-only history: creates a new saber_admin_lead_contact_events row and never updates or deletes prior contact rows
+Response: lead_id plus event id, contact_method, outcome, note_body, contacted_by, contacted_at, and created_at
+Detail hydration: GET /api/saber-admin/leads/:id returns contact_events ordered by contacted_at desc and created_at desc
+Activity hydration: lead detail activity includes contact events as plain labels such as Phone call: Demo scheduled
+Audit: every successful contact event writes search_audit_log with route POST /api/saber-admin/leads/:id/contact-events, operation saber_admin_lead_contact_event_create, actor, lead id, correlation id, contact method, contacted_at, outcome, contacted_by presence, and note_present flag
+Audit redaction: contact note body is never written into audit filters, route logs, export rows, or browser route metadata
+Visibility: contact events are internal Saber Tech CRM records and are not exposed to trial users, customer-company users, carrier users, ordinary operators, public auth routes, or lead exports
+Stable errors: authentication_required, forbidden, rate_limited, saber_admin_csrf_required, saber_admin_idempotency_required, database_unconfigured, not_found, saber_admin_contact_method_required, saber_admin_contact_method_invalid, saber_admin_contacted_at_required, saber_admin_contacted_at_invalid, saber_admin_contact_outcome_required, saber_admin_contact_note_required, saber_admin_contact_event_create_failed, and saber_admin_contact_event_audit_failed
+No STLoads route, IBM route, external publication route, notification send, build step, commit, or push is added by this API.
 ```
 
 Planned Saber Tech admin API route ownership:

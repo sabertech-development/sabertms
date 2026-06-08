@@ -2,7 +2,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch},
+    routing::{get, patch, post},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
@@ -26,6 +26,7 @@ const SABER_ADMIN_CSRF_HEADER: &str = "x-sabertms-csrf";
 const SABER_ADMIN_CSRF_TOKEN: &str = "saber-admin.v1";
 const SABER_ADMIN_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const LEAD_WORKFLOW_AUDIT_ROUTE: &str = "PATCH /api/saber-admin/leads/:id/workflow";
+const LEAD_CONTACT_EVENT_AUDIT_ROUTE: &str = "POST /api/saber-admin/leads/:id/contact-events";
 const LEAD_EXPORT_AUDIT_ROUTE: &str = "GET /api/saber-admin/leads/export";
 
 pub fn saber_admin_routes() -> Router<AppState> {
@@ -35,6 +36,7 @@ pub fn saber_admin_routes() -> Router<AppState> {
         .route("/leads/:id", get(get_lead))
         .route("/leads/:id/usage", get(get_lead_usage))
         .route("/leads/:id/workflow", patch(update_lead_workflow))
+        .route("/leads/:id/contact-events", post(create_lead_contact_event))
         .route("/system-health", get(get_system_health))
 }
 
@@ -96,6 +98,7 @@ pub struct LeadDetailResponse {
     pub metadata: LeadDetailMetadata,
     pub usage_summary: LeadUsageSummary,
     pub notes: Vec<LeadNote>,
+    pub contact_events: Vec<LeadContactEvent>,
     pub follow_up_tasks: Vec<LeadFollowUpTask>,
     pub conversion_state: String,
 }
@@ -137,6 +140,32 @@ pub struct LeadNote {
     pub body: String,
     pub created_at: DateTime<Utc>,
     pub author: String,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, PartialEq, Eq)]
+pub struct LeadContactEvent {
+    pub id: Uuid,
+    pub contact_method: String,
+    pub outcome: String,
+    pub note_body: String,
+    pub contacted_by: String,
+    pub contacted_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LeadContactEventRequest {
+    pub contact_method: Option<String>,
+    pub contacted_at: Option<String>,
+    pub outcome: Option<String>,
+    pub contacted_by: Option<String>,
+    pub note_body: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LeadContactEventResponse {
+    pub lead_id: Uuid,
+    pub event: LeadContactEvent,
 }
 
 #[derive(Clone, Debug, Serialize, FromRow, PartialEq, Eq)]
@@ -322,6 +351,14 @@ fn saber_admin_route_policies() -> Vec<SaberAdminRoutePolicy> {
         },
         SaberAdminRoutePolicy {
             route: LEAD_WORKFLOW_AUDIT_ROUTE,
+            permission: SABERTECH_LEADS_UPDATE,
+            csrf_required: true,
+            idempotency_required: true,
+            rate_limit: Some(RateLimitTier::SavedViewMutation),
+            audited: true,
+        },
+        SaberAdminRoutePolicy {
+            route: LEAD_CONTACT_EVENT_AUDIT_ROUTE,
             permission: SABERTECH_LEADS_UPDATE,
             csrf_required: true,
             idempotency_required: true,
@@ -929,6 +966,108 @@ async fn update_lead_workflow(
     .into_response()
 }
 
+async fn create_lead_contact_event(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<LeadContactEventRequest>,
+) -> Response {
+    if let Err(response) = require_saber_admin_csrf(&headers) {
+        return response;
+    }
+
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::LeadUpdate) {
+        return response;
+    }
+
+    if saber_admin_idempotency_key(&headers).is_err() {
+        return api_error(StatusCode::BAD_REQUEST, "saber_admin_idempotency_required");
+    }
+
+    if !check_saber_admin_rate_limit(&state, &user, RateLimitTier::SavedViewMutation) {
+        return api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
+
+    if let Err(error) = validate_lead_contact_event_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let Some(method) = normalize_contact_method(request.contact_method.as_deref()) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "saber_admin_contact_method_invalid",
+        );
+    };
+    let Some(contacted_at_text) = normalize_optional_text(request.contacted_at.as_deref()) else {
+        return api_error(StatusCode::BAD_REQUEST, "saber_admin_contacted_at_required");
+    };
+    let contacted_at = match parse_utc_datetime(&contacted_at_text) {
+        Ok(value) => value,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "saber_admin_contacted_at_invalid"),
+    };
+    let outcome = normalize_optional_text(request.outcome.as_deref()).unwrap_or_default();
+    let contacted_by = normalize_optional_text(request.contacted_by.as_deref())
+        .unwrap_or_else(|| user.display_name.clone());
+    let note_body = normalize_optional_text(request.note_body.as_deref()).unwrap_or_default();
+    let correlation_id = correlation_id_for_request(&headers);
+
+    let event = match sqlx::query_as::<_, LeadContactEvent>(LEAD_CONTACT_EVENT_INSERT_SQL)
+        .bind(Uuid::new_v4())
+        .bind(id)
+        .bind(&method)
+        .bind(contacted_at)
+        .bind(&outcome)
+        .bind(&contacted_by)
+        .bind(&note_body)
+        .bind(user.id)
+        .bind(&correlation_id)
+        .fetch_optional(db)
+        .await
+    {
+        Ok(Some(event)) => event,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "saber_admin_contact_event_create_failed",
+            )
+        }
+    };
+
+    let audit = SearchAuditEvent::new(
+        Some(user.id),
+        None,
+        "saber_admin",
+        lead_contact_event_audit_filters(&request, &method, contacted_at),
+        1,
+        0,
+    )
+    .for_company(Some("Saber Tech"))
+    .with_route(LEAD_CONTACT_EVENT_AUDIT_ROUTE)
+    .with_operation("saber_admin_lead_contact_event_create")
+    .with_record(Some("saber_admin_lead"), Some(&id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(Some(&correlation_id));
+
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_contact_event_audit_failed",
+        );
+    }
+
+    Json(LeadContactEventResponse { lead_id: id, event }).into_response()
+}
+
 async fn fetch_leads(
     db: &sqlx::PgPool,
     filters: &LeadListFilters,
@@ -982,6 +1121,10 @@ async fn fetch_lead_detail(
         .bind(id)
         .fetch_all(db)
         .await?;
+    let contact_events = sqlx::query_as::<_, LeadContactEvent>(LEAD_CONTACT_EVENTS_SQL)
+        .bind(id)
+        .fetch_all(db)
+        .await?;
     let follow_up_tasks = sqlx::query_as::<_, LeadFollowUpTask>(LEAD_FOLLOW_UP_TASKS_SQL)
         .bind(id)
         .fetch_all(db)
@@ -1000,6 +1143,7 @@ async fn fetch_lead_detail(
         metadata,
         usage_summary,
         notes,
+        contact_events,
         follow_up_tasks,
         workflow_activity,
     )))
@@ -1197,6 +1341,7 @@ fn lead_detail_response(
     metadata: LeadMetadataRow,
     usage_summary: LeadUsageSummary,
     notes: Vec<LeadNote>,
+    contact_events: Vec<LeadContactEvent>,
     follow_up_tasks: Vec<LeadFollowUpTask>,
     workflow_activity: Vec<LeadWorkflowActivityRow>,
 ) -> LeadDetailResponse {
@@ -1212,11 +1357,21 @@ fn lead_detail_response(
         ),
         occurred_at: event.created_at,
     }));
+    activity.extend(contact_events.iter().map(|event| LeadActivityItem {
+        label: format!(
+            "{}: {}",
+            contact_method_label(&event.contact_method),
+            event.outcome
+        ),
+        occurred_at: event.contacted_at,
+    }));
+    activity.sort_by(|left, right| right.occurred_at.cmp(&left.occurred_at));
 
     LeadDetailResponse {
         activity,
         usage_summary,
         notes,
+        contact_events,
         follow_up_tasks,
         conversion_state: if record.trial_status == "trial_created" {
             "trial".to_string()
@@ -1368,11 +1523,62 @@ fn validate_lead_workflow_request(request: &LeadWorkflowRequest) -> Result<(), &
     Ok(())
 }
 
+fn validate_lead_contact_event_request(
+    request: &LeadContactEventRequest,
+) -> Result<(), &'static str> {
+    let Some(method) = normalize_optional_text(request.contact_method.as_deref()) else {
+        return Err("saber_admin_contact_method_required");
+    };
+    if normalize_contact_method(Some(&method)).is_none() {
+        return Err("saber_admin_contact_method_invalid");
+    }
+    let Some(contacted_at) = normalize_optional_text(request.contacted_at.as_deref()) else {
+        return Err("saber_admin_contacted_at_required");
+    };
+    if parse_utc_datetime(&contacted_at).is_err() {
+        return Err("saber_admin_contacted_at_invalid");
+    }
+    if normalize_optional_text(request.outcome.as_deref()).is_none() {
+        return Err("saber_admin_contact_outcome_required");
+    }
+    if normalize_optional_text(request.note_body.as_deref()).is_none() {
+        return Err("saber_admin_contact_note_required");
+    }
+
+    Ok(())
+}
+
 fn normalize_optional_text(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| value.chars().take(512).collect())
+}
+
+fn normalize_contact_method(value: Option<&str>) -> Option<String> {
+    let value = value?.trim().to_ascii_lowercase();
+    matches!(
+        value.as_str(),
+        "phone" | "email" | "meeting" | "text" | "demo" | "voicemail" | "no_answer"
+    )
+    .then_some(value)
+}
+
+fn contact_method_label(value: &str) -> &'static str {
+    match value {
+        "phone" => "Phone call",
+        "email" => "Email",
+        "meeting" => "Meeting",
+        "text" => "Text",
+        "demo" => "Demo",
+        "voicemail" => "Voicemail",
+        "no_answer" => "No answer",
+        _ => "Contact",
+    }
+}
+
+fn parse_utc_datetime(value: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
+    DateTime::parse_from_rfc3339(value).map(|value| value.with_timezone(&Utc))
 }
 
 fn normalize_lead_status(value: Option<&str>) -> Option<String> {
@@ -1441,6 +1647,26 @@ fn lead_workflow_audit_filters(
             .map(str::trim)
             .is_some_and(|value| !value.is_empty()),
         "task_requested": task_requested,
+    })
+}
+
+fn lead_contact_event_audit_filters(
+    request: &LeadContactEventRequest,
+    contact_method: &str,
+    contacted_at: DateTime<Utc>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "contact_method": contact_method,
+        "contacted_at": contacted_at,
+        "outcome": normalize_optional_text(request.outcome.as_deref()),
+        "contacted_by_present": request
+            .contacted_by
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty()),
+        "note_present": request
+            .note_body
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty()),
     })
 }
 
@@ -1709,6 +1935,21 @@ const LEAD_NOTES_SQL: &str = r#"
     limit 25
 "#;
 
+const LEAD_CONTACT_EVENTS_SQL: &str = r#"
+    select
+        events.id,
+        events.contact_method,
+        events.outcome,
+        events.note_body,
+        events.contacted_by,
+        events.contacted_at,
+        events.created_at
+    from saber_admin_lead_contact_events events
+    where events.lead_id = $1
+    order by events.contacted_at desc, events.created_at desc
+    limit 50
+"#;
+
 const LEAD_FOLLOW_UP_TASKS_SQL: &str = r#"
     select
         title,
@@ -1864,6 +2105,17 @@ const LEAD_NOTE_INSERT_SQL: &str = r#"
         id, lead_id, note_body, created_by_user_id
     )
     values ($1, $2, $3, $4)
+"#;
+
+const LEAD_CONTACT_EVENT_INSERT_SQL: &str = r#"
+    insert into saber_admin_lead_contact_events (
+        id, lead_id, contact_method, contacted_at, outcome, contacted_by,
+        note_body, created_by_user_id, correlation_id
+    )
+    select $1, leads.id, $3, $4, $5, $6, $7, $8, $9
+    from saber_admin_trial_leads leads
+    where leads.id = $2
+    returning id, contact_method, outcome, note_body, contacted_by, contacted_at, created_at
 "#;
 
 const LEAD_FOLLOW_UP_TASK_SQL: &str = r#"
@@ -2067,6 +2319,15 @@ mod tests {
                 created_at: created,
                 author: "admin@sabertech.test".to_string(),
             }],
+            vec![LeadContactEvent {
+                id: Uuid::from_u128(2),
+                contact_method: "phone".to_string(),
+                outcome: "Demo scheduled".to_string(),
+                note_body: "Reviewed freight needs".to_string(),
+                contacted_by: "Sales executive".to_string(),
+                contacted_at: created,
+                created_at: created,
+            }],
             vec![LeadFollowUpTask {
                 title: "Follow up trial lead".to_string(),
                 status: "open".to_string(),
@@ -2083,6 +2344,8 @@ mod tests {
 
         assert!(json.contains("Registered"));
         assert!(json.contains("Contacted: Initial call"));
+        assert!(json.contains("Phone call: Demo scheduled"));
+        assert!(json.contains("Reviewed freight needs"));
         assert!(json.contains("usage_summary"));
         assert!(json.contains("Call before noon"));
         assert!(json.contains("admin@sabertech.test"));
@@ -2108,6 +2371,109 @@ mod tests {
         assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("converted_at"));
         assert!(LEAD_WORKFLOW_AUDIT_ROUTE.contains("PATCH /api/saber-admin/leads/:id/workflow"));
         assert_eq!(SABER_ADMIN_CSRF_TOKEN, "saber-admin.v1");
+    }
+
+    #[test]
+    fn saber_admin_contact_event_route_requires_permission_csrf_idempotency_and_audit() {
+        let routes = format!("{:?}", saber_admin_routes());
+        let policies = saber_admin_route_policies();
+        let policy = policies
+            .iter()
+            .find(|policy| policy.route == LEAD_CONTACT_EVENT_AUDIT_ROUTE)
+            .expect("contact event route policy");
+
+        assert!(routes.contains("/leads/:id/contact-events"));
+        assert!(routes.contains("POST"));
+        assert_eq!(policy.permission, SABERTECH_LEADS_UPDATE);
+        assert!(policy.csrf_required);
+        assert!(policy.idempotency_required);
+        assert_eq!(policy.rate_limit, Some(RateLimitTier::SavedViewMutation));
+        assert!(policy.audited);
+        assert_eq!(
+            LEAD_CONTACT_EVENT_AUDIT_ROUTE,
+            "POST /api/saber-admin/leads/:id/contact-events"
+        );
+    }
+
+    #[test]
+    fn saber_admin_contact_event_validation_requires_plain_required_fields() {
+        let missing_method = LeadContactEventRequest {
+            contacted_at: Some("2026-06-07T12:00:00Z".to_string()),
+            outcome: Some("Demo scheduled".to_string()),
+            note_body: Some("Discussed operations fit".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_contact_event_request(&missing_method),
+            Err("saber_admin_contact_method_required")
+        );
+
+        let missing_time = LeadContactEventRequest {
+            contact_method: Some("phone".to_string()),
+            outcome: Some("Demo scheduled".to_string()),
+            note_body: Some("Discussed operations fit".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_contact_event_request(&missing_time),
+            Err("saber_admin_contacted_at_required")
+        );
+
+        let invalid_method = LeadContactEventRequest {
+            contact_method: Some("fax".to_string()),
+            contacted_at: Some("2026-06-07T12:00:00Z".to_string()),
+            outcome: Some("Demo scheduled".to_string()),
+            note_body: Some("Discussed operations fit".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_contact_event_request(&invalid_method),
+            Err("saber_admin_contact_method_invalid")
+        );
+
+        let valid = LeadContactEventRequest {
+            contact_method: Some("meeting".to_string()),
+            contacted_at: Some("2026-06-07T12:00:00Z".to_string()),
+            outcome: Some("Demo scheduled".to_string()),
+            contacted_by: Some("Executive team".to_string()),
+            note_body: Some("Discussed operations fit".to_string()),
+        };
+        assert!(validate_lead_contact_event_request(&valid).is_ok());
+    }
+
+    #[test]
+    fn saber_admin_contact_event_sql_is_append_only_ordered_and_audited() {
+        assert!(
+            include_str!("../../migrations/0292_saber_admin_contact_events.sql")
+                .contains("create table if not exists saber_admin_lead_contact_events")
+        );
+        assert!(LEAD_CONTACT_EVENTS_SQL.contains("from saber_admin_lead_contact_events"));
+        assert!(LEAD_CONTACT_EVENTS_SQL.contains("order by events.contacted_at desc"));
+        assert!(
+            LEAD_CONTACT_EVENT_INSERT_SQL.contains("insert into saber_admin_lead_contact_events")
+        );
+        assert!(!LEAD_CONTACT_EVENT_INSERT_SQL
+            .to_ascii_lowercase()
+            .contains("update "));
+        assert!(LEAD_CONTACT_EVENT_INSERT_SQL.contains("returning"));
+        assert!(LEAD_CONTACT_EVENT_AUDIT_ROUTE.contains("/contact-events"));
+
+        let audit = lead_contact_event_audit_filters(
+            &LeadContactEventRequest {
+                contact_method: Some("phone".to_string()),
+                contacted_at: Some("2026-06-07T12:00:00Z".to_string()),
+                outcome: Some("Demo scheduled".to_string()),
+                contacted_by: Some("Sales executive".to_string()),
+                note_body: Some("Private lead note body".to_string()),
+            },
+            "phone",
+            Utc.with_ymd_and_hms(2026, 6, 7, 12, 0, 0).unwrap(),
+        );
+        let rendered = audit.to_string();
+        assert!(rendered.contains("phone"));
+        assert!(rendered.contains("Demo scheduled"));
+        assert!(rendered.contains("note_present"));
+        assert!(!rendered.contains("Private lead note body"));
     }
 
     #[test]
@@ -2408,6 +2774,7 @@ mod tests {
             },
             metadata,
             empty_lead_usage_summary(),
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),

@@ -28,6 +28,23 @@ pub const FINANCE_ACCOUNTING_SUBMIT: &str = "finance.accounting.submit";
 pub const FINANCE_ACCOUNTING_VOID: &str = "finance.accounting.void";
 pub const FINANCE_ACCOUNTING_EXPORT: &str = "finance.accounting.export";
 pub const FINANCE_ACCOUNTING_RESTRICTED: &str = "finance.accounting.restricted";
+pub const FINANCE_FACTORING_READ: &str = "finance.factoring.read";
+pub const FINANCE_FACTORING_WRITE: &str = "finance.factoring.write";
+pub const FINANCE_FACTORING_FUNDING: &str = "finance.factoring.funding";
+pub const FINANCE_FACTORING_EXPORT: &str = "finance.factoring.export";
+pub const FINANCE_FACTORING_RESTRICTED: &str = "finance.factoring.restricted";
+pub const FINANCE_CARRIER_PAYMENTS_READ: &str = "finance.carrier_payments.read";
+pub const FINANCE_CARRIER_PAYMENTS_WRITE: &str = "finance.carrier_payments.write";
+pub const FINANCE_CARRIER_PAYMENTS_APPROVE: &str = "finance.carrier_payments.approve";
+pub const FINANCE_CARRIER_PAYMENTS_RELEASE: &str = "finance.carrier_payments.release";
+pub const FINANCE_CARRIER_PAYMENTS_EXPORT: &str = "finance.carrier_payments.export";
+pub const FINANCE_CARRIER_PAYMENTS_RESTRICTED: &str = "finance.carrier_payments.restricted";
+pub const FINANCE_IFTA_READ: &str = "finance.ifta.read";
+pub const FINANCE_IFTA_WRITE: &str = "finance.ifta.write";
+pub const FINANCE_IFTA_RECALCULATE: &str = "finance.ifta.recalculate";
+pub const FINANCE_IFTA_CLOSE: &str = "finance.ifta.close";
+pub const FINANCE_IFTA_EXPORT: &str = "finance.ifta.export";
+pub const FINANCE_IFTA_RESTRICTED: &str = "finance.ifta.restricted";
 pub const ADMIN_FOUNDATION_READ: &str = "admin.foundation.read";
 pub const ADMIN_FOUNDATION_WRITE: &str = "admin.foundation.write";
 pub const ADMIN_FOUNDATION_EXPORT: &str = "admin.foundation.export";
@@ -138,6 +155,23 @@ mod tests {
             FINANCE_ACCOUNTING_VOID,
             FINANCE_ACCOUNTING_EXPORT,
             FINANCE_ACCOUNTING_RESTRICTED,
+            FINANCE_FACTORING_READ,
+            FINANCE_FACTORING_WRITE,
+            FINANCE_FACTORING_FUNDING,
+            FINANCE_FACTORING_EXPORT,
+            FINANCE_FACTORING_RESTRICTED,
+            FINANCE_CARRIER_PAYMENTS_READ,
+            FINANCE_CARRIER_PAYMENTS_WRITE,
+            FINANCE_CARRIER_PAYMENTS_APPROVE,
+            FINANCE_CARRIER_PAYMENTS_RELEASE,
+            FINANCE_CARRIER_PAYMENTS_EXPORT,
+            FINANCE_CARRIER_PAYMENTS_RESTRICTED,
+            FINANCE_IFTA_READ,
+            FINANCE_IFTA_WRITE,
+            FINANCE_IFTA_RECALCULATE,
+            FINANCE_IFTA_CLOSE,
+            FINANCE_IFTA_EXPORT,
+            FINANCE_IFTA_RESTRICTED,
         ] {
             assert!(
                 source.contains(required),

@@ -133,6 +133,25 @@
   align-items: start;
 }
 
+.saber-admin-standalone-shell {
+  min-height: 100vh;
+  width: 100%;
+  overflow-x: hidden;
+  background: #0d1116;
+}
+
+.saber-admin-standalone-shell .saber-admin-page {
+  max-width: 1560px;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.saber-admin-standalone-shell .page-heading {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--ops-border-quiet);
+}
+
 .saber-admin-work-area,
 .saber-admin-inspector {
   border: 1px solid var(--ops-border-strong);
@@ -322,6 +341,10 @@
 }
 
 @media (max-width: 960px) {
+  .saber-admin-standalone-shell .saber-admin-page {
+    padding: 16px;
+  }
+
   .saber-admin-shell {
     grid-template-columns: 1fr;
   }

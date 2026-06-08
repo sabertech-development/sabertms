@@ -11,12 +11,13 @@ const SABER_ADMIN_HEALTH_ROUTE: &str = "/api/saber-admin/system-health";
 const SABER_ADMIN_CSRF_HEADER: &str = "x-sabertms-csrf";
 const SABER_ADMIN_CSRF_TOKEN: &str = "saber-admin.v1";
 const SABER_ADMIN_IDEMPOTENCY_HEADER: &str = "idempotency-key";
-const SABER_ADMIN_API_ROUTES: [&str; 9] = [
+const SABER_ADMIN_API_ROUTES: [&str; 10] = [
     "GET /api/saber-admin/leads",
     "GET /api/saber-admin/leads/export",
     "GET /api/saber-admin/leads/:id",
     "GET /api/saber-admin/leads/:id/usage",
     "PATCH /api/saber-admin/leads/:id/workflow",
+    "POST /api/saber-admin/leads/:id/contact-events",
     "GET /api/saber-admin/lead-status",
     "GET /api/saber-admin/system-health",
     "GET /api/saber-admin/trials",
@@ -48,6 +49,7 @@ struct SaberLeadDetailResponse {
     metadata: SaberLeadMetadata,
     usage_summary: SaberLeadUsageSummary,
     notes: Vec<SaberLeadNote>,
+    contact_events: Vec<SaberLeadContactEvent>,
     follow_up_tasks: Vec<SaberLeadTask>,
     conversion_state: String,
 }
@@ -114,6 +116,16 @@ struct SaberLeadNote {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct SaberLeadContactEvent {
+    contact_method: String,
+    outcome: String,
+    note_body: String,
+    contacted_by: String,
+    contacted_at: String,
+    created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct SaberLeadTask {
     title: String,
     status: String,
@@ -151,6 +163,15 @@ struct SaberLeadWorkflowPayload {
     suppression_reason: Option<String>,
     create_follow_up_task: Option<bool>,
     reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+struct SaberLeadContactEventPayload {
+    contact_method: Option<String>,
+    contacted_at: Option<String>,
+    outcome: Option<String>,
+    contacted_by: Option<String>,
+    note_body: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,6 +276,13 @@ fn saber_admin_lead_detail_route(id: &str) -> String {
 fn saber_admin_lead_workflow_route(id: &str) -> String {
     format!(
         "{SABER_ADMIN_LEADS_ROUTE}/{}/workflow",
+        encode_path_segment(id)
+    )
+}
+
+fn saber_admin_lead_contact_events_route(id: &str) -> String {
+    format!(
+        "{SABER_ADMIN_LEADS_ROUTE}/{}/contact-events",
         encode_path_segment(id)
     )
 }
@@ -400,6 +428,36 @@ fn lead_note_rows(detail: &SaberLeadDetailResponse) -> Vec<(String, String, Stri
         .collect()
 }
 
+fn lead_contact_event_rows(
+    detail: &SaberLeadDetailResponse,
+) -> Vec<(String, String, String, String)> {
+    detail
+        .contact_events
+        .iter()
+        .map(|event| {
+            (
+                lead_contact_method_label(&event.contact_method).to_string(),
+                lead_optional(Some(event.outcome.as_str())),
+                lead_optional(Some(event.contacted_by.as_str())),
+                lead_optional(Some(event.contacted_at.as_str())),
+            )
+        })
+        .collect()
+}
+
+fn lead_contact_method_label(value: &str) -> &'static str {
+    match value.trim() {
+        "phone" => "Phone call",
+        "email" => "Email",
+        "meeting" => "Meeting",
+        "text" => "Text",
+        "demo" => "Demo",
+        "voicemail" => "Voicemail",
+        "no_answer" => "No answer",
+        _ => "Contact",
+    }
+}
+
 fn lead_follow_up_task_rows(
     detail: &SaberLeadDetailResponse,
 ) -> Vec<(String, String, String, String)> {
@@ -457,6 +515,35 @@ fn saber_admin_workflow_payload(
             .flatten(),
         create_follow_up_task: create_task.then_some(true),
         reason: optional_payload_text(reason),
+    }
+}
+
+fn normalize_admin_contact_time(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        None
+    } else if value.ends_with('Z') || value.contains("+00:00") {
+        Some(value.to_string())
+    } else if value.len() == 16 && value.contains('T') {
+        Some(format!("{value}:00Z"))
+    } else {
+        Some(value.to_string())
+    }
+}
+
+fn saber_admin_contact_event_payload(
+    method: &str,
+    contacted_at: &str,
+    outcome: &str,
+    contacted_by: &str,
+    note: &str,
+) -> SaberLeadContactEventPayload {
+    SaberLeadContactEventPayload {
+        contact_method: optional_payload_text(method),
+        contacted_at: normalize_admin_contact_time(contacted_at),
+        outcome: optional_payload_text(outcome),
+        contacted_by: optional_payload_text(contacted_by),
+        note_body: optional_payload_text(note),
     }
 }
 
@@ -530,6 +617,10 @@ fn saber_admin_unavailable_message(state: SaberAdminAccessState) -> &'static str
     }
 }
 
+fn saber_admin_empty_selection_copy() -> &'static str {
+    "Select a lead to review registration, contact, trial, and sales follow-up details."
+}
+
 #[component]
 pub fn SaberAdminPage() -> impl IntoView {
     let access_state = create_rw_signal(SaberAdminAccessState::Loading);
@@ -549,6 +640,12 @@ pub fn SaberAdminPage() -> impl IntoView {
     let workflow_reason = create_rw_signal(String::new());
     let workflow_create_task = create_rw_signal(false);
     let workflow_feedback = create_rw_signal(None::<String>);
+    let contact_method = create_rw_signal("phone".to_string());
+    let contact_time = create_rw_signal(String::new());
+    let contact_outcome = create_rw_signal(String::new());
+    let contact_by = create_rw_signal(String::new());
+    let contact_note = create_rw_signal(String::new());
+    let contact_feedback = create_rw_signal(None::<String>);
     let system_health = create_rw_signal(None::<SaberAdminSystemHealthResponse>);
     let health_loading = create_rw_signal(false);
     let health_error = create_rw_signal(false);
@@ -905,6 +1002,16 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                     }}
                                                 </section>
                                                 <section class="saber-admin-inspector-section">
+                                                    <h3>"Contact history"</h3>
+                                                    {if detail.contact_events.is_empty() {
+                                                        view! { <p>"No records"</p> }.into_view()
+                                                    } else {
+                                                        lead_contact_event_rows(&detail).into_iter().map(|(method, outcome, contacted_by, contacted_at)| view! {
+                                                            <p>{method} " - " {outcome} <span>{contacted_by} " / " {contacted_at}</span></p>
+                                                        }).collect_view().into_view()
+                                                    }}
+                                                </section>
+                                                <section class="saber-admin-inspector-section">
                                                     <h3>"Follow-up tasks"</h3>
                                                     {if detail.follow_up_tasks.is_empty() {
                                                         view! { <p>"No records"</p> }.into_view()
@@ -917,6 +1024,102 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                 <section class="saber-admin-inspector-section">
                                                     <h3>"Conversion"</h3>
                                                     <p>{detail.conversion_state}</p>
+                                                </section>
+                                                <section class="saber-admin-inspector-section saber-admin-workflow">
+                                                    <h3>"Log contact"</h3>
+                                                    <select
+                                                        aria-label="Contact method"
+                                                        prop:value=move || contact_method.get()
+                                                        on:change=move |event| contact_method.set(event_target_value(&event))
+                                                    >
+                                                        <option value="phone">"Phone call"</option>
+                                                        <option value="email">"Email"</option>
+                                                        <option value="meeting">"Meeting"</option>
+                                                        <option value="text">"Text"</option>
+                                                        <option value="demo">"Demo"</option>
+                                                        <option value="voicemail">"Voicemail"</option>
+                                                        <option value="no_answer">"No answer"</option>
+                                                    </select>
+                                                    <input
+                                                        aria-label="Contacted at"
+                                                        type="datetime-local"
+                                                        prop:value=move || contact_time.get()
+                                                        on:input=move |event| contact_time.set(event_target_value(&event))
+                                                    />
+                                                    <input
+                                                        aria-label="Contact outcome"
+                                                        placeholder="Outcome"
+                                                        prop:value=move || contact_outcome.get()
+                                                        on:input=move |event| contact_outcome.set(event_target_value(&event))
+                                                    />
+                                                    <input
+                                                        aria-label="Contacted by"
+                                                        placeholder="Contacted by"
+                                                        prop:value=move || contact_by.get()
+                                                        on:input=move |event| contact_by.set(event_target_value(&event))
+                                                    />
+                                                    <textarea
+                                                        aria-label="Contact note"
+                                                        placeholder="Contact note"
+                                                        prop:value=move || contact_note.get()
+                                                        on:input=move |event| contact_note.set(event_target_value(&event))
+                                                    ></textarea>
+                                                    <button
+                                                        type="button"
+                                                        class="primary-action"
+                                                        on:click=move |_| {
+                                                            let Some(id) = selected_lead_id.get() else {
+                                                                contact_feedback.set(Some("Select a lead".to_string()));
+                                                                return;
+                                                            };
+                                                            let payload = saber_admin_contact_event_payload(
+                                                                &contact_method.get(),
+                                                                &contact_time.get(),
+                                                                &contact_outcome.get(),
+                                                                &contact_by.get(),
+                                                                &contact_note.get(),
+                                                            );
+                                                            contact_feedback.set(Some("Saving".to_string()));
+                                                            spawn_local(async move {
+                                                                let route = saber_admin_lead_contact_events_route(&id);
+                                                                let Ok(request) = Request::post(&route)
+                                                                    .header(SABER_ADMIN_CSRF_HEADER, SABER_ADMIN_CSRF_TOKEN)
+                                                                    .header(SABER_ADMIN_IDEMPOTENCY_HEADER, &format!("saber-admin-contact-{id}"))
+                                                                    .json(&payload)
+                                                                else {
+                                                                    contact_feedback.set(Some("Contact log unavailable".to_string()));
+                                                                    return;
+                                                                };
+                                                                match request.send().await {
+                                                                    Ok(response) if response.ok() => {
+                                                                        let detail_route = saber_admin_lead_detail_route(&id);
+                                                                        match Request::get(&detail_route).send().await {
+                                                                            Ok(response) if response.ok() => {
+                                                                                match response.json::<SaberLeadDetailResponse>().await {
+                                                                                    Ok(payload) => {
+                                                                                        selected_detail.set(Some(payload));
+                                                                                        contact_outcome.set(String::new());
+                                                                                        contact_note.set(String::new());
+                                                                                        contact_feedback.set(Some("Saved".to_string()));
+                                                                                    }
+                                                                                    Err(_) => contact_feedback.set(Some("Saved; refresh detail".to_string())),
+                                                                                }
+                                                                            }
+                                                                            _ => contact_feedback.set(Some("Saved; refresh detail".to_string())),
+                                                                        }
+                                                                    }
+                                                                    Ok(response) if response.status() == 403 => contact_feedback.set(Some("Not permitted".to_string())),
+                                                                    Ok(response) if response.status() == 400 => contact_feedback.set(Some("Required fields missing".to_string())),
+                                                                    Ok(_) | Err(_) => contact_feedback.set(Some("Contact log unavailable".to_string())),
+                                                                }
+                                                            });
+                                                        }
+                                                    >
+                                                        "Save contact"
+                                                    </button>
+                                                    {move || contact_feedback.get().map(|message| view! {
+                                                        <p class="saber-admin-empty">{message}</p>
+                                                    })}
                                                 </section>
                                                 <section class="saber-admin-inspector-section saber-admin-workflow">
                                                     <h3>"Follow-up workflow"</h3>
@@ -1047,20 +1250,7 @@ pub fn SaberAdminPage() -> impl IntoView {
                                         }.into_view()
                                     } else {
                                         view! {
-                                            <dl class="inspector-list">
-                                                <div>
-                                                    <dt>"Route"</dt>
-                                                    <dd>{SABER_ADMIN_ROUTE}</dd>
-                                                </div>
-                                                <div>
-                                                    <dt>"Permission"</dt>
-                                                    <dd>{SABER_ADMIN_PERMISSION}</dd>
-                                                </div>
-                                                <div>
-                                                    <dt>"Selection"</dt>
-                                                    <dd>"No selection"</dd>
-                                                </div>
-                                            </dl>
+                                            <p class="saber-admin-empty">{saber_admin_empty_selection_copy()}</p>
                                         }.into_view()
                                     }
                                 }}
@@ -1133,6 +1323,15 @@ mod tests {
     }
 
     #[test]
+    fn saber_admin_empty_selection_copy_does_not_show_route_or_permission_details() {
+        let copy = saber_admin_empty_selection_copy();
+
+        assert!(copy.contains("Select a lead"));
+        assert!(!copy.contains(SABER_ADMIN_ROUTE));
+        assert!(!copy.contains(SABER_ADMIN_PERMISSION));
+    }
+
+    #[test]
     fn saber_admin_route_ownership_is_declared() {
         assert_eq!(SABER_ADMIN_ROUTE, "/saber-admin");
         assert_eq!(SABER_ADMIN_PERMISSION, "sabertech.admin.access");
@@ -1175,6 +1374,10 @@ mod tests {
             saber_admin_lead_workflow_route("abc/123"),
             "/api/saber-admin/leads/abc123/workflow"
         );
+        assert_eq!(
+            saber_admin_lead_contact_events_route("abc/123"),
+            "/api/saber-admin/leads/abc123/contact-events"
+        );
     }
 
     #[test]
@@ -1207,6 +1410,35 @@ mod tests {
             suppressed.suppression_reason.as_deref(),
             Some("Requested no contact")
         );
+    }
+
+    #[test]
+    fn saber_admin_contact_event_payload_requires_plain_contact_fields() {
+        let payload = saber_admin_contact_event_payload(
+            "phone",
+            "2026-06-07T12:30",
+            "Demo scheduled",
+            "Executive team",
+            "Reviewed the trial account",
+        );
+
+        assert_eq!(payload.contact_method.as_deref(), Some("phone"));
+        assert_eq!(
+            payload.contacted_at.as_deref(),
+            Some("2026-06-07T12:30:00Z")
+        );
+        assert_eq!(payload.outcome.as_deref(), Some("Demo scheduled"));
+        assert_eq!(payload.contacted_by.as_deref(), Some("Executive team"));
+        assert_eq!(
+            payload.note_body.as_deref(),
+            Some("Reviewed the trial account")
+        );
+        assert!(SABER_ADMIN_API_ROUTES.contains(&"POST /api/saber-admin/leads/:id/contact-events"));
+
+        let rendered = serde_json::to_string(&payload).unwrap();
+        assert!(!rendered.contains("password"));
+        assert!(!rendered.contains("token"));
+        assert!(!rendered.contains("margin"));
     }
 
     #[test]
@@ -1270,6 +1502,14 @@ mod tests {
                 created_at: "2026-06-02T12:00:00Z".to_string(),
                 author: "admin@sabertech.test".to_string(),
             }],
+            contact_events: vec![SaberLeadContactEvent {
+                contact_method: "phone".to_string(),
+                outcome: "Demo scheduled".to_string(),
+                note_body: "Reviewed freight profile".to_string(),
+                contacted_by: "Executive team".to_string(),
+                contacted_at: "2026-06-02T13:00:00Z".to_string(),
+                created_at: "2026-06-02T13:01:00Z".to_string(),
+            }],
             follow_up_tasks: vec![SaberLeadTask {
                 title: "Follow up trial lead".to_string(),
                 status: "open".to_string(),
@@ -1281,6 +1521,7 @@ mod tests {
         let rows = lead_detail_rows(&detail);
         let rendered = format!("{rows:?}");
         let note_rows = format!("{:?}", lead_note_rows(&detail));
+        let contact_rows = format!("{:?}", lead_contact_event_rows(&detail));
         let task_rows = format!("{:?}", lead_follow_up_task_rows(&detail));
         let activity_rows = format!("{:?}", lead_activity_rows(&detail));
 
@@ -1295,11 +1536,14 @@ mod tests {
         assert!(rendered.contains("Hot lead"));
         assert!(note_rows.contains("Call before noon"));
         assert!(note_rows.contains("admin@sabertech.test"));
+        assert!(contact_rows.contains("Phone call"));
+        assert!(contact_rows.contains("Demo scheduled"));
         assert!(task_rows.contains("Follow up trial lead"));
         assert!(task_rows.contains("sales_follow_up"));
         assert!(activity_rows.contains("Registered"));
         assert!(!rendered.contains("password"));
         assert!(!note_rows.contains("password"));
+        assert!(!contact_rows.contains("password"));
         assert!(!task_rows.contains("password"));
         assert!(!rendered.contains("token"));
         assert!(!rendered.contains("margin"));
@@ -1377,6 +1621,7 @@ mod tests {
                 hot_lead_signals: Vec::new(),
             },
             notes: Vec::new(),
+            contact_events: Vec::new(),
             follow_up_tasks: Vec::new(),
             conversion_state: "trial".to_string(),
         };

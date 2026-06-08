@@ -5,12 +5,14 @@ use crate::{
         assets::asset_routes, auth::auth_routes, carriers::carrier_routes,
         contacts::contact_routes, customers::customer_routes, dashboard::dashboard_routes,
         document_templates::document_template_routes, documents::document_routes,
-        finance_accounting::finance_accounting_routes, finance_rates::finance_rate_routes,
-        finance_reports::finance_report_routes, invoices::invoice_routes,
-        loadboard::loadboard_routes, locations::location_routes, ltl_orders::ltl_order_routes,
-        messages::message_routes, operations::operations_routes, places::place_routes,
-        recent_searches::recent_search_routes, saber_admin::saber_admin_routes,
-        search::search_routes, search_alerts::search_alert_routes,
+        finance_accounting::finance_accounting_routes,
+        finance_carrier_payments::finance_carrier_payment_routes,
+        finance_factoring::finance_factoring_routes, finance_ifta::finance_ifta_routes,
+        finance_rates::finance_rate_routes, finance_reports::finance_report_routes,
+        invoices::invoice_routes, loadboard::loadboard_routes, locations::location_routes,
+        ltl_orders::ltl_order_routes, messages::message_routes, operations::operations_routes,
+        places::place_routes, recent_searches::recent_search_routes,
+        saber_admin::saber_admin_routes, search::search_routes, search_alerts::search_alert_routes,
         search_quality::search_quality_routes, search_views::search_view_routes,
         shippers::shipper_routes, tasks::task_routes,
     },
@@ -28,6 +30,9 @@ pub mod document_templates;
 pub mod documents;
 pub mod finance_accounting;
 pub mod finance_admin_foundation;
+pub mod finance_carrier_payments;
+pub mod finance_factoring;
+pub mod finance_ifta;
 pub mod finance_rates;
 pub mod finance_reports;
 pub mod invoices;
@@ -68,6 +73,12 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
         .nest("/tasks", task_routes())
         .nest("/accounting/invoices", invoice_routes())
         .nest("/finance/accounting", finance_accounting_routes())
+        .nest(
+            "/finance/carrier-payments",
+            finance_carrier_payment_routes(),
+        )
+        .nest("/finance/factoring", finance_factoring_routes())
+        .nest("/finance/ifta", finance_ifta_routes())
         .nest("/finance/rates", finance_rate_routes())
         .nest("/finance/reports", finance_report_routes())
         .nest("/loadboard", loadboard_routes())
@@ -311,6 +322,93 @@ mod route_integration_tests {
             (
                 Method::GET,
                 "/api/finance/accounting/export".to_string(),
+                None,
+            ),
+            (Method::GET, "/api/finance/factoring".to_string(), None),
+            (Method::GET, format!("/api/finance/factoring/{id}"), None),
+            (
+                Method::POST,
+                "/api/finance/factoring/submissions".to_string(),
+                Some(
+                    r#"{"factor_name":"Northwind Factor","batch_key":"BATCH-1","invoice_ids":["00000000-0000-0000-0000-000000000001"],"invoice_amount":"2400.00","document_packet_refs":["packet-1"]}"#,
+                ),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/finance/factoring/submissions/{id}"),
+                Some(
+                    r#"{"funding_status":"funded","advance_amount":"2040.00","reason":"Factor funded"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/finance/factoring/submissions/{id}/send"),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/finance/factoring/export".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/finance/carrier-payments".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("/api/finance/carrier-payments/{id}"),
+                None,
+            ),
+            (
+                Method::POST,
+                "/api/finance/carrier-payments/payment-runs".to_string(),
+                Some(
+                    r#"{"run_key":"RUN-1","carrier_name":"Blue Line","payment_amount":"1500.00","pod_received":true,"rate_confirmation_received":true,"carrier_invoice_matched":true}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                format!("/api/finance/carrier-payments/payment-runs/{id}"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/finance/carrier-payments/payment-runs/{id}/approve"),
+                Some(r#"{"reason":"Approved payables run"}"#),
+            ),
+            (
+                Method::POST,
+                format!("/api/finance/carrier-payments/payment-runs/{id}/release"),
+                Some(r#"{"reason":"Released to carrier payables"}"#),
+            ),
+            (
+                Method::GET,
+                "/api/finance/carrier-payments/export".to_string(),
+                None,
+            ),
+            (Method::GET, "/api/finance/ifta".to_string(), None),
+            (Method::GET, format!("/api/finance/ifta/periods/{id}"), None),
+            (
+                Method::POST,
+                "/api/finance/ifta/periods".to_string(),
+                Some(
+                    r#"{"period_key":"2026-Q2","unit_ids":["00000000-0000-0000-0000-000000000001"],"fuel_purchase_ids":["00000000-0000-0000-0000-000000000002"],"trip_evidence_refs":["trip-1"],"jurisdiction_lines":[{"jurisdiction":"TX","miles":"100","taxable_gallons":"10","tax_rate":"0.20"}]}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/finance/ifta/periods/{id}/recalculate"),
+                Some(r#"{"reason":"Refresh jurisdiction totals"}"#),
+            ),
+            (
+                Method::POST,
+                format!("/api/finance/ifta/periods/{id}/close"),
+                Some(r#"{"reason":"Quarter closeout approved"}"#),
+            ),
+            (
+                Method::GET,
+                format!("/api/finance/ifta/periods/{id}/export"),
                 None,
             ),
             (Method::GET, "/api/finance/reports".to_string(), None),

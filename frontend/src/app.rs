@@ -205,6 +205,42 @@ mod tests {
     }
 
     #[test]
+    fn saber_admin_uses_standalone_admin_shell_without_tms_navigation() {
+        assert_eq!(
+            browser_shell_kind("/saber-admin"),
+            BrowserShellKind::SaberAdmin
+        );
+        assert_eq!(
+            browser_shell_kind("/saber-admin?status=new"),
+            BrowserShellKind::SaberAdmin
+        );
+        assert_eq!(browser_shell_kind("/settings"), BrowserShellKind::TmsApp);
+        assert_eq!(
+            browser_shell_kind("/integrations"),
+            BrowserShellKind::TmsApp
+        );
+        assert_eq!(browser_shell_kind("/audit"), BrowserShellKind::TmsApp);
+    }
+
+    #[test]
+    fn saber_admin_shell_policy_excludes_tms_chrome_and_preserves_tms_launch_link() {
+        let admin_policy = browser_shell_policy("/saber-admin/leads/abc123");
+        assert_eq!(admin_policy.kind, BrowserShellKind::SaberAdmin);
+        assert!(!admin_policy.renders_side_nav);
+        assert!(!admin_policy.renders_top_command);
+        assert!(!admin_policy.renders_new_load_action);
+        assert!(admin_policy.accepts_tms_launch_link);
+        assert_eq!(admin_policy.auth_redirect, "/saber-admin/login");
+
+        let tms_policy = browser_shell_policy("/dashboard");
+        assert_eq!(tms_policy.kind, BrowserShellKind::TmsApp);
+        assert!(tms_policy.renders_side_nav);
+        assert!(tms_policy.renders_top_command);
+        assert!(tms_policy.renders_new_load_action);
+        assert_eq!(tms_policy.auth_redirect, "/login");
+    }
+
+    #[test]
     fn protected_browser_routes_redirect_to_login_without_open_redirects() {
         assert_eq!(protected_auth_redirect_target("/dashboard"), "/login");
         assert_eq!(protected_auth_redirect_target("/search?q=SBR"), "/login");
@@ -219,18 +255,69 @@ mod tests {
     }
 }
 
-fn is_public_route(path: &str) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowserShellKind {
+    Public,
+    SaberAdmin,
+    TmsApp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BrowserShellPolicy {
+    kind: BrowserShellKind,
+    renders_side_nav: bool,
+    renders_top_command: bool,
+    renders_new_load_action: bool,
+    accepts_tms_launch_link: bool,
+    auth_redirect: &'static str,
+}
+
+fn browser_shell_kind(path: &str) -> BrowserShellKind {
     let path = path.split('?').next().unwrap_or(path);
-    matches!(path, "/" | "/login" | "/signup" | "/saber-admin/login")
+    if matches!(path, "/" | "/login" | "/signup" | "/saber-admin/login") {
+        BrowserShellKind::Public
+    } else if path == "/saber-admin" || path.starts_with("/saber-admin/") {
+        BrowserShellKind::SaberAdmin
+    } else {
+        BrowserShellKind::TmsApp
+    }
+}
+
+fn browser_shell_policy(path: &str) -> BrowserShellPolicy {
+    match browser_shell_kind(path) {
+        BrowserShellKind::Public => BrowserShellPolicy {
+            kind: BrowserShellKind::Public,
+            renders_side_nav: false,
+            renders_top_command: false,
+            renders_new_load_action: false,
+            accepts_tms_launch_link: false,
+            auth_redirect: "/login",
+        },
+        BrowserShellKind::SaberAdmin => BrowserShellPolicy {
+            kind: BrowserShellKind::SaberAdmin,
+            renders_side_nav: false,
+            renders_top_command: false,
+            renders_new_load_action: false,
+            accepts_tms_launch_link: true,
+            auth_redirect: "/saber-admin/login",
+        },
+        BrowserShellKind::TmsApp => BrowserShellPolicy {
+            kind: BrowserShellKind::TmsApp,
+            renders_side_nav: true,
+            renders_top_command: true,
+            renders_new_load_action: true,
+            accepts_tms_launch_link: false,
+            auth_redirect: "/login",
+        },
+    }
+}
+
+fn is_public_route(path: &str) -> bool {
+    browser_shell_kind(path) == BrowserShellKind::Public
 }
 
 fn protected_auth_redirect_target(path: &str) -> &'static str {
-    let path = path.split('?').next().unwrap_or(path);
-    if path == "/saber-admin" || path.starts_with("/saber-admin/") {
-        "/saber-admin/login"
-    } else {
-        "/login"
-    }
+    browser_shell_policy(path).auth_redirect
 }
 
 #[allow(dead_code)]
@@ -289,7 +376,8 @@ fn ShellRoutes() -> impl IntoView {
 
     view! {
         {move || {
-            if is_public_route(&location.pathname.get()) {
+            match browser_shell_kind(&location.pathname.get()) {
+                BrowserShellKind::Public => {
                 view! {
                     <main class="auth-shell">
                         <Routes>
@@ -301,7 +389,19 @@ fn ShellRoutes() -> impl IntoView {
                     </main>
                 }
                 .into_view()
-            } else {
+                }
+                BrowserShellKind::SaberAdmin => {
+                view! {
+                    <main class="saber-admin-standalone-shell">
+                        <Routes>
+                            <Route path="/saber-admin" view=admin::SaberAdminPage/>
+                            <Route path="/saber-admin/*any" view=admin::SaberAdminPage/>
+                        </Routes>
+                    </main>
+                }
+                .into_view()
+                }
+                BrowserShellKind::TmsApp => {
                 view! {
                     <main class="app-shell">
                         <SideNav/>
@@ -346,7 +446,6 @@ fn ShellRoutes() -> impl IntoView {
                                 <Route path="/ifta" view=ifta::IftaPage/>
                                 <Route path="/fuel" view=fuel::FuelPage/>
                                 <Route path="/settings" view=settings::SettingsPage/>
-                                <Route path="/saber-admin" view=admin::SaberAdminPage/>
                                 <Route path="/integrations" view=integrations::IntegrationsPage/>
                                 <Route path="/compliance" view=compliance::CompliancePage/>
                                 <Route path="/audit" view=audit::AuditPage/>
@@ -360,6 +459,7 @@ fn ShellRoutes() -> impl IntoView {
                     </main>
                 }
                 .into_view()
+                }
             }
         }}
     }
