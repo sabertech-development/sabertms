@@ -16,9 +16,4 @@ Keep the UI simple:
 
 ## Tasks
 
-1. [ ] Add production smoke coverage.
-    - Smoke test Saber Tech admin sign-in.
-    - Smoke test lead list, lead detail, note creation, contact event creation, follow-up scheduling, workflow update, and export denial/allow paths.
-    - Use environment-provided credentials only.
-    - Never store admin credentials in repo.
-    - Add the smoke procedure to the production runbook.
+No open tasks.

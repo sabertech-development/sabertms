@@ -287,12 +287,15 @@ Pinned test: saber_admin_production_smoke_coverage_is_repeatable_and_route_docum
 Browser route covered: /saber-admin
 Session route covered: GET /api/auth/session
 Admin API routes covered: GET /api/saber-admin/leads, GET /api/saber-admin/lead-metrics, GET /api/saber-admin/leads/export, GET /api/saber-admin/leads/:id, GET /api/saber-admin/leads/:id/usage, GET /api/saber-admin/audit, PATCH /api/saber-admin/leads/:id/workflow, POST /api/saber-admin/leads/:id/notes, POST /api/saber-admin/leads/:id/follow-ups, PATCH /api/saber-admin/leads/:id/follow-ups/:task_id/complete, POST /api/saber-admin/leads/:id/contact-events, GET /api/saber-admin/system-health
-Smoke workflow coverage: internal admin login, admin navigation, lead list, lead detail, lead contact event creation, lead update, export, suppression, and system health
+Live smoke credential source: environment-provided credentials only through SABER_ADMIN_SMOKE_BASE_URL, SABER_ADMIN_SMOKE_EMAIL, SABER_ADMIN_SMOKE_PASSWORD, optional SABER_ADMIN_SMOKE_EXPECT_COMPANY, optional SABER_ADMIN_SMOKE_LEAD_ID, optional SABER_ADMIN_SMOKE_MUTATION=1, optional SABER_ADMIN_SMOKE_EXPORT_DENY_EMAIL, and optional SABER_ADMIN_SMOKE_EXPORT_DENY_PASSWORD
+Live smoke authentication: POST /api/auth/login uses a PowerShell WebRequestSession, then GET /api/auth/session verifies authenticated=true and permission sabertech.admin.access before any admin route is called
+Smoke workflow coverage: internal admin login, admin navigation, lead list, lead metrics, lead detail, note creation, contact event creation, follow-up scheduling, lead update, export denial, export allow, suppression, audit trail, and system health
 Forbidden access for a non-admin user must return a generic unavailable or forbidden response without lead data, admin details, credentials, tokens, private notes, or restricted customer data
 Browser console blockers: no panics, failed-resource loops, raw 403 spam, or auth redirect loops
 Button and tab coverage: Apply filters, Refresh, Export CSV, Export Excel, Save contact, Save lead, Mark contacted, Mark converted, and Suppress must call implemented routes or stay unavailable with a plain reason
 Production data contract: no demo or placeholder lead data appears in production accounts unless explicitly seeded for an internal demo account
 Release blockers: stale admin route documentation, failed admin login, broken admin navigation, failed lead list/detail/update/export/suppression/system-health checks, non-admin data exposure, raw browser failure loops, or demo lead leakage
+Smoke evidence policy: Never store admin credentials in repo; smoke evidence records environment, commit, image, migration set, route results, browser console result, export denial result, export allow result, mutation opt-in state, smoke lead id reference, failed checks, and owner signoff without cookies, bearer tokens, passwords, database URLs, provider payloads, private notes, margin, cost, registry secrets, or screenshots containing private lead data
 This smoke gate adds no STLoads mutation route, IBM deployment route, external publication route, build step, commit, or push.
 ```
 
