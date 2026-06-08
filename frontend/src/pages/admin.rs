@@ -861,6 +861,10 @@ fn saber_admin_lead_metric_rows(metrics: &SaberAdminLeadMetricsResponse) -> Vec<
         .collect()
 }
 
+fn saber_admin_metric_panel_visible_text(panel: &SaberAdminPanel) -> String {
+    format!("{} {} {}", panel.label, panel.value, panel.state)
+}
+
 fn saber_admin_lead_metric_unavailable_rows() -> Vec<SaberAdminPanel> {
     [
         "Total leads",
@@ -954,7 +958,7 @@ fn saber_admin_lead_list_state_copy(state: SaberAdminLeadListState) -> &'static 
     match state {
         SaberAdminLeadListState::Loading => "Loading leads",
         SaberAdminLeadListState::Forbidden => "Not permitted",
-        SaberAdminLeadListState::Empty => "No leads",
+        SaberAdminLeadListState::Empty => "No trial leads returned",
         SaberAdminLeadListState::Error => "Leads unavailable",
     }
 }
@@ -1244,113 +1248,128 @@ pub fn SaberAdminPage() -> impl IntoView {
                                             <span>{panel.label}</span>
                                             <strong>{panel.value}</strong>
                                             <small>{panel.state}</small>
-                                            <small>{panel.route}</small>
                                         </article>
                                         }).collect_view()
                                     }}
                                 </div>
-                                <div class="saber-admin-filters">
-                                    <select
-                                        aria-label="Lead status"
-                                        prop:value=move || filters.get().status
-                                        on:change=move |event| {
-                                            let value = event_target_value(&event);
-                                            filters.update(|filters| filters.status = value);
-                                        }
-                                    >
-                                        <option value="new">"New"</option>
-                                        <option value="active_trials">"Active trials"</option>
-                                        <option value="expired_trials">"Expired trials"</option>
-                                        <option value="converted_accounts">"Converted"</option>
-                                        <option value="contacted">"Contacted"</option>
-                                        <option value="uncontacted">"Uncontacted"</option>
-                                        <option value="hot">"Hot"</option>
-                                        <option value="follow_up_due">"Follow-up due"</option>
-                                        <option value="do_not_contact">"Do not contact"</option>
-                                        <option value="all">"All"</option>
-                                    </select>
-                                    <input
-                                        aria-label="Lead search"
-                                        placeholder="Search leads"
-                                        prop:value=move || filters.get().query
-                                        on:input=move |event| {
-                                            let value = event_target_value(&event);
-                                            filters.update(|filters| filters.query = value);
-                                        }
-                                    />
-                                    <input
-                                        aria-label="Company filter"
-                                        placeholder="Company"
-                                        prop:value=move || filters.get().company
-                                        on:input=move |event| {
-                                            let value = event_target_value(&event);
-                                            filters.update(|filters| filters.company = value);
-                                        }
-                                    />
-                                    <input
-                                        aria-label="Owner filter"
-                                        placeholder="Owner"
-                                        prop:value=move || filters.get().owner
-                                        on:input=move |event| {
-                                            let value = event_target_value(&event);
-                                            filters.update(|filters| filters.owner = value);
-                                        }
-                                    />
-                                    <input
-                                        aria-label="Signup from"
-                                        type="date"
-                                        prop:value=move || filters.get().date_from
-                                        on:input=move |event| {
-                                            let value = event_target_value(&event);
-                                            filters.update(|filters| filters.date_from = value);
-                                        }
-                                    />
-                                    <input
-                                        aria-label="Signup to"
-                                        type="date"
-                                        prop:value=move || filters.get().date_to
-                                        on:input=move |event| {
-                                            let value = event_target_value(&event);
-                                            filters.update(|filters| filters.date_to = value);
-                                        }
-                                    />
-                                    <select
-                                        aria-label="Lead sort"
-                                        prop:value=move || filters.get().sort
-                                        on:change=move |event| {
-                                            let value = event_target_value(&event);
-                                            filters.update(|filters| filters.sort = value);
-                                        }
-                                    >
-                                        <option value="signup_desc">"Newest signup"</option>
-                                        <option value="signup_asc">"Oldest signup"</option>
-                                        <option value="follow_up_asc">"Follow-up first"</option>
-                                        <option value="follow_up_desc">"Follow-up latest"</option>
-                                        <option value="company_asc">"Company"</option>
-                                        <option value="owner_asc">"Owner"</option>
-                                        <option value="status_asc">"Status"</option>
-                                    </select>
-                                    <button
-                                        type="button"
-                                        class="secondary-action"
-                                        on:click=move |_| list_refresh.update(|value| *value = value.saturating_add(1))
-                                    >
-                                        "Apply filters"
-                                    </button>
-                                    <a
-                                        class="secondary-action saber-admin-export-action"
-                                        href=move || saber_admin_leads_export_route(&filters.get(), "csv")
-                                        download="saber-admin-leads.csv"
-                                    >
-                                        "Export CSV"
-                                    </a>
-                                    <a
-                                        class="secondary-action saber-admin-export-action"
-                                        href=move || saber_admin_leads_export_route(&filters.get(), "excel")
-                                        download="saber-admin-leads.xls"
-                                    >
-                                        "Export Excel"
-                                    </a>
+                                <div class="saber-admin-filter-toolbar">
+                                    <div class="saber-admin-filters">
+                                        <select
+                                            aria-label="Lead status"
+                                            prop:value=move || filters.get().status
+                                            on:change=move |event| {
+                                                let value = event_target_value(&event);
+                                                filters.update(|filters| filters.status = value);
+                                            }
+                                        >
+                                            <option value="new">"New"</option>
+                                            <option value="active_trials">"Active trials"</option>
+                                            <option value="expired_trials">"Expired trials"</option>
+                                            <option value="converted_accounts">"Converted"</option>
+                                            <option value="contacted">"Contacted"</option>
+                                            <option value="uncontacted">"Uncontacted"</option>
+                                            <option value="hot">"Hot"</option>
+                                            <option value="follow_up_due">"Follow-up due"</option>
+                                            <option value="do_not_contact">"Do not contact"</option>
+                                            <option value="all">"All"</option>
+                                        </select>
+                                        <input
+                                            aria-label="Lead search"
+                                            placeholder="Search leads"
+                                            prop:value=move || filters.get().query
+                                            on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                filters.update(|filters| filters.query = value);
+                                            }
+                                        />
+                                        <input
+                                            aria-label="Company filter"
+                                            placeholder="Company"
+                                            prop:value=move || filters.get().company
+                                            on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                filters.update(|filters| filters.company = value);
+                                            }
+                                        />
+                                        <input
+                                            aria-label="Owner filter"
+                                            placeholder="Owner"
+                                            prop:value=move || filters.get().owner
+                                            on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                filters.update(|filters| filters.owner = value);
+                                            }
+                                        />
+                                        <input
+                                            aria-label="Signup from"
+                                            type="date"
+                                            prop:value=move || filters.get().date_from
+                                            on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                filters.update(|filters| filters.date_from = value);
+                                            }
+                                        />
+                                        <input
+                                            aria-label="Signup to"
+                                            type="date"
+                                            prop:value=move || filters.get().date_to
+                                            on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                filters.update(|filters| filters.date_to = value);
+                                            }
+                                        />
+                                        <select
+                                            aria-label="Lead sort"
+                                            prop:value=move || filters.get().sort
+                                            on:change=move |event| {
+                                                let value = event_target_value(&event);
+                                                filters.update(|filters| filters.sort = value);
+                                            }
+                                        >
+                                            <option value="signup_desc">"Newest signup"</option>
+                                            <option value="signup_asc">"Oldest signup"</option>
+                                            <option value="follow_up_asc">"Follow-up first"</option>
+                                            <option value="follow_up_desc">"Follow-up latest"</option>
+                                            <option value="company_asc">"Company"</option>
+                                            <option value="owner_asc">"Owner"</option>
+                                            <option value="status_asc">"Status"</option>
+                                        </select>
+                                    </div>
+                                    <div class="saber-admin-filter-actions">
+                                        <button
+                                            type="button"
+                                            class="secondary-action"
+                                            on:click=move |_| list_refresh.update(|value| *value = value.saturating_add(1))
+                                        >
+                                            "Apply filters"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="secondary-action"
+                                            on:click=move |_| {
+                                                filters.set(SaberLeadFilters::default());
+                                                list_refresh.update(|value| *value = value.saturating_add(1));
+                                            }
+                                        >
+                                            "Clear"
+                                        </button>
+                                        <div class="saber-admin-export-actions" aria-label="Lead exports">
+                                            <a
+                                                class="secondary-action saber-admin-export-button"
+                                                href=move || saber_admin_leads_export_route(&filters.get(), "csv")
+                                                download="saber-admin-leads.csv"
+                                            >
+                                                "Export CSV"
+                                            </a>
+                                            <a
+                                                class="secondary-action saber-admin-export-button"
+                                                href=move || saber_admin_leads_export_route(&filters.get(), "excel")
+                                                download="saber-admin-leads.xls"
+                                            >
+                                                "Export Excel"
+                                            </a>
+                                        </div>
+                                    </div>
                                 </div>
                                 <div class="saber-admin-table-wrap">
                                     <table class="saber-admin-table">
@@ -2109,7 +2128,7 @@ mod tests {
         );
         assert_eq!(
             saber_admin_lead_list_state_copy(SaberAdminLeadListState::Empty),
-            "No leads"
+            "No trial leads returned"
         );
 
         for state in [
@@ -2219,10 +2238,32 @@ mod tests {
         assert!(rendered.contains("25"));
         assert!(rendered.contains("3"));
         assert!(rendered.contains("/api/saber-admin/leads?status=all&date_from=2026-06-01"));
+        let visible = saber_admin_metric_panel_visible_text(&rows[0]);
+        assert!(visible.contains("Total leads"));
+        assert!(visible.contains("25"));
+        assert!(visible.contains("Ready"));
+        assert!(!visible.contains("/api/"));
+        assert!(!visible.contains("saber-admin"));
         assert!(!rendered.contains("placeholder"));
         assert!(!rendered.contains("demo"));
         assert!(!rendered.contains("password"));
         assert!(!rendered.contains("token"));
+    }
+
+    #[test]
+    fn saber_admin_lead_desk_ui_hides_route_strings_and_uses_button_exports() {
+        let source = include_str!("admin.rs");
+        let styles = include_str!("../../styles.css");
+        let forbidden_route_markup = ["<small>{", "panel.route", "}</small>"].concat();
+
+        assert!(!source.contains(&forbidden_route_markup));
+        assert!(source.contains("saber-admin-filter-toolbar"));
+        assert!(source.contains("saber-admin-export-actions"));
+        assert!(source.contains("saber-admin-export-button"));
+        assert!(source.contains("\"Clear\""));
+        assert!(source.contains("No trial leads returned"));
+        assert!(styles.contains(".saber-admin-export-button"));
+        assert!(styles.contains("text-decoration: none"));
     }
 
     #[test]
