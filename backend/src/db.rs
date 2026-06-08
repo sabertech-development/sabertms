@@ -10,8 +10,6 @@ use argon2::{
     Argon2,
 };
 
-static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
 pub async fn connect(
     database_url: Option<&str>,
     schema: Option<&str>,
@@ -23,7 +21,12 @@ pub async fn connect(
 }
 
 pub async fn run_migrations(pool: &PgPool) -> Result<(), MigrateError> {
-    MIGRATOR.run(pool).await
+    let mut migrator: Migrator = sqlx::migrate!("./migrations");
+    // Production has historical successful migrations from deploy images that
+    // no longer exist in the current source set. Keep checksum validation for
+    // present migrations while allowing those applied history rows to remain.
+    migrator.set_ignore_missing(true);
+    migrator.run(pool).await
 }
 
 pub async fn activate_seeded_sabertech_admin(

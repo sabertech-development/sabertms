@@ -455,6 +455,8 @@ SABERTECH_ADMIN_PASSWORD -> required production startup password that enables th
 DEV_ADMIN_PASSWORD -> legacy local fallback for the seeded admin account; not sufficient for production validation
 ```
 
+Migration startup compatibility: backend startup runs SQLx migrations with historical missing migrations ignored so production can retain already-applied ledger rows from prior deployment images while still checksum-validating every migration file that remains in the current source set. This adds no HTTP route, browser route, IBM route, or STLoads route.
+
 Code Engine secret checklist:
 
 ```text
