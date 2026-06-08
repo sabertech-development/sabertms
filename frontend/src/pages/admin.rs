@@ -8,12 +8,16 @@ const SABER_ADMIN_PERMISSION: &str = "sabertech.admin.access";
 const SABER_ADMIN_SESSION_ROUTE: &str = "/api/auth/session";
 const SABER_ADMIN_LOGOUT_ROUTE: &str = "/api/auth/logout";
 const SABER_ADMIN_LEADS_ROUTE: &str = "/api/saber-admin/leads";
+const SABER_ADMIN_LEAD_METRICS_ROUTE: &str = "/api/saber-admin/lead-metrics";
+const SABER_ADMIN_AUDIT_ROUTE: &str = "/api/saber-admin/audit";
 const SABER_ADMIN_HEALTH_ROUTE: &str = "/api/saber-admin/system-health";
 const SABER_ADMIN_CSRF_HEADER: &str = "x-sabertms-csrf";
 const SABER_ADMIN_CSRF_TOKEN: &str = "saber-admin.v1";
 const SABER_ADMIN_IDEMPOTENCY_HEADER: &str = "idempotency-key";
-const SABER_ADMIN_API_ROUTES: [&str; 13] = [
+const SABER_ADMIN_API_ROUTES: [&str; 15] = [
     "GET /api/saber-admin/leads",
+    "GET /api/saber-admin/lead-metrics",
+    "GET /api/saber-admin/audit",
     "GET /api/saber-admin/leads/export",
     "GET /api/saber-admin/leads/:id",
     "GET /api/saber-admin/leads/:id/usage",
@@ -60,6 +64,25 @@ struct SaberLeadDetailResponse {
     contact_events: Vec<SaberLeadContactEvent>,
     follow_up_tasks: Vec<SaberLeadTask>,
     conversion_state: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct SaberAdminAuditResponse {
+    records: Vec<SaberAdminAuditRecord>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct SaberAdminAuditRecord {
+    id: String,
+    actor: String,
+    route: String,
+    operation: String,
+    lead_id: Option<String>,
+    correlation_id: Option<String>,
+    occurred_at: String,
+    reason: Option<String>,
+    before_state: serde_json::Value,
+    after_state: serde_json::Value,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -114,6 +137,7 @@ struct SaberLeadUsageSummary {
     search_use_count: i64,
     invite_count: i64,
     hot_lead_signals: Vec<String>,
+    hot_lead_reasons: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -157,6 +181,19 @@ struct SaberAdminSystemHealthResponse {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct SaberAdminLeadMetricsResponse {
+    metrics: Vec<SaberAdminLeadMetricCard>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct SaberAdminLeadMetricCard {
+    label: String,
+    value: i64,
+    state: String,
+    route: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct SaberAdminHealthWidget {
     label: String,
     value: i64,
@@ -173,6 +210,7 @@ struct SaberLeadWorkflowPayload {
     mark_contacted: Option<bool>,
     mark_converted: Option<bool>,
     mark_do_not_contact: Option<bool>,
+    clear_do_not_contact: Option<bool>,
     suppression_reason: Option<String>,
     create_follow_up_task: Option<bool>,
     reason: Option<String>,
@@ -251,6 +289,16 @@ struct SaberLeadFilters {
     cursor: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SaberAdminAuditSearch {
+    lead_id: String,
+    actor: String,
+    route: String,
+    operation: String,
+    date_from: String,
+    date_to: String,
+}
+
 impl Default for SaberLeadFilters {
     fn default() -> Self {
         Self {
@@ -317,6 +365,25 @@ fn saber_admin_leads_export_route(filters: &SaberLeadFilters, format: &str) -> S
     }
 
     format!("{SABER_ADMIN_LEADS_ROUTE}/export?{}", params.join("&"))
+}
+
+fn saber_admin_audit_route(filters: &SaberAdminAuditSearch) -> String {
+    let mut params = vec!["limit=100".to_string()];
+    for (key, value) in [
+        ("lead_id", filters.lead_id.as_str()),
+        ("actor", filters.actor.as_str()),
+        ("route", filters.route.as_str()),
+        ("operation", filters.operation.as_str()),
+        ("date_from", filters.date_from.as_str()),
+        ("date_to", filters.date_to.as_str()),
+    ] {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            params.push(format!("{key}={}", encode_query_value(trimmed)));
+        }
+    }
+
+    format!("{SABER_ADMIN_AUDIT_ROUTE}?{}", params.join("&"))
 }
 
 fn saber_admin_lead_detail_route(id: &str) -> String {
@@ -468,6 +535,10 @@ fn lead_detail_rows(detail: &SaberLeadDetailResponse) -> Vec<(&'static str, Stri
                 detail.usage_summary.hot_lead_signals.join(", ")
             },
         ),
+        (
+            "Why hot",
+            lead_usage_reason_rows(&detail.usage_summary).join("; "),
+        ),
         ("Lead status", detail.record.lead_status.clone()),
         ("Contact state", detail.record.lead_contact_state.clone()),
         (
@@ -484,6 +555,55 @@ fn lead_detail_rows(detail: &SaberLeadDetailResponse) -> Vec<(&'static str, Stri
         ),
         ("Hot lead", detail.record.hot_lead_state.clone()),
     ]
+}
+
+fn lead_usage_reason_rows(summary: &SaberLeadUsageSummary) -> Vec<String> {
+    if summary.hot_lead_reasons.is_empty() {
+        vec!["No qualifying lead activity yet".to_string()]
+    } else {
+        summary
+            .hot_lead_reasons
+            .iter()
+            .map(|reason| reason.trim())
+            .filter(|reason| !reason.is_empty())
+            .map(|reason| reason.chars().take(120).collect())
+            .collect()
+    }
+}
+
+fn saber_admin_audit_rows(
+    records: &[SaberAdminAuditRecord],
+) -> Vec<(String, String, String, String, String)> {
+    records
+        .iter()
+        .map(|record| {
+            (
+                record.occurred_at.clone(),
+                safe_admin_audit_text(&record.actor),
+                safe_admin_audit_text(&record.operation),
+                safe_admin_audit_text(record.lead_id.as_deref().unwrap_or("-")),
+                safe_admin_audit_text(record.reason.as_deref().unwrap_or("Recorded")),
+            )
+        })
+        .collect()
+}
+
+fn safe_admin_audit_text(value: &str) -> String {
+    let lower = value.to_ascii_lowercase();
+    let restricted = [
+        concat!("pass", "word"),
+        concat!("to", "ken"),
+        concat!("coo", "kie"),
+        concat!("sec", "ret"),
+        concat!("private", "_note"),
+    ];
+    if restricted
+        .iter()
+        .any(|restricted| lower.contains(restricted))
+    {
+        return "[redacted]".to_string();
+    }
+    value.trim().chars().take(120).collect()
 }
 
 fn lead_note_rows(detail: &SaberLeadDetailResponse) -> Vec<(String, String, String)> {
@@ -591,6 +711,22 @@ fn optional_payload_text(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
+fn normalize_admin_lead_status(value: &str) -> Option<String> {
+    let value = value
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .replace(' ', "_");
+    match value.as_str() {
+        "new" | "contacted" | "qualified" | "converted" => Some(value),
+        "demo_scheduled" => Some("demo_scheduled".to_string()),
+        "proposal_sent" => Some("proposal_sent".to_string()),
+        "not_a_fit" | "disqualified" => Some("not_a_fit".to_string()),
+        "do_not_contact" | "suppressed" => Some("do_not_contact".to_string()),
+        _ => None,
+    }
+}
+
 fn saber_admin_workflow_payload(
     owner: &str,
     status: &str,
@@ -599,20 +735,34 @@ fn saber_admin_workflow_payload(
     reason: &str,
     create_task: bool,
 ) -> SaberLeadWorkflowPayload {
+    let normalized_status = normalize_admin_lead_status(status);
+    let status_value = normalized_status.clone().unwrap_or_default();
+    let status_value = status_value.as_str();
+    let suppresses = status_value == "do_not_contact";
     SaberLeadWorkflowPayload {
         lead_owner: optional_payload_text(owner),
-        lead_status: optional_payload_text(status),
+        lead_status: normalized_status,
         follow_up_at: optional_payload_text(follow_up_at),
         internal_note: optional_payload_text(note),
-        mark_contacted: matches!(status.trim(), "contacted" | "qualified" | "converted")
-            .then_some(true),
-        mark_converted: (status.trim() == "converted").then_some(true),
-        mark_do_not_contact: (status.trim() == "suppressed").then_some(true),
-        suppression_reason: (status.trim() == "suppressed")
-            .then(|| optional_payload_text(reason))
-            .flatten(),
+        mark_contacted: matches!(
+            status_value,
+            "contacted" | "qualified" | "demo_scheduled" | "proposal_sent" | "converted"
+        )
+        .then_some(true),
+        mark_converted: (status_value == "converted").then_some(true),
+        mark_do_not_contact: suppresses.then_some(true),
+        clear_do_not_contact: None,
+        suppression_reason: suppresses.then(|| optional_payload_text(reason)).flatten(),
         create_follow_up_task: create_task.then_some(true),
         reason: optional_payload_text(reason),
+    }
+}
+
+fn saber_admin_workflow_clear_payload(reason: &str) -> SaberLeadWorkflowPayload {
+    SaberLeadWorkflowPayload {
+        clear_do_not_contact: Some(true),
+        reason: optional_payload_text(reason),
+        ..Default::default()
     }
 }
 
@@ -698,6 +848,40 @@ fn saber_admin_health_widget_rows(health: &SaberAdminSystemHealthResponse) -> Ve
         .collect()
 }
 
+fn saber_admin_lead_metric_rows(metrics: &SaberAdminLeadMetricsResponse) -> Vec<SaberAdminPanel> {
+    metrics
+        .metrics
+        .iter()
+        .map(|metric| SaberAdminPanel {
+            label: metric.label.clone(),
+            value: metric.value.to_string(),
+            route: safe_admin_widget_route(&metric.route),
+            state: saber_admin_widget_state_label(&metric.state).to_string(),
+        })
+        .collect()
+}
+
+fn saber_admin_lead_metric_unavailable_rows() -> Vec<SaberAdminPanel> {
+    [
+        "Total leads",
+        "New",
+        "Contacted",
+        "Follow-up due",
+        "Hot",
+        "Converted",
+        "Do not contact",
+        "Failed signups",
+    ]
+    .into_iter()
+    .map(|label| SaberAdminPanel {
+        label: label.to_string(),
+        value: "-".to_string(),
+        route: SABER_ADMIN_LEAD_METRICS_ROUTE.to_string(),
+        state: "Metrics unavailable".to_string(),
+    })
+    .collect()
+}
+
 fn saber_admin_health_unavailable_rows() -> Vec<SaberAdminPanel> {
     [
         "Registrations",
@@ -721,6 +905,9 @@ fn saber_admin_widget_state_label(state: &str) -> &'static str {
     match state.trim() {
         "ready" => "Ready",
         "empty" => "No activity",
+        "clear" => "Clear",
+        "attention" => "Needs attention",
+        "restricted" => "Restricted",
         "degraded" => "Metrics unavailable",
         _ => "Review",
     }
@@ -809,6 +996,10 @@ pub fn SaberAdminPage() -> impl IntoView {
     let workflow_feedback = create_rw_signal(None::<String>);
     let lead_note = create_rw_signal(String::new());
     let lead_note_feedback = create_rw_signal(None::<String>);
+    let audit_search = create_rw_signal(SaberAdminAuditSearch::default());
+    let audit_records = create_rw_signal(Vec::<SaberAdminAuditRecord>::new());
+    let audit_loading = create_rw_signal(false);
+    let audit_error = create_rw_signal(None::<String>);
     let follow_up_owner = create_rw_signal(String::new());
     let follow_up_due_at = create_rw_signal(String::new());
     let follow_up_priority = create_rw_signal("normal".to_string());
@@ -822,9 +1013,9 @@ pub fn SaberAdminPage() -> impl IntoView {
     let contact_by = create_rw_signal(String::new());
     let contact_note = create_rw_signal(String::new());
     let contact_feedback = create_rw_signal(None::<String>);
-    let system_health = create_rw_signal(None::<SaberAdminSystemHealthResponse>);
-    let health_loading = create_rw_signal(false);
-    let health_error = create_rw_signal(false);
+    let lead_metrics = create_rw_signal(None::<SaberAdminLeadMetricsResponse>);
+    let metrics_loading = create_rw_signal(false);
+    let metrics_error = create_rw_signal(false);
     let admin_identity = create_rw_signal("Admin".to_string());
 
     create_effect(move |_| {
@@ -858,23 +1049,66 @@ pub fn SaberAdminPage() -> impl IntoView {
             return;
         }
 
-        health_loading.set(true);
-        health_error.set(false);
+        metrics_loading.set(true);
+        metrics_error.set(false);
+        let current_filters = filters.get();
+        let mut route = SABER_ADMIN_LEAD_METRICS_ROUTE.to_string();
+        let mut params = Vec::new();
+        if !current_filters.date_from.trim().is_empty() {
+            params.push(format!(
+                "date_from={}",
+                encode_query_value(current_filters.date_from.trim())
+            ));
+        }
+        if !current_filters.date_to.trim().is_empty() {
+            params.push(format!(
+                "date_to={}",
+                encode_query_value(current_filters.date_to.trim())
+            ));
+        }
+        if !params.is_empty() {
+            route = format!("{route}?{}", params.join("&"));
+        }
         spawn_local(async move {
-            match Request::get(SABER_ADMIN_HEALTH_ROUTE).send().await {
+            match Request::get(&route).send().await {
                 Ok(response) if response.ok() => {
-                    match response.json::<SaberAdminSystemHealthResponse>().await {
+                    match response.json::<SaberAdminLeadMetricsResponse>().await {
                         Ok(payload) => {
-                            system_health.set(Some(payload));
-                            health_error.set(false);
+                            lead_metrics.set(Some(payload));
+                            metrics_error.set(false);
                         }
-                        Err(_) => health_error.set(true),
+                        Err(_) => metrics_error.set(true),
                     }
                 }
-                Ok(response) if response.status() == 403 => health_error.set(true),
-                Ok(_) | Err(_) => health_error.set(true),
+                Ok(response) if response.status() == 403 => metrics_error.set(true),
+                Ok(_) | Err(_) => metrics_error.set(true),
             }
-            health_loading.set(false);
+            metrics_loading.set(false);
+        });
+    });
+
+    create_effect(move |_| {
+        if access_state.get() != SaberAdminAccessState::Allowed {
+            return;
+        }
+
+        audit_loading.set(true);
+        audit_error.set(None);
+        let route = saber_admin_audit_route(&audit_search.get());
+        spawn_local(async move {
+            match Request::get(&route).send().await {
+                Ok(response) if response.ok() => {
+                    match response.json::<SaberAdminAuditResponse>().await {
+                        Ok(payload) => audit_records.set(payload.records),
+                        Err(_) => audit_error.set(Some("Audit unavailable".to_string())),
+                    }
+                }
+                Ok(response) if response.status() == 403 => {
+                    audit_error.set(Some("Not permitted".to_string()))
+                }
+                Ok(_) | Err(_) => audit_error.set(Some("Audit unavailable".to_string())),
+            }
+            audit_loading.set(false);
         });
     });
 
@@ -988,22 +1222,22 @@ pub fn SaberAdminPage() -> impl IntoView {
                                 </div>
                                 <div class="saber-admin-panel-grid saber-admin-panel-grid-compact">
                                     {move || {
-                                        let panels = if health_loading.get() {
-                                            saber_admin_health_unavailable_rows()
+                                        let panels = if metrics_loading.get() {
+                                            saber_admin_lead_metric_unavailable_rows()
                                                 .into_iter()
                                                 .map(|mut panel| {
                                                     panel.state = "Loading".to_string();
                                                     panel
                                                 })
                                                 .collect::<Vec<_>>()
-                                        } else if health_error.get() {
-                                            saber_admin_health_unavailable_rows()
+                                        } else if metrics_error.get() {
+                                            saber_admin_lead_metric_unavailable_rows()
                                         } else {
-                                            system_health
+                                            lead_metrics
                                                 .get()
                                                 .as_ref()
-                                                .map(saber_admin_health_widget_rows)
-                                                .unwrap_or_else(saber_admin_health_unavailable_rows)
+                                                .map(saber_admin_lead_metric_rows)
+                                                .unwrap_or_else(saber_admin_lead_metric_unavailable_rows)
                                         };
                                         panels.into_iter().map(|panel| view! {
                                         <article class="saber-admin-panel">
@@ -1030,6 +1264,7 @@ pub fn SaberAdminPage() -> impl IntoView {
                                         <option value="converted_accounts">"Converted"</option>
                                         <option value="contacted">"Contacted"</option>
                                         <option value="uncontacted">"Uncontacted"</option>
+                                        <option value="hot">"Hot"</option>
                                         <option value="follow_up_due">"Follow-up due"</option>
                                         <option value="do_not_contact">"Do not contact"</option>
                                         <option value="all">"All"</option>
@@ -1175,6 +1410,102 @@ pub fn SaberAdminPage() -> impl IntoView {
                                         </tbody>
                                     </table>
                                 </div>
+                                <section class="saber-admin-inspector-section saber-admin-audit-trail">
+                                    <div class="grid-header">
+                                        <h2>"Audit Trail"</h2>
+                                        <span>"Read only"</span>
+                                    </div>
+                                    <div class="saber-admin-filters">
+                                        <input
+                                            aria-label="Audit lead id"
+                                            placeholder="Lead id"
+                                            prop:value=move || audit_search.get().lead_id
+                                            on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                audit_search.update(|filters| filters.lead_id = value);
+                                            }
+                                        />
+                                        <input
+                                            aria-label="Audit actor"
+                                            placeholder="Actor"
+                                            prop:value=move || audit_search.get().actor
+                                            on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                audit_search.update(|filters| filters.actor = value);
+                                            }
+                                        />
+                                        <input
+                                            aria-label="Audit route"
+                                            placeholder="Route"
+                                            prop:value=move || audit_search.get().route
+                                            on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                audit_search.update(|filters| filters.route = value);
+                                            }
+                                        />
+                                        <input
+                                            aria-label="Audit operation"
+                                            placeholder="Operation"
+                                            prop:value=move || audit_search.get().operation
+                                            on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                audit_search.update(|filters| filters.operation = value);
+                                            }
+                                        />
+                                        <input
+                                            aria-label="Audit from"
+                                            type="date"
+                                            prop:value=move || audit_search.get().date_from
+                                            on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                audit_search.update(|filters| filters.date_from = value);
+                                            }
+                                        />
+                                        <input
+                                            aria-label="Audit to"
+                                            type="date"
+                                            prop:value=move || audit_search.get().date_to
+                                            on:input=move |event| {
+                                                let value = event_target_value(&event);
+                                                audit_search.update(|filters| filters.date_to = value);
+                                            }
+                                        />
+                                    </div>
+                                    <div class="saber-admin-table-wrap">
+                                        <table class="saber-admin-table">
+                                            <thead>
+                                                <tr>
+                                                    <th>"Time"</th>
+                                                    <th>"Actor"</th>
+                                                    <th>"Operation"</th>
+                                                    <th>"Lead"</th>
+                                                    <th>"Reason"</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {move || {
+                                                    if audit_loading.get() {
+                                                        view! { <tr><td colspan="5">"Loading"</td></tr> }.into_view()
+                                                    } else if let Some(message) = audit_error.get() {
+                                                        view! { <tr><td colspan="5">{message}</td></tr> }.into_view()
+                                                    } else if audit_records.get().is_empty() {
+                                                        view! { <tr><td colspan="5">"No records"</td></tr> }.into_view()
+                                                    } else {
+                                                        saber_admin_audit_rows(&audit_records.get()).into_iter().map(|(time, actor, operation, lead, reason)| view! {
+                                                            <tr>
+                                                                <td>{time}</td>
+                                                                <td>{actor}</td>
+                                                                <td>{operation}</td>
+                                                                <td>{lead}</td>
+                                                                <td>{reason}</td>
+                                                            </tr>
+                                                        }).collect_view().into_view()
+                                                    }
+                                                }}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </section>
                             </section>
                             <aside class="inspector-panel saber-admin-inspector">
                                 <h2>"Inspector"</h2>
@@ -1571,9 +1902,11 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                         <option value="new">"New"</option>
                                                         <option value="contacted">"Contacted"</option>
                                                         <option value="qualified">"Qualified"</option>
-                                                        <option value="disqualified">"Disqualified"</option>
+                                                        <option value="demo_scheduled">"Demo scheduled"</option>
+                                                        <option value="proposal_sent">"Proposal sent"</option>
                                                         <option value="converted">"Converted"</option>
-                                                        <option value="suppressed">"Suppressed"</option>
+                                                        <option value="not_a_fit">"Not a fit"</option>
+                                                        <option value="do_not_contact">"Do not contact"</option>
                                                     </select>
                                                     <input
                                                         aria-label="Follow-up date"
@@ -1619,9 +1952,54 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                         <button
                                                             type="button"
                                                             class="secondary-action"
-                                                            on:click=move |_| workflow_status.set("suppressed".to_string())
+                                                            on:click=move |_| workflow_status.set("do_not_contact".to_string())
                                                         >
-                                                            "Suppress"
+                                                            "Do not contact"
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="secondary-action"
+                                                            on:click=move |_| {
+                                                                let Some(id) = selected_lead_id.get() else {
+                                                                    workflow_feedback.set(Some("Select a lead".to_string()));
+                                                                    return;
+                                                                };
+                                                                let payload = saber_admin_workflow_clear_payload(&workflow_reason.get());
+                                                                workflow_feedback.set(Some("Saving".to_string()));
+                                                                spawn_local(async move {
+                                                                    let route = saber_admin_lead_workflow_route(&id);
+                                                                    let Ok(request) = Request::patch(&route)
+                                                                        .header(SABER_ADMIN_CSRF_HEADER, SABER_ADMIN_CSRF_TOKEN)
+                                                                        .header(SABER_ADMIN_IDEMPOTENCY_HEADER, &format!("saber-admin-clear-{id}"))
+                                                                        .json(&payload)
+                                                                    else {
+                                                                        workflow_feedback.set(Some("Workflow unavailable".to_string()));
+                                                                        return;
+                                                                    };
+                                                                    match request.send().await {
+                                                                        Ok(response) if response.ok() => {
+                                                                            let detail_route = saber_admin_lead_detail_route(&id);
+                                                                            match Request::get(&detail_route).send().await {
+                                                                                Ok(response) if response.ok() => {
+                                                                                    match response.json::<SaberLeadDetailResponse>().await {
+                                                                                        Ok(payload) => {
+                                                                                            selected_detail.set(Some(payload));
+                                                                                            workflow_feedback.set(Some("Contact allowed".to_string()));
+                                                                                        }
+                                                                                        Err(_) => workflow_feedback.set(Some("Contact allowed; refresh detail".to_string())),
+                                                                                    }
+                                                                                }
+                                                                                _ => workflow_feedback.set(Some("Contact allowed; refresh detail".to_string())),
+                                                                            }
+                                                                        }
+                                                                        Ok(response) if response.status() == 403 => workflow_feedback.set(Some("Not permitted".to_string())),
+                                                                        Ok(response) if response.status() == 400 => workflow_feedback.set(Some("Reason required".to_string())),
+                                                                        Ok(_) | Err(_) => workflow_feedback.set(Some("Workflow unavailable".to_string())),
+                                                                    }
+                                                                });
+                                                            }
+                                                        >
+                                                            "Allow contact"
                                                         </button>
                                                     </div>
                                                     <button
@@ -1795,21 +2173,94 @@ mod tests {
 
     #[test]
     fn saber_admin_shell_covers_required_production_panels() {
-        let labels: Vec<_> = saber_admin_health_unavailable_rows()
+        let labels: Vec<_> = saber_admin_lead_metric_unavailable_rows()
             .into_iter()
             .map(|panel| panel.label)
             .collect();
 
         for required in [
-            "Registrations",
-            "Active trials",
+            "Total leads",
+            "New",
+            "Contacted",
+            "Follow-up due",
+            "Hot",
+            "Converted",
+            "Do not contact",
             "Failed signups",
-            "Auth failures",
-            "Conversions",
-            "Deployment",
         ] {
             assert!(labels.contains(&required.to_string()), "missing {required}");
         }
+        assert!(SABER_ADMIN_API_ROUTES.contains(&"GET /api/saber-admin/lead-metrics"));
+    }
+
+    #[test]
+    fn saber_admin_lead_metric_rows_use_filtered_routes_and_no_placeholder_data() {
+        let response = SaberAdminLeadMetricsResponse {
+            metrics: vec![
+                SaberAdminLeadMetricCard {
+                    label: "Total leads".to_string(),
+                    value: 25,
+                    state: "ready".to_string(),
+                    route: "/api/saber-admin/leads?status=all&date_from=2026-06-01".to_string(),
+                },
+                SaberAdminLeadMetricCard {
+                    label: "Follow-up due".to_string(),
+                    value: 3,
+                    state: "attention".to_string(),
+                    route: "/api/saber-admin/leads?status=follow_up_due".to_string(),
+                },
+            ],
+        };
+        let rows = saber_admin_lead_metric_rows(&response);
+        let rendered = format!("{rows:?}");
+
+        assert!(rendered.contains("Total leads"));
+        assert!(rendered.contains("Follow-up due"));
+        assert!(rendered.contains("25"));
+        assert!(rendered.contains("3"));
+        assert!(rendered.contains("/api/saber-admin/leads?status=all&date_from=2026-06-01"));
+        assert!(!rendered.contains("placeholder"));
+        assert!(!rendered.contains("demo"));
+        assert!(!rendered.contains("password"));
+        assert!(!rendered.contains("token"));
+    }
+
+    #[test]
+    fn saber_admin_audit_route_and_rows_are_searchable_read_only_and_redacted() {
+        let route = saber_admin_audit_route(&SaberAdminAuditSearch {
+            lead_id: "lead-1".to_string(),
+            actor: "exec@saber.test".to_string(),
+            route: "GET /api/saber-admin/leads/:id".to_string(),
+            operation: "saber_admin_lead_read".to_string(),
+            date_from: "2026-06-01".to_string(),
+            date_to: "2026-06-08".to_string(),
+        });
+
+        assert_eq!(
+            route,
+            "/api/saber-admin/audit?limit=100&lead_id=lead-1&actor=exec@saber.test&route=GET%20/api/saber-admin/leads/:id&operation=saber_admin_lead_read&date_from=2026-06-01&date_to=2026-06-08"
+        );
+        assert!(SABER_ADMIN_API_ROUTES.contains(&"GET /api/saber-admin/audit"));
+
+        let rows = saber_admin_audit_rows(&[SaberAdminAuditRecord {
+            id: "audit-1".to_string(),
+            actor: "exec@saber.test".to_string(),
+            route: "GET /api/saber-admin/leads/:id".to_string(),
+            operation: "saber_admin_lead_read".to_string(),
+            lead_id: Some("lead-1".to_string()),
+            correlation_id: Some("corr-1".to_string()),
+            occurred_at: "2026-06-01T12:00:00Z".to_string(),
+            reason: Some("private_note token".to_string()),
+            before_state: serde_json::json!({"state":"not_applicable"}),
+            after_state: serde_json::json!({"result":"returned"}),
+        }]);
+        let rendered = format!("{rows:?}");
+
+        assert!(rendered.contains("exec@saber.test"));
+        assert!(rendered.contains("saber_admin_lead_read"));
+        assert!(rendered.contains("lead-1"));
+        assert!(rendered.contains("[redacted]"));
+        assert!(!rendered.contains("private_note token"));
     }
 
     #[test]
@@ -1900,6 +2351,46 @@ mod tests {
             suppressed.suppression_reason.as_deref(),
             Some("Requested no contact")
         );
+    }
+
+    #[test]
+    fn saber_admin_workflow_payload_supports_sales_statuses_and_suppression_clear() {
+        for (raw, normalized) in [
+            ("demo scheduled", "demo_scheduled"),
+            ("proposal sent", "proposal_sent"),
+            ("not a fit", "not_a_fit"),
+            ("do not contact", "do_not_contact"),
+        ] {
+            let payload =
+                saber_admin_workflow_payload("", raw, "", "", "Sales workflow update", false);
+            assert_eq!(
+                payload.lead_status.as_deref(),
+                Some(normalized),
+                "status {raw} should normalize"
+            );
+        }
+
+        let do_not_contact = saber_admin_workflow_payload(
+            "",
+            "do not contact",
+            "",
+            "",
+            "Requested no contact",
+            false,
+        );
+        assert_eq!(do_not_contact.mark_do_not_contact, Some(true));
+        assert_eq!(
+            do_not_contact.suppression_reason.as_deref(),
+            Some("Requested no contact")
+        );
+
+        let clear = saber_admin_workflow_clear_payload("Lead opted back into contact after call");
+        assert_eq!(clear.clear_do_not_contact, Some(true));
+        assert_eq!(
+            clear.reason.as_deref(),
+            Some("Lead opted back into contact after call")
+        );
+        assert_eq!(clear.mark_do_not_contact, None);
     }
 
     #[test]
@@ -2049,6 +2540,14 @@ mod tests {
                     "invited_users".to_string(),
                     "repeated_logins".to_string(),
                 ],
+                hot_lead_reasons: vec![
+                    "Trial account activated".to_string(),
+                    "Created a load".to_string(),
+                    "Generated documents".to_string(),
+                    "Used search".to_string(),
+                    "Invited team members".to_string(),
+                    "Logged in multiple times".to_string(),
+                ],
             },
             notes: vec![SaberLeadNote {
                 body: "Call before noon".to_string(),
@@ -2106,6 +2605,42 @@ mod tests {
         assert!(!rendered.contains("token"));
         assert!(!rendered.contains("margin"));
         assert!(!rendered.contains("score"));
+    }
+
+    #[test]
+    fn saber_admin_hot_lead_reasons_render_plain_without_score() {
+        let summary = SaberLeadUsageSummary {
+            account_created: true,
+            repeated_signup_count: 2,
+            last_login: Some("2026-06-02T12:00:00Z".to_string()),
+            repeated_login_count: 3,
+            modules_visited: vec!["search".to_string()],
+            load_created_count: 1,
+            document_generated_count: 1,
+            search_use_count: 4,
+            invite_count: 2,
+            hot_lead_signals: vec!["active_trial".to_string(), "used_search".to_string()],
+            hot_lead_reasons: vec![
+                "Trial account activated".to_string(),
+                "Logged in multiple times".to_string(),
+                "Used search".to_string(),
+                "Created a load".to_string(),
+                "Generated documents".to_string(),
+                "Invited team members".to_string(),
+                "Company profile complete".to_string(),
+                "Executive or owner role".to_string(),
+            ],
+        };
+        let rows = lead_usage_reason_rows(&summary);
+        let rendered = format!("{rows:?}");
+
+        assert!(rendered.contains("Trial account activated"));
+        assert!(rendered.contains("Executive or owner role"));
+        assert!(!rendered.contains("score"));
+        assert!(!rendered.contains("rank"));
+        assert!(!rendered.contains("password"));
+        assert!(!rendered.contains("token"));
+        assert!(!rendered.contains("margin"));
     }
 
     #[test]
@@ -2177,6 +2712,7 @@ mod tests {
                 search_use_count: 0,
                 invite_count: 0,
                 hot_lead_signals: Vec::new(),
+                hot_lead_reasons: Vec::new(),
             },
             notes: Vec::new(),
             contact_events: Vec::new(),

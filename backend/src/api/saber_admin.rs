@@ -37,6 +37,8 @@ pub fn saber_admin_routes() -> Router<AppState> {
     Router::new()
         .route("/leads", get(list_leads))
         .route("/leads/export", get(export_leads))
+        .route("/lead-metrics", get(get_lead_metrics))
+        .route("/audit", get(list_admin_audit))
         .route("/leads/:id", get(get_lead))
         .route("/leads/:id/usage", get(get_lead_usage))
         .route("/leads/:id/workflow", patch(update_lead_workflow))
@@ -143,6 +145,7 @@ pub struct LeadUsageSummary {
     pub search_use_count: i64,
     pub invite_count: i64,
     pub hot_lead_signals: Vec<String>,
+    pub hot_lead_reasons: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, FromRow, PartialEq, Eq)]
@@ -238,6 +241,7 @@ pub struct LeadWorkflowRequest {
     pub mark_contacted: Option<bool>,
     pub mark_converted: Option<bool>,
     pub mark_do_not_contact: Option<bool>,
+    pub clear_do_not_contact: Option<bool>,
     pub suppression_reason: Option<String>,
     pub create_follow_up_task: Option<bool>,
     pub reason: Option<String>,
@@ -265,8 +269,11 @@ struct LeadExportRecord {
     role_title: Option<String>,
     signup_time: DateTime<Utc>,
     trial_status: String,
+    lead_status: String,
+    lead_contact_state: String,
     lead_owner: Option<String>,
     follow_up_at: Option<DateTime<Utc>>,
+    hot_lead_state: String,
     load_created_count: i64,
     document_generated_count: i64,
     search_use_count: i64,
@@ -312,6 +319,70 @@ struct SaberAdminSystemHealthMetrics {
     failed_signup_count: i64,
     auth_failure_count: i64,
     conversion_count: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct LeadMetricFilters {
+    date_from: Option<String>,
+    date_to: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct SaberAdminLeadMetricsResponse {
+    filters: LeadMetricFilters,
+    metrics: Vec<SaberAdminLeadMetricCard>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct SaberAdminLeadMetricCard {
+    label: String,
+    value: i64,
+    state: String,
+    route: String,
+}
+
+#[derive(Clone, Debug, FromRow, PartialEq, Eq)]
+struct SaberAdminLeadMetricsRow {
+    total_leads: i64,
+    new_leads: i64,
+    contacted_leads: i64,
+    follow_ups_due: i64,
+    hot_leads: i64,
+    conversions: i64,
+    do_not_contact_count: i64,
+    failed_signup_count: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct SaberAdminAuditFilters {
+    lead_id: Option<String>,
+    actor: Option<String>,
+    route: Option<String>,
+    operation: Option<String>,
+    date_from: Option<String>,
+    date_to: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+struct SaberAdminAuditResponse {
+    records: Vec<SaberAdminAuditRecord>,
+    filters: SaberAdminAuditFilters,
+    next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, PartialEq)]
+struct SaberAdminAuditRecord {
+    id: Uuid,
+    actor: String,
+    route: String,
+    operation: String,
+    lead_id: Option<String>,
+    correlation_id: Option<String>,
+    occurred_at: DateTime<Utc>,
+    reason: Option<String>,
+    before_state: serde_json::Value,
+    after_state: serde_json::Value,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -381,6 +452,22 @@ fn saber_admin_route_policies() -> Vec<SaberAdminRoutePolicy> {
         },
         SaberAdminRoutePolicy {
             route: "GET /api/saber-admin/leads/:id/usage",
+            permission: SABERTECH_LEADS_READ,
+            csrf_required: false,
+            idempotency_required: false,
+            rate_limit: None,
+            audited: false,
+        },
+        SaberAdminRoutePolicy {
+            route: "GET /api/saber-admin/lead-metrics",
+            permission: SABERTECH_LEADS_READ,
+            csrf_required: false,
+            idempotency_required: false,
+            rate_limit: None,
+            audited: false,
+        },
+        SaberAdminRoutePolicy {
+            route: "GET /api/saber-admin/audit",
             permission: SABERTECH_LEADS_READ,
             csrf_required: false,
             idempotency_required: false,
@@ -511,9 +598,11 @@ fn validate_saber_admin_mutation_security(
     can_suppress: bool,
 ) -> Result<(), &'static str> {
     let suppresses = request.mark_do_not_contact.unwrap_or(false)
-        || normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("suppressed");
+        || normalize_lead_status(request.lead_status.as_deref()).as_deref()
+            == Some("do_not_contact");
+    let clears_suppression = request.clear_do_not_contact.unwrap_or(false);
 
-    if suppresses && !can_suppress {
+    if (suppresses || clears_suppression) && !can_suppress {
         return Err("saber_admin_suppression_permission_required");
     }
 
@@ -599,6 +688,178 @@ fn saber_admin_health_widget(label: &str, value: i64, route: &str) -> SaberAdmin
     }
 }
 
+fn saber_admin_lead_metrics_response(
+    row: SaberAdminLeadMetricsRow,
+    filters: LeadMetricFilters,
+) -> SaberAdminLeadMetricsResponse {
+    let date_suffix = lead_metric_date_suffix(&filters);
+    let cards = [
+        (
+            "Total leads",
+            row.total_leads,
+            "all",
+            lead_metric_state(row.total_leads),
+        ),
+        (
+            "New",
+            row.new_leads,
+            "new",
+            lead_metric_state(row.new_leads),
+        ),
+        (
+            "Contacted",
+            row.contacted_leads,
+            "contacted",
+            lead_metric_state(row.contacted_leads),
+        ),
+        (
+            "Follow-up due",
+            row.follow_ups_due,
+            "follow_up_due",
+            if row.follow_ups_due > 0 {
+                "attention"
+            } else {
+                "clear"
+            },
+        ),
+        (
+            "Hot",
+            row.hot_leads,
+            "hot",
+            if row.hot_leads > 0 {
+                "attention"
+            } else {
+                "empty"
+            },
+        ),
+        (
+            "Converted",
+            row.conversions,
+            "converted_accounts",
+            lead_metric_state(row.conversions),
+        ),
+        (
+            "Do not contact",
+            row.do_not_contact_count,
+            "do_not_contact",
+            if row.do_not_contact_count > 0 {
+                "restricted"
+            } else {
+                "clear"
+            },
+        ),
+        (
+            "Failed signup",
+            row.failed_signup_count,
+            "failed_signups",
+            if row.failed_signup_count > 0 {
+                "attention"
+            } else {
+                "clear"
+            },
+        ),
+    ];
+
+    SaberAdminLeadMetricsResponse {
+        filters,
+        metrics: cards
+            .into_iter()
+            .map(|(label, value, status, state)| SaberAdminLeadMetricCard {
+                label: label.to_string(),
+                value,
+                state: state.to_string(),
+                route: format!("/api/saber-admin/leads?status={status}{date_suffix}"),
+            })
+            .collect(),
+    }
+}
+
+fn saber_admin_audit_response(
+    records: Vec<SaberAdminAuditRecord>,
+    filters: SaberAdminAuditFilters,
+    next_cursor: Option<String>,
+) -> SaberAdminAuditResponse {
+    SaberAdminAuditResponse {
+        records,
+        filters,
+        next_cursor,
+    }
+}
+
+fn lead_metric_state(value: i64) -> &'static str {
+    if value > 0 {
+        "ready"
+    } else {
+        "empty"
+    }
+}
+
+fn lead_metric_date_suffix(filters: &LeadMetricFilters) -> String {
+    let mut values = Vec::new();
+    if let Some(value) = normalize_optional_text(filters.date_from.as_deref()) {
+        values.push(format!("date_from={}", safe_metric_query_value(&value)));
+    }
+    if let Some(value) = normalize_optional_text(filters.date_to.as_deref()) {
+        values.push(format!("date_to={}", safe_metric_query_value(&value)));
+    }
+
+    if values.is_empty() {
+        String::new()
+    } else {
+        format!("&{}", values.join("&"))
+    }
+}
+
+fn safe_metric_query_value(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        .collect()
+}
+
+async fn write_saber_admin_read_audit(
+    db: &sqlx::PgPool,
+    headers: &HeaderMap,
+    user: &AuthUser,
+    route: &'static str,
+    operation: &'static str,
+    record_id: Option<&str>,
+    result_count: usize,
+    filters: serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    let audit = SearchAuditEvent::new(Some(user.id), None, "saber_admin", filters, result_count, 0)
+        .for_company(Some("Saber Tech"))
+        .with_route(route)
+        .with_operation(operation)
+        .with_record(Some("saber_admin_leads"), record_id)
+        .with_source("saber_tms")
+        .with_correlation_id(Some(&correlation_id_for_request(headers)));
+    write_search_audit(db, audit).await
+}
+
+fn lead_read_audit_filters(filters: &LeadListFilters) -> serde_json::Value {
+    serde_json::json!({
+        "reason": "Lead list read",
+        "status": normalize_optional_text(filters.status.as_deref()),
+        "trial_status": normalize_optional_text(filters.trial_status.as_deref()),
+        "company_filter_present": filters.company.as_deref().is_some_and(|value| !value.trim().is_empty()),
+        "owner_filter_present": filters.owner.as_deref().is_some_and(|value| !value.trim().is_empty()),
+        "date_from": normalize_optional_text(filters.date_from.as_deref()),
+        "date_to": normalize_optional_text(filters.date_to.as_deref()),
+        "q_present": filters.q.as_deref().is_some_and(|value| !value.trim().is_empty()),
+        "before": {"state": "not_applicable"},
+        "after": {"result": "returned"},
+    })
+}
+
+fn lead_detail_read_audit_filters(reason: &'static str) -> serde_json::Value {
+    serde_json::json!({
+        "reason": reason,
+        "before": {"state": "not_applicable"},
+        "after": {"result": "returned"},
+    })
+}
+
 fn saber_admin_degraded_health_widgets() -> Vec<SaberAdminHealthWidget> {
     [
         "Registrations",
@@ -674,15 +935,94 @@ async fn list_leads(
     };
 
     match fetch_leads(db, &filters).await {
-        Ok(page) => Json(LeadListResponse {
-            records: page.records,
-            filters,
-            next_cursor: page.next_cursor,
-        })
-        .into_response(),
+        Ok(page) => {
+            if write_saber_admin_read_audit(
+                db,
+                &headers,
+                &user,
+                "GET /api/saber-admin/leads",
+                "saber_admin_lead_list_read",
+                None,
+                page.records.len(),
+                lead_read_audit_filters(&filters),
+            )
+            .await
+            .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "saber_admin_lead_read_audit_failed",
+                );
+            }
+            Json(LeadListResponse {
+                records: page.records,
+                filters,
+                next_cursor: page.next_cursor,
+            })
+            .into_response()
+        }
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "saber_admin_leads_query_failed",
+        ),
+    }
+}
+
+async fn get_lead_metrics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(filters): Query<LeadMetricFilters>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::LeadRead) {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match sqlx::query_as::<_, SaberAdminLeadMetricsRow>(SABER_ADMIN_LEAD_METRICS_SQL)
+        .bind(filters.date_from.as_deref())
+        .bind(filters.date_to.as_deref())
+        .fetch_one(db)
+        .await
+    {
+        Ok(row) => Json(saber_admin_lead_metrics_response(row, filters)).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_lead_metrics_query_failed",
+        ),
+    }
+}
+
+async fn list_admin_audit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(filters): Query<SaberAdminAuditFilters>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::LeadRead) {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match fetch_saber_admin_audit(db, &filters).await {
+        Ok(records) => Json(saber_admin_audit_response(records, filters, None)).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "saber_admin_audit_query_failed",
         ),
     }
 }
@@ -706,7 +1046,28 @@ async fn get_lead(
     };
 
     match fetch_lead_detail(db, id).await {
-        Ok(Some(detail)) => Json(detail).into_response(),
+        Ok(Some(detail)) => {
+            let record_id = id.to_string();
+            if write_saber_admin_read_audit(
+                db,
+                &headers,
+                &user,
+                "GET /api/saber-admin/leads/:id",
+                "saber_admin_lead_read",
+                Some(&record_id),
+                1,
+                lead_detail_read_audit_filters("Lead detail read"),
+            )
+            .await
+            .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "saber_admin_lead_read_audit_failed",
+                );
+            }
+            Json(detail).into_response()
+        }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -805,7 +1166,28 @@ async fn get_lead_usage(
     };
 
     match fetch_lead_usage(db, id).await {
-        Ok(Some(usage)) => Json(usage).into_response(),
+        Ok(Some(usage)) => {
+            let record_id = id.to_string();
+            if write_saber_admin_read_audit(
+                db,
+                &headers,
+                &user,
+                "GET /api/saber-admin/leads/:id/usage",
+                "saber_admin_lead_usage_read",
+                Some(&record_id),
+                1,
+                lead_detail_read_audit_filters("Lead usage read"),
+            )
+            .await
+            .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "saber_admin_lead_read_audit_failed",
+                );
+            }
+            Json(usage).into_response()
+        }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -904,14 +1286,21 @@ async fn update_lead_workflow(
         }
     };
 
+    let clear_suppression = request.clear_do_not_contact.unwrap_or(false);
     let lead_owner =
         normalize_optional_text(request.lead_owner.as_deref()).or(before.lead_owner.clone());
-    let lead_status = normalize_lead_status(request.lead_status.as_deref())
-        .unwrap_or_else(|| before.lead_status.clone());
+    let lead_status = normalize_lead_status(request.lead_status.as_deref()).unwrap_or_else(|| {
+        if clear_suppression && before.do_not_contact {
+            "contacted".to_string()
+        } else {
+            before.lead_status.clone()
+        }
+    });
     let follow_up_at = normalize_optional_text(request.follow_up_at.as_deref())
         .or_else(|| before.follow_up_at.map(|value| value.to_rfc3339()));
     let suppress_lead = request.mark_do_not_contact.unwrap_or(false)
-        || normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("suppressed");
+        || normalize_lead_status(request.lead_status.as_deref()).as_deref()
+            == Some("do_not_contact");
     let suppression_reason = normalize_optional_text(request.suppression_reason.as_deref())
         .or_else(|| normalize_optional_text(request.reason.as_deref()))
         .or(before.suppression_reason.clone());
@@ -926,6 +1315,7 @@ async fn update_lead_workflow(
         .bind(suppress_lead)
         .bind(suppression_reason)
         .bind(user.id)
+        .bind(clear_suppression)
         .fetch_one(db)
         .await
     {
@@ -1643,6 +2033,23 @@ async fn fetch_lead_export_records(
         .await
 }
 
+async fn fetch_saber_admin_audit(
+    db: &sqlx::PgPool,
+    filters: &SaberAdminAuditFilters,
+) -> Result<Vec<SaberAdminAuditRecord>, sqlx::Error> {
+    let limit = filters.limit.unwrap_or(100).clamp(1, 500);
+    sqlx::query_as::<_, SaberAdminAuditRecord>(SABER_ADMIN_AUDIT_TRAIL_SQL)
+        .bind(filters.lead_id.as_deref())
+        .bind(filters.actor.as_deref())
+        .bind(filters.route.as_deref())
+        .bind(filters.operation.as_deref())
+        .bind(filters.date_from.as_deref())
+        .bind(filters.date_to.as_deref())
+        .bind(limit)
+        .fetch_all(db)
+        .await
+}
+
 fn lead_list_sort(value: Option<&str>) -> &'static str {
     match value.unwrap_or("signup_desc").trim() {
         "signup_asc" => "signup_asc",
@@ -1732,8 +2139,11 @@ fn lead_export_headers() -> Vec<&'static str> {
         "Role",
         "Signup Time",
         "Trial Status",
+        "Lead Status",
+        "Contact State",
         "Lead Owner",
         "Follow-up Date",
+        "Hot Lead State",
         "Usage Summary",
     ]
 }
@@ -1750,6 +2160,8 @@ fn lead_export_csv(records: &[LeadExportRecord]) -> String {
                 lead_export_csv_cell(record.role_title.as_deref().unwrap_or_default()),
                 lead_export_csv_cell(&record.signup_time.to_rfc3339()),
                 lead_export_csv_cell(&record.trial_status),
+                lead_export_csv_cell(&record.lead_status),
+                lead_export_csv_cell(&record.lead_contact_state),
                 lead_export_csv_cell(record.lead_owner.as_deref().unwrap_or_default()),
                 lead_export_csv_cell(
                     &record
@@ -1757,6 +2169,7 @@ fn lead_export_csv(records: &[LeadExportRecord]) -> String {
                         .map(|value| value.to_rfc3339())
                         .unwrap_or_default(),
                 ),
+                lead_export_csv_cell(&record.hot_lead_state),
                 lead_export_csv_cell(&lead_export_usage_summary(record)),
             ]
             .join(","),
@@ -1881,32 +2294,52 @@ fn empty_lead_usage_summary() -> LeadUsageSummary {
         search_use_count: 0,
         invite_count: 0,
         hot_lead_signals: Vec::new(),
+        hot_lead_reasons: Vec::new(),
     }
 }
 
 fn lead_usage_summary(row: LeadUsageRow, now: DateTime<Utc>) -> LeadUsageSummary {
     let mut signals = Vec::new();
+    let mut reasons = Vec::new();
 
     if row
         .trial_expires_at
         .is_some_and(|trial_expires_at| trial_expires_at > now)
     {
         signals.push("active_trial".to_string());
+        reasons.push("Trial account activated".to_string());
     }
     if row.load_created_count > 0 {
         signals.push("created_first_load".to_string());
+        reasons.push("Created a load".to_string());
     }
     if row.document_generated_count > 0 {
         signals.push("generated_first_document".to_string());
+        reasons.push("Generated documents".to_string());
     }
     if row.search_use_count > 0 {
         signals.push("used_search".to_string());
+        reasons.push("Used search".to_string());
     }
     if row.invite_count > 0 {
         signals.push("invited_users".to_string());
+        reasons.push("Invited team members".to_string());
     }
     if row.repeated_login_count > 1 {
         signals.push("repeated_logins".to_string());
+        reasons.push("Logged in multiple times".to_string());
+    }
+    if row.repeated_signup_count > 1 {
+        signals.push("repeat_signup".to_string());
+        reasons.push("Repeated signup activity".to_string());
+    }
+    if row.company_info_complete {
+        signals.push("company_profile_complete".to_string());
+        reasons.push("Company profile complete".to_string());
+    }
+    if row.executive_title_signal {
+        signals.push("executive_role".to_string());
+        reasons.push("Executive or owner role".to_string());
     }
 
     LeadUsageSummary {
@@ -1920,6 +2353,7 @@ fn lead_usage_summary(row: LeadUsageRow, now: DateTime<Utc>) -> LeadUsageSummary
         search_use_count: row.search_use_count,
         invite_count: row.invite_count,
         hot_lead_signals: signals,
+        hot_lead_reasons: reasons,
     }
 }
 
@@ -1953,6 +2387,7 @@ fn validate_lead_workflow_request(request: &LeadWorkflowRequest) -> Result<(), &
         || request.mark_contacted.unwrap_or(false)
         || request.mark_converted.unwrap_or(false)
         || request.mark_do_not_contact.unwrap_or(false)
+        || request.clear_do_not_contact.unwrap_or(false)
         || request
             .suppression_reason
             .as_deref()
@@ -1981,7 +2416,8 @@ fn validate_lead_workflow_request(request: &LeadWorkflowRequest) -> Result<(), &
     }
 
     let suppresses = request.mark_do_not_contact.unwrap_or(false)
-        || normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("suppressed");
+        || normalize_lead_status(request.lead_status.as_deref()).as_deref()
+            == Some("do_not_contact");
     if suppresses && request.create_follow_up_task.unwrap_or(false) {
         return Err("saber_admin_lead_suppressed_follow_up_blocked");
     }
@@ -2140,12 +2576,19 @@ fn parse_utc_datetime(value: &str) -> Result<DateTime<Utc>, chrono::ParseError> 
 }
 
 fn normalize_lead_status(value: Option<&str>) -> Option<String> {
-    let value = value?.trim().to_ascii_lowercase();
-    matches!(
-        value.as_str(),
-        "new" | "contacted" | "qualified" | "disqualified" | "converted" | "suppressed"
-    )
-    .then_some(value)
+    let value = value?
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .replace(' ', "_");
+    match value.as_str() {
+        "new" | "contacted" | "qualified" | "converted" => Some(value),
+        "demo_scheduled" => Some("demo_scheduled".to_string()),
+        "proposal_sent" => Some("proposal_sent".to_string()),
+        "not_a_fit" | "disqualified" => Some("not_a_fit".to_string()),
+        "do_not_contact" | "suppressed" => Some("do_not_contact".to_string()),
+        _ => None,
+    }
 }
 
 fn lead_retention_classification(
@@ -2170,13 +2613,24 @@ fn workflow_event_type(request: &LeadWorkflowRequest) -> &'static str {
     {
         "converted"
     } else if normalize_lead_status(request.lead_status.as_deref()).as_deref()
-        == Some("disqualified")
+        == Some("proposal_sent")
     {
-        "disqualified"
+        "proposal_sent"
+    } else if normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("not_a_fit")
+    {
+        "not_a_fit"
     } else if request.mark_do_not_contact.unwrap_or(false)
-        || normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("suppressed")
+        || normalize_lead_status(request.lead_status.as_deref()).as_deref()
+            == Some("do_not_contact")
     {
-        "suppressed"
+        "do_not_contact"
+    } else if request.clear_do_not_contact.unwrap_or(false) {
+        "suppression_cleared"
+    } else if request.lead_status.as_deref().is_some_and(|value| {
+        normalize_lead_status(Some(value)).is_some()
+            && normalize_lead_status(Some(value)).as_deref() != Some("new")
+    }) {
+        "lead_status_updated"
     } else if request
         .lead_owner
         .as_deref()
@@ -2205,6 +2659,11 @@ fn lead_workflow_audit_filters(
             .map(str::trim)
             .is_some_and(|value| !value.is_empty()),
         "task_requested": task_requested,
+        "owner_changed": before.lead_owner != after.lead_owner,
+        "status_changed": before.lead_status != after.lead_status,
+        "suppression_changed": before.do_not_contact != after.do_not_contact
+            || before.suppression_reason != after.suppression_reason
+            || before.suppressed_at != after.suppressed_at,
     })
 }
 
@@ -2281,6 +2740,8 @@ struct LeadUsageRow {
     document_generated_count: i64,
     search_use_count: i64,
     invite_count: i64,
+    company_info_complete: bool,
+    executive_title_signal: bool,
 }
 
 const LEAD_LIST_SQL: &str = r#"
@@ -2312,6 +2773,30 @@ const LEAD_LIST_SQL: &str = r#"
         leads.do_not_contact,
         case
             when leads.converted_at is not null then 'Converted'
+            when users.trial_expires_at > now()
+                 and leads.created_user_id is not null
+                 and (
+                    exists (
+                        select 1 from loads
+                        where loads.company_name = leads.company_name
+                          and loads.created_at >= leads.created_at
+                        limit 1
+                    )
+                    or exists (
+                        select 1 from documents
+                        where documents.company_name = leads.company_name
+                          and documents.created_at >= leads.created_at
+                        limit 1
+                    )
+                    or exists (
+                        select 1 from users company_users
+                        where company_users.company_name = leads.company_name
+                          and company_users.created_at >= leads.created_at
+                          and (leads.created_user_id is null or company_users.id <> leads.created_user_id)
+                        limit 1
+                    )
+                    or lower(coalesce(leads.role_title, '')) like any (array['%owner%', '%president%', '%ceo%', '%chief%', '%executive%', '%founder%', '%partner%'])
+                 ) then 'Hot'
             when exists (
                 select 1
                 from loads
@@ -2332,6 +2817,10 @@ const LEAD_LIST_SQL: &str = r#"
                 where search_audit_log.user_id = leads.created_user_id
                 limit 1
             ) then 'Warm'
+            when leads.submitted_email <> ''
+                 and leads.company_name <> ''
+                 and coalesce(leads.submitted_phone, '') <> ''
+                 and coalesce(leads.role_title, '') <> '' then 'Warm'
             when leads.created_user_id is not null then 'Active Trial'
             when leads.lead_contact_state = 'contacted' then 'Warm'
             else 'New'
@@ -2353,6 +2842,28 @@ const LEAD_LIST_SQL: &str = r#"
           or ($6::text = 'converted' and leads.converted_at is not null)
           or ($6::text = 'contacted' and leads.lead_contact_state = 'contacted')
           or ($6::text = 'uncontacted' and leads.lead_contact_state = 'uncontacted')
+          or ($6::text = 'hot' and leads.converted_at is null and (
+              exists (
+                  select 1 from loads
+                  where loads.company_name = leads.company_name
+                    and loads.created_at >= leads.created_at
+                  limit 1
+              )
+              or exists (
+                  select 1 from documents
+                  where documents.company_name = leads.company_name
+                    and documents.created_at >= leads.created_at
+                  limit 1
+              )
+              or exists (
+                  select 1 from users company_users
+                  where company_users.company_name = leads.company_name
+                    and company_users.created_at >= leads.created_at
+                    and (leads.created_user_id is null or company_users.id <> leads.created_user_id)
+                  limit 1
+              )
+              or lower(coalesce(leads.role_title, '')) like any (array['%owner%', '%president%', '%ceo%', '%chief%', '%executive%', '%founder%', '%partner%'])
+          ))
           or ($6::text = 'follow_up_due' and leads.follow_up_at <= now())
           or ($6::text = 'do_not_contact' and leads.do_not_contact = true)
       )
@@ -2407,6 +2918,30 @@ const LEAD_DETAIL_SQL: &str = r#"
         leads.do_not_contact,
         case
             when leads.converted_at is not null then 'Converted'
+            when users.trial_expires_at > now()
+                 and leads.created_user_id is not null
+                 and (
+                    exists (
+                        select 1 from loads
+                        where loads.company_name = leads.company_name
+                          and loads.created_at >= leads.created_at
+                        limit 1
+                    )
+                    or exists (
+                        select 1 from documents
+                        where documents.company_name = leads.company_name
+                          and documents.created_at >= leads.created_at
+                        limit 1
+                    )
+                    or exists (
+                        select 1 from users company_users
+                        where company_users.company_name = leads.company_name
+                          and company_users.created_at >= leads.created_at
+                          and (leads.created_user_id is null or company_users.id <> leads.created_user_id)
+                        limit 1
+                    )
+                    or lower(coalesce(leads.role_title, '')) like any (array['%owner%', '%president%', '%ceo%', '%chief%', '%executive%', '%founder%', '%partner%'])
+                 ) then 'Hot'
             when exists (
                 select 1
                 from loads
@@ -2427,6 +2962,10 @@ const LEAD_DETAIL_SQL: &str = r#"
                 where search_audit_log.user_id = leads.created_user_id
                 limit 1
             ) then 'Warm'
+            when leads.submitted_email <> ''
+                 and leads.company_name <> ''
+                 and coalesce(leads.submitted_phone, '') <> ''
+                 and coalesce(leads.role_title, '') <> '' then 'Warm'
             when leads.created_user_id is not null then 'Active Trial'
             when leads.lead_contact_state = 'contacted' then 'Warm'
             else 'New'
@@ -2446,8 +2985,54 @@ const LEAD_EXPORT_SQL: &str = r#"
         leads.role_title,
         leads.created_at as signup_time,
         leads.trial_status,
+        leads.lead_status,
+        leads.lead_contact_state,
         leads.lead_owner,
         leads.follow_up_at,
+        case
+            when leads.converted_at is not null then 'Converted'
+            when (
+                users.trial_expires_at > now()
+                and leads.created_user_id is not null
+                and (
+                    exists (
+                        select 1
+                        from loads
+                        where loads.company_name = leads.company_name
+                          and loads.created_at >= leads.created_at
+                    )
+                    or exists (
+                        select 1
+                        from documents
+                        where documents.company_name = leads.company_name
+                          and documents.created_at >= leads.created_at
+                    )
+                    or exists (
+                        select 1
+                        from users company_users
+                        where company_users.company_name = leads.company_name
+                          and company_users.created_at >= leads.created_at
+                          and company_users.id <> leads.created_user_id
+                    )
+                    or lower(coalesce(leads.role_title, '')) like any (
+                        array['%owner%', '%president%', '%ceo%', '%chief%', '%executive%', '%founder%', '%partner%']
+                    )
+                )
+            ) then 'Hot'
+            when exists (
+                select 1
+                from search_audit_log
+                where search_audit_log.user_id = leads.created_user_id
+            ) then 'Warm'
+            when (
+                leads.submitted_email <> ''
+                and leads.company_name <> ''
+                and coalesce(leads.submitted_phone, '') <> ''
+                and coalesce(leads.role_title, '') <> ''
+            ) then 'Warm'
+            when users.trial_expires_at > now() and leads.created_user_id is not null then 'Active Trial'
+            else 'New'
+        end as hot_lead_state,
         coalesce((
             select count(*)::bigint
             from loads
@@ -2471,7 +3056,18 @@ const LEAD_EXPORT_SQL: &str = r#"
             where company_users.company_name = leads.company_name
               and company_users.created_at >= leads.created_at
               and (leads.created_user_id is null or company_users.id <> leads.created_user_id)
-        ), 0) as invite_count
+        ), 0) as invite_count,
+        (
+            leads.submitted_email <> ''
+            and leads.company_name <> ''
+            and coalesce(leads.submitted_phone, '') <> ''
+            and coalesce(leads.role_title, '') <> ''
+        ) as company_info_complete,
+        (
+            lower(coalesce(leads.role_title, '')) like any (
+                array['%owner%', '%president%', '%ceo%', '%chief%', '%executive%', '%founder%', '%partner%']
+            )
+        ) as executive_title_signal
     from saber_admin_trial_leads leads
     left join users on users.id = leads.created_user_id
     where coalesce(leads.do_not_contact, false) = false
@@ -2490,6 +3086,36 @@ const LEAD_EXPORT_SQL: &str = r#"
           or ($6::text = 'converted_accounts' and leads.converted_at is not null)
           or ($6::text = 'contacted' and leads.lead_contact_state = 'contacted')
           or ($6::text = 'uncontacted' and leads.lead_contact_state = 'uncontacted')
+          or (
+              $6::text = 'hot'
+              and leads.converted_at is null
+              and users.trial_expires_at > now()
+              and leads.created_user_id is not null
+              and (
+                  exists (
+                      select 1
+                      from loads
+                      where loads.company_name = leads.company_name
+                        and loads.created_at >= leads.created_at
+                  )
+                  or exists (
+                      select 1
+                      from documents
+                      where documents.company_name = leads.company_name
+                        and documents.created_at >= leads.created_at
+                  )
+                  or exists (
+                      select 1
+                      from users company_users
+                      where company_users.company_name = leads.company_name
+                        and company_users.created_at >= leads.created_at
+                        and (leads.created_user_id is null or company_users.id <> leads.created_user_id)
+                  )
+                  or lower(coalesce(leads.role_title, '')) like any (
+                      array['%owner%', '%president%', '%ceo%', '%chief%', '%executive%', '%founder%', '%partner%']
+                  )
+              )
+          )
       )
     order by leads.created_at desc, leads.id
     limit $7
@@ -2627,7 +3253,18 @@ const LEAD_USAGE_SQL: &str = r#"
             where company_users.company_name = leads.company_name
               and company_users.created_at >= leads.created_at
               and (leads.created_user_id is null or company_users.id <> leads.created_user_id)
-        ), 0) as invite_count
+        ), 0) as invite_count,
+        (
+            leads.submitted_email <> ''
+            and leads.company_name <> ''
+            and coalesce(leads.submitted_phone, '') <> ''
+            and coalesce(leads.role_title, '') <> ''
+        ) as company_info_complete,
+        (
+            lower(coalesce(leads.role_title, '')) like any (
+                array['%owner%', '%president%', '%ceo%', '%chief%', '%executive%', '%founder%', '%partner%']
+            )
+        ) as executive_title_signal
     from saber_admin_trial_leads leads
     left join users on users.id = leads.created_user_id
     where leads.id = $1
@@ -2658,12 +3295,13 @@ const LEAD_WORKFLOW_UPDATE_SQL: &str = r#"
         lead_contact_state = case
             when $5::bool then 'contacted'
             when $6::bool then 'contacted'
-            when $3::text in ('contacted', 'qualified', 'converted') then 'contacted'
+            when $3::text in ('contacted', 'qualified', 'demo_scheduled', 'proposal_sent', 'converted') then 'contacted'
             when $7::bool then 'suppressed'
+            when $10::bool then 'contacted'
             else lead_contact_state
         end,
         contacted_at = case
-            when $5::bool or $6::bool or $3::text in ('contacted', 'qualified', 'converted')
+            when $5::bool or $6::bool or $3::text in ('contacted', 'qualified', 'demo_scheduled', 'proposal_sent', 'converted') or $10::bool
                 then coalesce(contacted_at, now())
             else contacted_at
         end,
@@ -2673,23 +3311,28 @@ const LEAD_WORKFLOW_UPDATE_SQL: &str = r#"
         end,
         do_not_contact = case
             when $7::bool then true
+            when $10::bool then false
             else do_not_contact
         end,
         suppression_reason = case
             when $7::bool then $8::text
+            when $10::bool then null
             else suppression_reason
         end,
         suppressed_at = case
             when $7::bool then coalesce(suppressed_at, now())
+            when $10::bool then null
             else suppressed_at
         end,
         suppressed_by_user_id = case
             when $7::bool then $9
+            when $10::bool then null
             else suppressed_by_user_id
         end,
         retention_classification = case
             when $7::bool then 'suppressed_lead_retention'
             when $6::bool or $3::text = 'converted' then 'converted_customer_retention'
+            when $10::bool then 'active_trial_lead_retention'
             when created_user_id is null then 'abandoned_trial_lead_retention'
             else retention_classification
         end
@@ -2911,6 +3554,92 @@ const LEAD_WORKFLOW_EVENT_SQL: &str = r#"
     values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9)
 "#;
 
+const SABER_ADMIN_LEAD_METRICS_SQL: &str = r#"
+    select
+        count(*)::bigint as total_leads,
+        count(*) filter (
+            where leads.trial_status = 'trial_created'
+              and leads.converted_at is null
+              and coalesce(leads.do_not_contact, false) = false
+        )::bigint as new_leads,
+        count(*) filter (where leads.lead_contact_state = 'contacted')::bigint as contacted_leads,
+        count(*) filter (
+            where leads.follow_up_at is not null
+              and leads.follow_up_at <= now()
+              and leads.converted_at is null
+              and coalesce(leads.do_not_contact, false) = false
+        )::bigint as follow_ups_due,
+        count(*) filter (
+            where leads.converted_at is null
+              and users.trial_expires_at > now()
+              and leads.created_user_id is not null
+              and coalesce(leads.do_not_contact, false) = false
+              and (
+                  exists (
+                      select 1
+                      from loads
+                      where loads.company_name = leads.company_name
+                        and loads.created_at >= leads.created_at
+                  )
+                  or exists (
+                      select 1
+                      from documents
+                      where documents.company_name = leads.company_name
+                        and documents.created_at >= leads.created_at
+                  )
+                  or exists (
+                      select 1
+                      from users company_users
+                      where company_users.company_name = leads.company_name
+                        and company_users.created_at >= leads.created_at
+                        and (leads.created_user_id is null or company_users.id <> leads.created_user_id)
+                  )
+                  or exists (
+                      select 1
+                      from search_audit_log
+                      where search_audit_log.user_id = leads.created_user_id
+                  )
+                  or lower(coalesce(leads.role_title, '')) like any (
+                      array['%owner%', '%president%', '%ceo%', '%chief%', '%executive%', '%founder%', '%partner%']
+                  )
+              )
+        )::bigint as hot_leads,
+        count(*) filter (where leads.converted_at is not null)::bigint as conversions,
+        count(*) filter (where coalesce(leads.do_not_contact, false) = true)::bigint as do_not_contact_count,
+        count(*) filter (
+            where leads.trial_status not in ('trial_created', 'duplicate_account')
+        )::bigint as failed_signup_count
+    from saber_admin_trial_leads leads
+    left join users on users.id = leads.created_user_id
+    where ($1::text is null or leads.created_at >= $1::timestamptz)
+      and ($2::text is null or leads.created_at < $2::timestamptz)
+"#;
+
+const SABER_ADMIN_AUDIT_TRAIL_SQL: &str = r#"
+    select
+        audit.id,
+        coalesce(nullif(actor.email, ''), 'System') as actor,
+        audit.route,
+        audit.operation,
+        audit.record_id as lead_id,
+        audit.correlation_id,
+        audit.created_at as occurred_at,
+        coalesce(audit.filters->>'reason', audit.filters->>'event', audit.filters->>'source') as reason,
+        coalesce(audit.filters->'before', jsonb_build_object('state', 'not_applicable')) as before_state,
+        coalesce(audit.filters->'after', audit.filters->'changed_fields', jsonb_build_object('result', 'recorded')) as after_state
+    from search_audit_log audit
+    left join users actor on actor.id = audit.user_id
+    where audit.scope like 'saber_admin%'
+      and ($1::text is null or audit.record_id = $1)
+      and ($2::text is null or lower(coalesce(actor.email, '')) like '%' || lower(trim($2)) || '%')
+      and ($3::text is null or audit.route = $3)
+      and ($4::text is null or audit.operation = $4)
+      and ($5::text is null or audit.created_at >= $5::timestamptz)
+      and ($6::text is null or audit.created_at < $6::timestamptz)
+    order by audit.created_at desc, audit.id desc
+    limit $7
+"#;
+
 const SABER_ADMIN_SYSTEM_HEALTH_SQL: &str = r#"
     with lead_metrics as (
         select
@@ -3049,6 +3778,8 @@ mod tests {
                     document_generated_count: 0,
                     search_use_count: 0,
                     invite_count: 0,
+                    company_info_complete: false,
+                    executive_title_signal: false,
                 },
                 Utc.with_ymd_and_hms(2026, 6, 6, 12, 0, 0).unwrap(),
             ),
@@ -3448,6 +4179,124 @@ mod tests {
     }
 
     #[test]
+    fn saber_admin_lead_workflow_supports_sales_status_contract_and_suppression_clear() {
+        for (raw, normalized) in [
+            ("new", "new"),
+            ("contacted", "contacted"),
+            ("qualified", "qualified"),
+            ("demo scheduled", "demo_scheduled"),
+            ("demo_scheduled", "demo_scheduled"),
+            ("proposal sent", "proposal_sent"),
+            ("proposal_sent", "proposal_sent"),
+            ("converted", "converted"),
+            ("not a fit", "not_a_fit"),
+            ("not_a_fit", "not_a_fit"),
+            ("do not contact", "do_not_contact"),
+            ("do_not_contact", "do_not_contact"),
+        ] {
+            assert_eq!(
+                normalize_lead_status(Some(raw)).as_deref(),
+                Some(normalized),
+                "status {raw} should normalize to {normalized}"
+            );
+            assert!(
+                validate_lead_workflow_request(&LeadWorkflowRequest {
+                    lead_status: Some(raw.to_string()),
+                    reason: Some("Sales workflow update".to_string()),
+                    ..Default::default()
+                })
+                .is_ok(),
+                "status {raw} should validate"
+            );
+        }
+
+        let clear_request = LeadWorkflowRequest {
+            clear_do_not_contact: Some(true),
+            reason: Some("Lead opted back into contact".to_string()),
+            ..Default::default()
+        };
+        assert!(validate_lead_workflow_request(&clear_request).is_ok());
+        assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("when $10::bool then false"));
+        assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("when $10::bool then null"));
+        assert!(
+            LEAD_WORKFLOW_UPDATE_SQL.contains("when $10::bool then 'active_trial_lead_retention'")
+        );
+    }
+
+    #[test]
+    fn saber_admin_lead_workflow_status_events_and_audit_cover_owner_status_and_suppression() {
+        assert_eq!(
+            workflow_event_type(&LeadWorkflowRequest {
+                lead_status: Some("demo_scheduled".to_string()),
+                reason: Some("Demo booked".to_string()),
+                ..Default::default()
+            }),
+            "lead_status_updated"
+        );
+        assert_eq!(
+            workflow_event_type(&LeadWorkflowRequest {
+                lead_status: Some("proposal_sent".to_string()),
+                reason: Some("Proposal sent".to_string()),
+                ..Default::default()
+            }),
+            "proposal_sent"
+        );
+        assert_eq!(
+            workflow_event_type(&LeadWorkflowRequest {
+                lead_status: Some("not_a_fit".to_string()),
+                reason: Some("Not a fit".to_string()),
+                ..Default::default()
+            }),
+            "not_a_fit"
+        );
+        assert_eq!(
+            workflow_event_type(&LeadWorkflowRequest {
+                clear_do_not_contact: Some(true),
+                reason: Some("Suppression cleared".to_string()),
+                ..Default::default()
+            }),
+            "suppression_cleared"
+        );
+
+        let before = LeadWorkflowSnapshot {
+            lead_owner: Some("old@saber.test".to_string()),
+            lead_status: "do_not_contact".to_string(),
+            follow_up_at: None,
+            lead_contact_state: "suppressed".to_string(),
+            converted_at: None,
+            do_not_contact: true,
+            suppression_reason: Some("Requested no contact".to_string()),
+            suppressed_at: Some(Utc.with_ymd_and_hms(2026, 6, 3, 12, 0, 0).unwrap()),
+            retention_classification: "suppressed_lead_retention".to_string(),
+        };
+        let after = LeadWorkflowSnapshot {
+            lead_owner: Some("new@saber.test".to_string()),
+            lead_status: "proposal_sent".to_string(),
+            follow_up_at: None,
+            lead_contact_state: "contacted".to_string(),
+            converted_at: None,
+            do_not_contact: false,
+            suppression_reason: None,
+            suppressed_at: None,
+            retention_classification: "active_trial_lead_retention".to_string(),
+        };
+        let payload = lead_workflow_audit_filters(
+            &before,
+            &after,
+            Some("Lead opted back in and proposal was sent"),
+            Some("Private executive note"),
+            false,
+        );
+        let rendered = payload.to_string();
+
+        assert!(rendered.contains("owner_changed"));
+        assert!(rendered.contains("status_changed"));
+        assert!(rendered.contains("suppression_changed"));
+        assert!(rendered.contains("Lead opted back in and proposal was sent"));
+        assert!(!rendered.contains("Private executive note"));
+    }
+
+    #[test]
     fn saber_admin_follow_up_task_sql_is_internal_only_and_safe() {
         assert!(LEAD_FOLLOW_UP_TASK_SQL.contains("'saber_admin_lead'"));
         assert!(LEAD_FOLLOW_UP_TASK_SQL.contains("'saber_admin'"));
@@ -3561,6 +4410,8 @@ mod tests {
             document_generated_count: 1,
             search_use_count: 4,
             invite_count: 2,
+            company_info_complete: true,
+            executive_title_signal: false,
         };
         let summary = lead_usage_summary(row, Utc.with_ymd_and_hms(2026, 6, 6, 12, 0, 0).unwrap());
         let rendered = serde_json::to_value(summary).unwrap().to_string();
@@ -3583,6 +4434,78 @@ mod tests {
     }
 
     #[test]
+    fn saber_admin_hot_lead_scoring_is_explainable_without_numeric_score() {
+        let row = LeadUsageRow {
+            account_created: true,
+            last_login: Some(Utc.with_ymd_and_hms(2026, 6, 3, 12, 0, 0).unwrap()),
+            trial_expires_at: Some(Utc.with_ymd_and_hms(2026, 6, 12, 12, 0, 0).unwrap()),
+            repeated_signup_count: 2,
+            repeated_login_count: 4,
+            modules_visited: vec!["search".to_string(), "loads".to_string()],
+            load_created_count: 1,
+            document_generated_count: 1,
+            search_use_count: 6,
+            invite_count: 2,
+            company_info_complete: true,
+            executive_title_signal: true,
+        };
+        let summary = lead_usage_summary(row, Utc.with_ymd_and_hms(2026, 6, 6, 12, 0, 0).unwrap());
+        let rendered = serde_json::to_value(&summary).unwrap().to_string();
+
+        for reason in [
+            "Trial account activated",
+            "Logged in multiple times",
+            "Used search",
+            "Created a load",
+            "Generated documents",
+            "Invited team members",
+            "Company profile complete",
+            "Executive or owner role",
+        ] {
+            assert!(
+                summary.hot_lead_reasons.iter().any(|value| value == reason),
+                "missing {reason}"
+            );
+        }
+        assert!(rendered.contains("hot_lead_reasons"));
+        assert!(!rendered.contains("score"));
+        assert!(!rendered.contains("rank"));
+        assert!(!rendered.contains("password"));
+        assert!(!rendered.contains("token"));
+        assert!(!rendered.contains("margin"));
+    }
+
+    #[test]
+    fn saber_admin_hot_lead_sql_uses_complete_signup_role_and_usage_inputs() {
+        let list_sql = LEAD_LIST_SQL.to_ascii_lowercase();
+        let detail_sql = LEAD_DETAIL_SQL.to_ascii_lowercase();
+        let usage_sql = LEAD_USAGE_SQL.to_ascii_lowercase();
+
+        for sql in [&list_sql, &detail_sql] {
+            assert!(sql.contains("leads.submitted_email"));
+            assert!(sql.contains("leads.company_name"));
+            assert!(sql.contains("leads.role_title"));
+            assert!(sql.contains("owner"));
+            assert!(sql.contains("president"));
+            assert!(sql.contains("executive"));
+            assert!(sql.contains("search_audit_log"));
+            assert!(sql.contains("loads"));
+            assert!(sql.contains("documents"));
+            assert!(sql.contains("active trial"));
+            assert!(sql.contains("converted"));
+        }
+
+        assert!(usage_sql.contains("company_info_complete"));
+        assert!(usage_sql.contains("executive_title_signal"));
+        assert!(usage_sql.contains("repeated_signup_count"));
+        assert!(usage_sql.contains("repeated_login_count"));
+        assert!(usage_sql.contains("load_created_count"));
+        assert!(usage_sql.contains("document_generated_count"));
+        assert!(usage_sql.contains("search_use_count"));
+        assert!(usage_sql.contains("invite_count"));
+    }
+
+    #[test]
     fn saber_admin_lead_export_route_headers_and_audit_contract_are_owned() {
         let routes = format!("{:?}", saber_admin_routes());
         let sql = LEAD_EXPORT_SQL.to_ascii_lowercase();
@@ -3602,11 +4525,18 @@ mod tests {
                 "Role",
                 "Signup Time",
                 "Trial Status",
+                "Lead Status",
+                "Contact State",
                 "Lead Owner",
                 "Follow-up Date",
+                "Hot Lead State",
                 "Usage Summary",
             ]
         );
+        assert!(sql.contains("leads.lead_status"));
+        assert!(sql.contains("leads.lead_contact_state"));
+        assert!(sql.contains("hot_lead_state"));
+        assert!(sql.contains("$6::text = 'hot'"));
     }
 
     #[test]
@@ -3614,7 +4544,7 @@ mod tests {
         let empty_csv = lead_export_csv(&[]);
         assert_eq!(
             empty_csv.trim_end(),
-            "Name,Email,Phone,Company,Role,Signup Time,Trial Status,Lead Owner,Follow-up Date,Usage Summary"
+            "Name,Email,Phone,Company,Role,Signup Time,Trial Status,Lead Status,Contact State,Lead Owner,Follow-up Date,Hot Lead State,Usage Summary"
         );
 
         let record = LeadExportRecord {
@@ -3625,8 +4555,11 @@ mod tests {
             role_title: Some("Dispatcher".to_string()),
             signup_time: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
             trial_status: "trial_created".to_string(),
+            lead_status: "new".to_string(),
+            lead_contact_state: "uncontacted".to_string(),
             lead_owner: Some("ops@saber.test".to_string()),
             follow_up_at: Some(Utc.with_ymd_and_hms(2026, 6, 8, 12, 0, 0).unwrap()),
+            hot_lead_state: "Hot".to_string(),
             load_created_count: 1,
             document_generated_count: 2,
             search_use_count: 3,
@@ -3635,6 +4568,8 @@ mod tests {
         let csv = lead_export_csv(&[record]);
 
         assert!(csv.contains("'=lead@example.com"));
+        assert!(csv.contains(",new,uncontacted,ops@saber.test,"));
+        assert!(csv.contains(",Hot,Loads 1; Documents 2; Searches 3; Invites 4"));
         assert!(csv.contains("Loads 1; Documents 2; Searches 3; Invites 4"));
         assert!(!csv.contains("password"));
         assert!(!csv.contains("token"));
@@ -3946,6 +4881,136 @@ mod tests {
     }
 
     #[test]
+    fn saber_admin_lead_metrics_contract_counts_required_dashboard_states() {
+        let routes = format!("{:?}", saber_admin_routes());
+        let sql = SABER_ADMIN_LEAD_METRICS_SQL.to_ascii_lowercase();
+
+        assert!(routes.contains("/lead-metrics"));
+        for required in [
+            "total_leads",
+            "new_leads",
+            "contacted_leads",
+            "follow_ups_due",
+            "hot_leads",
+            "conversions",
+            "do_not_contact_count",
+            "failed_signup_count",
+            "from saber_admin_trial_leads leads",
+            "$1::text is null or leads.created_at >= $1::timestamptz",
+            "$2::text is null or leads.created_at < $2::timestamptz",
+            "users.trial_expires_at > now()",
+            "search_audit_log",
+            "loads",
+            "documents",
+        ] {
+            assert!(sql.contains(required), "missing {required}");
+        }
+
+        let response = saber_admin_lead_metrics_response(
+            SaberAdminLeadMetricsRow {
+                total_leads: 25,
+                new_leads: 4,
+                contacted_leads: 8,
+                follow_ups_due: 3,
+                hot_leads: 5,
+                conversions: 2,
+                do_not_contact_count: 1,
+                failed_signup_count: 2,
+            },
+            LeadMetricFilters {
+                date_from: Some("2026-06-01".to_string()),
+                date_to: Some("2026-06-08".to_string()),
+            },
+        );
+        let rendered = serde_json::to_value(response).unwrap().to_string();
+
+        for required in [
+            "Total leads",
+            "New",
+            "Contacted",
+            "Follow-up due",
+            "Hot",
+            "Converted",
+            "Do not contact",
+            "Failed signup",
+            "/api/saber-admin/leads?status=follow_up_due",
+            "date_from=2026-06-01",
+            "date_to=2026-06-08",
+        ] {
+            assert!(rendered.contains(required), "missing {required}");
+        }
+        assert!(!rendered.contains("demo"));
+        assert!(!rendered.contains("placeholder"));
+        assert!(!rendered.contains("password"));
+        assert!(!rendered.contains("token"));
+    }
+
+    #[test]
+    fn saber_admin_audit_trail_is_searchable_read_only_and_redacted() {
+        let routes = format!("{:?}", saber_admin_routes());
+        let policies = saber_admin_route_policies();
+        let sql = SABER_ADMIN_AUDIT_TRAIL_SQL.to_ascii_lowercase();
+
+        assert!(routes.contains("/audit"));
+        let policy = policies
+            .iter()
+            .find(|policy| policy.route == "GET /api/saber-admin/audit")
+            .expect("audit route policy");
+        assert_eq!(policy.permission, SABERTECH_LEADS_READ);
+        assert!(!policy.csrf_required);
+        assert!(!policy.idempotency_required);
+        assert!(!policy.audited);
+
+        for required in [
+            "from search_audit_log audit",
+            "left join users actor",
+            "audit.scope like 'saber_admin%'",
+            "$1::text is null or audit.record_id = $1",
+            "$2::text is null or lower(coalesce(actor.email, '')) like '%' || lower(trim($2)) || '%'",
+            "$3::text is null or audit.route = $3",
+            "$4::text is null or audit.operation = $4",
+            "$5::text is null or audit.created_at >= $5::timestamptz",
+            "$6::text is null or audit.created_at < $6::timestamptz",
+            "order by audit.created_at desc",
+        ] {
+            assert!(sql.contains(required), "missing {required}");
+        }
+
+        let filters = SaberAdminAuditFilters {
+            lead_id: Some("lead-1".to_string()),
+            actor: Some("exec@saber.test".to_string()),
+            route: Some("GET /api/saber-admin/leads/:id".to_string()),
+            operation: Some("saber_admin_lead_read".to_string()),
+            date_from: Some("2026-06-01".to_string()),
+            date_to: Some("2026-06-08".to_string()),
+            limit: Some(50),
+        };
+        let record = SaberAdminAuditRecord {
+            id: Uuid::from_u128(1),
+            actor: "exec@saber.test".to_string(),
+            route: "GET /api/saber-admin/leads/:id".to_string(),
+            operation: "saber_admin_lead_read".to_string(),
+            lead_id: Some("lead-1".to_string()),
+            correlation_id: Some("corr-1".to_string()),
+            occurred_at: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
+            reason: Some("Lead detail read".to_string()),
+            before_state: serde_json::json!({"state":"not_applicable"}),
+            after_state: serde_json::json!({"result":"returned"}),
+        };
+        let response = saber_admin_audit_response(vec![record], filters, None);
+        let rendered = serde_json::to_value(response).unwrap().to_string();
+
+        assert!(rendered.contains("exec@saber.test"));
+        assert!(rendered.contains("saber_admin_lead_read"));
+        assert!(rendered.contains("corr-1"));
+        assert!(rendered.contains("not_applicable"));
+        assert!(!rendered.contains("password"));
+        assert!(!rendered.contains("token"));
+        assert!(!rendered.contains("cookie"));
+        assert!(!rendered.contains("private_note"));
+    }
+
+    #[test]
     fn saber_admin_system_health_empty_and_degraded_states_are_plain_and_safe() {
         let empty = saber_admin_system_health_response(
             Some(SaberAdminSystemHealthRow {
@@ -4036,5 +5101,72 @@ mod tests {
         assert!(routes.contains("Saber Tech admin production smoke coverage"));
         assert!(routes
             .contains("saber_admin_production_smoke_coverage_is_repeatable_and_route_documented"));
+    }
+
+    #[test]
+    fn saber_admin_route_documentation_gate_covers_every_policy_contract() {
+        let docs = include_str!("../../../apiroutes.md");
+
+        for policy in saber_admin_route_policies()
+            .into_iter()
+            .filter(|policy| policy.route.contains("/api/saber-admin"))
+        {
+            assert!(
+                docs.contains(policy.route),
+                "missing Saber Tech admin route documentation for {}",
+                policy.route
+            );
+            assert!(
+                docs.contains(policy.permission),
+                "missing Saber Tech admin permission documentation for {}",
+                policy.route
+            );
+
+            if policy.csrf_required {
+                assert!(
+                    docs.contains("x-sabertms-csrf: saber-admin.v1"),
+                    "missing Saber Tech admin CSRF documentation for {}",
+                    policy.route
+                );
+            }
+            if policy.idempotency_required {
+                assert!(
+                    docs.contains("idempotency-key"),
+                    "missing Saber Tech admin idempotency documentation for {}",
+                    policy.route
+                );
+            }
+            if policy.rate_limit.is_some() {
+                assert!(
+                    docs.to_ascii_lowercase().contains("rate limit"),
+                    "missing Saber Tech admin rate-limit documentation for {}",
+                    policy.route
+                );
+            }
+            if policy.audited {
+                assert!(
+                    docs.to_ascii_lowercase().contains("audit logging")
+                        || docs
+                            .to_ascii_lowercase()
+                            .contains("writes search_audit_log"),
+                    "missing Saber Tech admin audit documentation for {}",
+                    policy.route
+                );
+            }
+        }
+
+        for required in [
+            "Saber Tech admin route documentation gate",
+            "request contract",
+            "response contract",
+            "stable error body",
+            "Saber Tech admin API route documentation gate",
+            "separate from the TMS Admin section",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing Saber Tech admin route documentation gate text {required}"
+            );
+        }
     }
 }

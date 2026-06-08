@@ -205,10 +205,13 @@ Implemented Saber Tech admin API route ownership:
 
 ```text
 GET /api/saber-admin/leads
+GET /api/saber-admin/lead-metrics
 GET /api/saber-admin/leads/export
 GET /api/saber-admin/leads/:id
 GET /api/saber-admin/leads/:id/usage
+GET /api/saber-admin/audit
 PATCH /api/saber-admin/leads/:id/workflow
+PATCH /api/saber-admin/leads/:id/suppression
 POST /api/saber-admin/leads/:id/notes
 POST /api/saber-admin/leads/:id/follow-ups
 PATCH /api/saber-admin/leads/:id/follow-ups/:task_id/complete
@@ -232,10 +235,13 @@ Suppression permission: sabertech.suppression
 Impersonation permission: sabertech.impersonation
 System health permission: sabertech.system_health
 GET /api/saber-admin/leads requires sabertech.admin.access plus sabertech.leads.read
+GET /api/saber-admin/lead-metrics requires sabertech.admin.access plus sabertech.leads.read and supports date_from/date_to filters
 GET /api/saber-admin/leads/:id requires sabertech.admin.access plus sabertech.leads.read
 GET /api/saber-admin/leads/:id/usage requires sabertech.admin.access plus sabertech.leads.read
 GET /api/saber-admin/leads/export requires sabertech.admin.access plus sabertech.leads.export, reason, export rate limiting, safe CSV/Excel formatting, and export audit
+GET /api/saber-admin/audit requires sabertech.admin.access plus sabertech.leads.read, is read-only, does not require CSRF or idempotency, and supports lead_id, actor, route, operation, date_from, date_to, and limit filters
 PATCH /api/saber-admin/leads/:id/workflow requires sabertech.admin.access plus sabertech.leads.update, x-sabertms-csrf, idempotency-key, mutation rate limiting, reason, workflow event evidence, and audit logging
+PATCH /api/saber-admin/leads/:id/suppression requires sabertech.admin.access plus sabertech.suppression, x-sabertms-csrf, idempotency-key, mutation rate limiting, reason, safe before/after state, and audit logging; the current implementation uses the lead workflow mutation model and documents the dedicated suppression policy surface so suppression work cannot ship undocumented
 POST /api/saber-admin/leads/:id/notes requires sabertech.admin.access plus sabertech.leads.update, x-sabertms-csrf, idempotency-key, mutation rate limiting, internal note body, append-only note storage, and audit logging with note body redacted
 POST /api/saber-admin/leads/:id/follow-ups requires sabertech.admin.access plus sabertech.leads.update, x-sabertms-csrf, idempotency-key, mutation rate limiting, owner, due_at, priority, reminder_state, duplicate-active prevention unless allow_duplicate=true, Tasks storage, lead next-follow-up update, workflow event evidence, and audit logging
 PATCH /api/saber-admin/leads/:id/follow-ups/:task_id/complete requires sabertech.admin.access plus sabertech.leads.update, x-sabertms-csrf, idempotency-key, mutation rate limiting, completion outcome, active same-lead Saber Tech follow-up task, workflow event evidence, lead next-follow-up recalculation, and audit logging with outcome body redacted
@@ -248,9 +254,28 @@ GET /api/saber-admin/system-health deployment state: reads only sanitized revisi
 GET /api/saber-admin/system-health degraded state: returns status=degraded, message=Metrics unavailable, zero metrics, six degraded widgets, and no secrets when the database is unavailable or metrics cannot be queried
 GET /api/saber-admin/system-health widget routes: /api/saber-admin/leads?status=all, /api/saber-admin/leads?status=active_trials, /api/saber-admin/leads?status=failed_signups, /api/saber-admin/leads?status=converted_accounts, and /api/saber-admin/system-health
 GET /api/saber-admin/system-health redaction: never returns database URLs, tokens, cookies, passwords, private tenant data, raw auth payloads, raw audit filters, customer details, precise coordinates, margin, cost, or private notes
+GET /api/saber-admin/lead-metrics records: total_leads, new_leads, contacted_leads, follow_ups_due, hot_leads, conversions, do_not_contact_count, and failed_signup_count
+GET /api/saber-admin/lead-metrics sources: saber_admin_trial_leads, users.trial_expires_at, loads, documents, search_audit_log, and same-company invited users; no demo rows or placeholder values are produced
+GET /api/saber-admin/lead-metrics card routes: /api/saber-admin/leads?status=all, /api/saber-admin/leads?status=new, /api/saber-admin/leads?status=contacted, /api/saber-admin/leads?status=follow_up_due, /api/saber-admin/leads?status=hot, /api/saber-admin/leads?status=converted_accounts, /api/saber-admin/leads?status=do_not_contact, and /api/saber-admin/leads?status=failed_signups, with date_from/date_to preserved when supplied
+GET /api/saber-admin/lead-metrics redaction: response contains only labels, counts, states, safe lead-list routes, and date filters; it never returns passwords, tokens, cookies, raw audit payloads, customer operational details, precise coordinates, margin, cost, private notes, or TMS tenant data
+GET /api/saber-admin/audit records: id, actor, route, operation, lead_id, correlation_id, occurred_at, reason, before_state, and after_state from search_audit_log joined to safe user identity
+GET /api/saber-admin/audit sources: search_audit_log rows whose scope starts with saber_admin; successful lead list, lead detail, lead usage, export, note, contact event, owner, status, follow-up, workflow, suppression, and system actions write sanitized evidence into this scope
+GET /api/saber-admin/audit redaction: response and browser rows never expose passwords, tokens, cookies, credentials, private notes, raw contact bodies, customer operational records, precise coordinates, margin, cost, provider payloads, database URLs, or hidden audit internals
+GET /api/saber-admin/audit immutability: the UI exposes filters and read-only rows only; there is no POST, PATCH, PUT, or DELETE route for audit trail mutation
 POST /api/saber-admin/impersonation/start is reserved for future impersonation work and must require sabertech.admin.access plus sabertech.impersonation, CSRF, idempotency, rate limiting, and audit before implementation
 Forbidden users: customer-company admins, trial users, carrier users, and ordinary operators cannot access Saber Tech admin APIs through direct routes or hidden navigation
 Stable boundary errors: authentication_required, forbidden, rate_limited, saber_admin_csrf_required, saber_admin_idempotency_required, saber_admin_export_reason_required, saber_admin_suppression_permission_required
+```
+
+Saber Tech admin route documentation gate:
+
+```text
+Saber Tech admin API route documentation gate: backend test `saber_admin_route_documentation_gate_covers_every_policy_contract` inventories `saber_admin_route_policies()` and fails when any `/api/saber-admin/*` policy route, permission, CSRF requirement, idempotency requirement, rate limit requirement, or audit requirement is missing from apiroutes.md. This is the route-document check that blocks undocumented admin routes from shipping.
+Separate portal statement: the Saber Tech admin portal is separate from the TMS Admin section, uses `/saber-admin/login` and `/saber-admin`, and never renders the TMS operator shell.
+Request contract: every documented admin API route lists method, path, required headers, query or body fields, reason requirements, idempotency requirements, CSRF requirements, rate-limit requirements, and permission requirements.
+Response contract: every documented admin API route lists its stable response shape, export format, read model, workflow evidence, or mutation outcome; empty states return production-safe empty objects, empty arrays, or header-only exports instead of demo records.
+stable error body: admin APIs return terse JSON error bodies with stable `error` values such as authentication_required, forbidden, rate_limited, saber_admin_csrf_required, saber_admin_idempotency_required, saber_admin_export_reason_required, saber_admin_suppression_permission_required, database_unconfigured, not_found, and route-specific validation or audit failure labels.
+Audit contract: read audit, export audit, mutation audit, workflow event evidence, and contact/follow-up/note audit events write sanitized search_audit_log rows with actor, route, operation, lead id, correlation id, timestamp, reason, and safe before/after or result state; audit rows are searchable through GET /api/saber-admin/audit and immutable from the UI.
 ```
 
 Saber Tech admin production smoke coverage:
@@ -261,7 +286,7 @@ Smoke checker: scripts/saber-admin-production-smoke-check.ps1
 Pinned test: saber_admin_production_smoke_coverage_is_repeatable_and_route_documented
 Browser route covered: /saber-admin
 Session route covered: GET /api/auth/session
-Admin API routes covered: GET /api/saber-admin/leads, GET /api/saber-admin/leads/export, GET /api/saber-admin/leads/:id, GET /api/saber-admin/leads/:id/usage, PATCH /api/saber-admin/leads/:id/workflow, POST /api/saber-admin/leads/:id/notes, POST /api/saber-admin/leads/:id/follow-ups, PATCH /api/saber-admin/leads/:id/follow-ups/:task_id/complete, POST /api/saber-admin/leads/:id/contact-events, GET /api/saber-admin/system-health
+Admin API routes covered: GET /api/saber-admin/leads, GET /api/saber-admin/lead-metrics, GET /api/saber-admin/leads/export, GET /api/saber-admin/leads/:id, GET /api/saber-admin/leads/:id/usage, GET /api/saber-admin/audit, PATCH /api/saber-admin/leads/:id/workflow, POST /api/saber-admin/leads/:id/notes, POST /api/saber-admin/leads/:id/follow-ups, PATCH /api/saber-admin/leads/:id/follow-ups/:task_id/complete, POST /api/saber-admin/leads/:id/contact-events, GET /api/saber-admin/system-health
 Smoke workflow coverage: internal admin login, admin navigation, lead list, lead detail, lead contact event creation, lead update, export, suppression, and system health
 Forbidden access for a non-admin user must return a generic unavailable or forbidden response without lead data, admin details, credentials, tokens, private notes, or restricted customer data
 Browser console blockers: no panics, failed-resource loops, raw 403 spam, or auth redirect loops
@@ -290,11 +315,12 @@ Export rate limit: RateLimitTier::Export per user and company
 Export reason: required
 Export filters: status, trial_status, company, owner, date_from, date_to, limit, format, reason
 Export formats: csv and Excel-compatible xls
-Export headers: Name, Email, Phone, Company, Role, Signup Time, Trial Status, Lead Owner, Follow-up Date, Usage Summary
+Export headers: Name, Email, Phone, Company, Role, Signup Time, Trial Status, Lead Status, Contact State, Lead Owner, Follow-up Date, Hot Lead State, Usage Summary
 Export filename: saber-admin-leads-{safe-reason}.csv or saber-admin-leads-{safe-reason}.xls
 Export content types: text/csv; charset=utf-8 and application/vnd.ms-excel; charset=utf-8
 Export audit: every export writes search_audit_log with actor, route GET /api/saber-admin/leads/export, operation saber_admin_lead_export, filters, row count, reason, timestamp, and correlation id
-Export redaction: exports include only safe lead identity, follow-up, and summary usage counts; exports exclude credentials, passwords, cookies, tokens, internal audit payloads, customer private notes, operational financials, margin, private documents, exact provider payloads, precise coordinates, and restricted tenant data
+Export redaction: exports include only safe lead identity, workflow status, contact state, follow-up, hot-lead state, and summary usage counts; exports exclude credentials, passwords, cookies, tokens, internal audit payloads, customer private notes, operational financials, margin, private documents, exact provider payloads, precise coordinates, and restricted tenant data
+Export filters: status supports all, new, active_trials, expired_trials, converted_accounts, contacted, uncontacted, and hot; the hot export filter uses the same non-converted active-trial evidence rules as the lead list
 Export empty state: empty exports return a valid header-only file without fake rows
 Detail route: GET /api/saber-admin/leads/:id
 Detail records: selected lead, safe registration activity, registration metadata, trial usage summary, safe notes with author and created time, append-only contact events, follow-up tasks with status, queue, and due time, workflow activity, lead status, contact state, conversion state, and hot-lead state
@@ -305,10 +331,12 @@ Detail follow-up source: Tasks rows scoped to company_name Saber Tech, source sa
 Detail privacy fields: marketing_contact_consent, phone_contact_consent, privacy_policy_version, do_not_contact, suppression_reason, suppressed_at, and retention_classification
 Usage route: GET /api/saber-admin/leads/:id/usage
 Usage permission: sabertech.admin.access plus sabertech.leads.read
-Usage records: account_created, last_login, repeated_signup_count, repeated_login_count, modules_visited, load_created_count, document_generated_count, search_use_count, invite_count, and hot_lead_signals
-Usage sources: user_sessions, loads, documents, search_audit_log, users.trial_expires_at, same-company users added after signup, and saber_admin_trial_leads duplicate grouping
-Usage signals: active_trial, created_first_load, generated_first_document, used_search, invited_users, repeated_logins
-Usage model: rule-based only; no opaque lead score, model score, or automated rank is returned
+Usage records: account_created, last_login, repeated_signup_count, repeated_login_count, modules_visited, load_created_count, document_generated_count, search_use_count, invite_count, hot_lead_signals, and hot_lead_reasons
+Usage sources: user_sessions, loads, documents, search_audit_log, users.trial_expires_at, same-company users added after signup, submitted email, submitted phone, company name, role title, and saber_admin_trial_leads duplicate grouping
+Usage signals: active_trial, created_first_load, generated_first_document, used_search, invited_users, repeated_logins, repeat_signup, company_profile_complete, and executive_role
+Usage reasons: plain English explanations only, including Trial account activated, Logged in multiple times, Used search, Created a load, Generated documents, Invited team members, Company profile complete, Executive or owner role, and Repeated signup activity
+Lead list hot filter: GET /api/saber-admin/leads?status=hot returns non-converted leads with real load, document, invited-user, active-trial, or executive-role evidence
+Usage model: rule-based only; no opaque lead score, model score, automated rank, or numeric score is returned
 Authorization: customer-company admins, ordinary operators, carrier users, and trial users receive forbidden responses without lead data
 Redaction: detail and usage responses do not expose passwords, cookies, tokens, credentials, private customer notes, margin, raw audit payloads, precise coordinates, private documents, or restricted operational data
 Empty state: empty lead lists return an empty records array and the browser renders No records
@@ -329,17 +357,18 @@ Suppression permission: sabertech.suppression
 Required CSRF: x-sabertms-csrf: saber-admin.v1
 Required idempotency: idempotency-key
 Mutation rate limit: RateLimitTier::SavedViewMutation per user and company
-Request fields: lead_owner, lead_status, follow_up_at, internal_note, mark_contacted, mark_converted, mark_do_not_contact, suppression_reason, create_follow_up_task, reason
-Reason requirement: every workflow mutation requires a reason; disqualification, suppression, conversion, owner assignment, notes, and task creation cannot proceed without it
+Request fields: lead_owner, lead_status, follow_up_at, internal_note, mark_contacted, mark_converted, mark_do_not_contact, clear_do_not_contact, suppression_reason, create_follow_up_task, reason
+Lead status vocabulary: new, contacted, qualified, demo_scheduled, proposal_sent, converted, not_a_fit, and do_not_contact. Legacy aliases disqualified and suppressed normalize to not_a_fit and do_not_contact for backward compatibility.
+Reason requirement: every workflow mutation requires a reason; not-a-fit decisions, do-not-contact changes, suppression clears, conversion, owner assignment, notes, and task creation cannot proceed without it
 Lead state: updates lead_owner, lead_status, follow_up_at, lead_contact_state, contacted_at, and converted_at on saber_admin_trial_leads
-Privacy state: lead_status=suppressed or mark_do_not_contact=true sets do_not_contact=true, suppression_reason, suppressed_at, suppressed_by_user_id, and retention_classification=suppressed_lead_retention
-Follow-up protection: suppressed or do-not-contact leads cannot create follow-up tasks; future notification workflows must treat do_not_contact=true as a send blocker
+Privacy state: lead_status=do_not_contact or mark_do_not_contact=true sets do_not_contact=true, suppression_reason, suppressed_at, suppressed_by_user_id, and retention_classification=suppressed_lead_retention. clear_do_not_contact=true requires sabertech.suppression and clears do_not_contact, suppression_reason, suppressed_at, and suppressed_by_user_id while restoring active_trial_lead_retention.
+Follow-up protection: do-not-contact leads cannot create follow-up tasks; future notification workflows must treat do_not_contact=true as a send blocker until an authorized clear_do_not_contact workflow succeeds
 Notes: internal notes are stored in saber_admin_lead_notes and are not exposed to customer-company users
 Tasks: create_follow_up_task=true creates an internal Tasks row with company_name Saber Tech, entity_type saber_admin_lead, source saber_admin, task_type internal_admin, queue sales_follow_up, title Follow up trial lead, source_record_ref equal to the lead id, and no email or phone in the task title
 Evidence: writes saber_admin_lead_workflow_events with before_state, after_state, actor_user_id, event_type, reason, optional task_id, correlation_id, and timestamp
-Audit: writes search_audit_log with route PATCH /api/saber-admin/leads/:id/workflow, operation saber_admin_lead_workflow_update, result_type saber_admin_lead, record id, before/after safe state, reason, note_present flag, task_requested flag, and correlation id
+Audit: writes search_audit_log with route PATCH /api/saber-admin/leads/:id/workflow, operation saber_admin_lead_workflow_update, result_type saber_admin_lead, record id, before/after safe state, reason, note_present flag, task_requested flag, owner_changed flag, status_changed flag, suppression_changed flag, and correlation id
 Retention classes: active_trial_lead_retention, abandoned_trial_lead_retention, converted_customer_retention, and suppressed_lead_retention
-Export protection: GET /api/saber-admin/leads/export excludes do_not_contact=true and lead_status=suppressed leads
+Export protection: GET /api/saber-admin/leads/export excludes do_not_contact=true and lead_status values suppressed or do_not_contact
 Stable errors: authentication_required, forbidden, rate_limited, saber_admin_csrf_required, saber_admin_idempotency_required, saber_admin_suppression_permission_required, database_unconfigured, not_found, saber_admin_lead_workflow_change_required, saber_admin_lead_status_invalid, saber_admin_lead_reason_required, saber_admin_lead_suppressed_follow_up_blocked, saber_admin_lead_workflow_lookup_failed, saber_admin_lead_workflow_update_failed, saber_admin_lead_note_create_failed, saber_admin_lead_follow_up_task_create_failed, saber_admin_lead_workflow_event_failed, saber_admin_lead_workflow_audit_failed
 No STLoads route, IBM route, external publication route, build step, commit, or push is added by this workflow.
 ```
