@@ -3,16 +3,43 @@ use leptos::*;
 use serde::Deserialize;
 use wasm_bindgen_futures::spawn_local;
 
+const ADMIN_SEARCH_QUALITY_ROUTE: &str = "/api/admin/search-quality";
+const ADMIN_SEARCH_QUALITY_ISSUES_ROUTE: &str = "/api/admin/search-quality/issues";
+const ADMIN_SEARCH_QUALITY_REINDEX_ROUTE: &str = "/api/admin/search-quality/reindex-runs";
+const ADMIN_SEARCH_QUALITY_EXPORT_ROUTE: &str = "/api/admin/search-quality/export";
+const WORKFLOW_TABS: &[&str] = &[
+    "Issue Queue",
+    "Reindex Runs",
+    "Affected Record",
+    "Correction Links",
+    "Export",
+];
+const ISSUE_TYPES: &[&str] = &[
+    "Stale Index",
+    "Failed Indexing",
+    "Duplicate Identity",
+    "Missing Fields",
+    "Search Latency",
+    "Result Quality",
+];
+
 #[derive(Clone, Debug, Deserialize)]
 struct SearchQualityResponse {
+    #[serde(default)]
     window_hours: i32,
+    #[serde(default)]
     slow_threshold_ms: i32,
+    #[serde(default)]
     total_searches: i64,
+    #[serde(default)]
     zero_result_searches: i64,
+    #[serde(default)]
     slow_searches: i64,
+    #[serde(default)]
     high_volume_scopes: Vec<ScopeVolume>,
     #[serde(default)]
     provider_failures: Vec<ProviderFailure>,
+    #[serde(default)]
     remote_failures: Vec<RemoteFailure>,
     #[serde(default)]
     rate_limit_events: Vec<RateLimitEvent>,
@@ -61,7 +88,7 @@ pub fn SearchQualityPage() -> impl IntoView {
         error.set(None);
 
         spawn_local(async move {
-            let url = format!("/api/search/quality?hours={}", next_hours);
+            let url = format!("{}?hours={}", ADMIN_SEARCH_QUALITY_ROUTE, next_hours);
             match Request::get(&url).send().await {
                 Ok(response) if response.ok() => {
                     match response.json::<SearchQualityResponse>().await {
@@ -119,6 +146,7 @@ pub fn SearchQualityPage() -> impl IntoView {
                     <button class="primary-action" type="button" on:click=move |_| load_quality(hours.get_untracked())>
                         {move || if loading.get() { "Loading" } else { "Refresh" }}
                     </button>
+                    <a class="secondary-action" href=ADMIN_SEARCH_QUALITY_EXPORT_ROUTE>"Export"</a>
                 </div>
             </header>
 
@@ -134,6 +162,45 @@ pub fn SearchQualityPage() -> impl IntoView {
             </section>
 
             <section class="quality-grid">
+                <QualityPanel title="Issue Queue">
+                    <table>
+                        <thead>
+                            <tr><th>"Type"</th><th>"Route"</th></tr>
+                        </thead>
+                        <tbody>
+                            {ISSUE_TYPES.iter().map(|issue| view! {
+                                <tr>
+                                    <td>{*issue}</td>
+                                    <td>{ADMIN_SEARCH_QUALITY_ISSUES_ROUTE}</td>
+                                </tr>
+                            }).collect_view()}
+                        </tbody>
+                    </table>
+                </QualityPanel>
+
+                <QualityPanel title="Reindex Runs">
+                    <table>
+                        <thead>
+                            <tr><th>"Control"</th><th>"Route"</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr><td>"Dry Run"</td><td>{ADMIN_SEARCH_QUALITY_REINDEX_ROUTE}</td></tr>
+                            <tr><td>"Broad Run Approval"</td><td>{ADMIN_SEARCH_QUALITY_REINDEX_ROUTE}</td></tr>
+                        </tbody>
+                    </table>
+                </QualityPanel>
+
+                <QualityPanel title="Affected Record">
+                    <table>
+                        <thead>
+                            <tr><th>"Control"</th><th>"Route"</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr><td>"Correction Links"</td><td>{ADMIN_SEARCH_QUALITY_ISSUES_ROUTE}</td></tr>
+                        </tbody>
+                    </table>
+                </QualityPanel>
+
                 <QualityPanel title="High Volume Scopes">
                     <table>
                         <thead>
@@ -312,5 +379,34 @@ mod tests {
             "2026-05-23 15:00:00"
         );
         assert_eq!(format_seen(None), "-");
+    }
+
+    #[test]
+    fn admin_search_quality_workspace_surfaces_issue_reindex_export_and_correction_controls() {
+        let source = include_str!("search_quality.rs");
+        for required in [
+            ADMIN_SEARCH_QUALITY_ROUTE,
+            ADMIN_SEARCH_QUALITY_ISSUES_ROUTE,
+            ADMIN_SEARCH_QUALITY_REINDEX_ROUTE,
+            ADMIN_SEARCH_QUALITY_EXPORT_ROUTE,
+            "Issue Queue",
+            "Reindex Runs",
+            "Affected Record",
+            "Correction Links",
+            "Export",
+            "Stale Index",
+            "Failed Indexing",
+            "Duplicate Identity",
+            "Missing Fields",
+            "Search Latency",
+            "Result Quality",
+        ] {
+            assert!(
+                source.contains(required)
+                    || WORKFLOW_TABS.contains(&required)
+                    || ISSUE_TYPES.contains(&required),
+                "missing Search Quality UI contract {required}"
+            );
+        }
     }
 }

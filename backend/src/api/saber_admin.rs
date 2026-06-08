@@ -2148,6 +2148,72 @@ fn lead_export_headers() -> Vec<&'static str> {
     ]
 }
 
+fn lead_export_plain_label(value: &str) -> String {
+    let normalized = value.trim().replace(['_', '-'], " ");
+    if normalized.is_empty() {
+        return String::new();
+    }
+    let mut chars = normalized.chars();
+    match chars.next() {
+        Some(first) => format!(
+            "{}{}",
+            first.to_uppercase(),
+            chars.as_str().to_ascii_lowercase()
+        ),
+        None => String::new(),
+    }
+}
+
+fn lead_export_status_label(record: &LeadExportRecord) -> String {
+    let normalized = record
+        .lead_status
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_");
+    if matches!(normalized.as_str(), "do_not_contact" | "suppressed") {
+        "Do not contact".to_string()
+    } else if normalized == "converted" {
+        "Converted".to_string()
+    } else if record.follow_up_at.is_some() {
+        "Follow-up due".to_string()
+    } else if matches!(
+        normalized.as_str(),
+        "contacted" | "qualified" | "demo_scheduled" | "proposal_sent"
+    ) {
+        "Contacted".to_string()
+    } else {
+        "New".to_string()
+    }
+}
+
+fn lead_export_contact_label(value: &str) -> String {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "contacted" => "Contacted".to_string(),
+        "uncontacted" => "Uncontacted".to_string(),
+        "do_not_contact" | "suppressed" => "Do not contact".to_string(),
+        other => lead_export_plain_label(other),
+    }
+}
+
+fn lead_export_priority_label(value: &str) -> String {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "hot" => "Hot".to_string(),
+        "converted" => "Converted".to_string(),
+        "do_not_contact" | "suppressed" => "Do not contact".to_string(),
+        _ => "New".to_string(),
+    }
+}
+
 fn lead_export_csv(records: &[LeadExportRecord]) -> String {
     let mut output = vec![lead_export_headers().join(",")];
     for record in records {
@@ -2159,9 +2225,9 @@ fn lead_export_csv(records: &[LeadExportRecord]) -> String {
                 lead_export_csv_cell(&record.company_name),
                 lead_export_csv_cell(record.role_title.as_deref().unwrap_or_default()),
                 lead_export_csv_cell(&record.signup_time.to_rfc3339()),
-                lead_export_csv_cell(&record.trial_status),
-                lead_export_csv_cell(&record.lead_status),
-                lead_export_csv_cell(&record.lead_contact_state),
+                lead_export_csv_cell(&lead_export_plain_label(&record.trial_status)),
+                lead_export_csv_cell(&lead_export_status_label(record)),
+                lead_export_csv_cell(&lead_export_contact_label(&record.lead_contact_state)),
                 lead_export_csv_cell(record.lead_owner.as_deref().unwrap_or_default()),
                 lead_export_csv_cell(
                     &record
@@ -2169,7 +2235,7 @@ fn lead_export_csv(records: &[LeadExportRecord]) -> String {
                         .map(|value| value.to_rfc3339())
                         .unwrap_or_default(),
                 ),
-                lead_export_csv_cell(&record.hot_lead_state),
+                lead_export_csv_cell(&lead_export_priority_label(&record.hot_lead_state)),
                 lead_export_csv_cell(&lead_export_usage_summary(record)),
             ]
             .join(","),
@@ -2412,7 +2478,7 @@ fn validate_lead_workflow_request(request: &LeadWorkflowRequest) -> Result<(), &
     }
 
     if normalize_optional_text(request.reason.as_deref()).is_none() {
-        return Err("saber_admin_lead_reason_required");
+        return Err("saber_admin_lead_workflow_reason_required");
     }
 
     let suppresses = request.mark_do_not_contact.unwrap_or(false)
@@ -3688,6 +3754,84 @@ mod tests {
     }
 
     #[test]
+    fn saber_admin_lead_desk_reads_persisted_tms_signup_capture() {
+        let auth_source = include_str!("auth.rs").to_ascii_lowercase();
+        let docs = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+
+        assert!(auth_source.contains("insert into saber_admin_trial_leads"));
+        assert!(auth_source.contains("registration_lead_input"));
+        assert!(auth_source.contains("source_route"));
+
+        for sql in [
+            LEAD_LIST_SQL,
+            LEAD_DETAIL_SQL,
+            LEAD_EXPORT_SQL,
+            LEAD_USAGE_SQL,
+            SABER_ADMIN_LEAD_METRICS_SQL,
+            SABER_ADMIN_SYSTEM_HEALTH_SQL,
+        ] {
+            let lowered = sql.to_ascii_lowercase();
+            assert!(
+                lowered.contains("saber_admin_trial_leads"),
+                "admin lead read surface must be backed by TMS signup capture"
+            );
+            for forbidden in [
+                "browser placeholder",
+                "static fixture",
+                "fake crm",
+                "demo lead",
+            ] {
+                assert!(
+                    !lowered.contains(forbidden),
+                    "forbidden fake source {forbidden}"
+                );
+            }
+        }
+
+        for required in [
+            "leads.display_name",
+            "leads.submitted_email",
+            "leads.submitted_phone",
+            "leads.company_name",
+            "leads.created_at as signup_time",
+            "leads.trial_status",
+            "leads.created_user_id",
+        ] {
+            assert!(
+                LEAD_LIST_SQL.to_ascii_lowercase().contains(required),
+                "lead list missing signup field {required}"
+            );
+        }
+
+        let detail_metadata = LEAD_METADATA_SQL.to_ascii_lowercase();
+        assert!(detail_metadata.contains("from saber_admin_trial_leads"));
+        for required in [
+            "source_route",
+            "marketing_contact_consent",
+            "phone_contact_consent",
+            "retention_classification",
+        ] {
+            assert!(
+                detail_metadata.contains(required),
+                "lead detail metadata missing signup field {required}"
+            );
+        }
+
+        for required in [
+            "saber tech admin signup data source contract",
+            "post /api/auth/register",
+            "get /api/saber-admin/leads",
+            "get /api/saber-admin/lead-metrics",
+            "get /api/saber-admin/leads/:id",
+            "get /api/saber-admin/leads/export",
+            "saber_admin_trial_leads",
+            "sabertech.admin.access",
+        ] {
+            assert!(docs.contains(required), "apiroutes.md missing {required}");
+        }
+    }
+
+    #[test]
     fn saber_admin_lead_filters_cover_required_views() {
         let sql = LEAD_LIST_SQL.to_ascii_lowercase();
         for required in [
@@ -4156,7 +4300,7 @@ mod tests {
         };
         assert_eq!(
             validate_lead_workflow_request(&missing_owner_reason),
-            Err("saber_admin_lead_reason_required")
+            Err("saber_admin_lead_workflow_reason_required")
         );
 
         let missing_disqualified_reason = LeadWorkflowRequest {
@@ -4166,7 +4310,7 @@ mod tests {
         };
         assert_eq!(
             validate_lead_workflow_request(&missing_disqualified_reason),
-            Err("saber_admin_lead_reason_required")
+            Err("saber_admin_lead_workflow_reason_required")
         );
 
         let valid = LeadWorkflowRequest {
@@ -4344,6 +4488,52 @@ mod tests {
         assert!(rendered.contains("note_present"));
         assert!(rendered.contains("task_requested"));
         assert!(!rendered.contains("Private note body"));
+    }
+
+    #[test]
+    fn saber_admin_follow_up_workflow_contract_is_documented_and_enforced() {
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "Saber Tech admin follow-up workflow contract",
+            "PATCH /api/saber-admin/leads/:id/workflow",
+            "POST /api/saber-admin/leads/:id/notes",
+            "POST /api/saber-admin/leads/:id/follow-ups",
+            "PATCH /api/saber-admin/leads/:id/follow-ups/:task_id/complete",
+            "POST /api/saber-admin/leads/:id/contact-events",
+            "owner reassignment requires a reason",
+            "private note bodies are never stored in audit payloads",
+        ] {
+            assert!(docs.contains(required), "missing workflow docs {required}");
+        }
+
+        let owner_without_reason = LeadWorkflowRequest {
+            lead_owner: Some("new-owner@saber.test".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_workflow_request(&owner_without_reason),
+            Err("saber_admin_lead_workflow_reason_required")
+        );
+
+        let converted_without_reason = LeadWorkflowRequest {
+            lead_status: Some("converted".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_workflow_request(&converted_without_reason),
+            Err("saber_admin_lead_workflow_reason_required")
+        );
+
+        let suppression_without_reason = LeadWorkflowRequest {
+            lead_status: Some("do_not_contact".to_string()),
+            mark_do_not_contact: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_workflow_request(&suppression_without_reason),
+            Err("saber_admin_lead_workflow_reason_required")
+        );
     }
 
     #[test]
@@ -4568,7 +4758,7 @@ mod tests {
         let csv = lead_export_csv(&[record]);
 
         assert!(csv.contains("'=lead@example.com"));
-        assert!(csv.contains(",new,uncontacted,ops@saber.test,"));
+        assert!(csv.contains(",Follow-up due,Uncontacted,ops@saber.test,"));
         assert!(csv.contains(",Hot,Loads 1; Documents 2; Searches 3; Invites 4"));
         assert!(csv.contains("Loads 1; Documents 2; Searches 3; Invites 4"));
         assert!(!csv.contains("password"));
@@ -4576,6 +4766,75 @@ mod tests {
         assert!(!csv.contains("cookie"));
         assert!(!csv.contains("margin"));
         assert!(!csv.contains("private_notes"));
+    }
+
+    #[test]
+    fn saber_admin_lead_export_outputs_plain_priority_and_status_labels() {
+        let records = vec![
+            LeadExportRecord {
+                display_name: "New Lead".to_string(),
+                submitted_email: "new@example.com".to_string(),
+                submitted_phone: None,
+                company_name: "New Co".to_string(),
+                role_title: None,
+                signup_time: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
+                trial_status: "trial_created".to_string(),
+                lead_status: "new".to_string(),
+                lead_contact_state: "uncontacted".to_string(),
+                lead_owner: None,
+                follow_up_at: None,
+                hot_lead_state: "Active Trial".to_string(),
+                load_created_count: 0,
+                document_generated_count: 0,
+                search_use_count: 0,
+                invite_count: 0,
+            },
+            LeadExportRecord {
+                display_name: "Follow Up".to_string(),
+                submitted_email: "follow@example.com".to_string(),
+                submitted_phone: None,
+                company_name: "Follow Co".to_string(),
+                role_title: None,
+                signup_time: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
+                trial_status: "trial_created".to_string(),
+                lead_status: "qualified".to_string(),
+                lead_contact_state: "contacted".to_string(),
+                lead_owner: Some("exec@saber.test".to_string()),
+                follow_up_at: Some(Utc.with_ymd_and_hms(2026, 6, 10, 12, 0, 0).unwrap()),
+                hot_lead_state: "Hot".to_string(),
+                load_created_count: 1,
+                document_generated_count: 0,
+                search_use_count: 0,
+                invite_count: 0,
+            },
+            LeadExportRecord {
+                display_name: "Suppressed".to_string(),
+                submitted_email: "suppressed@example.com".to_string(),
+                submitted_phone: None,
+                company_name: "Suppressed Co".to_string(),
+                role_title: None,
+                signup_time: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
+                trial_status: "trial_created".to_string(),
+                lead_status: "do_not_contact".to_string(),
+                lead_contact_state: "uncontacted".to_string(),
+                lead_owner: None,
+                follow_up_at: None,
+                hot_lead_state: "New".to_string(),
+                load_created_count: 0,
+                document_generated_count: 0,
+                search_use_count: 0,
+                invite_count: 0,
+            },
+        ];
+        let csv = lead_export_csv(&records);
+
+        assert!(csv.contains(",New,Uncontacted,"));
+        assert!(csv.contains(",Follow-up due,Contacted,exec@saber.test,"));
+        assert!(csv.contains(",Do not contact,Uncontacted,"));
+        assert!(csv.contains(",Hot,Loads 1; Documents 0; Searches 0; Invites 0"));
+        assert!(!csv.contains("do_not_contact"));
+        assert!(!csv.contains("qualified"));
+        assert!(!csv.contains("Active Trial"));
     }
 
     #[test]
@@ -4675,7 +4934,7 @@ mod tests {
         };
         assert_eq!(
             validate_lead_workflow_request(&request),
-            Err("saber_admin_lead_reason_required")
+            Err("saber_admin_lead_workflow_reason_required")
         );
 
         let suppressed_follow_up = LeadWorkflowRequest {

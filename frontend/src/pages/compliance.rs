@@ -1,19 +1,70 @@
 use crate::page_frame::{FeaturePage, PageSpec};
 use leptos::*;
 
-const TABS: &[&str] = &["Carriers", "Insurance", "Authority", "Monitoring", "Alerts"];
+const TABS: &[&str] = &[
+    "Policies",
+    "Evidence",
+    "Legal Holds",
+    "Retention",
+    "Documents",
+    "Safety",
+    "Exceptions",
+    "Exports",
+];
 const COLUMNS: &[&str] = &[
-    "Entity",
+    "Policy",
     "Type",
     "Status",
-    "Authority",
-    "Insurance",
-    "Expires",
-    "Alert",
+    "Retention",
+    "Legal Hold",
+    "Evidence",
+    "Updated",
 ];
-const INSPECTOR: &[&str] = &["Entity", "Authority", "Insurance", "Monitoring", "Audit"];
+const INSPECTOR: &[&str] = &[
+    "Policy",
+    "Evidence Queue",
+    "Legal Hold",
+    "Retention",
+    "Document Policy",
+    "Safety Policy",
+    "Exception Tracking",
+    "Restricted Evidence",
+    "Export Controls",
+    "Audit",
+];
+const PRIMARY_ACTION: &str = "Export Evidence";
 
 #[component]
 pub fn CompliancePage() -> impl IntoView {
-    view! { <FeaturePage spec=PageSpec { title: "Compliance", eyebrow: "Admin", primary_action: "Review", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
+    view! { <FeaturePage spec=PageSpec { title: "Compliance", eyebrow: "Admin", primary_action: PRIMARY_ACTION, tabs: TABS, columns: COLUMNS, inspector: INSPECTOR, read_api_route: Some("/api/admin/compliance") }/> }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compliance_workspace_surfaces_policy_evidence_hold_and_export_controls() {
+        for required in [
+            "Policies",
+            "Evidence",
+            "Legal Holds",
+            "Retention",
+            "Documents",
+            "Safety",
+            "Exceptions",
+            "Evidence Queue",
+            "Restricted Evidence",
+            "Export Controls",
+            "Export Evidence",
+        ] {
+            assert!(
+                TABS.contains(&required)
+                    || COLUMNS.contains(&required)
+                    || INSPECTOR.contains(&required)
+                    || PRIMARY_ACTION == required,
+                "missing Compliance UI control {required}"
+            );
+        }
+    }
 }

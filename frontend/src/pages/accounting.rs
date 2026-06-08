@@ -40,7 +40,7 @@ struct InvoiceDetail {
 
 #[component]
 pub fn AccountingPage() -> impl IntoView {
-    view! { <FeaturePage spec=PageSpec { title: "Accounting", eyebrow: "Finance", primary_action: "Create Invoice", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
+    view! { <FeaturePage spec=PageSpec { title: "Accounting", eyebrow: "Finance", primary_action: "Create Invoice", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR, read_api_route: Some("/api/finance/accounting") }/> }
 }
 
 #[component]

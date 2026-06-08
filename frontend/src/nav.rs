@@ -61,11 +61,58 @@ fn module_code(label: &str) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct NavBadgeSource {
+    route: &'static str,
+    count_field: &'static str,
+    empty_label: &'static str,
+    description: &'static str,
+}
+
+fn nav_badge_source(label: &str) -> Option<NavBadgeSource> {
+    match label {
+        "Accounting" => Some(NavBadgeSource {
+            route: "/api/finance/accounting",
+            count_field: "billing_hold_count",
+            empty_label: "0",
+            description: "Billing holds",
+        }),
+        "Carrier Payments" => Some(NavBadgeSource {
+            route: "/api/finance/carrier-payments",
+            count_field: "payment_hold_count",
+            empty_label: "0",
+            description: "Payment holds",
+        }),
+        "Integrations" => Some(NavBadgeSource {
+            route: "/api/admin/integrations",
+            count_field: "failure_count",
+            empty_label: "0",
+            description: "Integration failures",
+        }),
+        "Compliance" => Some(NavBadgeSource {
+            route: "/api/admin/compliance",
+            count_field: "blocker_count",
+            empty_label: "0",
+            description: "Compliance blockers",
+        }),
+        "Audit" => Some(NavBadgeSource {
+            route: "/api/admin/audit",
+            count_field: "alert_count",
+            empty_label: "0",
+            description: "Audit alerts",
+        }),
+        "Search Quality" => Some(NavBadgeSource {
+            route: "/api/admin/search-quality",
+            count_field: "open_issue_count",
+            empty_label: "0",
+            description: "Search-quality issues",
+        }),
+        _ => None,
+    }
+}
+
 fn has_badge(label: &str) -> bool {
-    matches!(
-        label,
-        "Command Center" | "Tasks" | "Documents" | "Messages" | "Compliance" | "Audit"
-    )
+    nav_badge_source(label).is_some()
 }
 
 fn rail_company_label(company_name: Option<&str>) -> String {
@@ -132,7 +179,9 @@ pub fn SideNav() -> impl IntoView {
                         <A href=feature.path active_class="active">
                             <span class="module-code">{module_code(feature.label)}</span>
                             <span class="nav-label">{feature.label}</span>
-                            {has_badge(feature.label).then(|| view! { <span class="nav-badge">"0"</span> })}
+                            {nav_badge_source(feature.label).map(|source| view! {
+                                <span class="nav-badge" title=source.description data-route=source.route data-count-field=source.count_field>{source.empty_label}</span>
+                            })}
                         </A>
                     }).collect_view()}
                 </section>
@@ -163,9 +212,37 @@ mod tests {
 
     #[test]
     fn badges_are_reserved_for_count_driven_modules() {
-        assert!(has_badge("Tasks"));
-        assert!(has_badge("Messages"));
-        assert!(!has_badge("Loads"));
+        let route_docs = include_str!("../../apiroutes.md");
+
+        assert!(nav_badge_source("Compliance").is_some());
+        assert!(nav_badge_source("Audit").is_some());
+        assert!(nav_badge_source("Search Quality").is_some());
+        assert!(nav_badge_source("Carrier Payments").is_some());
+        assert!(nav_badge_source("Accounting").is_some());
+        assert!(nav_badge_source("Integrations").is_some());
+        assert!(nav_badge_source("Tasks").is_none());
+        assert!(nav_badge_source("Messages").is_none());
+        assert!(nav_badge_source("Loads").is_none());
+
+        for label in [
+            "Compliance",
+            "Audit",
+            "Search Quality",
+            "Carrier Payments",
+            "Accounting",
+            "Integrations",
+        ] {
+            let source = nav_badge_source(label).expect("route-backed badge source");
+            assert!(
+                route_docs.contains(source.route),
+                "badge source route {} for {label} must be documented",
+                source.route
+            );
+            assert!(
+                !source.count_field.trim().is_empty(),
+                "badge source for {label} must name a response count field"
+            );
+        }
     }
 
     #[test]

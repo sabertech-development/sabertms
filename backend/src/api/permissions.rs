@@ -45,11 +45,35 @@ pub const FINANCE_IFTA_RECALCULATE: &str = "finance.ifta.recalculate";
 pub const FINANCE_IFTA_CLOSE: &str = "finance.ifta.close";
 pub const FINANCE_IFTA_EXPORT: &str = "finance.ifta.export";
 pub const FINANCE_IFTA_RESTRICTED: &str = "finance.ifta.restricted";
+pub const FINANCE_FUEL_READ: &str = "finance.fuel.read";
+pub const FINANCE_FUEL_WRITE: &str = "finance.fuel.write";
+pub const FINANCE_FUEL_IMPORT: &str = "finance.fuel.import";
+pub const FINANCE_FUEL_EXPORT: &str = "finance.fuel.export";
+pub const FINANCE_FUEL_RESTRICTED: &str = "finance.fuel.restricted";
 pub const ADMIN_FOUNDATION_READ: &str = "admin.foundation.read";
 pub const ADMIN_FOUNDATION_WRITE: &str = "admin.foundation.write";
 pub const ADMIN_FOUNDATION_EXPORT: &str = "admin.foundation.export";
 pub const ADMIN_FOUNDATION_ADMIN: &str = "admin.foundation.admin";
 pub const ADMIN_FOUNDATION_CSRF_SCOPE: &str = "admin.v1";
+pub const ADMIN_SETTINGS_READ: &str = "admin.settings.read";
+pub const ADMIN_SETTINGS_WRITE: &str = "admin.settings.write";
+pub const ADMIN_INTEGRATIONS_READ: &str = "admin.integrations.read";
+pub const ADMIN_INTEGRATIONS_WRITE: &str = "admin.integrations.write";
+pub const ADMIN_INTEGRATIONS_TEST: &str = "admin.integrations.test";
+pub const ADMIN_INTEGRATIONS_ROTATE_SECRET: &str = "admin.integrations.rotate_secret";
+pub const ADMIN_INTEGRATIONS_EVENTS: &str = "admin.integrations.events";
+pub const ADMIN_COMPLIANCE_READ: &str = "admin.compliance.read";
+pub const ADMIN_COMPLIANCE_WRITE: &str = "admin.compliance.write";
+pub const ADMIN_COMPLIANCE_EXPORT: &str = "admin.compliance.export";
+pub const ADMIN_COMPLIANCE_RESTRICTED: &str = "admin.compliance.restricted";
+pub const ADMIN_AUDIT_READ: &str = "admin.audit.read";
+pub const ADMIN_AUDIT_EXPORT: &str = "admin.audit.export";
+pub const ADMIN_AUDIT_RESTRICTED: &str = "admin.audit.restricted";
+pub const ADMIN_SEARCH_QUALITY_READ: &str = "admin.search_quality.read";
+pub const ADMIN_SEARCH_QUALITY_WRITE: &str = "admin.search_quality.write";
+pub const ADMIN_SEARCH_QUALITY_REINDEX: &str = "admin.search_quality.reindex";
+pub const ADMIN_SEARCH_QUALITY_EXPORT: &str = "admin.search_quality.export";
+pub const ADMIN_SEARCH_QUALITY_RESTRICTED: &str = "admin.search_quality.restricted";
 pub const SABERTECH_ADMIN: &str = "sabertech.admin";
 pub const SABERTECH_ADMIN_ACCESS: &str = "sabertech.admin.access";
 pub const SABERTECH_LEADS_READ: &str = "sabertech.leads.read";
@@ -137,6 +161,25 @@ mod tests {
             ADMIN_FOUNDATION_WRITE,
             ADMIN_FOUNDATION_EXPORT,
             ADMIN_FOUNDATION_ADMIN,
+            ADMIN_SETTINGS_READ,
+            ADMIN_SETTINGS_WRITE,
+            ADMIN_INTEGRATIONS_READ,
+            ADMIN_INTEGRATIONS_WRITE,
+            ADMIN_INTEGRATIONS_TEST,
+            ADMIN_INTEGRATIONS_ROTATE_SECRET,
+            ADMIN_INTEGRATIONS_EVENTS,
+            ADMIN_COMPLIANCE_READ,
+            ADMIN_COMPLIANCE_WRITE,
+            ADMIN_COMPLIANCE_EXPORT,
+            ADMIN_COMPLIANCE_RESTRICTED,
+            ADMIN_AUDIT_READ,
+            ADMIN_AUDIT_EXPORT,
+            ADMIN_AUDIT_RESTRICTED,
+            ADMIN_SEARCH_QUALITY_READ,
+            ADMIN_SEARCH_QUALITY_WRITE,
+            ADMIN_SEARCH_QUALITY_REINDEX,
+            ADMIN_SEARCH_QUALITY_EXPORT,
+            ADMIN_SEARCH_QUALITY_RESTRICTED,
             "finance.v1",
             "admin.v1",
             "finance_admin_foundation_contract",
@@ -172,6 +215,11 @@ mod tests {
             FINANCE_IFTA_CLOSE,
             FINANCE_IFTA_EXPORT,
             FINANCE_IFTA_RESTRICTED,
+            FINANCE_FUEL_READ,
+            FINANCE_FUEL_WRITE,
+            FINANCE_FUEL_IMPORT,
+            FINANCE_FUEL_EXPORT,
+            FINANCE_FUEL_RESTRICTED,
         ] {
             assert!(
                 source.contains(required),

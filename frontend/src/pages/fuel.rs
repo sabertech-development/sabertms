@@ -1,13 +1,69 @@
 use crate::page_frame::{FeaturePage, PageSpec};
 use leptos::*;
 
-const TABS: &[&str] = &["Purchases", "Imports", "Exceptions", "Exports"];
-const COLUMNS: &[&str] = &[
-    "Purchase", "Unit", "Date", "State", "Gallons", "Amount", "Status",
+const TABS: &[&str] = &[
+    "Transactions",
+    "Import Validation",
+    "Unmatched",
+    "Duplicates",
+    "IFTA Ready",
+    "Exports",
 ];
-const INSPECTOR: &[&str] = &["Purchase", "Unit", "Receipt", "Jurisdiction", "Audit"];
+const COLUMNS: &[&str] = &[
+    "Transaction",
+    "Unit",
+    "Driver",
+    "Load",
+    "Jurisdiction",
+    "Gallons",
+    "Amount",
+    "Status",
+];
+const INSPECTOR: &[&str] = &[
+    "Transaction",
+    "Fuel Card",
+    "Receipt",
+    "Unit Match",
+    "Driver",
+    "Load Match",
+    "IFTA Handoff",
+    "Corrections",
+    "Blockers",
+];
+const PRIMARY_ACTION: &str = "Import";
 
 #[component]
 pub fn FuelPage() -> impl IntoView {
-    view! { <FeaturePage spec=PageSpec { title: "Fuel", eyebrow: "Finance", primary_action: "Import", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
+    view! { <FeaturePage spec=PageSpec { title: "Fuel", eyebrow: "Finance", primary_action: PRIMARY_ACTION, tabs: TABS, columns: COLUMNS, inspector: INSPECTOR, read_api_route: Some("/api/finance/fuel") }/> }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuel_workspace_surfaces_import_matching_and_ifta_controls() {
+        for required in [
+            "Transactions",
+            "Import Validation",
+            "Unmatched",
+            "Duplicates",
+            "IFTA Ready",
+            "Fuel Card",
+            "Unit Match",
+            "Load Match",
+            "IFTA Handoff",
+            "Corrections",
+            "Blockers",
+            "Import",
+        ] {
+            assert!(
+                TABS.contains(&required)
+                    || COLUMNS.contains(&required)
+                    || INSPECTOR.contains(&required)
+                    || PRIMARY_ACTION == required,
+                "missing Fuel UI control {required}"
+            );
+        }
+    }
 }

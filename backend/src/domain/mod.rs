@@ -20,6 +20,7 @@ pub mod loads;
 pub mod locations;
 pub mod rates;
 pub mod reporting;
+pub mod search_quality;
 pub mod settings;
 pub mod tasks;
 pub mod tracking;

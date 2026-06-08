@@ -28,7 +28,7 @@ const INSPECTOR: &[&str] = &[
 
 #[component]
 pub fn ReportingPage() -> impl IntoView {
-    view! { <FeaturePage spec=PageSpec { title: "Reporting", eyebrow: "Finance", primary_action: "Run Report", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
+    view! { <FeaturePage spec=PageSpec { title: "Reporting", eyebrow: "Finance", primary_action: "Run Report", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR, read_api_route: Some("/api/finance/reports") }/> }
 }
 
 #[cfg(test)]

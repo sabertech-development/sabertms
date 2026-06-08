@@ -33,7 +33,7 @@ const PRIMARY_ACTION: &str = "Recalculate";
 
 #[component]
 pub fn IftaPage() -> impl IntoView {
-    view! { <FeaturePage spec=PageSpec { title: "IFTA", eyebrow: "Finance", primary_action: PRIMARY_ACTION, tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
+    view! { <FeaturePage spec=PageSpec { title: "IFTA", eyebrow: "Finance", primary_action: PRIMARY_ACTION, tabs: TABS, columns: COLUMNS, inspector: INSPECTOR, read_api_route: Some("/api/finance/ifta") }/> }
 }
 
 #[cfg(test)]

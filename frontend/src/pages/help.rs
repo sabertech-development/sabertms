@@ -7,5 +7,5 @@ const INSPECTOR: &[&str] = &["Item", "Type", "Status", "Notes"];
 
 #[component]
 pub fn HelpPage() -> impl IntoView {
-    view! { <FeaturePage spec=PageSpec { title: "Help", eyebrow: "Support", primary_action: "New Request", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
+    view! { <FeaturePage spec=PageSpec { title: "Help", eyebrow: "Support", primary_action: "New Request", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR, read_api_route: None }/> }
 }

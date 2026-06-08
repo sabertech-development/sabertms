@@ -2,23 +2,32 @@ use axum::{routing::get, Router};
 
 use crate::{
     api::{
+        admin_audit::admin_audit_routes, admin_compliance::admin_compliance_routes,
+        admin_integrations::admin_integrations_routes,
+        admin_search_quality::admin_search_quality_routes, admin_settings::admin_settings_routes,
         assets::asset_routes, auth::auth_routes, carriers::carrier_routes,
         contacts::contact_routes, customers::customer_routes, dashboard::dashboard_routes,
         document_templates::document_template_routes, documents::document_routes,
         finance_accounting::finance_accounting_routes,
         finance_carrier_payments::finance_carrier_payment_routes,
-        finance_factoring::finance_factoring_routes, finance_ifta::finance_ifta_routes,
-        finance_rates::finance_rate_routes, finance_reports::finance_report_routes,
-        invoices::invoice_routes, loadboard::loadboard_routes, locations::location_routes,
-        ltl_orders::ltl_order_routes, messages::message_routes, operations::operations_routes,
-        places::place_routes, recent_searches::recent_search_routes,
-        saber_admin::saber_admin_routes, search::search_routes, search_alerts::search_alert_routes,
+        finance_factoring::finance_factoring_routes, finance_fuel::finance_fuel_routes,
+        finance_ifta::finance_ifta_routes, finance_rates::finance_rate_routes,
+        finance_reports::finance_report_routes, invoices::invoice_routes,
+        loadboard::loadboard_routes, locations::location_routes, ltl_orders::ltl_order_routes,
+        messages::message_routes, operations::operations_routes, places::place_routes,
+        recent_searches::recent_search_routes, saber_admin::saber_admin_routes,
+        search::search_routes, search_alerts::search_alert_routes,
         search_quality::search_quality_routes, search_views::search_view_routes,
         shippers::shipper_routes, tasks::task_routes,
     },
     state::AppState,
 };
 
+pub mod admin_audit;
+pub mod admin_compliance;
+pub mod admin_integrations;
+pub mod admin_search_quality;
+pub mod admin_settings;
 pub mod assets;
 pub mod auth;
 pub mod carriers;
@@ -32,6 +41,7 @@ pub mod finance_accounting;
 pub mod finance_admin_foundation;
 pub mod finance_carrier_payments;
 pub mod finance_factoring;
+pub mod finance_fuel;
 pub mod finance_ifta;
 pub mod finance_rates;
 pub mod finance_reports;
@@ -70,6 +80,11 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
         .nest("/operations", operations_routes())
         .nest("/places", place_routes())
         .nest("/saber-admin", saber_admin_routes())
+        .nest("/admin/audit", admin_audit_routes())
+        .nest("/admin/compliance", admin_compliance_routes())
+        .nest("/admin/integrations", admin_integrations_routes())
+        .nest("/admin/search-quality", admin_search_quality_routes())
+        .nest("/admin/settings", admin_settings_routes())
         .nest("/tasks", task_routes())
         .nest("/accounting/invoices", invoice_routes())
         .nest("/finance/accounting", finance_accounting_routes())
@@ -78,6 +93,7 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
             finance_carrier_payment_routes(),
         )
         .nest("/finance/factoring", finance_factoring_routes())
+        .nest("/finance/fuel", finance_fuel_routes())
         .nest("/finance/ifta", finance_ifta_routes())
         .nest("/finance/rates", finance_rate_routes())
         .nest("/finance/reports", finance_report_routes())
@@ -409,6 +425,158 @@ mod route_integration_tests {
             (
                 Method::GET,
                 format!("/api/finance/ifta/periods/{id}/export"),
+                None,
+            ),
+            (Method::GET, "/api/finance/fuel".to_string(), None),
+            (Method::GET, format!("/api/finance/fuel/{id}"), None),
+            (
+                Method::POST,
+                "/api/finance/fuel/import/validate".to_string(),
+                Some(r#"{"csv":"transaction_id,unit,gallons,jurisdiction\nTXN-1,TRK-1,42.5,TX"}"#),
+            ),
+            (
+                Method::POST,
+                "/api/finance/fuel/import".to_string(),
+                Some(
+                    r#"{"csv":"transaction_id,unit,gallons,jurisdiction\nTXN-1,TRK-1,42.5,TX","validation_token":"fuel-token"}"#,
+                ),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/finance/fuel/{id}"),
+                Some(
+                    r#"{"transaction_number":"TXN-1","unit_number":"TRK-1","gallons":"42.5","jurisdiction":"TX","receipt_attached":true,"reason":"Matched receipt"}"#,
+                ),
+            ),
+            (Method::GET, "/api/finance/fuel/export".to_string(), None),
+            (Method::GET, "/api/admin/settings".to_string(), None),
+            (
+                Method::PATCH,
+                "/api/admin/settings".to_string(),
+                Some(
+                    r#"{"section":"timezones","values":{"default_timezone":"America/Chicago"},"reason":"Align company operations"}"#,
+                ),
+            ),
+            (Method::GET, "/api/admin/settings/audit".to_string(), None),
+            (
+                Method::GET,
+                "/api/admin/settings/company-profile".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/admin/settings/business-rules".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/admin/settings/numbering".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/admin/settings/timezones".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/admin/settings/document-defaults".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/admin/settings/notification-preferences".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/admin/settings/feature-flags".to_string(),
+                None,
+            ),
+            (Method::GET, "/api/admin/integrations".to_string(), None),
+            (Method::GET, format!("/api/admin/integrations/{id}"), None),
+            (
+                Method::PATCH,
+                format!("/api/admin/integrations/{id}"),
+                Some(
+                    r#"{"provider":"stloads","display_name":"STLoads","enabled":true,"health_status":"healthy","config":{"endpoint":"https://portal.stloads.com"},"reason":"Enable configured provider"}"#,
+                ),
+            ),
+            (
+                Method::POST,
+                format!("/api/admin/integrations/{id}/test"),
+                Some(r#"{"reason":"Validate connection"}"#),
+            ),
+            (
+                Method::POST,
+                format!("/api/admin/integrations/{id}/rotate-secret"),
+                Some(r#"{"reason":"Scheduled credential rotation"}"#),
+            ),
+            (
+                Method::GET,
+                format!("/api/admin/integrations/{id}/events"),
+                None,
+            ),
+            (Method::GET, "/api/admin/compliance".to_string(), None),
+            (
+                Method::GET,
+                "/api/admin/compliance/policies".to_string(),
+                None,
+            ),
+            (
+                Method::PATCH,
+                format!("/api/admin/compliance/policies/{id}"),
+                Some(
+                    r#"{"policy_type":"retention","retention_days":365,"values":{"document_policy":"retain"},"reason":"Annual policy review"}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                "/api/admin/compliance/evidence".to_string(),
+                None,
+            ),
+            (
+                Method::POST,
+                "/api/admin/compliance/evidence/export".to_string(),
+                Some(r#"{}"#),
+            ),
+            (Method::GET, "/api/admin/compliance/holds".to_string(), None),
+            (Method::GET, "/api/admin/audit".to_string(), None),
+            (Method::GET, format!("/api/admin/audit/{id}"), None),
+            (
+                Method::POST,
+                "/api/admin/audit/export".to_string(),
+                Some(r#"{}"#),
+            ),
+            (
+                Method::GET,
+                "/api/admin/audit/subjects/load/SBR-1".to_string(),
+                None,
+            ),
+            (Method::GET, "/api/admin/search-quality".to_string(), None),
+            (
+                Method::GET,
+                "/api/admin/search-quality/issues".to_string(),
+                None,
+            ),
+            (
+                Method::PATCH,
+                format!("/api/admin/search-quality/issues/{id}"),
+                Some(r#"{"status":"acknowledged","reason":"Review started"}"#),
+            ),
+            (
+                Method::POST,
+                "/api/admin/search-quality/reindex-runs".to_string(),
+                Some(r#"{"scope":"loads","reason":"Refresh stale load index","dry_run":true}"#),
+            ),
+            (
+                Method::GET,
+                format!("/api/admin/search-quality/reindex-runs/{id}"),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/admin/search-quality/export".to_string(),
                 None,
             ),
             (Method::GET, "/api/finance/reports".to_string(), None),

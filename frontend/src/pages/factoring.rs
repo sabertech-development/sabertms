@@ -33,7 +33,7 @@ const INSPECTOR: &[&str] = &[
 
 #[component]
 pub fn FactoringPage() -> impl IntoView {
-    view! { <FeaturePage spec=PageSpec { title: "Factoring", eyebrow: "Finance", primary_action: "Create Batch", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
+    view! { <FeaturePage spec=PageSpec { title: "Factoring", eyebrow: "Finance", primary_action: "Create Batch", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR, read_api_route: Some("/api/finance/factoring") }/> }
 }
 
 #[cfg(test)]

@@ -33,7 +33,7 @@ struct ContactDetail {
 
 #[component]
 pub fn ContactLogPage() -> impl IntoView {
-    view! { <FeaturePage spec=PageSpec { title: "Contact Log", eyebrow: "Support", primary_action: "Log Contact", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
+    view! { <FeaturePage spec=PageSpec { title: "Contact Log", eyebrow: "Support", primary_action: "Log Contact", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR, read_api_route: None }/> }
 }
 
 #[component]

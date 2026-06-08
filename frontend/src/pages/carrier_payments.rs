@@ -34,7 +34,7 @@ const PRIMARY_ACTION: &str = "Create Run";
 
 #[component]
 pub fn CarrierPaymentsPage() -> impl IntoView {
-    view! { <FeaturePage spec=PageSpec { title: "Carrier Payments", eyebrow: "Finance", primary_action: PRIMARY_ACTION, tabs: TABS, columns: COLUMNS, inspector: INSPECTOR }/> }
+    view! { <FeaturePage spec=PageSpec { title: "Carrier Payments", eyebrow: "Finance", primary_action: PRIMARY_ACTION, tabs: TABS, columns: COLUMNS, inspector: INSPECTOR, read_api_route: Some("/api/finance/carrier-payments") }/> }
 }
 
 #[cfg(test)]

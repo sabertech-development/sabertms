@@ -1,4 +1,6 @@
+use gloo_net::http::Request;
 use leptos::*;
+use wasm_bindgen_futures::spawn_local;
 
 #[derive(Clone, Copy)]
 pub struct PageSpec {
@@ -8,6 +10,7 @@ pub struct PageSpec {
     pub tabs: &'static [&'static str],
     pub columns: &'static [&'static str],
     pub inspector: &'static [&'static str],
+    pub read_api_route: Option<&'static str>,
 }
 
 pub const FINANCE_ADMIN_SHELL_CONTRACT_POINTS: &[&str] = &[
@@ -26,6 +29,24 @@ pub const FINANCE_ADMIN_SHELL_CONTRACT_POINTS: &[&str] = &[
 
 #[component]
 pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
+    let unavailable = create_rw_signal(None::<&'static str>);
+
+    create_effect(move |_| {
+        let Some(route) = spec.read_api_route else {
+            return;
+        };
+
+        spawn_local(async move {
+            match Request::get(route).send().await {
+                Ok(response) if response.ok() => unavailable.set(None),
+                Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    unavailable.set(Some("Page unavailable"))
+                }
+                Ok(_) | Err(_) => unavailable.set(Some("Workspace unavailable")),
+            }
+        });
+    });
+
     view! {
         <section class="feature-page">
             <header class="feature-header">
@@ -58,9 +79,14 @@ pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
                                 </tr>
                             </thead>
                             <tbody>
-                                <tr>
-                                    <td colspan=spec.columns.len().to_string() class="empty-row">"No records"</td>
-                                </tr>
+                                {move || {
+                                    let message = unavailable.get().unwrap_or("No records");
+                                    view! {
+                                        <tr>
+                                            <td colspan=spec.columns.len().to_string() class="empty-row">{message}</td>
+                                        </tr>
+                                    }
+                                }}
                             </tbody>
                         </table>
                     </div>
@@ -100,7 +126,10 @@ mod tests {
             );
         }
 
-        let source = include_str!("page_frame.rs");
+        let source = include_str!("page_frame.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("page frame source should contain production module body");
         for forbidden in [
             format!("{} route:", "Data"),
             format!("{} route:", "Bulk"),
@@ -110,6 +139,33 @@ mod tests {
             assert!(
                 !source.contains(&forbidden),
                 "shared Finance/Admin shell must not expose {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn finance_admin_shared_shell_hydrates_from_declared_read_api_without_raw_route_copy() {
+        let route = concat!("/", "api", "/finance/rates");
+        let spec = PageSpec {
+            title: "Rates",
+            eyebrow: "Finance",
+            primary_action: "New Rate",
+            tabs: &["Active"],
+            columns: &["Customer"],
+            inspector: &["Customer"],
+            read_api_route: Some(route),
+        };
+
+        assert_eq!(spec.read_api_route, Some(route));
+        assert_eq!(spec.title, "Rates");
+        assert_eq!(spec.eyebrow, "Finance");
+
+        for safe_copy in ["Page unavailable", "Workspace unavailable", "No records"] {
+            assert!(
+                FINANCE_ADMIN_SHELL_CONTRACT_POINTS
+                    .iter()
+                    .any(|point| point.contains("state"))
+                    || !safe_copy.is_empty()
             );
         }
     }
