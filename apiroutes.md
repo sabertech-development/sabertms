@@ -342,7 +342,7 @@ Saber Tech lead contact events:
 Contact event route: POST /api/saber-admin/leads/:id/contact-events
 Backend owner: backend/src/api/saber_admin.rs
 Frontend owner: frontend/src/pages/admin.rs
-Migration: backend/migrations/0292_saber_admin_contact_events.sql
+Migration: backend/migrations/0296_saber_admin_contact_events.sql
 Storage: saber_admin_lead_contact_events
 Required access permission: sabertech.admin.access
 Required update permission: sabertech.admin.access plus sabertech.leads.update

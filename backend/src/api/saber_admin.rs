@@ -2444,7 +2444,7 @@ mod tests {
     #[test]
     fn saber_admin_contact_event_sql_is_append_only_ordered_and_audited() {
         assert!(
-            include_str!("../../migrations/0292_saber_admin_contact_events.sql")
+            include_str!("../../migrations/0296_saber_admin_contact_events.sql")
                 .contains("create table if not exists saber_admin_lead_contact_events")
         );
         assert!(LEAD_CONTACT_EVENTS_SQL.contains("from saber_admin_lead_contact_events"));
