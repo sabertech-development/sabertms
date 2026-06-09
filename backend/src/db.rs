@@ -458,6 +458,7 @@ mod tests {
 
         assert!(permission_migration.contains("'sabertech_admin'"));
         assert!(permission_migration.contains("sabertech.admin.access"));
+        assert!(permission_migration.contains("sabertech.audit.read"));
         assert!(permission_migration.contains("sabertech.leads.read"));
         assert!(permission_migration.contains("where users.email = 'admin'"));
         assert!(permission_migration.contains("'saber tech internal'"));

@@ -76,6 +76,7 @@ pub const ADMIN_SEARCH_QUALITY_EXPORT: &str = "admin.search_quality.export";
 pub const ADMIN_SEARCH_QUALITY_RESTRICTED: &str = "admin.search_quality.restricted";
 pub const SABERTECH_ADMIN: &str = "sabertech.admin";
 pub const SABERTECH_ADMIN_ACCESS: &str = "sabertech.admin.access";
+pub const SABERTECH_AUDIT_READ: &str = "sabertech.audit.read";
 pub const SABERTECH_LEADS_READ: &str = "sabertech.leads.read";
 pub const SABERTECH_LEADS_UPDATE: &str = "sabertech.leads.update";
 pub const SABERTECH_LEADS_EXPORT: &str = "sabertech.leads.export";

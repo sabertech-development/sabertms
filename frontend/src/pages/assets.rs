@@ -92,6 +92,19 @@ const ASSIGNMENT_HISTORY_COLUMNS: &[&str] = &[
 const ASSET_INSPECTOR_SECTIONS: &[&str] = &[
     "Profile",
     "Availability",
+    "Hierarchy",
+    "Yard",
+    "Reservations",
+    "Compatibility",
+    "Damage",
+    "Incidents",
+    "Fuel/Energy",
+    "Reefer Controls",
+    "Reefer Temperature",
+    "Reefer Alarms",
+    "Reefer Calibration",
+    "Tire Components",
+    "Brake Components",
     "Assignments",
     "Maintenance",
     "Compliance",
@@ -219,6 +232,36 @@ struct AssetDetailResponse {
     profile: AssetProfileRecord,
     availability: AssetDetailAvailability,
     #[serde(default, deserialize_with = "empty_vec_on_null")]
+    hierarchy: Vec<AssetHierarchyRelationshipRecord>,
+    #[serde(default)]
+    yard_state: Option<AssetYardStateRecord>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    reservations: Vec<AssetReservationRecord>,
+    #[serde(default)]
+    compatibility_rules: Option<AssetCompatibilityRuleRecord>,
+    #[serde(default)]
+    compatibility_decision: AssetCompatibilityDecision,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    damage_reports: Vec<AssetDamageReportRecord>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    incidents: Vec<AssetIncidentRecord>,
+    #[serde(default)]
+    incidents_sensitive_restricted: bool,
+    #[serde(default)]
+    fuel_energy: AssetFuelEnergyResponse,
+    #[serde(default)]
+    reefer_controls: Option<AssetReeferControlView>,
+    #[serde(default)]
+    reefer_temperature_history: AssetReeferTemperatureHistoryResponse,
+    #[serde(default)]
+    reefer_alarm_history: AssetReeferAlarmHistoryResponse,
+    #[serde(default)]
+    reefer_calibration: Option<AssetReeferCalibrationView>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    tire_components: Vec<AssetTireComponentView>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    brake_components: Vec<AssetBrakeComponentView>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
     assignments: Vec<AssetAssignmentRow>,
     #[serde(default)]
     maintenance: Option<AssetMaintenanceSummaryRow>,
@@ -246,6 +289,140 @@ struct AssetDetailResponse {
     audit_summary: AssetDetailAuditSummary,
     #[serde(default)]
     section_limits: AssetDetailSectionLimits,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetCompatibilityRuleRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    customer_requirements: Option<String>,
+    #[serde(default)]
+    commodity_requirements: Option<String>,
+    #[serde(default)]
+    lane_requirements: Option<String>,
+    #[serde(default)]
+    equipment_requirements: Option<String>,
+    #[serde(default)]
+    carrier_requirements: Option<String>,
+    #[serde(default)]
+    compliance_requirements: Option<String>,
+    #[serde(default)]
+    capability_requirements: Option<String>,
+    #[serde(default)]
+    temperature_min_f: Option<i32>,
+    #[serde(default)]
+    temperature_max_f: Option<i32>,
+    #[serde(default)]
+    override_allowed: bool,
+    #[serde(default)]
+    override_requires_reason: bool,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetCompatibilityDecision {
+    #[serde(default)]
+    compatible: bool,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    blockers: Vec<String>,
+    #[serde(default)]
+    override_allowed: bool,
+    #[serde(default)]
+    override_requires_reason: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetDamageReportRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    severity: String,
+    #[serde(default)]
+    damage_location: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    photo_refs: Option<String>,
+    #[serde(default)]
+    reporter: String,
+    #[serde(default)]
+    reported_at: String,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    repair_required: bool,
+    #[serde(default)]
+    maintenance_issue_id: Option<String>,
+    #[serde(default)]
+    claim_id: Option<String>,
+    #[serde(default)]
+    document_ids: Option<String>,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    dispatch_blocking: bool,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetIncidentRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    incident_type: String,
+    #[serde(default)]
+    accident_date: String,
+    #[serde(default)]
+    location: String,
+    #[serde(default)]
+    driver: Option<String>,
+    #[serde(default)]
+    load_id: Option<String>,
+    #[serde(default)]
+    police_report_number: Option<String>,
+    #[serde(default)]
+    severity: String,
+    #[serde(default)]
+    injuries: Option<String>,
+    #[serde(default)]
+    tow_state: String,
+    #[serde(default)]
+    claim_id: Option<String>,
+    #[serde(default)]
+    resolution: Option<String>,
+    #[serde(default)]
+    document_ids: Option<String>,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    sensitive_restricted: bool,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    updated_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -387,6 +564,99 @@ struct AssetProfileRecord {
     risk_flags: Option<String>,
     #[serde(default)]
     setup_blockers: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
+    active_reservation_count: Option<i32>,
+    #[serde(default)]
+    next_reservation_start: Option<String>,
+    #[serde(default)]
+    reservation_state: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetHierarchyRelationshipRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    related_asset_id: String,
+    #[serde(default)]
+    related_unit_number: String,
+    #[serde(default)]
+    related_asset_type: Option<String>,
+    #[serde(default)]
+    related_status: Option<String>,
+    #[serde(default)]
+    relationship_type: String,
+    #[serde(default)]
+    relationship_label: Option<String>,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetYardStateRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    yard: String,
+    #[serde(default)]
+    parking_spot: Option<String>,
+    #[serde(default)]
+    checked_in_at: Option<String>,
+    #[serde(default)]
+    checked_out_at: Option<String>,
+    #[serde(default)]
+    move_status: String,
+    #[serde(default)]
+    yard_notes: Option<String>,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetReservationRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    reserved_for_type: String,
+    #[serde(default)]
+    reserved_for_id: Option<String>,
+    #[serde(default)]
+    reserved_for_label: Option<String>,
+    #[serde(default)]
+    starts_at: String,
+    #[serde(default)]
+    ends_at: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
     #[serde(default)]
     updated_at: Option<String>,
 }
@@ -760,6 +1030,367 @@ struct AssetUtilizationSummaryView {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[allow(dead_code)]
+struct AssetFuelEnergyResponse {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    summary: AssetFuelEnergySummary,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    events: Vec<AssetFuelEnergyEvent>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetFuelEnergySummary {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    latest_fuel_level_percent: Option<f64>,
+    #[serde(default)]
+    latest_fuel_level_at: Option<String>,
+    #[serde(default)]
+    event_count: i64,
+    #[serde(default)]
+    fuel_purchase_count: i64,
+    #[serde(default)]
+    energy_charge_count: i64,
+    #[serde(default)]
+    total_gallons: f64,
+    #[serde(default)]
+    total_kwh: f64,
+    #[serde(default)]
+    total_cost_amount: Option<f64>,
+    #[serde(default)]
+    currency: Option<String>,
+    #[serde(default)]
+    costs_restricted: bool,
+    #[serde(default)]
+    fuel_efficiency_mpg: Option<f64>,
+    #[serde(default)]
+    energy_efficiency_miles_per_kwh: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetFuelEnergyEvent {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    event_type: String,
+    #[serde(default)]
+    occurred_at: String,
+    #[serde(default)]
+    fuel_level_percent: Option<f64>,
+    #[serde(default)]
+    gallons: Option<f64>,
+    #[serde(default)]
+    kwh: Option<f64>,
+    #[serde(default)]
+    odometer_miles: Option<i64>,
+    #[serde(default)]
+    driver_id: Option<String>,
+    #[serde(default)]
+    driver_name: Option<String>,
+    #[serde(default)]
+    load_id: Option<String>,
+    #[serde(default)]
+    invoice_id: Option<String>,
+    #[serde(default)]
+    fuel_card_reference: Option<String>,
+    #[serde(default)]
+    vendor: Option<String>,
+    #[serde(default)]
+    location: Option<String>,
+    #[serde(default)]
+    cost_amount: Option<f64>,
+    #[serde(default)]
+    currency: Option<String>,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    costs_restricted: bool,
+    #[serde(default)]
+    load_route: Option<String>,
+    #[serde(default)]
+    invoice_route: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetReeferControlView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    setpoint_f: Option<f64>,
+    #[serde(default)]
+    operating_mode: String,
+    #[serde(default)]
+    fuel_state: String,
+    #[serde(default)]
+    alarm_state: String,
+    #[serde(default)]
+    temperature_min_f: Option<f64>,
+    #[serde(default)]
+    temperature_max_f: Option<f64>,
+    #[serde(default)]
+    command_available: bool,
+    #[serde(default)]
+    remote_commands_enabled: bool,
+    #[serde(default)]
+    remote_commands_restricted: bool,
+    #[serde(default)]
+    provider_key: Option<String>,
+    #[serde(default)]
+    last_command: Option<String>,
+    #[serde(default)]
+    last_command_status: Option<String>,
+    #[serde(default)]
+    last_command_error_code: Option<String>,
+    #[serde(default)]
+    last_command_at: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetReeferTemperatureHistoryResponse {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    readings: Vec<AssetReeferTemperatureReadingView>,
+    #[serde(default)]
+    exception_count: i64,
+    #[serde(default)]
+    latest_state_label: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetReeferTemperatureReadingView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    temperature_f: f64,
+    #[serde(default)]
+    setpoint_f: Option<f64>,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    recorded_at: String,
+    #[serde(default)]
+    probe: String,
+    #[serde(default)]
+    alarm_state: String,
+    #[serde(default)]
+    state_label: String,
+    #[serde(default)]
+    tracking_event_id: Option<String>,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    tracking_route: Option<String>,
+    #[serde(default)]
+    tasks_route: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetReeferAlarmHistoryResponse {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    alarms: Vec<AssetReeferAlarmView>,
+    #[serde(default)]
+    unresolved_critical_count: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetReeferAlarmView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    alarm_code: String,
+    #[serde(default)]
+    severity: String,
+    #[serde(default)]
+    severity_label: String,
+    #[serde(default)]
+    occurred_at: String,
+    #[serde(default)]
+    cleared: bool,
+    #[serde(default)]
+    cleared_by: Option<String>,
+    #[serde(default)]
+    cleared_at: Option<String>,
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    maintenance_issue_id: Option<String>,
+    #[serde(default)]
+    tasks_route: Option<String>,
+    #[serde(default)]
+    maintenance_route: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetReeferCalibrationView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    calibration_date: String,
+    #[serde(default)]
+    expires_at: String,
+    #[serde(default)]
+    certificate_document_id: String,
+    #[serde(default)]
+    certificate_document_route: String,
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    result: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    status_label: String,
+    #[serde(default)]
+    compliance_hold_required: bool,
+    #[serde(default)]
+    compliance_hold_applied: bool,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetTireComponentView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    tire_position: String,
+    #[serde(default)]
+    serial_number: String,
+    #[serde(default)]
+    installed_at: String,
+    #[serde(default)]
+    tread_depth_32nds: f64,
+    #[serde(default)]
+    pressure_psi: Option<f64>,
+    #[serde(default)]
+    inspected_at: String,
+    #[serde(default)]
+    replacement_state: String,
+    #[serde(default)]
+    defect_state: String,
+    #[serde(default)]
+    maintenance_issue_id: Option<String>,
+    #[serde(default)]
+    maintenance_issue_route: Option<String>,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    status_label: String,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetBrakeComponentView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    brake_position: String,
+    #[serde(default)]
+    inspected_at: String,
+    #[serde(default)]
+    component_state: String,
+    #[serde(default)]
+    defect_state: String,
+    #[serde(default)]
+    repaired_at: Option<String>,
+    #[serde(default)]
+    next_due_at: String,
+    #[serde(default)]
+    inspection_document_id: String,
+    #[serde(default)]
+    inspection_document_route: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    status_label: String,
+    #[serde(default)]
+    maintenance_hold_required: bool,
+    #[serde(default)]
+    maintenance_hold_applied: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
 struct AssetLoadHistoryResponse {
     #[serde(default)]
     asset_id: String,
@@ -1087,7 +1718,7 @@ struct AssetSessionUser {
     permissions: Vec<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 struct AssetRow {
     id: String,
     unit_number: String,
@@ -1179,6 +1810,12 @@ struct AssetRow {
     ownership_notes: Option<String>,
     #[serde(default)]
     ownership_cost: Option<String>,
+    #[serde(default)]
+    active_reservation_count: Option<i32>,
+    #[serde(default)]
+    next_reservation_start: Option<String>,
+    #[serde(default)]
+    reservation_state: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1346,6 +1983,9 @@ pub fn AssetsPage() -> impl IntoView {
 
     view! {
         <section class="feature-page">
+            <p class="asset-browser-support-notice" role="status">
+                "Use a current supported browser for Assets. This browser cannot safely run the Assets workspace."
+            </p>
             <div class="feature-heading">
                 <div>
                     <p class="eyebrow">"Network"</p>
@@ -1703,11 +2343,11 @@ pub fn AssetsPage() -> impl IntoView {
                                 </button>
                             </div>
                         </div>
-                        <div class="table-scroll">
-                            <table class="data-table">
+                        <div class="table-scroll" tabindex="0" aria-label="Assets table scroll area">
+                            <table class="data-table" role="grid" aria-label="Assets directory">
                                 <thead>
                                     <tr>
-                                        {COLUMNS.iter().map(|column| view! { <th>{*column}</th> }).collect_view()}
+                                        {COLUMNS.iter().map(|column| view! { <th scope="col">{*column}</th> }).collect_view()}
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -1739,6 +2379,7 @@ pub fn AssetsPage() -> impl IntoView {
                                     <form
                                         class="asset-create-form"
                                         data-route=asset_create_route()
+                                        aria-describedby="asset-create-feedback"
                                         on:submit={
                                             let create_draft = create_draft;
                                             let create_feedback = create_feedback;
@@ -1808,9 +2449,11 @@ pub fn AssetsPage() -> impl IntoView {
                                     >
                                         <label>
                                             <span>"Unit"</span>
-                                            <input
-                                                required=true
-                                                prop:value=move || create_draft.get().unit_number
+                                                <input
+                                                    aria-describedby="asset-create-feedback"
+                                                    aria-invalid=move || asset_create_validation_error(&create_draft.get()).is_some().to_string()
+                                                    required=true
+                                                    prop:value=move || create_draft.get().unit_number
                                                 on:input=move |event| {
                                                     create_draft.update(|draft| draft.unit_number = event_target_value(&event));
                                                 }
@@ -1819,6 +2462,8 @@ pub fn AssetsPage() -> impl IntoView {
                                         <label>
                                             <span>"Type"</span>
                                             <select
+                                                aria-describedby="asset-create-feedback"
+                                                aria-invalid=move || asset_create_validation_error(&create_draft.get()).is_some().to_string()
                                                 required=true
                                                 prop:value=move || create_draft.get().asset_type
                                                 on:change=move |event| {
@@ -1832,6 +2477,8 @@ pub fn AssetsPage() -> impl IntoView {
                                         <label>
                                             <span>"Status"</span>
                                             <select
+                                                aria-describedby="asset-create-feedback"
+                                                aria-invalid=move || asset_create_validation_error(&create_draft.get()).is_some().to_string()
                                                 required=true
                                                 prop:value=move || create_draft.get().status
                                                 on:change=move |event| {
@@ -2048,7 +2695,7 @@ pub fn AssetsPage() -> impl IntoView {
                                                 "Cancel"
                                             </button>
                                         </div>
-                                        {move || create_feedback.get().map(|message| view! { <p class="form-feedback">{message}</p> })}
+                                        {move || create_feedback.get().map(|message| view! { <p id="asset-create-feedback" class="form-feedback" role="status" aria-live="polite">{message}</p> })}
                                     </form>
                                 </div>
                             }.into_view();
@@ -2273,8 +2920,14 @@ fn asset_table_body(
                 let is_selected = selected_id.as_deref() == Some(asset.id.as_str());
                 let href = asset_selected_href(&asset);
                 let cells = asset_directory_cells(&asset);
+                let row_label = format!("Asset {}", cells[0]);
                 view! {
-                    <tr class:selected=is_selected>
+                    <tr
+                        class:selected=is_selected
+                        tabindex="0"
+                        aria-selected=is_selected.to_string()
+                        aria-label=row_label
+                    >
                         <td><a href=href>{cells[0].clone()}</a></td>
                         {cells.into_iter().skip(1).map(|cell| view! { <td>{cell}</td> }).collect_view()}
                     </tr>
@@ -2469,7 +3122,7 @@ fn asset_f64_cell(value: Option<f64>) -> String {
 
 fn asset_money_cell(value: Option<f64>) -> String {
     value
-        .map(|value| format!("{value:.2}"))
+        .map(|value| format!("${value:.2}"))
         .unwrap_or_else(|| "-".to_string())
 }
 
@@ -2738,6 +3391,45 @@ fn asset_inspector_sections(
                 "Availability" => detail
                     .map(|detail| asset_availability_rows(&detail.availability))
                     .unwrap_or_else(|| asset_availability_rows_from_asset(asset)),
+                "Hierarchy" => detail
+                    .map(asset_hierarchy_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Yard" => detail
+                    .map(asset_yard_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Reservations" => detail
+                    .map(asset_reservation_detail_rows)
+                    .unwrap_or_else(|| asset_reservation_rows_from_asset(asset, detail_state)),
+                "Compatibility" => detail
+                    .map(asset_compatibility_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Damage" => detail
+                    .map(asset_damage_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Incidents" => detail
+                    .map(asset_incident_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Fuel/Energy" => detail
+                    .map(asset_fuel_energy_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Reefer Controls" => detail
+                    .map(asset_reefer_controls_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Reefer Temperature" => detail
+                    .map(asset_reefer_temperature_history_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Reefer Alarms" => detail
+                    .map(asset_reefer_alarm_history_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Reefer Calibration" => detail
+                    .map(asset_reefer_calibration_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Tire Components" => detail
+                    .map(asset_tire_component_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Brake Components" => detail
+                    .map(asset_brake_component_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
                 "Assignments" => detail
                     .map(asset_assignment_summary_rows)
                     .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
@@ -2774,6 +3466,893 @@ fn asset_inspector_sections(
 
 fn asset_pending_detail_rows(state: &AssetShellState) -> Vec<(String, String)> {
     vec![("State".to_string(), asset_shell_state_label(state))]
+}
+
+fn asset_hierarchy_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    if detail.hierarchy.is_empty() {
+        return vec![("Linked assets".to_string(), "No linked assets".to_string())];
+    }
+
+    let mut rows = vec![(
+        "Linked assets".to_string(),
+        detail.hierarchy.len().to_string(),
+    )];
+    rows.extend(detail.hierarchy.iter().map(|relationship| {
+        let label = asset_hierarchy_relationship_label(&relationship.relationship_type);
+        let value = [
+            relationship.related_unit_number.clone(),
+            asset_cell(relationship.related_asset_type.clone()),
+            asset_cell(relationship.related_status.clone()),
+            asset_cell(relationship.relationship_label.clone()),
+        ]
+        .into_iter()
+        .filter(|part| part != "-")
+        .collect::<Vec<_>>()
+        .join(" / ");
+        (label, value)
+    }));
+    rows
+}
+
+fn asset_hierarchy_relationship_label(relationship_type: &str) -> String {
+    match relationship_type {
+        "tractor_trailer" => "Tractor-trailer".to_string(),
+        "container_chassis" => "Container-chassis".to_string(),
+        "dolly" => "Dolly".to_string(),
+        "parent_child" => "Parent-child".to_string(),
+        other => other
+            .replace('_', " ")
+            .split_whitespace()
+            .map(|word| {
+                let mut chars = word.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+fn asset_yard_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    match detail.yard_state.as_ref() {
+        Some(yard) => vec![
+            ("Yard".to_string(), asset_cell(Some(yard.yard.clone()))),
+            (
+                "Parking spot".to_string(),
+                asset_cell(yard.parking_spot.clone()),
+            ),
+            (
+                "Move status".to_string(),
+                asset_yard_move_status_label(&yard.move_status),
+            ),
+            (
+                "Checked in".to_string(),
+                asset_cell(yard.checked_in_at.clone()),
+            ),
+            (
+                "Checked out".to_string(),
+                asset_cell(yard.checked_out_at.clone()),
+            ),
+            ("Notes".to_string(), asset_cell(yard.yard_notes.clone())),
+            (
+                "Availability".to_string(),
+                asset_cell(detail.availability.status.clone()),
+            ),
+        ],
+        None => vec![("Yard state".to_string(), "No yard state".to_string())],
+    }
+}
+
+fn asset_yard_move_status_label(move_status: &str) -> String {
+    match move_status {
+        "checked_in" => "Checked in".to_string(),
+        "moving" => "Moving".to_string(),
+        "spotted" => "Spotted".to_string(),
+        "checked_out" => "Checked out".to_string(),
+        "departed" => "Departed".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn asset_reservation_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    if detail.reservations.is_empty() {
+        return vec![("Reservations".to_string(), "No reservations".to_string())];
+    }
+    let mut rows = vec![(
+        "Active reservations".to_string(),
+        detail
+            .reservations
+            .iter()
+            .filter(|reservation| matches!(reservation.status.as_str(), "active" | "held"))
+            .count()
+            .to_string(),
+    )];
+    rows.extend(detail.reservations.iter().take(5).map(|reservation| {
+        let label = asset_reservation_target_label(&reservation.reserved_for_type);
+        let target = reservation
+            .reserved_for_label
+            .clone()
+            .or_else(|| reservation.reserved_for_id.clone())
+            .unwrap_or_else(|| "Unspecified target".to_string());
+        (
+            label,
+            format!(
+                "{} / {} to {} / {}",
+                target, reservation.starts_at, reservation.ends_at, reservation.status
+            ),
+        )
+    }));
+    rows
+}
+
+fn asset_reservation_rows_from_asset(
+    asset: &AssetRow,
+    state: &AssetShellState,
+) -> Vec<(String, String)> {
+    if asset.active_reservation_count.unwrap_or_default() > 0 {
+        vec![
+            (
+                "Active reservations".to_string(),
+                asset
+                    .active_reservation_count
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+            (
+                "Next reservation".to_string(),
+                asset_cell(asset.next_reservation_start.clone()),
+            ),
+            (
+                "Reservation state".to_string(),
+                asset_cell(asset.reservation_state.clone()),
+            ),
+        ]
+    } else {
+        asset_pending_detail_rows(state)
+    }
+}
+
+fn asset_reservation_target_label(target_type: &str) -> String {
+    match target_type {
+        "load" => "Load reservation".to_string(),
+        "customer" => "Customer reservation".to_string(),
+        "driver" => "Driver reservation".to_string(),
+        "carrier" => "Carrier reservation".to_string(),
+        "maintenance" => "Maintenance reservation".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn asset_compatibility_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(rules) = detail.compatibility_rules.as_ref() else {
+        return vec![(
+            "Compatibility".to_string(),
+            "No compatibility rules".to_string(),
+        )];
+    };
+
+    let mut rows = vec![
+        (
+            "Decision".to_string(),
+            if detail.compatibility_decision.compatible {
+                "Compatible".to_string()
+            } else {
+                format!(
+                    "Blocked: {}",
+                    detail.compatibility_decision.blockers.join(", ")
+                )
+            },
+        ),
+        (
+            "Customer".to_string(),
+            asset_cell(rules.customer_requirements.clone()),
+        ),
+        (
+            "Commodity".to_string(),
+            asset_cell(rules.commodity_requirements.clone()),
+        ),
+        (
+            "Lane".to_string(),
+            asset_cell(rules.lane_requirements.clone()),
+        ),
+        (
+            "Equipment".to_string(),
+            asset_cell(rules.equipment_requirements.clone()),
+        ),
+        (
+            "Carrier".to_string(),
+            asset_cell(rules.carrier_requirements.clone()),
+        ),
+        (
+            "Compliance".to_string(),
+            asset_cell(rules.compliance_requirements.clone()),
+        ),
+        (
+            "Capability".to_string(),
+            asset_cell(rules.capability_requirements.clone()),
+        ),
+        (
+            "Override policy".to_string(),
+            asset_compatibility_override_policy(rules),
+        ),
+    ];
+    if rules.temperature_min_f.is_some() || rules.temperature_max_f.is_some() {
+        rows.push((
+            "Temperature".to_string(),
+            match (rules.temperature_min_f, rules.temperature_max_f) {
+                (Some(min), Some(max)) => format!("{min}F to {max}F"),
+                (Some(min), None) => format!("{min}F minimum"),
+                (None, Some(max)) => format!("{max}F maximum"),
+                (None, None) => "-".to_string(),
+            },
+        ));
+    }
+    rows
+}
+
+fn asset_compatibility_override_policy(rules: &AssetCompatibilityRuleRecord) -> String {
+    match (rules.override_allowed, rules.override_requires_reason) {
+        (true, true) => "Allowed with reason".to_string(),
+        (true, false) => "Allowed".to_string(),
+        (false, _) => "Not allowed".to_string(),
+    }
+}
+
+fn asset_damage_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    if detail.damage_reports.is_empty() {
+        return vec![("Damage".to_string(), "No damage reports".to_string())];
+    }
+
+    let mut rows = vec![
+        (
+            "Open reports".to_string(),
+            detail
+                .damage_reports
+                .iter()
+                .filter(|damage| {
+                    matches!(
+                        damage.status.as_str(),
+                        "open" | "in_repair" | "claim_pending"
+                    )
+                })
+                .count()
+                .to_string(),
+        ),
+        (
+            "Dispatch blockers".to_string(),
+            detail
+                .damage_reports
+                .iter()
+                .filter(|damage| damage.dispatch_blocking)
+                .count()
+                .to_string(),
+        ),
+    ];
+    rows.extend(detail.damage_reports.iter().take(5).map(|damage| {
+        let mut value = vec![
+            asset_damage_severity_label(&damage.severity),
+            asset_cell(Some(damage.damage_location.clone())),
+            asset_damage_status_label(&damage.status),
+            asset_cell(Some(damage.reporter.clone())),
+            asset_cell(Some(damage.reported_at.clone())),
+        ];
+        if damage.repair_required {
+            value.push("Repair required".to_string());
+        }
+        if damage.dispatch_blocking {
+            value.push("Dispatch hold".to_string());
+        }
+        if let Some(claim_id) = damage.claim_id.clone() {
+            value.push(format!("Claim {claim_id}"));
+        }
+        if let Some(document_ids) = damage.document_ids.clone() {
+            value.push(format!("Documents {document_ids}"));
+        }
+        (asset_damage_location_label(damage), value.join(" / "))
+    }));
+    rows
+}
+
+fn asset_damage_location_label(damage: &AssetDamageReportRecord) -> String {
+    format!(
+        "Damage {}",
+        asset_cell(Some(damage.damage_location.clone()))
+    )
+}
+
+fn asset_damage_severity_label(severity: &str) -> String {
+    match severity {
+        "minor" => "Minor".to_string(),
+        "moderate" => "Moderate".to_string(),
+        "major" => "Major".to_string(),
+        "critical" => "Critical".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn asset_damage_status_label(status: &str) -> String {
+    match status {
+        "open" => "Open".to_string(),
+        "in_repair" => "In repair".to_string(),
+        "claim_pending" => "Claim pending".to_string(),
+        "repaired" => "Repaired".to_string(),
+        "closed" => "Closed".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn asset_incident_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    if detail.incidents.is_empty() {
+        return vec![("Incidents".to_string(), "No incidents".to_string())];
+    }
+
+    let mut rows = vec![
+        (
+            "Open incidents".to_string(),
+            detail
+                .incidents
+                .iter()
+                .filter(|incident| {
+                    matches!(
+                        incident.status.as_str(),
+                        "open" | "investigating" | "claim_pending"
+                    )
+                })
+                .count()
+                .to_string(),
+        ),
+        (
+            "Sensitive details".to_string(),
+            if detail.incidents_sensitive_restricted {
+                "Restricted".to_string()
+            } else {
+                "Visible".to_string()
+            },
+        ),
+    ];
+    rows.extend(detail.incidents.iter().take(5).map(|incident| {
+        let mut value = vec![
+            asset_incident_severity_label(&incident.severity),
+            asset_cell(Some(incident.accident_date.clone())),
+            asset_incident_status_label(&incident.status),
+            asset_incident_tow_state_label(&incident.tow_state),
+        ];
+        if let Some(driver) = incident.driver.clone() {
+            value.push(format!("Driver {driver}"));
+        }
+        if let Some(load_id) = incident.load_id.clone() {
+            value.push(format!("Load {load_id}"));
+        }
+        if let Some(claim_id) = incident.claim_id.clone() {
+            value.push(format!("Claim {claim_id}"));
+        }
+        if let Some(document_ids) = incident.document_ids.clone() {
+            value.push(format!("Documents {document_ids}"));
+        }
+        if incident.sensitive_restricted {
+            value.push("Sensitive restricted".to_string());
+        } else if incident.police_report_number.is_some() || incident.injuries.is_some() {
+            value.push("Sensitive details present".to_string());
+        }
+        if let Some(resolution) = incident.resolution.clone() {
+            value.push(format!("Resolution {resolution}"));
+        }
+        (asset_incident_location_label(incident), value.join(" / "))
+    }));
+    rows
+}
+
+fn asset_incident_location_label(incident: &AssetIncidentRecord) -> String {
+    format!("Incident {}", asset_cell(Some(incident.location.clone())))
+}
+
+fn asset_incident_severity_label(severity: &str) -> String {
+    match severity {
+        "minor" => "Minor".to_string(),
+        "moderate" => "Moderate".to_string(),
+        "major" => "Major".to_string(),
+        "critical" => "Critical".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn asset_incident_status_label(status: &str) -> String {
+    match status {
+        "open" => "Open".to_string(),
+        "investigating" => "Investigating".to_string(),
+        "claim_pending" => "Claim pending".to_string(),
+        "resolved" => "Resolved".to_string(),
+        "closed" => "Closed".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn asset_incident_tow_state_label(tow_state: &str) -> String {
+    match tow_state {
+        "not_towed" => "Not towed".to_string(),
+        "tow_required" => "Tow required".to_string(),
+        "towed" => "Towed".to_string(),
+        "released" => "Released".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn asset_fuel_energy_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let fuel = &detail.fuel_energy;
+    if fuel.events.is_empty() && fuel.summary.event_count == 0 {
+        return vec![(
+            "Fuel/Energy".to_string(),
+            "No fuel or energy events".to_string(),
+        )];
+    }
+
+    let summary = &fuel.summary;
+    let mut rows = vec![
+        (
+            "Latest fuel".to_string(),
+            match (
+                summary.latest_fuel_level_percent,
+                summary.latest_fuel_level_at.clone(),
+            ) {
+                (Some(level), Some(at)) => format!("{level:.1}% / {at}"),
+                (Some(level), None) => format!("{level:.1}%"),
+                _ => "-".to_string(),
+            },
+        ),
+        (
+            "Events".to_string(),
+            format!(
+                "{} total / {} fuel / {} energy",
+                summary.event_count, summary.fuel_purchase_count, summary.energy_charge_count
+            ),
+        ),
+        (
+            "Volume".to_string(),
+            format!(
+                "{:.2} gallons / {:.2} kWh",
+                summary.total_gallons, summary.total_kwh
+            ),
+        ),
+        (
+            "Cost".to_string(),
+            if summary.costs_restricted {
+                "Restricted".to_string()
+            } else {
+                summary
+                    .total_cost_amount
+                    .map(|value| format!("${value:.2}"))
+                    .unwrap_or_else(|| "-".to_string())
+            },
+        ),
+        (
+            "Efficiency".to_string(),
+            format!(
+                "MPG {} / mi/kWh {}",
+                asset_f64_cell(summary.fuel_efficiency_mpg),
+                asset_f64_cell(summary.energy_efficiency_miles_per_kwh)
+            ),
+        ),
+    ];
+    rows.extend(fuel.events.iter().take(5).map(|event| {
+        let mut value = vec![
+            asset_cell(Some(event.occurred_at.clone())),
+            asset_f64_cell(event.fuel_level_percent)
+                .chars()
+                .chain("%".chars())
+                .collect::<String>(),
+            format!("{:.2} gal", event.gallons.unwrap_or_default()),
+            format!("{:.2} kWh", event.kwh.unwrap_or_default()),
+            asset_cell(
+                event
+                    .driver_name
+                    .clone()
+                    .or_else(|| event.driver_id.clone()),
+            ),
+            event
+                .load_id
+                .clone()
+                .map(|load_id| format!("Load {load_id}"))
+                .unwrap_or_else(|| "-".to_string()),
+        ];
+        if let Some(card) = event.fuel_card_reference.clone() {
+            value.push(format!("Card {card}"));
+        }
+        if let Some(invoice_id) = event.invoice_id.clone() {
+            value.push(format!("Invoice {invoice_id}"));
+        }
+        if event.costs_restricted {
+            value.push("Cost restricted".to_string());
+        } else if let Some(cost) = event.cost_amount {
+            value.push(asset_money_cell(Some(cost)));
+        }
+        (asset_fuel_energy_event_label(event), value.join(" / "))
+    }));
+    rows
+}
+
+fn asset_fuel_energy_event_label(event: &AssetFuelEnergyEvent) -> String {
+    match event.event_type.as_str() {
+        "fuel_purchase" => "Fuel purchase".to_string(),
+        "energy_charge" => "Energy charge".to_string(),
+        "fuel_level" => "Fuel level".to_string(),
+        "efficiency_reading" => "Efficiency reading".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn asset_reefer_controls_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(controls) = detail.reefer_controls.as_ref() else {
+        return vec![("Reefer controls".to_string(), "Not configured".to_string())];
+    };
+    vec![
+        (
+            "Setpoint".to_string(),
+            controls
+                .setpoint_f
+                .map(|value| format!("{value:.2}"))
+                .unwrap_or_else(|| "-".to_string()),
+        ),
+        (
+            "Mode".to_string(),
+            asset_reefer_mode_label(&controls.operating_mode),
+        ),
+        (
+            "Fuel state".to_string(),
+            asset_reefer_state_label(&controls.fuel_state),
+        ),
+        (
+            "Alarm state".to_string(),
+            asset_reefer_state_label(&controls.alarm_state),
+        ),
+        (
+            "Temperature range".to_string(),
+            match (controls.temperature_min_f, controls.temperature_max_f) {
+                (Some(min), Some(max)) => format!("{min:.1}F to {max:.1}F"),
+                (Some(min), None) => format!("{min:.1}F minimum"),
+                (None, Some(max)) => format!("{max:.1}F maximum"),
+                _ => "-".to_string(),
+            },
+        ),
+        (
+            "Commands".to_string(),
+            if controls.remote_commands_restricted {
+                "Restricted".to_string()
+            } else if controls.command_available {
+                "Available".to_string()
+            } else {
+                "Unavailable".to_string()
+            },
+        ),
+        ("Last command".to_string(), {
+            let value = [
+                asset_cell(controls.last_command.clone()),
+                asset_cell(controls.last_command_status.clone()),
+                asset_cell(controls.last_command_error_code.clone()),
+                asset_cell(controls.last_command_at.clone()),
+            ]
+            .into_iter()
+            .filter(|part| part != "-")
+            .collect::<Vec<_>>()
+            .join(" / ");
+            if value.is_empty() {
+                "-".to_string()
+            } else {
+                value
+            }
+        }),
+        (
+            "Provider".to_string(),
+            asset_cell(controls.provider_key.clone()),
+        ),
+        (
+            "Updated".to_string(),
+            asset_cell(controls.updated_at.clone()),
+        ),
+    ]
+}
+
+fn asset_reefer_mode_label(value: &str) -> String {
+    match value {
+        "cycle_sentry" => "Cycle sentry".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_reefer_state_label(value: &str) -> String {
+    value
+        .replace('_', " ")
+        .split_whitespace()
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn asset_reefer_temperature_history_detail_rows(
+    detail: &AssetDetailResponse,
+) -> Vec<(String, String)> {
+    let history = &detail.reefer_temperature_history;
+    if history.readings.is_empty() {
+        return vec![(
+            "Reefer Temperature".to_string(),
+            "No temperature readings".to_string(),
+        )];
+    }
+    let mut rows = vec![
+        (
+            "Latest state".to_string(),
+            asset_cell(history.latest_state_label.clone()),
+        ),
+        (
+            "Exceptions".to_string(),
+            history.exception_count.to_string(),
+        ),
+    ];
+    rows.extend(history.readings.iter().take(5).map(|reading| {
+        let mut value = vec![
+            format!("{:.1}F", reading.temperature_f),
+            format!("setpoint {}", asset_f64_cell(reading.setpoint_f)),
+            asset_cell(Some(reading.recorded_at.clone())),
+            asset_cell(Some(reading.source.clone())),
+            asset_cell(Some(reading.probe.clone())),
+            asset_reefer_temperature_state_label(&reading.alarm_state),
+        ];
+        if let Some(route) = reading.tracking_route.clone() {
+            value.push(format!("Tracking route {route}"));
+        }
+        if let Some(route) = reading.tasks_route.clone() {
+            value.push(format!("Tasks route {route}"));
+        }
+        (reading.state_label.clone(), value.join(" / "))
+    }));
+    rows
+}
+
+fn asset_reefer_temperature_state_label(alarm_state: &str) -> String {
+    match alarm_state {
+        "none" => "In range".to_string(),
+        "warning" => "Warning".to_string(),
+        "critical" => "Critical".to_string(),
+        "cleared" => "Cleared".to_string(),
+        "unknown" => "Unknown".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_reefer_alarm_history_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let history = &detail.reefer_alarm_history;
+    if history.alarms.is_empty() {
+        return vec![("Reefer Alarms".to_string(), "No reefer alarms".to_string())];
+    }
+    let mut rows = vec![(
+        "Unresolved critical".to_string(),
+        history.unresolved_critical_count.to_string(),
+    )];
+    rows.extend(history.alarms.iter().take(5).map(|alarm| {
+        let mut value = vec![
+            asset_reefer_alarm_severity_label(&alarm.severity),
+            asset_cell(Some(alarm.occurred_at.clone())),
+            asset_cell(Some(alarm.provider.clone())),
+            if alarm.cleared {
+                format!(
+                    "Cleared by {}",
+                    asset_cell(alarm.cleared_by.clone()).replace('-', "unknown")
+                )
+            } else {
+                "Unresolved".to_string()
+            },
+        ];
+        if let Some(route) = alarm.tasks_route.clone() {
+            value.push(format!("Tasks route {route}"));
+        }
+        if let Some(issue_id) = alarm.maintenance_issue_id.clone() {
+            value.push(format!("Maintenance issue {issue_id}"));
+        }
+        if let Some(route) = alarm.maintenance_route.clone() {
+            value.push(format!("Maintenance route {route}"));
+        }
+        (alarm.alarm_code.clone(), value.join(" / "))
+    }));
+    rows
+}
+
+fn asset_reefer_alarm_severity_label(severity: &str) -> String {
+    match severity {
+        "info" => "Info".to_string(),
+        "warning" => "Warning".to_string(),
+        "critical" => "Critical".to_string(),
+        "cleared" => "Cleared".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_reefer_calibration_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(calibration) = detail.reefer_calibration.as_ref() else {
+        return vec![(
+            "Reefer Calibration".to_string(),
+            "Not configured".to_string(),
+        )];
+    };
+    vec![
+        (
+            "Status".to_string(),
+            asset_reefer_calibration_status_label(&calibration.status),
+        ),
+        (
+            "Calibration date".to_string(),
+            asset_cell(Some(calibration.calibration_date.clone())),
+        ),
+        (
+            "Expiration".to_string(),
+            asset_cell(Some(calibration.expires_at.clone())),
+        ),
+        (
+            "Certificate document".to_string(),
+            format!(
+                "{} / {}",
+                calibration.certificate_document_id, calibration.certificate_document_route
+            ),
+        ),
+        (
+            "Provider".to_string(),
+            asset_cell(Some(calibration.provider.clone())),
+        ),
+        (
+            "Result".to_string(),
+            asset_reefer_state_label(&calibration.result),
+        ),
+        (
+            "Compliance hold".to_string(),
+            if calibration.compliance_hold_applied {
+                "Applied".to_string()
+            } else if calibration.compliance_hold_required {
+                "Required".to_string()
+            } else {
+                "Not required".to_string()
+            },
+        ),
+    ]
+}
+
+fn asset_reefer_calibration_status_label(status: &str) -> String {
+    match status {
+        "active" => "Active".to_string(),
+        "expiring" => "Expiring".to_string(),
+        "expired" => "Expired".to_string(),
+        "hold" => "Compliance hold".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_tire_component_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    if detail.tire_components.is_empty() {
+        return vec![("Tire Components".to_string(), "Not configured".to_string())];
+    }
+    let defect_count = detail
+        .tire_components
+        .iter()
+        .filter(|tire| matches!(tire.status.as_str(), "defect" | "replace"))
+        .count();
+    let overdue_count = detail
+        .tire_components
+        .iter()
+        .filter(|tire| tire.status == "overdue")
+        .count();
+    let mut rows = vec![
+        (
+            "Tire Components".to_string(),
+            format!("{} tracked", detail.tire_components.len()),
+        ),
+        ("Defects".to_string(), defect_count.to_string()),
+        ("Overdue inspections".to_string(), overdue_count.to_string()),
+    ];
+    rows.extend(detail.tire_components.iter().map(|tire| {
+        let mut value = vec![
+            format!("Serial {}", tire.serial_number),
+            format!("Tread depth {:.1}/32", tire.tread_depth_32nds),
+            format!("Pressure {}", asset_tire_pressure_label(tire.pressure_psi)),
+            format!("Inspected {}", asset_cell(Some(tire.inspected_at.clone()))),
+            format!(
+                "Replacement {}",
+                asset_reefer_state_label(&tire.replacement_state)
+            ),
+            asset_tire_component_status_label(&tire.status),
+        ];
+        if let Some(issue_id) = tire.maintenance_issue_id.clone() {
+            value.push(format!("Maintenance issue {issue_id}"));
+        }
+        if let Some(route) = tire.maintenance_issue_route.clone() {
+            value.push(format!("Maintenance route {route}"));
+        }
+        (
+            format!("{} Tread depth", tire.tire_position),
+            value.join(" / "),
+        )
+    }));
+    rows
+}
+
+fn asset_tire_pressure_label(pressure_psi: Option<f64>) -> String {
+    pressure_psi
+        .map(|value| format!("{value:.1} PSI"))
+        .unwrap_or_else(|| "Not recorded".to_string())
+}
+
+fn asset_tire_component_status_label(status: &str) -> String {
+    match status {
+        "active" => "Active".to_string(),
+        "defect" => "Defect".to_string(),
+        "overdue" => "Inspection overdue".to_string(),
+        "replace" => "Replace".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_brake_component_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    if detail.brake_components.is_empty() {
+        return vec![("Brake Components".to_string(), "Not configured".to_string())];
+    }
+    let hold_count = detail
+        .brake_components
+        .iter()
+        .filter(|brake| brake.maintenance_hold_applied)
+        .count();
+    let overdue_count = detail
+        .brake_components
+        .iter()
+        .filter(|brake| brake.status == "overdue")
+        .count();
+    let mut rows = vec![
+        (
+            "Brake Components".to_string(),
+            format!("{} tracked", detail.brake_components.len()),
+        ),
+        ("Maintenance hold".to_string(), hold_count.to_string()),
+        ("Overdue inspections".to_string(), overdue_count.to_string()),
+    ];
+    rows.extend(detail.brake_components.iter().map(|brake| {
+        let mut value = vec![
+            format!("Inspected {}", asset_cell(Some(brake.inspected_at.clone()))),
+            format!(
+                "Component {}",
+                asset_reefer_state_label(&brake.component_state)
+            ),
+            format!("Defect {}", asset_reefer_state_label(&brake.defect_state)),
+            format!("Next due {}", asset_cell(Some(brake.next_due_at.clone()))),
+            format!(
+                "Inspection document {} / {}",
+                brake.inspection_document_id, brake.inspection_document_route
+            ),
+            asset_brake_component_status_label(&brake.status),
+        ];
+        if let Some(repaired_at) = brake.repaired_at.clone() {
+            value.push(format!("Repair date {repaired_at}"));
+        }
+        if brake.maintenance_hold_applied {
+            value.push("Maintenance hold applied".to_string());
+        } else if brake.maintenance_hold_required {
+            value.push("Maintenance hold required".to_string());
+        }
+        (brake.brake_position.clone(), value.join(" / "))
+    }));
+    rows
+}
+
+fn asset_brake_component_status_label(status: &str) -> String {
+    match status {
+        "active" => "Active".to_string(),
+        "defect" => "Defect".to_string(),
+        "overdue" => "Inspection overdue".to_string(),
+        "critical" => "Maintenance hold".to_string(),
+        other => asset_reefer_state_label(other),
+    }
 }
 
 fn asset_profile_record_rows(
@@ -2864,6 +4443,17 @@ fn asset_profile_record_rows(
         (
             "Setup blockers".to_string(),
             asset_cell(profile.setup_blockers.clone()),
+        ),
+        (
+            "Reservations".to_string(),
+            profile
+                .active_reservation_count
+                .map(|count| count.to_string())
+                .unwrap_or_else(|| "0".to_string()),
+        ),
+        (
+            "Next reservation".to_string(),
+            asset_cell(profile.next_reservation_start.clone()),
         ),
         (
             "Updated".to_string(),
@@ -3500,6 +5090,17 @@ fn asset_profile_rows(asset: &AssetRow, permissions: &[String]) -> Vec<(String, 
             "Setup blockers".to_string(),
             asset_cell(asset.setup_blockers.clone()),
         ),
+        (
+            "Reservations".to_string(),
+            asset
+                .active_reservation_count
+                .map(|count| count.to_string())
+                .unwrap_or_else(|| "0".to_string()),
+        ),
+        (
+            "Next reservation".to_string(),
+            asset_cell(asset.next_reservation_start.clone()),
+        ),
     ]
 }
 
@@ -4133,6 +5734,9 @@ mod tests {
                 "available_now": true,
                 "current_load": null
             },
+            "damage_reports": null,
+            "incidents": null,
+            "incidents_sensitive_restricted": true,
             "assignments": null,
             "maintenance": null,
             "compliance": {
@@ -4212,6 +5816,9 @@ mod tests {
         assert_eq!(detail.profile.id, "asset-100");
         assert_eq!(detail.profile.ownership_cost, None);
         assert!(detail.assignments.is_empty());
+        assert!(detail.damage_reports.is_empty());
+        assert!(detail.incidents.is_empty());
+        assert!(detail.incidents_sensitive_restricted);
         assert!(detail.documents.is_empty());
         assert!(detail.location_history.locations.is_empty());
         assert!(detail.load_history.loads.is_empty());
@@ -4236,6 +5843,19 @@ mod tests {
             &[
                 "Profile",
                 "Availability",
+                "Hierarchy",
+                "Yard",
+                "Reservations",
+                "Compatibility",
+                "Damage",
+                "Incidents",
+                "Fuel/Energy",
+                "Reefer Controls",
+                "Reefer Temperature",
+                "Reefer Alarms",
+                "Reefer Calibration",
+                "Tire Components",
+                "Brake Components",
                 "Assignments",
                 "Maintenance",
                 "Compliance",
@@ -4288,6 +5908,238 @@ mod tests {
             assigned_at: Some("2026-06-06T12:00:00Z".to_string()),
             ..Default::default()
         });
+        detail.hierarchy.push(AssetHierarchyRelationshipRecord {
+            related_asset_id: "asset-200".to_string(),
+            related_unit_number: "TRL-200".to_string(),
+            related_asset_type: Some("trailer".to_string()),
+            related_status: Some("available".to_string()),
+            relationship_type: "tractor_trailer".to_string(),
+            relationship_label: Some("Primary trailer".to_string()),
+            active: true,
+            ..Default::default()
+        });
+        detail.yard_state = Some(AssetYardStateRecord {
+            yard: "Dallas Yard".to_string(),
+            parking_spot: Some("B-12".to_string()),
+            checked_in_at: Some("2026-06-06T12:00:00Z".to_string()),
+            move_status: "spotted".to_string(),
+            yard_notes: Some("Ready by west gate".to_string()),
+            active: true,
+            ..Default::default()
+        });
+        detail.reservations.push(AssetReservationRecord {
+            reserved_for_type: "load".to_string(),
+            reserved_for_id: Some("LD-88".to_string()),
+            reserved_for_label: Some("Load LD-88".to_string()),
+            starts_at: "2026-06-10T12:00:00Z".to_string(),
+            ends_at: "2026-06-11T12:00:00Z".to_string(),
+            status: "active".to_string(),
+            reason: Some("Future load".to_string()),
+            ..Default::default()
+        });
+        detail.compatibility_rules = Some(AssetCompatibilityRuleRecord {
+            customer_requirements: Some("CUST-100".to_string()),
+            commodity_requirements: Some("frozen".to_string()),
+            lane_requirements: Some("DFW-LAX".to_string()),
+            equipment_requirements: Some("reefer".to_string()),
+            carrier_requirements: Some("preferred carrier".to_string()),
+            compliance_requirements: Some("food-grade".to_string()),
+            capability_requirements: Some("temperature_controlled".to_string()),
+            temperature_min_f: Some(-10),
+            temperature_max_f: Some(40),
+            override_allowed: true,
+            override_requires_reason: true,
+            active: true,
+            ..Default::default()
+        });
+        detail.compatibility_decision = AssetCompatibilityDecision {
+            compatible: false,
+            blockers: vec!["asset_customer_requirement_review_required".to_string()],
+            override_allowed: true,
+            override_requires_reason: true,
+        };
+        detail.damage_reports.push(AssetDamageReportRecord {
+            severity: "major".to_string(),
+            damage_location: "left side panel".to_string(),
+            description: Some("Forklift scrape".to_string()),
+            photo_refs: Some("photo-1,photo-2".to_string()),
+            reporter: "Dock lead".to_string(),
+            reported_at: "2026-06-07T12:00:00Z".to_string(),
+            owner: Some("Maintenance".to_string()),
+            repair_required: true,
+            maintenance_issue_id: Some("maint-77".to_string()),
+            claim_id: Some("CLM-44".to_string()),
+            document_ids: Some("doc-1,doc-2".to_string()),
+            status: "open".to_string(),
+            dispatch_blocking: true,
+            active: true,
+            ..Default::default()
+        });
+        detail.incidents_sensitive_restricted = false;
+        detail.incidents.push(AssetIncidentRecord {
+            incident_type: "accident".to_string(),
+            accident_date: "2026-06-08T12:00:00Z".to_string(),
+            location: "I-35 Dallas".to_string(),
+            driver: Some("Driver A".to_string()),
+            load_id: Some("LD-99".to_string()),
+            police_report_number: Some("PR-100".to_string()),
+            severity: "critical".to_string(),
+            injuries: Some("reported".to_string()),
+            tow_state: "towed".to_string(),
+            claim_id: Some("CLM-55".to_string()),
+            resolution: Some("Under review".to_string()),
+            document_ids: Some("doc-incident-1".to_string()),
+            status: "claim_pending".to_string(),
+            sensitive_restricted: false,
+            active: true,
+            ..Default::default()
+        });
+        detail.fuel_energy = AssetFuelEnergyResponse {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            summary: AssetFuelEnergySummary {
+                latest_fuel_level_percent: Some(68.5),
+                latest_fuel_level_at: Some("2026-06-08T13:00:00Z".to_string()),
+                event_count: 2,
+                fuel_purchase_count: 1,
+                energy_charge_count: 1,
+                total_gallons: 50.0,
+                total_kwh: 120.0,
+                total_cost_amount: Some(225.75),
+                currency: Some("USD".to_string()),
+                costs_restricted: false,
+                fuel_efficiency_mpg: Some(6.4),
+                energy_efficiency_miles_per_kwh: Some(2.67),
+                ..Default::default()
+            },
+            events: vec![AssetFuelEnergyEvent {
+                event_type: "fuel_purchase".to_string(),
+                occurred_at: "2026-06-08T13:00:00Z".to_string(),
+                fuel_level_percent: Some(68.5),
+                gallons: Some(50.0),
+                odometer_miles: Some(120050),
+                driver_name: Some("Driver A".to_string()),
+                load_id: Some("LD-99".to_string()),
+                invoice_id: Some("INV-9".to_string()),
+                fuel_card_reference: Some("CARD-1234".to_string()),
+                cost_amount: Some(225.75),
+                currency: Some("USD".to_string()),
+                source: "fuel_card".to_string(),
+                ..Default::default()
+            }],
+        };
+        detail.reefer_controls = Some(AssetReeferControlView {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            setpoint_f: Some(34.0),
+            operating_mode: "cycle_sentry".to_string(),
+            fuel_state: "normal".to_string(),
+            alarm_state: "warning".to_string(),
+            temperature_min_f: Some(32.0),
+            temperature_max_f: Some(38.0),
+            command_available: true,
+            remote_commands_enabled: true,
+            remote_commands_restricted: false,
+            provider_key: Some("thermo-king".to_string()),
+            last_command: Some("setpoint_update".to_string()),
+            last_command_status: Some("failed".to_string()),
+            last_command_error_code: Some("provider_timeout".to_string()),
+            last_command_at: Some("2026-06-08T14:00:00Z".to_string()),
+            updated_by: Some("ops@example.com".to_string()),
+            updated_at: Some("2026-06-08T14:00:00Z".to_string()),
+            ..Default::default()
+        });
+        detail.reefer_temperature_history = AssetReeferTemperatureHistoryResponse {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            exception_count: 1,
+            latest_state_label: Some("Warning".to_string()),
+            readings: vec![AssetReeferTemperatureReadingView {
+                temperature_f: 42.4,
+                setpoint_f: Some(34.0),
+                source: "telematics".to_string(),
+                recorded_at: "2026-06-08T14:05:00Z".to_string(),
+                probe: "return_air".to_string(),
+                alarm_state: "warning".to_string(),
+                state_label: "Warning".to_string(),
+                tracking_event_id: Some("track-77".to_string()),
+                task_id: Some("task-88".to_string()),
+                tracking_route: Some("/tracking?event_id=track-77".to_string()),
+                tasks_route: Some("/tasks?task_id=task-88".to_string()),
+                ..Default::default()
+            }],
+        };
+        detail.reefer_alarm_history = AssetReeferAlarmHistoryResponse {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            unresolved_critical_count: 1,
+            alarms: vec![AssetReeferAlarmView {
+                alarm_code: "A-101".to_string(),
+                severity: "critical".to_string(),
+                severity_label: "Critical".to_string(),
+                occurred_at: "2026-06-08T14:10:00Z".to_string(),
+                cleared: false,
+                provider: "thermo-king".to_string(),
+                task_id: Some("task-99".to_string()),
+                maintenance_issue_id: Some("maint-88".to_string()),
+                tasks_route: Some("/tasks?task_id=task-99".to_string()),
+                maintenance_route: Some(
+                    "/assets/asset-100/maintenance?issue_id=maint-88".to_string(),
+                ),
+                ..Default::default()
+            }],
+        };
+        detail.reefer_calibration = Some(AssetReeferCalibrationView {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            calibration_date: "2026-05-01".to_string(),
+            expires_at: "2026-06-15".to_string(),
+            certificate_document_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+            certificate_document_route: "/assets/asset-100/documents".to_string(),
+            provider: "Thermo King".to_string(),
+            result: "conditional".to_string(),
+            status: "expiring".to_string(),
+            status_label: "Expiring".to_string(),
+            compliance_hold_required: false,
+            compliance_hold_applied: false,
+            ..Default::default()
+        });
+        detail.tire_components = vec![AssetTireComponentView {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            tire_position: "LF".to_string(),
+            serial_number: "TIRE-001".to_string(),
+            installed_at: "2026-04-01".to_string(),
+            tread_depth_32nds: 3.5,
+            pressure_psi: Some(101.0),
+            inspected_at: "2026-05-01".to_string(),
+            replacement_state: "replace".to_string(),
+            defect_state: "critical".to_string(),
+            maintenance_issue_id: Some("maint-99".to_string()),
+            maintenance_issue_route: Some(
+                "/assets/asset-100/maintenance?issue_id=maint-99".to_string(),
+            ),
+            status: "replace".to_string(),
+            status_label: "Replace".to_string(),
+            ..Default::default()
+        }];
+        detail.brake_components = vec![AssetBrakeComponentView {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            brake_position: "Axle 1 left".to_string(),
+            inspected_at: "2026-06-01".to_string(),
+            component_state: "out_of_service".to_string(),
+            defect_state: "critical".to_string(),
+            repaired_at: Some("2026-06-02".to_string()),
+            next_due_at: "2026-09-01".to_string(),
+            inspection_document_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+            inspection_document_route: "/assets/asset-100/documents".to_string(),
+            status: "critical".to_string(),
+            status_label: "Maintenance hold".to_string(),
+            maintenance_hold_required: true,
+            maintenance_hold_applied: true,
+            ..Default::default()
+        }];
         detail.documents.push(AssetDocumentRecord {
             document_label: "Registration".to_string(),
             status: "ready".to_string(),
@@ -4311,6 +6163,182 @@ mod tests {
             .unwrap()
             .1
             .contains(&("Ownership cost".to_string(), "$1,250/mo".to_string())));
+        assert!(sections
+            .iter()
+            .find(|(section, _)| *section == "Hierarchy")
+            .unwrap()
+            .1
+            .iter()
+            .any(|(label, value)| label == "Tractor-trailer" && value.contains("TRL-200")));
+        assert!(sections
+            .iter()
+            .find(|(section, _)| *section == "Yard")
+            .unwrap()
+            .1
+            .iter()
+            .any(|(label, value)| label == "Parking spot" && value == "B-12"));
+        assert!(sections
+            .iter()
+            .find(|(section, _)| *section == "Reservations")
+            .unwrap()
+            .1
+            .iter()
+            .any(|(label, value)| label == "Load reservation" && value.contains("LD-88")));
+        let compatibility_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Compatibility")
+            .unwrap()
+            .1;
+        assert!(compatibility_rows
+            .iter()
+            .any(|(label, value)| label == "Temperature" && value == "-10F to 40F"));
+        assert!(compatibility_rows.contains(&(
+            "Override policy".to_string(),
+            "Allowed with reason".to_string()
+        )));
+        let damage_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Damage")
+            .unwrap()
+            .1;
+        assert!(damage_rows.contains(&("Dispatch blockers".to_string(), "1".to_string())));
+        assert!(damage_rows.iter().any(|(label, value)| {
+            label.contains("left side panel")
+                && value.contains("Repair required")
+                && value.contains("Dispatch hold")
+                && value.contains("Claim CLM-44")
+                && value.contains("Documents doc-1,doc-2")
+        }));
+        let incident_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Incidents")
+            .unwrap()
+            .1;
+        assert!(incident_rows.contains(&("Sensitive details".to_string(), "Visible".to_string())));
+        assert!(incident_rows.iter().any(|(label, value)| {
+            label.contains("I-35 Dallas")
+                && value.contains("Towed")
+                && value.contains("Claim CLM-55")
+                && value.contains("Documents doc-incident-1")
+                && value.contains("Sensitive details present")
+        }));
+        let fuel_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Fuel/Energy")
+            .unwrap()
+            .1;
+        assert!(fuel_rows.contains(&("Cost".to_string(), "$225.75".to_string())));
+        assert!(fuel_rows.iter().any(|(label, value)| {
+            label == "Fuel purchase"
+                && value.contains("50.00 gal")
+                && value.contains("Driver A")
+                && value.contains("Load LD-99")
+                && value.contains("Invoice INV-9")
+                && value.contains("Card CARD-1234")
+        }));
+        let reefer_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Reefer Controls")
+            .unwrap()
+            .1;
+        assert!(reefer_rows.contains(&("Setpoint".to_string(), "34.00".to_string())));
+        assert!(reefer_rows.contains(&("Mode".to_string(), "Cycle sentry".to_string())));
+        assert!(reefer_rows.contains(&("Commands".to_string(), "Available".to_string())));
+        assert!(reefer_rows.iter().any(|(label, value)| {
+            label == "Last command"
+                && value.contains("setpoint_update")
+                && value.contains("failed")
+                && value.contains("provider_timeout")
+        }));
+        let temperature_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Reefer Temperature")
+            .unwrap()
+            .1;
+        assert!(temperature_rows.contains(&("Latest state".to_string(), "Warning".to_string())));
+        assert!(temperature_rows.contains(&("Exceptions".to_string(), "1".to_string())));
+        assert_eq!(
+            asset_reefer_temperature_state_label("none"),
+            "In range".to_string()
+        );
+        assert_eq!(
+            asset_reefer_temperature_state_label("critical"),
+            "Critical".to_string()
+        );
+        assert!(temperature_rows.iter().any(|(label, value)| {
+            label == "Warning"
+                && value.contains("42.4F")
+                && value.contains("setpoint 34.0")
+                && value.contains("Tracking route /tracking?event_id=track-77")
+                && value.contains("Tasks route /tasks?task_id=task-88")
+        }));
+        let alarm_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Reefer Alarms")
+            .unwrap()
+            .1;
+        assert!(alarm_rows.contains(&("Unresolved critical".to_string(), "1".to_string())));
+        assert_eq!(
+            asset_reefer_alarm_severity_label("critical"),
+            "Critical".to_string()
+        );
+        assert!(alarm_rows.iter().any(|(label, value)| {
+            label == "A-101"
+                && value.contains("Critical")
+                && value.contains("Unresolved")
+                && value.contains("Tasks route /tasks?task_id=task-99")
+                && value.contains("Maintenance issue maint-88")
+        }));
+        let calibration_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Reefer Calibration")
+            .unwrap()
+            .1;
+        assert!(calibration_rows.contains(&("Status".to_string(), "Expiring".to_string())));
+        assert_eq!(
+            asset_reefer_calibration_status_label("hold"),
+            "Compliance hold".to_string()
+        );
+        assert!(calibration_rows.iter().any(|(label, value)| {
+            label == "Certificate document"
+                && value.contains("550e8400-e29b-41d4-a716-446655440000")
+                && value.contains("/assets/asset-100/documents")
+        }));
+        assert!(
+            calibration_rows.contains(&("Compliance hold".to_string(), "Not required".to_string()))
+        );
+        let tire_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Tire Components")
+            .unwrap()
+            .1;
+        assert!(tire_rows.contains(&("Tire Components".to_string(), "1 tracked".to_string())));
+        assert_eq!(
+            asset_tire_component_status_label("overdue"),
+            "Inspection overdue".to_string()
+        );
+        assert!(tire_rows.iter().any(|(label, value)| {
+            label == "LF Tread depth"
+                && value.contains("Tread depth 3.5/32")
+                && value.contains("Maintenance issue maint-99")
+                && value.contains("Maintenance route /assets/asset-100/maintenance")
+        }));
+        let brake_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Brake Components")
+            .unwrap()
+            .1;
+        assert!(brake_rows.contains(&("Brake Components".to_string(), "1 tracked".to_string())));
+        assert_eq!(
+            asset_brake_component_status_label("critical"),
+            "Maintenance hold".to_string()
+        );
+        assert!(brake_rows.iter().any(|(label, value)| {
+            label == "Axle 1 left"
+                && value.contains("Inspection document 550e8400-e29b-41d4-a716-446655440000")
+                && value.contains("Maintenance hold applied")
+                && value.contains("Repair date 2026-06-02")
+        }));
         assert!(sections
             .iter()
             .find(|(section, _)| *section == "Assignments")
@@ -4533,6 +6561,7 @@ mod tests {
             lessor: None,
             ownership_notes: None,
             ownership_cost: None,
+            ..Default::default()
         };
 
         assert_eq!(
@@ -4708,6 +6737,7 @@ mod tests {
                 lessor: None,
                 ownership_notes: None,
                 ownership_cost: None,
+                ..Default::default()
             },
             AssetRow {
                 id: "asset-b".to_string(),
@@ -4756,6 +6786,7 @@ mod tests {
                 lessor: None,
                 ownership_notes: None,
                 ownership_cost: None,
+                ..Default::default()
             },
         ];
         let filters = asset_filters_from_query("sort=maintenance_due_asc&limit=1&cursor=0");
@@ -5112,6 +7143,7 @@ mod tests {
             lessor: Some("LeaseCo".to_string()),
             ownership_notes: Some("Ready for dispatch".to_string()),
             ownership_cost: Some("$1,250/mo".to_string()),
+            ..Default::default()
         }
     }
 }

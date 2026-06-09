@@ -1,0 +1,40 @@
+# Carriers Master Data Governance
+
+Carrier master data governance defines the source of truth, data steward, accountable owner, governed field list, approval requirement, stable error, and audit operation for production carrier master data. This document adds no backend route, IBM deployment route, external publication route, build step, commit, git push, or STLoads mutation path.
+
+## Governance Rules
+
+| Domain | Source of truth | Data steward | Accountable owner | Governed fields | Approval route | Approval required for | Stable error | Audit operation |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| identity_profile | carrier profile record | carrier operations steward | carrier operations owner | legal_name; dba_name; carrier_type; mc_number; dot_number; scac; tax_identifier | `PATCH /api/carriers/:id` | legal identity, identifier, and carrier classification changes after onboarding approval | `carrier_master_data_governance_missing_approval` | `carrier_master_data_governance_decision` |
+| authority_credentials | FMCSA authority evidence and carrier authority record | compliance steward | compliance owner | authority_status; mc_number; dot_number; operating_authority; safety_rating; authority_evidence | `PUT /api/carriers/:id/authority` | authority, safety rating, or regulated identifier changes | `carrier_master_data_governance_source_of_truth_conflict` | `carrier_master_data_governance_decision` |
+| insurance_profile | verified certificate of insurance and carrier insurance record | insurance steward | insurance owner | policy_number; insurer; coverage_limits; expiration_date; certificate_status; insurance_hold | `PUT /api/carriers/:id/insurance` | coverage, expiration, certificate, or insurance hold changes | `carrier_master_data_governance_missing_approval` | `carrier_master_data_governance_decision` |
+| payment_profile | accounting vendor profile | accounting steward | accounting owner | remittance_address; payment_terms; banking_status; tax_document_status; factor_status | `GET /api/carriers/:id/rates` | payment, remittance, tax, factor, or settlement-affecting changes | `carrier_master_data_governance_unauthorized_change` | `carrier_master_data_governance_decision` |
+| operating_profile | carrier operations profile | carrier operations steward | carrier operations owner | operating_regions; equipment_offered; tracking_capability; after_hours_coverage; dispatch_preferences | `PATCH /api/carriers/:id` | operating capability changes used for assignment eligibility | `carrier_master_data_governance_steward_required` | `carrier_master_data_governance_decision` |
+| lane_and_rate_profile | approved lane and rate agreements | pricing steward | finance owner | lane_origin; lane_destination; equipment_code; linehaul_rate; fuel_terms; accessorial_terms | `PUT /api/carriers/:id/rates` | rate, accessorial, or preferred lane changes | `carrier_master_data_governance_unauthorized_change` | `carrier_master_data_governance_decision` |
+| lifecycle_status | carrier lifecycle state machine | carrier operations steward | carrier operations owner | status; onboarding_state; approval_state; block_state; restore_reason; archive_reason | `POST /api/carriers/:id/approval` | status, onboarding, approval, block, restore, or archive state changes | `carrier_master_data_governance_missing_approval` | `carrier_master_data_governance_decision` |
+| customer_restrictions | customer-specific carrier restriction record | customer operations steward | customer operations owner | restricted_customer; blocked_customer; customer_approval_required; restriction_reason; expiration_date | `POST /api/carriers/:id/block` | customer-specific blocked, restricted, preferred, or override changes | `carrier_master_data_governance_missing_approval` | `carrier_master_data_governance_decision` |
+| contact_directory | carrier contact directory | carrier operations steward | carrier operations owner | primary_contact; dispatch_contact; after_hours_contact; billing_contact; inactive_contact; routing_flags | `PATCH /api/carriers/:id/contacts/:contact_id` | primary, after-hours, billing, or routing contact changes | `carrier_master_data_governance_steward_required` | `carrier_master_data_governance_decision` |
+| risk_and_claims_profile | risk review and claims incident record | risk steward | risk owner | risk_level; fraud_flag; claims_status; incident_severity; do_not_use_reason; review_outcome | `PUT /api/carriers/:id/claims-incidents` | risk, fraud, claims, incident, or do-not-use decision changes | `carrier_master_data_governance_unauthorized_change` | `carrier_master_data_governance_decision` |
+
+## Enforcement
+
+- The carrier profile record remains the source of truth only for profile-owned fields; authority, insurance, payment, rates, customer restrictions, contacts, and claims retain their owning record as the source of truth.
+- Every governed field change must include the data steward, accountable owner, route, reason, before value, after value, source-of-truth evidence, idempotency key, and correlation id.
+- Require approval for governed field changes when the change affects legal identity, authority, insurance, payment, assignment eligibility, customer restriction, lifecycle state, primary contact routing, rate terms, or risk posture.
+- Reject unauthorized governed field changes with `carrier_master_data_governance_unauthorized_change`.
+- Reject governed changes missing approval evidence with `carrier_master_data_governance_missing_approval`.
+- Reject updates that conflict with the source of truth with `carrier_master_data_governance_source_of_truth_conflict`.
+- Reject updates missing a data steward with `carrier_master_data_governance_steward_required`.
+- Audit governance decisions as `carrier_master_data_governance_decision` and governance rule changes as `carrier_master_data_governance_update`.
+- Redact tax, banking, claims notes, risk notes, and restricted customer values from governance evidence unless the actor has the matching restricted-field permission.
+
+## Route Coverage
+
+Master data governance evidence covers browser routes `/carriers`, `/carriers/:carrier_id`, and `/carriers/:carrier_id/performance`.
+
+Master data governance evidence covers API routes `GET /api/carriers`, `GET /api/carriers/export`, `POST /api/carriers`, `POST /api/carriers/import`, `POST /api/carriers/import/validate`, `GET /api/carriers/:id`, `PATCH /api/carriers/:id`, `GET /api/carriers/:id/contacts`, `POST /api/carriers/:id/contacts`, `PATCH /api/carriers/:id/contacts/:contact_id`, `GET /api/carriers/:id/documents`, `POST /api/carriers/:id/documents`, `GET /api/carriers/:id/compliance`, `PUT /api/carriers/:id/compliance`, `GET /api/carriers/:id/insurance`, `PUT /api/carriers/:id/insurance`, `GET /api/carriers/:id/authority`, `PUT /api/carriers/:id/authority`, `GET /api/carriers/:id/lanes`, `POST /api/carriers/:id/lanes`, `PATCH /api/carriers/:id/lanes/:lane_id`, `GET /api/carriers/:id/performance`, `GET /api/carriers/:id/rates`, `PUT /api/carriers/:id/rates`, `GET /api/carriers/:id/packet`, `PUT /api/carriers/:id/packet`, `GET /api/carriers/:id/onboarding`, `POST /api/carriers/:id/onboarding/actions`, `GET /api/carriers/:id/approval`, `POST /api/carriers/:id/approval`, `GET /api/carriers/:id/block`, `POST /api/carriers/:id/block`, `POST /api/carriers/:id/block/restore`, `POST /api/carriers/:id/restore`, `GET /api/carriers/:id/load-history`, `GET /api/carriers/:id/tender-history`, `GET /api/carriers/:id/communication-history`, `GET /api/carriers/:id/tasks`, `POST /api/carriers/:id/tasks`, `GET /api/carriers/:id/duplicate-candidates`, `POST /api/carriers/:id/duplicate-review`, `POST /api/carriers/:id/merge`, `GET /api/carriers/:id/claims-incidents`, and `PUT /api/carriers/:id/claims-incidents`.
+
+## Local Gate
+
+Run `scripts/carriers-master-data-governance-check.ps1` before carrier production signoff. The gate validates this document, `apiroutes.md`, and frontend `carrier_master_data_governance_rules`.

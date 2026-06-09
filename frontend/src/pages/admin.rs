@@ -105,6 +105,7 @@ struct SaberLeadRecord {
     converted_at: Option<String>,
     do_not_contact: bool,
     hot_lead_state: String,
+    lead_source: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -116,6 +117,7 @@ struct SaberLeadActivity {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct SaberLeadMetadata {
     source_route: String,
+    lead_source: String,
     privacy_policy_version: Option<String>,
     marketing_contact_consent: bool,
     phone_contact_consent: bool,
@@ -282,6 +284,7 @@ struct SaberAdminPanel {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SaberLeadFilters {
     status: String,
+    source: String,
     company: String,
     owner: String,
     date_from: String,
@@ -305,6 +308,7 @@ impl Default for SaberLeadFilters {
     fn default() -> Self {
         Self {
             status: "new".to_string(),
+            source: "all".to_string(),
             company: String::new(),
             owner: String::new(),
             date_from: String::new(),
@@ -327,13 +331,15 @@ fn saber_admin_leads_route(filters: &SaberLeadFilters) -> String {
         format!("status={}", encode_query_value(&filters.status)),
         "limit=50".to_string(),
     ];
+    if let Some(source) = normalize_saber_admin_lead_source_filter(&filters.source) {
+        params.push(format!("source={}", encode_query_value(&source)));
+    }
 
     for (key, value) in [
         ("company", filters.company.as_str()),
         ("owner", filters.owner.as_str()),
         ("date_from", filters.date_from.as_str()),
         ("date_to", filters.date_to.as_str()),
-        ("q", filters.query.as_str()),
         ("sort", filters.sort.as_str()),
         ("cursor", filters.cursor.as_str()),
     ] {
@@ -342,17 +348,27 @@ fn saber_admin_leads_route(filters: &SaberLeadFilters) -> String {
             params.push(format!("{key}={}", encode_query_value(trimmed)));
         }
     }
+    if let Some(query) = normalize_saber_admin_lead_search_query(&filters.query) {
+        params.push(format!("q={}", encode_query_value(&query)));
+    }
 
     format!("{SABER_ADMIN_LEADS_ROUTE}?{}", params.join("&"))
 }
 
-fn saber_admin_leads_export_route(filters: &SaberLeadFilters, format: &str) -> String {
+fn saber_admin_leads_export_route(
+    filters: &SaberLeadFilters,
+    format: &str,
+    reason: &str,
+) -> String {
     let mut params = vec![
         format!("status={}", encode_query_value(&filters.status)),
         "limit=500".to_string(),
         format!("format={}", encode_query_value(format)),
-        "reason=lead-export".to_string(),
+        format!("reason={}", encode_query_value(reason.trim())),
     ];
+    if let Some(source) = normalize_saber_admin_lead_source_filter(&filters.source) {
+        params.push(format!("source={}", encode_query_value(&source)));
+    }
 
     for (key, value) in [
         ("company", filters.company.as_str()),
@@ -365,8 +381,111 @@ fn saber_admin_leads_export_route(filters: &SaberLeadFilters, format: &str) -> S
             params.push(format!("{key}={}", encode_query_value(trimmed)));
         }
     }
+    if let Some(query) = normalize_saber_admin_lead_search_query(&filters.query) {
+        params.push(format!("q={}", encode_query_value(&query)));
+    }
 
     format!("{SABER_ADMIN_LEADS_ROUTE}/export?{}", params.join("&"))
+}
+
+fn saber_admin_export_reason_error(reason: &str) -> Option<&'static str> {
+    reason.trim().is_empty().then_some("Export reason required")
+}
+
+fn saber_admin_export_status_label(status: &str) -> &'static str {
+    match status
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "new" => "New",
+        "active_trials" => "Active trials",
+        "expired_trials" => "Expired trials",
+        "converted_accounts" | "converted" => "Converted",
+        "contacted" => "Contacted",
+        "uncontacted" => "Uncontacted",
+        "hot" => "Hot",
+        "follow_up_due" => "Follow-up due",
+        "do_not_contact" | "suppressed" => "Do not contact",
+        "failed_signups" => "Failed signup",
+        "all" | "" => "All",
+        _ => "Filtered",
+    }
+}
+
+fn saber_admin_export_filter_summary(filters: &SaberLeadFilters) -> String {
+    let mut parts = vec![saber_admin_export_status_label(&filters.status).to_string()];
+    for (label, value) in [
+        ("Company", filters.company.as_str()),
+        ("Owner", filters.owner.as_str()),
+    ] {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            parts.push(format!("{label}: {trimmed}"));
+        }
+    }
+    if let Some(source) = normalize_saber_admin_lead_source_filter(&filters.source) {
+        parts.push(format!("Source: {}", lead_source_label(&source)));
+    }
+    if let Some(normalized) = normalize_saber_admin_lead_search_query(&filters.query) {
+        parts.push(format!("Search: {normalized}"));
+    }
+    match (filters.date_from.trim(), filters.date_to.trim()) {
+        ("", "") => {}
+        (from, "") => parts.push(format!("Signup from {from}")),
+        ("", to) => parts.push(format!("Signup to {to}")),
+        (from, to) => parts.push(format!("Signup: {from} to {to}")),
+    }
+    parts.join(", ")
+}
+
+fn saber_admin_export_confirmation(
+    filters: &SaberLeadFilters,
+    format: &str,
+    reason: &str,
+) -> String {
+    format!(
+        "Export {} lead list for {}. Reason: {}.",
+        format.trim().to_ascii_uppercase(),
+        saber_admin_export_filter_summary(filters),
+        reason.trim()
+    )
+}
+
+fn saber_admin_start_export(
+    filters: &SaberLeadFilters,
+    format: &str,
+    reason: &str,
+) -> Result<(String, String), &'static str> {
+    if let Some(error) = saber_admin_export_reason_error(reason) {
+        return Err(error);
+    }
+    Ok((
+        saber_admin_export_confirmation(filters, format, reason),
+        saber_admin_leads_export_route(filters, format, reason),
+    ))
+}
+
+fn normalize_saber_admin_lead_search_query(value: &str) -> Option<String> {
+    let normalized = value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_ascii_lowercase();
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+fn normalize_saber_admin_lead_source_filter(value: &str) -> Option<String> {
+    let normalized = value.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    match normalized.as_str() {
+        "website" | "referral" | "campaign" | "direct" | "internal_demo" | "unknown" => {
+            Some(normalized)
+        }
+        "all" | "" => None,
+        _ => None,
+    }
 }
 
 fn saber_admin_audit_route(filters: &SaberAdminAuditSearch) -> String {
@@ -429,7 +548,17 @@ fn saber_admin_lead_contact_events_route(id: &str) -> String {
 }
 
 fn encode_query_value(value: &str) -> String {
-    value.trim().replace(' ', "%20")
+    value
+        .trim()
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            b' ' => "%20".to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 fn encode_path_segment(value: &str) -> String {
@@ -515,12 +644,21 @@ fn admin_lead_priority_label(value: &str) -> String {
 }
 
 fn lead_source_label(value: &str) -> String {
-    match value.trim() {
-        "/signup" | "signup" => "Self registration".to_string(),
-        "/saber-admin/login" | "saber_admin" => "Saber Tech admin".to_string(),
-        "/login" | "login" => "Sign in".to_string(),
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "website" | "/signup" | "signup" => "Website".to_string(),
+        "referral" => "Referral".to_string(),
+        "campaign" => "Campaign".to_string(),
+        "direct" | "/direct" => "Direct".to_string(),
+        "internal_demo" | "/saber-admin/login" | "saber_admin" => "Internal demo".to_string(),
+        "/login" | "login" => "Direct".to_string(),
+        "unknown" => "Unknown".to_string(),
         "" => "-".to_string(),
-        other if other.starts_with('/') => "TMS signup".to_string(),
+        other if other.starts_with('/') => "Website".to_string(),
         other => admin_plain_label(other),
     }
 }
@@ -598,7 +736,7 @@ fn lead_detail_sections(
             vec![
                 (
                     "Lead source",
-                    lead_source_label(&detail.metadata.source_route),
+                    lead_source_label(&detail.metadata.lead_source),
                 ),
                 (
                     "Privacy",
@@ -784,6 +922,11 @@ fn safe_admin_audit_text(value: &str) -> String {
         concat!("coo", "kie"),
         concat!("sec", "ret"),
         concat!("private", "_note"),
+        concat!("creden", "tial"),
+        concat!("database", "_url"),
+        concat!("post", "gres://"),
+        concat!("restricted", "_customer"),
+        "customer_operational_data",
     ];
     if restricted
         .iter()
@@ -1247,6 +1390,7 @@ pub fn SaberAdminPage() -> impl IntoView {
     let contact_note = create_rw_signal(String::new());
     let contact_feedback = create_rw_signal(None::<String>);
     let contact_saving = create_rw_signal(false);
+    let export_reason = create_rw_signal(String::new());
     let export_feedback = create_rw_signal(None::<String>);
     let lead_metrics = create_rw_signal(None::<SaberAdminLeadMetricsResponse>);
     let metrics_loading = create_rw_signal(false);
@@ -1507,6 +1651,22 @@ pub fn SaberAdminPage() -> impl IntoView {
                                             <option value="do_not_contact">"Do not contact"</option>
                                             <option value="all">"All"</option>
                                         </select>
+                                        <select
+                                            aria-label="Lead source"
+                                            prop:value=move || filters.get().source
+                                            on:change=move |event| {
+                                                let value = event_target_value(&event);
+                                                filters.update(|filters| filters.source = value);
+                                            }
+                                        >
+                                            <option value="all">"All sources"</option>
+                                            <option value="website">"Website"</option>
+                                            <option value="referral">"Referral"</option>
+                                            <option value="campaign">"Campaign"</option>
+                                            <option value="direct">"Direct"</option>
+                                            <option value="internal_demo">"Internal demo"</option>
+                                            <option value="unknown">"Unknown"</option>
+                                        </select>
                                         <input
                                             aria-label="Lead search"
                                             placeholder="Search leads"
@@ -1588,22 +1748,63 @@ pub fn SaberAdminPage() -> impl IntoView {
                                             "Clear"
                                         </button>
                                         <div class="saber-admin-export-actions" aria-label="Lead exports">
-                                            <a
+                                            <input
+                                                class="saber-admin-export-reason"
+                                                aria-label="Export reason"
+                                                placeholder="Export reason"
+                                                prop:value=move || export_reason.get()
+                                                on:input=move |event| {
+                                                    export_reason.set(event_target_value(&event));
+                                                }
+                                            />
+                                            <button
+                                                type="button"
                                                 class="secondary-action saber-admin-export-button"
-                                                href=move || saber_admin_leads_export_route(&filters.get(), "csv")
-                                                download="saber-admin-leads.csv"
-                                                on:click=move |_| export_feedback.set(Some("Export ready".to_string()))
+                                                on:click=move |_| {
+                                                    match saber_admin_start_export(&filters.get(), "csv", &export_reason.get()) {
+                                                        Ok((confirmation, route)) => {
+                                                            let confirmed = web_sys::window()
+                                                                .and_then(|window| window.confirm_with_message(&confirmation).ok())
+                                                                .unwrap_or(false);
+                                                            if confirmed {
+                                                                export_feedback.set(Some("Export ready".to_string()));
+                                                                if let Some(window) = web_sys::window() {
+                                                                    let _ = window.location().set_href(&route);
+                                                                }
+                                                            } else {
+                                                                export_feedback.set(Some("Export cancelled".to_string()));
+                                                            }
+                                                        }
+                                                        Err(message) => export_feedback.set(Some(message.to_string())),
+                                                    }
+                                                }
                                             >
                                                 "Export CSV"
-                                            </a>
-                                            <a
+                                            </button>
+                                            <button
+                                                type="button"
                                                 class="secondary-action saber-admin-export-button"
-                                                href=move || saber_admin_leads_export_route(&filters.get(), "excel")
-                                                download="saber-admin-leads.xls"
-                                                on:click=move |_| export_feedback.set(Some("Export ready".to_string()))
+                                                on:click=move |_| {
+                                                    match saber_admin_start_export(&filters.get(), "excel", &export_reason.get()) {
+                                                        Ok((confirmation, route)) => {
+                                                            let confirmed = web_sys::window()
+                                                                .and_then(|window| window.confirm_with_message(&confirmation).ok())
+                                                                .unwrap_or(false);
+                                                            if confirmed {
+                                                                export_feedback.set(Some("Export ready".to_string()));
+                                                                if let Some(window) = web_sys::window() {
+                                                                    let _ = window.location().set_href(&route);
+                                                                }
+                                                            } else {
+                                                                export_feedback.set(Some("Export cancelled".to_string()));
+                                                            }
+                                                        }
+                                                        Err(message) => export_feedback.set(Some(message.to_string())),
+                                                    }
+                                                }
                                             >
                                                 "Export Excel"
-                                            </a>
+                                            </button>
                                         </div>
                                         {move || export_feedback.get().map(|message| view! {
                                             <p class="saber-admin-empty">{message}</p>
@@ -1621,6 +1822,7 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                 <th>"Trial"</th>
                                                 <th>"Lead"</th>
                                                 <th>"Owner"</th>
+                                                <th>"Source"</th>
                                                 <th>"Last contact"</th>
                                                 <th>"Next follow-up"</th>
                                                 <th>"Hot lead"</th>
@@ -1636,7 +1838,7 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                     current_leads.len(),
                                                     &filters.get(),
                                                 ) {
-                                                    view! { <tr><td colspan="11">{saber_admin_lead_list_state_copy(state)}</td></tr> }.into_view()
+                                                    view! { <tr><td colspan="12">{saber_admin_lead_list_state_copy(state)}</td></tr> }.into_view()
                                                 } else {
                                                     current_leads.into_iter().map(|lead| {
                                                         let id = lead.id.clone();
@@ -1657,6 +1859,7 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                                     lead.follow_up_at.as_deref(),
                                                                 )}</td>
                                                                 <td>{lead_optional(lead.lead_owner.as_deref())}</td>
+                                                                <td>{lead_source_label(&lead.lead_source)}</td>
                                                                 <td>{lead_optional(lead.contacted_at.as_deref())}</td>
                                                                 <td>{lead_optional(lead.follow_up_at.as_deref())}</td>
                                                                 <td>{admin_lead_priority_label(&lead.hot_lead_state)}</td>
@@ -1694,8 +1897,8 @@ pub fn SaberAdminPage() -> impl IntoView {
                                             }
                                         />
                                         <input
-                                            aria-label="Audit route"
-                                            placeholder="Route"
+                                            aria-label="Audit route family"
+                                            placeholder="Route family"
                                             prop:value=move || audit_search.get().route
                                             on:input=move |event| {
                                                 let value = event_target_value(&event);
@@ -2708,11 +2911,58 @@ mod tests {
         assert!(!source.contains(&forbidden_route_markup));
         assert!(source.contains("saber-admin-filter-toolbar"));
         assert!(source.contains("saber-admin-export-actions"));
+        assert!(source.contains("saber-admin-export-reason"));
         assert!(source.contains("saber-admin-export-button"));
+        assert!(source.contains("confirm_with_message"));
+        assert!(source.contains("saber_admin_start_export"));
         assert!(source.contains("\"Clear\""));
         assert!(source.contains("No trial leads returned"));
+        assert!(!source.contains("download=\"saber-admin-leads.csv\""));
+        assert!(!source.contains("download=\"saber-admin-leads.xls\""));
         assert!(styles.contains(".saber-admin-export-button"));
+        assert!(styles.contains(".saber-admin-export-reason"));
         assert!(styles.contains("text-decoration: none"));
+    }
+
+    #[test]
+    fn saber_admin_lead_desk_responsive_contract_covers_laptop_tablet_and_touch() {
+        let styles = include_str!("../../styles.css");
+        let docs = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+
+        for required in [
+            ".saber-admin-work-area",
+            ".saber-admin-inspector",
+            "min-width: 0",
+            ".saber-admin-table-wrap",
+            "overflow-x: auto",
+            "max-width: 100%",
+            "@media (max-width: 1180px)",
+            "@media (max-width: 860px)",
+            "grid-template-columns: repeat(2, minmax(0, 1fr))",
+            "min-height: 44px",
+            "touch-action: manipulation",
+            ".saber-admin-inspector",
+            "max-height: calc(100vh - 48px)",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing Saber admin responsive CSS contract {required}"
+            );
+        }
+
+        for required_doc in [
+            "saber tech admin responsive layout",
+            "laptop",
+            "tablet",
+            "table-only horizontal overflow",
+            "get /api/saber-admin/leads",
+            "get /api/saber-admin/audit",
+        ] {
+            assert!(
+                docs.contains(required_doc),
+                "missing Saber admin responsive route doc {required_doc}"
+            );
+        }
     }
 
     #[test]
@@ -2782,7 +3032,7 @@ mod tests {
 
         assert_eq!(
             route,
-            "/api/saber-admin/audit?limit=100&lead_id=lead-1&actor=exec@saber.test&route=GET%20/api/saber-admin/leads/:id&operation=saber_admin_lead_read&date_from=2026-06-01&date_to=2026-06-08"
+            "/api/saber-admin/audit?limit=100&lead_id=lead-1&actor=exec%40saber.test&route=GET%20%2Fapi%2Fsaber-admin%2Fleads%2F%3Aid&operation=saber_admin_lead_read&date_from=2026-06-01&date_to=2026-06-08"
         );
         assert!(SABER_ADMIN_API_ROUTES.contains(&"GET /api/saber-admin/audit"));
 
@@ -2794,7 +3044,16 @@ mod tests {
             lead_id: Some("lead-1".to_string()),
             correlation_id: Some("corr-1".to_string()),
             occurred_at: "2026-06-01T12:00:00Z".to_string(),
-            reason: Some("private_note token".to_string()),
+            reason: Some(
+                concat!(
+                    "private_note token ",
+                    "database",
+                    "_url=post",
+                    "gres://restricted",
+                    "_customer"
+                )
+                .to_string(),
+            ),
             before_state: serde_json::json!({"state":"not_applicable"}),
             after_state: serde_json::json!({"result":"returned"}),
         }]);
@@ -2805,6 +3064,9 @@ mod tests {
         assert!(rendered.contains("lead-1"));
         assert!(rendered.contains("[redacted]"));
         assert!(!rendered.contains("private_note token"));
+        assert!(!rendered.contains(concat!("database", "_url")));
+        assert!(!rendered.contains(concat!("post", "gres://")));
+        assert!(!rendered.contains(concat!("restricted", "_customer")));
     }
 
     #[test]
@@ -2832,6 +3094,7 @@ mod tests {
     fn saber_admin_lead_routes_preserve_filters_without_demo_data() {
         let filters = SaberLeadFilters {
             status: "active_trials".to_string(),
+            source: "campaign".to_string(),
             company: "XYZ Xpress".to_string(),
             owner: String::new(),
             date_from: "2026-06-01".to_string(),
@@ -2844,6 +3107,7 @@ mod tests {
 
         assert!(route.starts_with("/api/saber-admin/leads?"));
         assert!(route.contains("status=active_trials"));
+        assert!(route.contains("source=campaign"));
         assert!(route.contains("company=XYZ%20Xpress"));
         assert!(route.contains("date_from=2026-06-01"));
         assert!(route.contains("q=reefer"));
@@ -2863,6 +3127,87 @@ mod tests {
             saber_admin_lead_contact_events_route("abc/123"),
             "/api/saber-admin/leads/abc123/contact-events"
         );
+    }
+
+    #[test]
+    fn saber_admin_lead_source_filter_and_labels_stay_safe() {
+        let filters = SaberLeadFilters {
+            status: "all".to_string(),
+            source: "internal_demo".to_string(),
+            query: "Referral Lead".to_string(),
+            ..Default::default()
+        };
+        let route = saber_admin_leads_route(&filters);
+        let export_route = saber_admin_leads_export_route(&filters, "csv", "Lead source review");
+        let confirmation = saber_admin_export_confirmation(&filters, "csv", "Lead source review");
+        let source = include_str!("admin.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("admin source should contain production module body");
+
+        assert!(route.contains("source=internal_demo"));
+        assert!(export_route.contains("source=internal_demo"));
+        assert!(confirmation.contains("Source: Internal demo"));
+        assert_eq!(lead_source_label("website"), "Website");
+        assert_eq!(lead_source_label("referral"), "Referral");
+        assert_eq!(lead_source_label("campaign"), "Campaign");
+        assert_eq!(lead_source_label("direct"), "Direct");
+        assert_eq!(lead_source_label("internal_demo"), "Internal demo");
+        assert_eq!(lead_source_label("unknown"), "Unknown");
+        assert_eq!(
+            normalize_saber_admin_lead_source_filter("utm_campaign=private"),
+            None
+        );
+
+        for required in [
+            "aria-label=\"Lead source\"",
+            "<option value=\"website\">\"Website\"</option>",
+            "<option value=\"referral\">\"Referral\"</option>",
+            "<option value=\"campaign\">\"Campaign\"</option>",
+            "<option value=\"direct\">\"Direct\"</option>",
+            "<option value=\"internal_demo\">\"Internal demo\"</option>",
+            "<th>\"Source\"</th>",
+            "lead_source_label(&lead.lead_source)",
+            "lead_source_label(&detail.metadata.lead_source)",
+        ] {
+            assert!(source.contains(required), "missing {required}");
+        }
+        for forbidden in ["utm_campaign", "gclid", "fbclid", "msclkid"] {
+            assert!(
+                !confirmation.to_ascii_lowercase().contains(forbidden),
+                "confirmation leaked {forbidden}"
+            );
+            assert!(
+                !export_route.to_ascii_lowercase().contains(forbidden),
+                "export route leaked {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn saber_admin_lead_search_route_normalizes_input_and_keeps_no_results_plain() {
+        let filters = SaberLeadFilters {
+            status: "all".to_string(),
+            query: "  INFO@XYZXPRESSLTD.COM  ".to_string(),
+            ..Default::default()
+        };
+
+        let route = saber_admin_leads_route(&filters);
+
+        assert!(route.starts_with("/api/saber-admin/leads?"));
+        assert!(route.contains("status=all"));
+        assert!(route.contains("q=info%40xyzxpressltd.com"));
+        assert!(!route.contains("INFO@XYZXPRESSLTD.COM"));
+        assert!(!route.contains("%20%20"));
+
+        let no_results = saber_admin_lead_list_state_copy(SaberAdminLeadListState::NoResults);
+        assert_eq!(no_results, "No trial leads returned for these filters.");
+        for forbidden in ["api/", "saber_admin", "permission", "database", "token"] {
+            assert!(
+                !no_results.to_ascii_lowercase().contains(forbidden),
+                "no-results state leaked {forbidden}"
+            );
+        }
     }
 
     #[test]
@@ -3050,6 +3395,7 @@ mod tests {
                 follow_up_at: None,
                 converted_at: None,
                 do_not_contact: false,
+                lead_source: "website".to_string(),
                 hot_lead_state: "New".to_string(),
             },
             activity: vec![SaberLeadActivity {
@@ -3058,6 +3404,7 @@ mod tests {
             }],
             metadata: SaberLeadMetadata {
                 source_route: "/signup".to_string(),
+                lead_source: "website".to_string(),
                 privacy_policy_version: Some("2026-06".to_string()),
                 marketing_contact_consent: true,
                 phone_contact_consent: false,
@@ -3150,7 +3497,7 @@ mod tests {
         assert!(rendered.contains("Created first load"));
         assert!(rendered.contains("Lead status"));
         assert!(rendered.contains("Lead quality"));
-        assert!(visible.contains("Self registration"));
+        assert!(visible.contains("Website"));
         assert!(visible.contains("Active trial"));
         assert!(visible.contains("Last touch"));
         assert!(note_rows.contains("Call before noon"));
@@ -3212,6 +3559,7 @@ mod tests {
     fn saber_admin_lead_export_controls_use_safe_routes_and_formats() {
         let filters = SaberLeadFilters {
             status: "active_trials".to_string(),
+            source: "all".to_string(),
             company: "XYZ Xpress".to_string(),
             owner: "ops@saber.test".to_string(),
             date_from: "2026-06-01".to_string(),
@@ -3222,13 +3570,22 @@ mod tests {
         };
 
         assert_eq!(
-            saber_admin_leads_export_route(&filters, "csv"),
-            "/api/saber-admin/leads/export?status=active_trials&limit=500&format=csv&reason=lead-export&company=XYZ%20Xpress&owner=ops@saber.test&date_from=2026-06-01&date_to=2026-06-08"
+            saber_admin_leads_export_route(&filters, "csv", "Quarterly executive follow up"),
+            "/api/saber-admin/leads/export?status=active_trials&limit=500&format=csv&reason=Quarterly%20executive%20follow%20up&company=XYZ%20Xpress&owner=ops%40saber.test&date_from=2026-06-01&date_to=2026-06-08"
         );
         assert_eq!(
-            saber_admin_leads_export_route(&filters, "excel"),
-            "/api/saber-admin/leads/export?status=active_trials&limit=500&format=excel&reason=lead-export&company=XYZ%20Xpress&owner=ops@saber.test&date_from=2026-06-01&date_to=2026-06-08"
+            saber_admin_leads_export_route(&filters, "excel", "Quarterly executive follow up"),
+            "/api/saber-admin/leads/export?status=active_trials&limit=500&format=excel&reason=Quarterly%20executive%20follow%20up&company=XYZ%20Xpress&owner=ops%40saber.test&date_from=2026-06-01&date_to=2026-06-08"
         );
+        assert_eq!(
+            saber_admin_export_confirmation(&filters, "csv", "Quarterly executive follow up"),
+            "Export CSV lead list for Active trials, Company: XYZ Xpress, Owner: ops@saber.test, Signup: 2026-06-01 to 2026-06-08. Reason: Quarterly executive follow up."
+        );
+        assert_eq!(
+            saber_admin_export_reason_error("  "),
+            Some("Export reason required")
+        );
+        assert_eq!(saber_admin_export_reason_error("Board follow up"), None);
         assert!(SABER_ADMIN_API_ROUTES.contains(&"GET /api/saber-admin/leads/export"));
     }
 
@@ -3274,7 +3631,9 @@ mod tests {
             "Required fields missing",
             "Reason required",
             "Note required",
+            "Export reason required",
             "Export ready",
+            "Export cancelled",
         ] {
             assert!(
                 source.contains(feedback),
@@ -3368,11 +3727,13 @@ mod tests {
                 follow_up_at: None,
                 converted_at: None,
                 do_not_contact: true,
+                lead_source: "website".to_string(),
                 hot_lead_state: "New".to_string(),
             },
             activity: Vec::new(),
             metadata: SaberLeadMetadata {
                 source_route: "/signup".to_string(),
+                lead_source: "website".to_string(),
                 privacy_policy_version: Some("2026-06".to_string()),
                 marketing_contact_consent: false,
                 phone_contact_consent: true,
@@ -3511,7 +3872,7 @@ mod tests {
             "stack trace",
             "panic",
             "raw 403",
-            "database_url",
+            concat!("database", "_url"),
             "password",
             "bearer token",
             "secret token",

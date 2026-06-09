@@ -196,8 +196,16 @@
 
 .saber-admin-work-area,
 .saber-admin-inspector {
+  min-width: 0;
   border: 1px solid var(--ops-border-strong);
   background: var(--ops-panel-bg);
+}
+
+.saber-admin-inspector {
+  position: sticky;
+  top: 16px;
+  max-height: calc(100vh - 48px);
+  overflow: auto;
 }
 
 .saber-admin-panel-grid {
@@ -280,23 +288,30 @@
 }
 
 .saber-admin-filters select,
-.saber-admin-filters input {
-  min-height: 36px;
+.saber-admin-filters input,
+.saber-admin-export-reason {
+  min-height: 44px;
   border: 1px solid var(--ops-border-strong);
   border-radius: var(--ops-control-radius);
   background: var(--ops-control-bg);
   color: var(--ops-text-primary);
   padding: 0 10px;
   font: inherit;
+  touch-action: manipulation;
+}
+
+.saber-admin-export-reason {
+  width: min(260px, 100%);
 }
 
 .saber-admin-export-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0 12px;
   text-decoration: none;
+  touch-action: manipulation;
 }
 
 .saber-admin-export-button:hover,
@@ -305,7 +320,9 @@
 }
 
 .saber-admin-table-wrap {
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: auto;
+  max-width: 100%;
   max-height: min(58vh, 620px);
   border-top: 1px solid var(--ops-border-strong);
 }
@@ -411,13 +428,14 @@
 .saber-admin-workflow select,
 .saber-admin-workflow textarea {
   width: 100%;
-  min-height: 36px;
+  min-height: 44px;
   border: 1px solid var(--ops-border-strong);
   border-radius: var(--ops-control-radius);
   background: var(--ops-control-bg);
   color: var(--ops-text-primary);
   padding: 0 10px;
   font: inherit;
+  touch-action: manipulation;
 }
 
 .saber-admin-workflow textarea {
@@ -446,6 +464,30 @@
   gap: 8px;
 }
 
+@media (max-width: 1180px) {
+  .saber-admin-standalone-shell .saber-admin-page {
+    padding: 20px;
+  }
+
+  .saber-admin-shell {
+    grid-template-columns: minmax(0, 1fr) minmax(292px, 340px);
+  }
+
+  .saber-admin-panel-grid,
+  .saber-admin-panel-grid-compact {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .saber-admin-filters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .saber-admin-export-actions {
+    display: grid;
+    grid-template-columns: minmax(220px, 1fr) repeat(2, minmax(132px, auto));
+  }
+}
+
 @media (max-width: 960px) {
   .saber-admin-standalone-shell .saber-admin-page {
     padding: 16px;
@@ -465,12 +507,21 @@
     grid-template-columns: 1fr;
   }
 
+  .saber-admin-inspector {
+    position: static;
+    max-height: none;
+  }
+
   .saber-admin-panel-grid {
     grid-template-columns: repeat(2, minmax(160px, 1fr));
   }
 
   .saber-admin-filters {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .saber-admin-export-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .saber-admin-filters .secondary-action,
@@ -480,8 +531,24 @@
   }
 }
 
+@media (max-width: 860px) {
+  .saber-admin-panel-grid,
+  .saber-admin-panel-grid-compact {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .saber-admin-detail-list div {
+    grid-template-columns: minmax(96px, 0.38fr) minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 620px) {
   .saber-admin-panel-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .saber-admin-filters,
+  .saber-admin-export-actions {
     grid-template-columns: 1fr;
   }
 }
@@ -5839,9 +5906,34 @@ tr:focus-visible td {
   font-weight: 760;
 }
 
+.feature-page .table-wrap:focus-visible,
+.feature-page .inspector-section:focus-visible {
+  border-color: var(--ops-table-focus-ring);
+  box-shadow: 0 0 0 3px rgba(105, 188, 229, 0.18);
+}
+
+.feature-page .data-table tbody tr:focus-visible td,
+.feature-page .data-table tbody tr[aria-selected="true"] td {
+  background: #152734;
+  color: #f2f8fb;
+}
+
+.asset-browser-support-notice {
+  display: none;
+  margin: 0 0 12px;
+  border: 1px solid var(--ops-border-warning);
+  border-radius: var(--ops-control-radius);
+  background: var(--ops-control-warning-bg);
+  color: var(--ops-text-primary);
+  padding: 10px 12px;
+  font-size: 0.82rem;
+  font-weight: 760;
+}
+
 @supports not (display: grid) {
   .shipper-browser-support-notice,
-  .location-browser-support-notice {
+  .location-browser-support-notice,
+  .asset-browser-support-notice {
     display: block;
   }
 }

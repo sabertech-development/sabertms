@@ -1110,7 +1110,7 @@ pub fn LocationsPage() -> impl IntoView {
                             "Next"
                         </button>
                     </fieldset>
-                    <div class="table-wrap">
+                    <div class="table-wrap" role="region" aria-label="Locations directory table" tabindex="0">
                         {move || {
                             let selected_id = query
                                 .get()
@@ -1338,10 +1338,10 @@ fn location_shell_body(
             view! { <div class="preview-message">"No locations returned."</div> }.into_view()
         }
         LocationShellState::Ready => view! {
-            <table class="data-table">
+            <table class="data-table" role="grid" aria-label="Locations directory">
                 <thead>
                     <tr>
-                        {COLUMNS.iter().map(|column| view! { <th>{*column}</th> }).collect_view()}
+                        {COLUMNS.iter().map(|column| view! { <th scope="col">{*column}</th> }).collect_view()}
                     </tr>
                 </thead>
                 <tbody>
@@ -1352,7 +1352,12 @@ fn location_shell_body(
                         let name = cells.remove(0);
 
                         view! {
-                            <tr class:active-row=is_selected aria-selected=is_selected.to_string()>
+                            <tr
+                                class:active-row=is_selected
+                                aria-selected=is_selected.to_string()
+                                tabindex="0"
+                                aria-label=format!("Location row {}", location.name)
+                            >
                                 <td><a href=href>{name}</a></td>
                                 {cells.into_iter().map(|cell| view! { <td>{cell}</td> }).collect_view()}
                             </tr>
@@ -1420,7 +1425,7 @@ fn location_inspector_panel(selected: Option<&LocationRow>, permissions: &[Strin
                 {location_inspector_sections(location, permissions).into_iter().map(|section| {
                     let section_id = format!("location-inspector-{}", section.title.to_ascii_lowercase().replace(' ', "-"));
                     view! {
-                        <section id=section_id class="inspector-section">
+                        <section id=section_id class="inspector-section" tabindex="0">
                             <h3>{section.title}</h3>
                             <dl class="inspector-list">
                                 {section.rows.into_iter().map(|(label, value)| view! {

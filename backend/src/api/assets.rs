@@ -38,6 +38,23 @@ const ASSET_AUDIT_MUTATION_ROUTES: &[&str] = &[
     "POST /api/assets",
     "POST /api/assets/import",
     "PATCH /api/assets/:id",
+    "PUT /api/assets/:id/hierarchy",
+    "PUT /api/assets/:id/yard",
+    "POST /api/assets/:id/reservations",
+    "PATCH /api/assets/:id/reservations/:reservation_id",
+    "PUT /api/assets/:id/compatibility",
+    "POST /api/assets/:id/damage",
+    "PATCH /api/assets/:id/damage/:damage_id",
+    "POST /api/assets/:id/incidents",
+    "PATCH /api/assets/:id/incidents/:incident_id",
+    "POST /api/assets/:id/fuel-energy",
+    "PUT /api/assets/:id/reefer-controls",
+    "POST /api/assets/:id/reefer-temperature-history",
+    "POST /api/assets/:id/reefer-alarms",
+    "PATCH /api/assets/:id/reefer-alarms/:alarm_id",
+    "PUT /api/assets/:id/reefer-calibration",
+    "PUT /api/assets/:id/tire-components",
+    "PUT /api/assets/:id/brake-components",
     "POST /api/assets/:id/duplicate-review",
     "POST /api/assets/:id/assignments",
     "PATCH /api/assets/:id/assignments/:assignment_id",
@@ -134,8 +151,96 @@ struct AssetPerformanceBudgetEvidence {
     query_plan_verified: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AssetBrowserSupportCheck {
+    check_key: &'static str,
+    surface: &'static str,
+    supported_browsers: &'static [&'static str],
+    required_evidence: &'static [&'static str],
+    route_coverage: &'static [&'static str],
+    release_blocker: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AssetAccessibilityCheck {
+    check_key: &'static str,
+    wcag_target: &'static str,
+    surface: &'static str,
+    keyboard_expectation: &'static str,
+    focus_expectation: &'static str,
+    screen_reader_expectation: &'static str,
+    route_coverage: &'static [&'static str],
+    release_blocker: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AssetAccessibilityReleaseBlocker {
+    check_key: &'static str,
+    owner: &'static str,
+    condition: &'static str,
+    response: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AssetProductionRunbookSection {
+    incident_key: &'static str,
+    title: &'static str,
+    owner: &'static str,
+    diagnosis_steps: &'static [&'static str],
+    rollback_or_forward_fix_steps: &'static [&'static str],
+    smoke_checks: &'static [&'static str],
+    route_coverage: &'static [&'static str],
+    release_blocker: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AssetPostDeploySmokeCheck {
+    check_key: &'static str,
+    route: &'static str,
+    owner: &'static str,
+    expectation: &'static str,
+    evidence: &'static str,
+    release_blocker: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AssetReleaseBlocker {
+    blocker_key: &'static str,
+    owner: &'static str,
+    blocked_when: &'static str,
+    required_evidence: &'static str,
+    signoff_role: &'static str,
+    route_coverage: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AssetAcceptanceCriterion {
+    area: &'static str,
+    done_criteria: &'static str,
+    measurable_evidence: &'static str,
+    linked_tests: &'static str,
+    production_review: &'static str,
+}
+
 pub fn asset_routes(state: AppState) -> Router<AppState> {
     // Route contract: .route("/:id", get(get_asset_detail).patch(update_asset))
+    // Route contract: .route("/:id/hierarchy", get(get_asset_hierarchy).put(update_asset_hierarchy))
+    // Route contract: .route("/:id/yard", get(get_asset_yard_state).put(update_asset_yard_state))
+    // Route contract: .route("/:id/reservations", get(list_asset_reservations).post(create_asset_reservation))
+    // Route contract: .route("/:id/reservations/:reservation_id", patch(update_asset_reservation))
+    // Route contract: .route("/:id/compatibility", get(get_asset_compatibility_rules).put(update_asset_compatibility_rules))
+    // Route contract: .route("/:id/damage", get(list_asset_damage_reports).post(create_asset_damage_report))
+    // Route contract: .route("/:id/damage/:damage_id", patch(update_asset_damage_report))
+    // Route contract: .route("/:id/incidents", get(list_asset_incidents).post(create_asset_incident))
+    // Route contract: .route("/:id/incidents/:incident_id", patch(update_asset_incident))
+    // Route contract: .route("/:id/fuel-energy", get(get_asset_fuel_energy).post(create_asset_fuel_energy_event))
+    // Route contract: .route("/:id/reefer-controls", get(get_asset_reefer_controls).put(update_asset_reefer_controls))
+    // Route contract: .route("/:id/reefer-temperature-history", get(get_asset_reefer_temperature_history).post(create_asset_reefer_temperature_reading))
+    // Route contract: .route("/:id/reefer-alarms", get(get_asset_reefer_alarm_history).post(create_asset_reefer_alarm))
+    // Route contract: .route("/:id/reefer-alarms/:alarm_id", patch(update_asset_reefer_alarm))
+    // Route contract: .route("/:id/reefer-calibration", get(get_asset_reefer_calibration).put(update_asset_reefer_calibration))
+    // Route contract: .route("/:id/tire-components", get(get_asset_tire_components).put(update_asset_tire_components))
+    // Route contract: .route("/:id/brake-components", get(get_asset_brake_components).put(update_asset_brake_components))
     // Route contract: .route("/:id/assignments", get(list_asset_assignments).post(create_asset_assignment))
     // Route contract: .route("/:id/assignments/:assignment_id", patch(unassign_asset_assignment))
     // Route contract: .route("/:id/duplicate-candidates", get(get_asset_duplicate_candidates))
@@ -160,6 +265,68 @@ pub fn asset_routes(state: AppState) -> Router<AppState> {
             post(sync_asset_compliance_expiration_alerts),
         )
         .route("/:id", get(get_asset_detail).patch(update_asset))
+        .route(
+            "/:id/hierarchy",
+            get(get_asset_hierarchy).put(update_asset_hierarchy),
+        )
+        .route(
+            "/:id/yard",
+            get(get_asset_yard_state).put(update_asset_yard_state),
+        )
+        .route(
+            "/:id/reservations",
+            get(list_asset_reservations).post(create_asset_reservation),
+        )
+        .route(
+            "/:id/reservations/:reservation_id",
+            patch(update_asset_reservation),
+        )
+        .route(
+            "/:id/compatibility",
+            get(get_asset_compatibility_rules).put(update_asset_compatibility_rules),
+        )
+        .route(
+            "/:id/damage",
+            get(list_asset_damage_reports).post(create_asset_damage_report),
+        )
+        .route("/:id/damage/:damage_id", patch(update_asset_damage_report))
+        .route(
+            "/:id/incidents",
+            get(list_asset_incidents).post(create_asset_incident),
+        )
+        .route("/:id/incidents/:incident_id", patch(update_asset_incident))
+        .route(
+            "/:id/fuel-energy",
+            get(get_asset_fuel_energy).post(create_asset_fuel_energy_event),
+        )
+        .route(
+            "/:id/reefer-controls",
+            get(get_asset_reefer_controls).put(update_asset_reefer_controls),
+        )
+        .route(
+            "/:id/reefer-temperature-history",
+            get(get_asset_reefer_temperature_history).post(create_asset_reefer_temperature_reading),
+        )
+        .route(
+            "/:id/reefer-alarms",
+            get(get_asset_reefer_alarm_history).post(create_asset_reefer_alarm),
+        )
+        .route(
+            "/:id/reefer-alarms/:alarm_id",
+            patch(update_asset_reefer_alarm),
+        )
+        .route(
+            "/:id/reefer-calibration",
+            get(get_asset_reefer_calibration).put(update_asset_reefer_calibration),
+        )
+        .route(
+            "/:id/tire-components",
+            get(get_asset_tire_components).put(update_asset_tire_components),
+        )
+        .route(
+            "/:id/brake-components",
+            get(get_asset_brake_components).put(update_asset_brake_components),
+        )
         .route(
             "/:id/maintenance",
             get(get_asset_maintenance_summary).post(create_asset_maintenance_issue),
@@ -861,6 +1028,1115 @@ fn asset_performance_release_blocked(
                 .map(|item| asset_performance_budget_missed(budget, item))
                 .unwrap_or(true)
     })
+}
+
+fn asset_browser_support_checks() -> &'static [AssetBrowserSupportCheck] {
+    &[
+        AssetBrowserSupportCheck {
+            check_key: "table_scrolling",
+            surface: "/assets directory table",
+            supported_browsers: &[
+                "Chrome stable",
+                "Edge stable",
+                "Firefox ESR",
+                "Safari current",
+                "iOS Safari current",
+                "Android Chrome stable",
+            ],
+            required_evidence: &[
+                "The Asset directory table keeps wide production columns inside `.table-scroll` with bounded page-level horizontal overflow.",
+                "Unit, assignment, hold, compliance, telematics, risk, and action columns keep stable row height, ellipsis or wrapping, and selected-row state without overlapping text or controls.",
+                "Keyboard, pointer, trackpad, and touch scrolling can reach every visible column without losing selected Asset context.",
+            ],
+            route_coverage: &["GET /api/assets", "GET /api/assets/:id"],
+            release_blocker: true,
+        },
+        AssetBrowserSupportCheck {
+            check_key: "inspector_scrolling",
+            surface: "/assets inspector and detail sections",
+            supported_browsers: &[
+                "Chrome stable",
+                "Edge stable",
+                "Firefox ESR",
+                "Safari current",
+                "iOS Safari current",
+                "Android Chrome stable",
+            ],
+            required_evidence: &[
+                "The Asset inspector uses `.inspector-panel`, `.asset-profile-inspector`, and `.asset-inspector-sections` so long profile, assignment, maintenance, compliance, document, telematics, utilization, load, activity, and audit sections remain reachable.",
+                "Refreshing, filtering, creating, and selecting Assets preserves selected context where the selected row remains available and never covers labels, badges, links, or actions.",
+            ],
+            route_coverage: &[
+                "GET /api/assets/:id",
+                "GET /api/assets/:id/assignments",
+                "GET /api/assets/:id/maintenance",
+                "GET /api/assets/:id/maintenance-documents",
+                "GET /api/assets/:id/maintenance-hold",
+                "GET /api/assets/:id/compliance-hold",
+                "GET /api/assets/:id/dispatch-hold",
+                "GET /api/assets/:id/retirement",
+                "GET /api/assets/:id/inspections",
+                "GET /api/assets/:id/out-of-service",
+                "GET /api/assets/:id/documents",
+                "GET /api/assets/:id/tracking-provider",
+                "GET /api/assets/:id/telematics",
+                "GET /api/assets/:id/location-history",
+                "GET /api/assets/:id/utilization",
+                "GET /api/assets/:id/costs",
+                "GET /api/assets/:id/compliance",
+                "GET /api/assets/:id/load-history",
+                "GET /api/assets/:id/risk-flags",
+                "GET /api/assets/:id/setup-completeness",
+                "GET /api/auth/session",
+            ],
+            release_blocker: true,
+        },
+        AssetBrowserSupportCheck {
+            check_key: "forms_modals",
+            surface: "Asset create, import, edit, assignment, hold, maintenance, compliance, document, telematics, location, cost, retirement, and duplicate-review workflows",
+            supported_browsers: &[
+                "Chrome stable",
+                "Edge stable",
+                "Firefox ESR",
+                "Safari current",
+                "iOS Safari current",
+                "Android Chrome stable",
+            ],
+            required_evidence: &[
+                "Create, import, edit, duplicate review, assignment, maintenance, compliance, hold, retirement, inspection, document, tracking-provider, location-history, and cost forms keep labels, validation, CSRF, idempotency, correlation, confirmation, and permission states visible.",
+                "Current and future Asset modal/dialog forms must use bounded widths, wrapping copy, visible validation summaries, safe disabled states, and no hidden executable mutation controls before release.",
+            ],
+            route_coverage: &[
+                "POST /api/assets",
+                "POST /api/assets/import/validate",
+                "POST /api/assets/import",
+                "PATCH /api/assets/:id",
+                "POST /api/assets/:id/duplicate-review",
+                "POST /api/assets/:id/assignments",
+                "PATCH /api/assets/:id/assignments/:assignment_id",
+                "POST /api/assets/:id/maintenance",
+                "PATCH /api/assets/:id/maintenance/:maintenance_id",
+                "PUT /api/assets/:id/maintenance-schedule",
+                "PUT /api/assets/:id/maintenance-documents",
+                "PUT /api/assets/:id/maintenance-hold",
+                "PUT /api/assets/:id/compliance-hold",
+                "PUT /api/assets/:id/dispatch-hold",
+                "PUT /api/assets/:id/retirement",
+                "POST /api/assets/:id/retirement/restore",
+                "POST /api/assets/:id/inspections",
+                "PUT /api/assets/:id/out-of-service",
+                "POST /api/assets/:id/documents",
+                "PUT /api/assets/:id/tracking-provider",
+                "POST /api/assets/:id/location-history",
+                "PUT /api/assets/:id/costs",
+                "PUT /api/assets/:id/compliance",
+                "POST /api/assets/compliance/alerts/sync",
+            ],
+            release_blocker: true,
+        },
+        AssetBrowserSupportCheck {
+            check_key: "filters",
+            surface: "/assets filter bars, sorting, pagination, and route state",
+            supported_browsers: &[
+                "Chrome stable",
+                "Edge stable",
+                "Firefox ESR",
+                "Safari current",
+                "iOS Safari current",
+                "Android Chrome stable",
+            ],
+            required_evidence: &[
+                "The shared `.filter-bar` groups for search, type, status, equipment, terminal, region, assignment, maintenance, capability, hold, location-confidence, risk, sort, rows, Previous, Next, Clear, Refresh, Export, and New Asset controls wrap without overlap.",
+                "URL state for filters, selected_id, mode=create, pagination, sorting, and permission-disabled controls remains stable on desktop, tablet, and mobile.",
+            ],
+            route_coverage: &[
+                "GET /api/assets",
+                "GET /api/assets/export",
+                "GET /api/auth/session",
+            ],
+            release_blocker: true,
+        },
+        AssetBrowserSupportCheck {
+            check_key: "exports",
+            surface: "Asset export control and download flow",
+            supported_browsers: &[
+                "Chrome stable",
+                "Edge stable",
+                "Firefox ESR",
+                "Safari current",
+                "iOS Safari current",
+                "Android Chrome stable",
+            ],
+            required_evidence: &[
+                "Export remains permission-gated through `asset_can_export`, redacted, audited, idempotent, and reachable without overlapping header, filter, pagination, or grid controls.",
+                "Mobile and unsupported download behavior fails closed with no hidden mutation, raw URL leakage, cross-company data, precise location, costs, credentials, or unredacted sensitive document values.",
+            ],
+            route_coverage: &["GET /api/assets/export"],
+            release_blocker: true,
+        },
+        AssetBrowserSupportCheck {
+            check_key: "mobile_usability",
+            surface: "/assets mobile and tablet layout",
+            supported_browsers: &["iOS Safari current", "Android Chrome stable", "Edge stable"],
+            required_evidence: &[
+                "The Assets layout collapses to one column below the tablet breakpoint, keeps the directory table inside `.table-scroll`, and keeps the inspector in normal page flow with readable wrapped text.",
+                "Header actions, tabs, filters, table rows, selected inspector sections, create/import/edit forms, modal flows, and export controls remain readable and tappable without overlapping.",
+            ],
+            route_coverage: &[
+                "GET /api/assets",
+                "GET /api/assets/:id",
+                "GET /api/assets/export",
+                "POST /api/assets",
+                "POST /api/assets/import/validate",
+            ],
+            release_blocker: true,
+        },
+        AssetBrowserSupportCheck {
+            check_key: "overlap_prevention",
+            surface: "Asset dense table, filters, inspector, forms, modals, and export controls",
+            supported_browsers: &[
+                "Chrome stable",
+                "Edge stable",
+                "Firefox ESR",
+                "Safari current",
+                "iOS Safari current",
+                "Android Chrome stable",
+            ],
+            required_evidence: &[
+                "Long unit numbers, VIN/serial values, plates, owners, lessors, hold reasons, maintenance notes, compliance flags, document names, provider labels, precise-location redaction labels, audit values, and validation errors wrap or ellipsize inside their parent.",
+                "No Asset text, badge, link, button, select, input, modal, confirmation, or error state may cover another control at supported desktop, tablet, or mobile widths.",
+            ],
+            route_coverage: &[
+                "GET /api/assets",
+                "GET /api/assets/:id",
+                "GET /api/assets/:id/documents",
+                "GET /api/assets/:id/tracking-provider",
+                "GET /api/assets/:id/telematics",
+                "GET /api/assets/:id/location-history",
+                "GET /api/assets/:id/compliance",
+                "GET /api/assets/:id/costs",
+            ],
+            release_blocker: true,
+        },
+        AssetBrowserSupportCheck {
+            check_key: "unsupported_browser_behavior",
+            surface: "Unsupported or missing layout feature fallback",
+            supported_browsers: &["unsupported browsers"],
+            required_evidence: &[
+                "The `.asset-browser-support-notice` appears only when required layout support such as CSS grid is missing.",
+                "Unsupported browsers fail closed: no demo data, cross-company data, stack traces, credentials, precise location, costs, raw provider payloads, executable hidden mutations, or permission bypasses are exposed.",
+            ],
+            route_coverage: &["GET /api/assets", "GET /api/assets/:id"],
+            release_blocker: true,
+        },
+    ]
+}
+
+fn asset_browser_support_release_blockers(checks: &[AssetBrowserSupportCheck]) -> Option<String> {
+    for check in checks {
+        if check.release_blocker && check.supported_browsers.is_empty() {
+            return Some("missing Asset browser matrix".to_string());
+        }
+        if check.release_blocker
+            && (check.required_evidence.is_empty()
+                || check
+                    .required_evidence
+                    .iter()
+                    .any(|item| item.trim().is_empty()))
+        {
+            return Some("missing Asset browser evidence".to_string());
+        }
+        if check.release_blocker && check.route_coverage.is_empty() {
+            return Some("missing Asset browser route coverage".to_string());
+        }
+    }
+
+    None
+}
+
+fn asset_accessibility_checks() -> &'static [AssetAccessibilityCheck] {
+    &[
+        AssetAccessibilityCheck {
+            check_key: "wcag_aa",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Assets workspace",
+            keyboard_expectation: "All route-owned Asset controls are reachable without pointer input across table, filters, inspector, forms, modal-style confirmations, imports, and exports",
+            focus_expectation: "Visible focus states are required for tabs, filters, scroll containers, table rows, links, buttons, forms, disabled controls, and modal-style flows",
+            screen_reader_expectation: "Page regions, table, inspector, forms, status messages, errors, disabled controls, and permission-gated actions expose accessible names or plain-English text",
+            route_coverage: &["GET /api/auth/session", "GET /api/assets", "GET /api/assets/:id"],
+            release_blocker: true,
+        },
+        AssetAccessibilityCheck {
+            check_key: "keyboard_table_navigation",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Asset directory table",
+            keyboard_expectation: "The table scroll region and Asset rows are focusable, selected rows are announced, and unit links preserve route-backed selection",
+            focus_expectation: "Focused table scroll region, focused rows, selected rows, and unit links have visible focus states",
+            screen_reader_expectation: "The table has `aria-label=\"Assets directory\"`, role grid, scoped column headers, row labels, selected state, and readable loading, empty, permission, and error rows",
+            route_coverage: &["GET /api/assets", "GET /api/assets/:id"],
+            release_blocker: true,
+        },
+        AssetAccessibilityCheck {
+            check_key: "keyboard_filter_navigation",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Asset filters, sorting, pagination, refresh, export, and create controls",
+            keyboard_expectation: "Search, type, status, equipment, terminal, region, assignment, maintenance, capability, hold, confidence, risk, clear, sort, rows, previous, next, refresh, export, and new Asset controls follow DOM order",
+            focus_expectation: "Every input, select, checkbox, button, and export link keeps a visible focus state when enabled or disabled",
+            screen_reader_expectation: "Filter bars preserve `aria-label=\"Asset filters\"` and `aria-label=\"Asset sorting and pagination\"` with visible labels rather than placeholder-only names",
+            route_coverage: &["GET /api/auth/session", "GET /api/assets", "GET /api/assets/export"],
+            release_blocker: true,
+        },
+        AssetAccessibilityCheck {
+            check_key: "keyboard_inspector_sections",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Asset inspector sections and related workflow links",
+            keyboard_expectation: "Inspector section content, profile links, maintenance/compliance/document/tracking/load links, and permission-gated related workflows remain keyboard reachable",
+            focus_expectation: "Focused inspector links, section content, and scroll-contained inspector controls remain visible",
+            screen_reader_expectation: "Inspector sections use headings and definition lists, profile links use `aria-label=\"Asset profile links\"`, state notices are plain English, and restricted fields announce `Restricted`",
+            route_coverage: &[
+                "GET /api/assets/:id",
+                "GET /api/assets/:id/assignments",
+                "GET /api/assets/:id/maintenance",
+                "GET /api/assets/:id/compliance",
+                "GET /api/assets/:id/documents",
+                "GET /api/assets/:id/tracking-provider",
+                "GET /api/assets/:id/telematics",
+                "GET /api/assets/:id/location-history",
+                "GET /api/assets/:id/utilization",
+                "GET /api/assets/:id/load-history",
+                "GET /api/assets/:id/risk-flags",
+                "GET /api/assets/:id/setup-completeness",
+            ],
+            release_blocker: true,
+        },
+        AssetAccessibilityCheck {
+            check_key: "keyboard_forms",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Asset create, import, edit, assignment, maintenance, compliance, hold, document, telematics, location, cost, retirement, restore, and duplicate-review forms",
+            keyboard_expectation: "All Asset form controls, submit/cancel actions, validation paths, CSRF/idempotency failures, and permission-denied states remain keyboard reachable",
+            focus_expectation: "Focused form fields, required fields, validation summaries, and disabled submit/action controls remain visible",
+            screen_reader_expectation: "Form labels are visible, create feedback uses `role=\"status\"` and `aria-live=\"polite\"`, invalid create fields use `aria-invalid`, and errors are associated through `aria-describedby=\"asset-create-feedback\"`",
+            route_coverage: &[
+                "POST /api/assets",
+                "POST /api/assets/import/validate",
+                "POST /api/assets/import",
+                "PATCH /api/assets/:id",
+                "POST /api/assets/:id/duplicate-review",
+                "POST /api/assets/:id/assignments",
+                "PATCH /api/assets/:id/assignments/:assignment_id",
+                "POST /api/assets/:id/maintenance",
+                "PATCH /api/assets/:id/maintenance/:maintenance_id",
+                "PUT /api/assets/:id/maintenance-schedule",
+                "PUT /api/assets/:id/maintenance-documents",
+                "PUT /api/assets/:id/maintenance-hold",
+                "PUT /api/assets/:id/compliance-hold",
+                "PUT /api/assets/:id/dispatch-hold",
+                "PUT /api/assets/:id/retirement",
+                "POST /api/assets/:id/retirement/restore",
+                "POST /api/assets/:id/inspections",
+                "PUT /api/assets/:id/out-of-service",
+                "POST /api/assets/:id/documents",
+                "PUT /api/assets/:id/tracking-provider",
+                "POST /api/assets/:id/location-history",
+                "PUT /api/assets/:id/costs",
+                "PUT /api/assets/:id/compliance",
+                "POST /api/assets/compliance/alerts/sync",
+            ],
+            release_blocker: true,
+        },
+        AssetAccessibilityCheck {
+            check_key: "keyboard_modals",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Asset modal-style confirmations and future dialogs",
+            keyboard_expectation: "Import, duplicate review, hold release, retirement, restore, out-of-service, document, compliance, assignment, and destructive confirmation controls are reachable in order and never hidden from keyboard users",
+            focus_expectation: "Modal-style focus states remain visible in bounded scroll containers and do not rely on color alone",
+            screen_reader_expectation: "Modal titles, body copy, validation errors, permission errors, CSRF/idempotency errors, and action labels are available without relying on visual position alone",
+            route_coverage: &[
+                "POST /api/assets/import/validate",
+                "POST /api/assets/import",
+                "POST /api/assets/:id/duplicate-review",
+                "PUT /api/assets/:id/maintenance-hold",
+                "PUT /api/assets/:id/compliance-hold",
+                "PUT /api/assets/:id/dispatch-hold",
+                "PUT /api/assets/:id/retirement",
+                "POST /api/assets/:id/retirement/restore",
+                "PUT /api/assets/:id/out-of-service",
+                "POST /api/assets/:id/documents",
+                "PUT /api/assets/:id/compliance",
+            ],
+            release_blocker: true,
+        },
+        AssetAccessibilityCheck {
+            check_key: "visible_focus_states",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Asset visual controls",
+            keyboard_expectation: "Keyboard focus must be testable on tabs, filters, table scroll, rows, links, buttons, forms, inspector sections, and modal-style flows",
+            focus_expectation: "Focus rings use the shared high-contrast `--ops-control-focus-ring` or table ring and are not subtle color shifts alone",
+            screen_reader_expectation: "Focused controls retain accessible names and do not become icon-only, placeholder-only, or unlabeled",
+            route_coverage: &["GET /api/assets", "GET /api/assets/:id", "GET /api/assets/export"],
+            release_blocker: true,
+        },
+        AssetAccessibilityCheck {
+            check_key: "screen_reader_labels",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Asset labels, table headers, and inspector labels",
+            keyboard_expectation: "Labels remain adjacent to controls and focus context remains visible near active filters, form fields, table rows, and inspector links",
+            focus_expectation: "Label context is visible while tabbing through dense filter bars and create form fields",
+            screen_reader_expectation: "Labels are visible text, aria labels, scoped table headers, section headings, or definition-list terms; placeholders alone are not accepted as labels",
+            route_coverage: &[
+                "GET /api/auth/session",
+                "GET /api/assets",
+                "GET /api/assets/:id",
+                "POST /api/assets",
+            ],
+            release_blocker: true,
+        },
+        AssetAccessibilityCheck {
+            check_key: "screen_reader_errors",
+            wcag_target: "WCAG 2.2 AA",
+            surface: "Asset errors, validation, permission, loading, empty, and degraded states",
+            keyboard_expectation: "Errors remain reachable after failed list, detail, create, import, export, assignment, maintenance, compliance, document, telematics, and location workflows",
+            focus_expectation: "Error surfaces do not hide the focused control, selected row, or next recovery action",
+            screen_reader_expectation: "Errors use plain English through `asset_api_error_copy`, route-safe status text, `form-feedback`, role status, and correlation-safe copy without SQL, stack traces, credentials, tokens, precise location, costs, raw provider payloads, or hidden mutation actions",
+            route_coverage: &[
+                "GET /api/assets",
+                "GET /api/assets/:id",
+                "GET /api/assets/export",
+                "POST /api/assets",
+                "POST /api/assets/import/validate",
+                "POST /api/assets/import",
+                "POST /api/assets/:id/assignments",
+                "POST /api/assets/:id/maintenance",
+                "PUT /api/assets/:id/compliance",
+                "POST /api/assets/:id/documents",
+                "GET /api/assets/:id/telematics",
+                "POST /api/assets/:id/location-history",
+            ],
+            release_blocker: true,
+        },
+    ]
+}
+
+fn asset_accessibility_release_blockers() -> &'static [AssetAccessibilityReleaseBlocker] {
+    &[
+        AssetAccessibilityReleaseBlocker {
+            check_key: "wcag_aa",
+            owner: "frontend owner",
+            condition: "Assets workspace misses WCAG AA target evidence",
+            response: "block release until WCAG AA evidence is recorded or the failing workflow is removed from production scope",
+        },
+        AssetAccessibilityReleaseBlocker {
+            check_key: "keyboard_table_navigation",
+            owner: "frontend owner",
+            condition: "Asset table rows, links, selected state, scroll region, or empty/error rows are not keyboard or screen-reader usable",
+            response: "block release until table semantics and focus behavior are verified",
+        },
+        AssetAccessibilityReleaseBlocker {
+            check_key: "keyboard_filter_navigation",
+            owner: "frontend owner",
+            condition: "Asset filters, sort, pagination, refresh, export, or create controls are unreachable or lose accessible labels",
+            response: "block release until filters preserve keyboard order and labels",
+        },
+        AssetAccessibilityReleaseBlocker {
+            check_key: "keyboard_inspector_sections",
+            owner: "frontend owner",
+            condition: "Asset inspector sections, workflow links, or permission-gated links are unreachable or unlabeled",
+            response: "block release until inspector navigation is keyboard and screen-reader usable",
+        },
+        AssetAccessibilityReleaseBlocker {
+            check_key: "keyboard_forms",
+            owner: "frontend owner",
+            condition: "Asset forms, validation errors, CSRF/idempotency errors, or permission failures are not keyboard or screen-reader usable",
+            response: "block release until form labels, error associations, and focus behavior are fixed",
+        },
+        AssetAccessibilityReleaseBlocker {
+            check_key: "keyboard_modals",
+            owner: "frontend owner",
+            condition: "Asset modal-style confirmations or destructive actions are not keyboard reachable or lack accessible title/body/action labels",
+            response: "block release until modal-style flows have accessible focus order and labels",
+        },
+        AssetAccessibilityReleaseBlocker {
+            check_key: "visible_focus_states",
+            owner: "design system owner",
+            condition: "Asset controls lack visible focus states or rely on color alone",
+            response: "block release until focus rings are visible across supported desktop and mobile keyboard workflows",
+        },
+        AssetAccessibilityReleaseBlocker {
+            check_key: "screen_reader_labels",
+            owner: "frontend owner",
+            condition: "Asset controls, table headers, inspector sections, or links rely on placeholder-only or missing labels",
+            response: "block release until labels are visible or programmatically determinable",
+        },
+        AssetAccessibilityReleaseBlocker {
+            check_key: "screen_reader_errors",
+            owner: "frontend owner",
+            condition: "Asset loading, empty, permission, validation, or route error states are not plain-English and screen-reader usable",
+            response: "block release until error/status text is reachable, safe, and associated with the failing workflow",
+        },
+    ]
+}
+
+fn asset_production_runbook_sections() -> &'static [AssetProductionRunbookSection] {
+    &[
+        AssetProductionRunbookSection {
+            incident_key: "asset_route_failures",
+            title: "Asset route failures",
+            owner: "backend owner",
+            diagnosis_steps: &[
+                "Confirm authenticated session, non-empty company scope, permission set, route, method, Asset id, actor, stable error code, HTTP status, correlation id, idempotency key, CSRF state, and company-safe metric label before retrying.",
+                "Compare route logs, `saber_tms.assets.metrics`, `search_audit_log`, Asset-owned audit events, idempotency replay state, tenant-isolation evidence, and database health for the failing route family.",
+                "Verify route mounting, auth, permissions, tenant isolation, stable errors, CSRF on mutations, idempotency on guarded actions, and operator-safe error copy before enabling broad retries.",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Prefer a bounded forward fix for route configuration, permission matrix, validation catalog, redaction, audit write, idempotency replay, query-plan, browser accessibility, or browser support regressions.",
+                "Rollback requires preserving tenant-scoped Asset profile rows, assignments, maintenance, compliance, documents, tracking-provider profiles, telematics read models, location history, utilization, cost, holds, retirement records, import/export evidence, idempotency records, `search_audit_log`, and `asset_audit_events`.",
+                "Disable or narrow risky Asset mutations only through reviewed permission or configuration changes; do not delete Asset evidence during incident response.",
+            ],
+            smoke_checks: &[
+                "Verify `GET /api/auth/session`, `/assets` browser access, `GET /api/assets`, `GET /api/assets/:id`, selected inspector hydration, stable permission denial, and stable not-found behavior.",
+                "Verify no stack traces, raw SQL, credentials, tokens, precise location, costs, raw provider payloads, demo rows, placeholder records, or cross-company Asset data are exposed.",
+            ],
+            route_coverage: &[
+                "GET /api/auth/session",
+                "GET /api/assets",
+                "GET /api/assets/:id",
+                "PATCH /api/assets/:id",
+                "GET /api/assets/:id/risk-flags",
+                "GET /api/assets/:id/setup-completeness",
+            ],
+            release_blocker: true,
+        },
+        AssetProductionRunbookSection {
+            incident_key: "assignment_conflicts",
+            title: "Asset assignment conflicts",
+            owner: "operations owner",
+            diagnosis_steps: &[
+                "Review active assignment lookup, target type, target id, load/driver/carrier context, capability flags, hold state, retired/out-of-service state, idempotency key, CSRF state, and stable conflict code.",
+                "Compare `assets_assignment_conflicts_total`, assignment audit evidence, setup-completeness blockers, current load, next planned load, maintenance hold, compliance hold, dispatch hold, and assignment history before changing availability.",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Forward-fix validation, conflict detection, active assignment index use, hold preflight, or error copy before asking dispatch to retry.",
+                "If an incorrect assignment was created, use the documented unassignment route with audit evidence instead of deleting rows; preserve prior assignment history and load/tracking links.",
+            ],
+            smoke_checks: &[
+                "Verify `GET /api/assets/:id/assignments`, `POST /api/assets/:id/assignments`, and `PATCH /api/assets/:id/assignments/:assignment_id` with same-company Asset ids, hold blockers, retired blockers, and idempotency replay.",
+                "Verify assignment conflicts return stable operator-safe errors without creating duplicate active assignments.",
+            ],
+            route_coverage: &[
+                "GET /api/assets/:id/assignments",
+                "POST /api/assets/:id/assignments",
+                "PATCH /api/assets/:id/assignments/:assignment_id",
+                "GET /api/assets/:id/setup-completeness",
+                "GET /api/assets/:id/load-history",
+            ],
+            release_blocker: true,
+        },
+        AssetProductionRunbookSection {
+            incident_key: "maintenance_hold_issues",
+            title: "Asset maintenance hold issues",
+            owner: "maintenance owner",
+            diagnosis_steps: &[
+                "Inspect open maintenance issues, preventive maintenance schedule, maintenance documents, inspections, out-of-service state, hold source, reason, owner, expected release, dispatch impact, audit id, and correlation id.",
+                "Compare `assets_maintenance_holds_total`, maintenance route errors, maintenance hold audit evidence, reminder tasks, availability recalculation, and affected assignment attempts before releasing a hold.",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Forward-fix hold validation, PM schedule evidence, issue status, document linkage, availability recalculation, or audit write failures before releasing Assets to dispatch.",
+                "Rollback or correction must preserve maintenance issue history, hold release evidence, out-of-service evidence, inspection records, maintenance documents, and assignment-blocking decisions.",
+            ],
+            smoke_checks: &[
+                "Verify maintenance summary, maintenance issue create/update, maintenance schedule, maintenance documents, maintenance hold, inspections, out-of-service, and assignment-blocking behavior.",
+                "Verify released holds recalculate availability only after maintenance evidence is complete and audited.",
+            ],
+            route_coverage: &[
+                "GET /api/assets/:id/maintenance",
+                "POST /api/assets/:id/maintenance",
+                "PATCH /api/assets/:id/maintenance/:maintenance_id",
+                "PUT /api/assets/:id/maintenance-schedule",
+                "GET /api/assets/:id/maintenance-documents",
+                "PUT /api/assets/:id/maintenance-documents",
+                "GET /api/assets/:id/maintenance-hold",
+                "PUT /api/assets/:id/maintenance-hold",
+                "GET /api/assets/:id/inspections",
+                "POST /api/assets/:id/inspections",
+                "GET /api/assets/:id/out-of-service",
+                "PUT /api/assets/:id/out-of-service",
+            ],
+            release_blocker: true,
+        },
+        AssetProductionRunbookSection {
+            incident_key: "compliance_hold_issues",
+            title: "Asset compliance hold issues",
+            owner: "compliance owner",
+            diagnosis_steps: &[
+                "Inspect compliance summary, required documents, expiration alerts, registration/insurance/inspection/permit evidence, compliance hold source, release reason, document scan state, alert sync result, audit id, and correlation id.",
+                "Compare `assets_compliance_holds_total`, compliance alert task creation, document route evidence, expiration calculations, dispatch-blocking state, and assignment conflicts before release.",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Forward-fix compliance validation, document redaction, expiration calculation, alert sync, hold release, or audit failures before clearing dispatch blockers.",
+                "Rollback or correction must preserve compliance summary history, document evidence, alert sync evidence, hold release evidence, and permission-gated sensitive fields.",
+            ],
+            smoke_checks: &[
+                "Verify compliance summary, compliance update, compliance hold, document library, document upload, compliance alert sync, and assignment-blocking behavior.",
+                "Verify expired or missing evidence keeps the Asset blocked and returns stable errors without leaking sensitive document or cost values.",
+            ],
+            route_coverage: &[
+                "GET /api/assets/:id/compliance",
+                "PUT /api/assets/:id/compliance",
+                "GET /api/assets/:id/compliance-hold",
+                "PUT /api/assets/:id/compliance-hold",
+                "GET /api/assets/:id/documents",
+                "POST /api/assets/:id/documents",
+                "POST /api/assets/compliance/alerts/sync",
+            ],
+            release_blocker: true,
+        },
+        AssetProductionRunbookSection {
+            incident_key: "import_failures",
+            title: "Asset import failures",
+            owner: "operations owner",
+            diagnosis_steps: &[
+                "Preserve CSV header map, accepted/rejected/warning row counts, validation token, duplicate unit/VIN/serial/plate evidence, same-company reference lookup evidence, idempotency key, CSRF state, and import audit result.",
+                "Compare `assets_import_failures_total`, import validation stable codes, parser errors, duplicate lookup query plans, idempotency replay state, and created Asset ids before retrying execution.",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Forward-fix parser, validation, duplicate lookup, row cap, idempotency, audit, or permission failures before allowing another broad import.",
+                "If imported data must be corrected, use audited Asset edit/retire/hold/document routes or a reviewed compensating script; preserve import batch evidence and created Asset ids.",
+            ],
+            smoke_checks: &[
+                "Verify `POST /api/assets/import/validate` and `POST /api/assets/import` with duplicate, invalid, partial, idempotency replay, permission, and same-company scenarios.",
+                "Verify no demo rows, cross-company references, raw CSV secrets, stack traces, SQL, credentials, tokens, or unbounded row execution are exposed.",
+            ],
+            route_coverage: &[
+                "POST /api/assets/import/validate",
+                "POST /api/assets/import",
+                "GET /api/assets",
+                "GET /api/assets/:id",
+            ],
+            release_blocker: true,
+        },
+        AssetProductionRunbookSection {
+            incident_key: "export_failures",
+            title: "Asset export failures",
+            owner: "compliance owner",
+            diagnosis_steps: &[
+                "Check export permission, filters, row volume, CSV generation, formula hardening, redaction policy, idempotency replay, browser download behavior, audit writes, and correlation id before rerunning broad exports.",
+                "Compare `assets_export_failures_total`, `assets_export_rows_total`, export audit evidence, company scope, permission-gated cost fields, precise-location redaction, document redaction, and selected filters.",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Forward-fix export redaction, permission checks, row caps, formula hardening, CSV generation, idempotency replay, or audit failures before re-enabling the export control.",
+                "Do not manually provide unredacted export data; use audited route output only after redaction and company scope are verified.",
+            ],
+            smoke_checks: &[
+                "Verify `GET /api/assets/export` with read/export permissions, denied permissions, filters, row caps, formula-prefix values, redacted costs, redacted precise location, and audit evidence.",
+                "Verify unsupported browser or mobile download fallback fails closed without hidden mutation or raw URL leakage.",
+            ],
+            route_coverage: &[
+                "GET /api/assets/export",
+                "GET /api/assets",
+                "GET /api/auth/session",
+            ],
+            release_blocker: true,
+        },
+        AssetProductionRunbookSection {
+            incident_key: "telematics_failures",
+            title: "Asset telematics failures",
+            owner: "integration owner",
+            diagnosis_steps: &[
+                "Inspect tracking-provider profile, provider key, provider status, signal health, provider secret reference redaction, latest telematics read model, location-history freshness, precise-location permission, provider configuration health, and correlation id.",
+                "Compare `assets_telematics_failures_total`, stale ping labels, provider health, location-history writes, tracking links, load links, and audit evidence before changing provider configuration.",
+            ],
+            rollback_or_forward_fix_steps: &[
+                "Forward-fix provider profile validation, redacted secret references, latest-state hydration, stale/offline labeling, precise-location permissions, or location-history writes before relying on telemetry for dispatch decisions.",
+                "Disable provider-backed actions through reviewed configuration if telemetry is unsafe; do not fabricate GPS positions, provider payloads, or location-history rows.",
+            ],
+            smoke_checks: &[
+                "Verify tracking-provider get/update, telematics read model, location-history list/create, precise-location redaction, provider health labels, `/tracking?asset={unit_number}`, and `/loads?asset={unit_number}` links.",
+                "Verify stale, offline, failed, denied, and not-found states are plain English and do not expose raw provider payloads or secrets.",
+            ],
+            route_coverage: &[
+                "GET /api/assets/:id/tracking-provider",
+                "PUT /api/assets/:id/tracking-provider",
+                "GET /api/assets/:id/telematics",
+                "GET /api/assets/:id/location-history",
+                "POST /api/assets/:id/location-history",
+                "GET /api/assets/:id/load-history",
+            ],
+            release_blocker: true,
+        },
+    ]
+}
+
+fn asset_production_runbook_release_blocked(sections: &[AssetProductionRunbookSection]) -> bool {
+    sections.iter().any(|section| {
+        section.release_blocker
+            && (section.owner.trim().is_empty()
+                || section.diagnosis_steps.is_empty()
+                || section.rollback_or_forward_fix_steps.is_empty()
+                || section.smoke_checks.is_empty()
+                || section.route_coverage.is_empty()
+                || section
+                    .diagnosis_steps
+                    .iter()
+                    .chain(section.rollback_or_forward_fix_steps.iter())
+                    .chain(section.smoke_checks.iter())
+                    .chain(section.route_coverage.iter())
+                    .any(|item| item.trim().is_empty()))
+    })
+}
+
+fn asset_post_deploy_smoke_checks() -> &'static [AssetPostDeploySmokeCheck] {
+    &[
+        AssetPostDeploySmokeCheck {
+            check_key: "authenticated_session",
+            route: "GET /api/auth/session",
+            owner: "qa owner",
+            expectation: "Authenticated smoke operator has company scope and the intended Assets permissions before any protected Assets route is checked.",
+            evidence: "status, company-safe label, permission summary, smoke role, environment label, and correlation id only",
+            release_blocker: true,
+        },
+        AssetPostDeploySmokeCheck {
+            check_key: "asset_list",
+            route: "GET /api/assets",
+            owner: "qa owner",
+            expectation: "`/assets` renders a company-scoped Asset list or safe empty state without demo rows, placeholder rows, cross-company data, stack traces, raw SQL, credentials, tokens, costs, precise location, or provider payloads.",
+            evidence: "route, status, row count, selected filters, next cursor state, browser route `/assets`, and correlation id",
+            release_blocker: true,
+        },
+        AssetPostDeploySmokeCheck {
+            check_key: "asset_detail",
+            route: "GET /api/assets/:id",
+            owner: "qa owner",
+            expectation: "`/assets?selected_id={asset_id}` hydrates the selected in-company Asset detail and guessed or cross-company ids return stable not-found or denied states.",
+            evidence: "selected Asset id, status, visible Profile and Availability sections, stable error label for denied/not-found, and correlation id",
+            release_blocker: true,
+        },
+        AssetPostDeploySmokeCheck {
+            check_key: "assignments_section",
+            route: "GET /api/assets/:id/assignments",
+            owner: "operations owner",
+            expectation: "Assignment history is company-scoped, bounded, linked to load/tracking routes when present, and does not fabricate assignment rows.",
+            evidence: "assignment count, active assignment state, route, status, `/assets/:asset_id/assignments` browser link, and correlation id",
+            release_blocker: true,
+        },
+        AssetPostDeploySmokeCheck {
+            check_key: "maintenance_section",
+            route: "GET /api/assets/:id/maintenance",
+            owner: "maintenance owner",
+            expectation: "Maintenance summary, open issues, PM state, maintenance documents, maintenance hold, inspections, and out-of-service state render as configured, empty, denied, or stable error states without fake fallback data.",
+            evidence: "maintenance summary status, open issue count, hold state, inspection state, out-of-service state, route statuses, and correlation id",
+            release_blocker: true,
+        },
+        AssetPostDeploySmokeCheck {
+            check_key: "compliance_section",
+            route: "GET /api/assets/:id/compliance",
+            owner: "compliance owner",
+            expectation: "Compliance summary, compliance hold, required documents, expiration state, and alert evidence render with permission-safe redaction and stable empty or denied states.",
+            evidence: "compliance status, expired/hold state, document count, alert state, route statuses, and correlation id",
+            release_blocker: true,
+        },
+        AssetPostDeploySmokeCheck {
+            check_key: "documents_section",
+            route: "GET /api/assets/:id/documents",
+            owner: "documents owner",
+            expectation: "Document library is company-scoped, sensitive document values are redacted for unpermissioned roles, and scan-pending states do not release document content.",
+            evidence: "document count, sensitive redaction flag, scan state, route status, and correlation id",
+            release_blocker: true,
+        },
+        AssetPostDeploySmokeCheck {
+            check_key: "telematics_section",
+            route: "GET /api/assets/:id/telematics",
+            owner: "integration owner",
+            expectation: "Tracking-provider profile, telematics latest state, location history, freshness labels, tracking links, and loads links render with stable stale/offline/denied states and no raw provider payloads.",
+            evidence: "provider state, signal health, ping freshness, location-history count, tracking/load links, route statuses, and correlation id",
+            release_blocker: true,
+        },
+        AssetPostDeploySmokeCheck {
+            check_key: "permission_gated_cost_fields",
+            route: "GET /api/assets/:id/costs",
+            owner: "compliance owner",
+            expectation: "Cost, revenue, margin, lease cost, operating cost, and utilization financial values are visible only to approved cost/accounting/admin roles and render as restricted for redacted smoke roles.",
+            evidence: "smoke role, permission set, redacted cost field list, utilization financial restriction flag, route status, and correlation id",
+            release_blocker: true,
+        },
+        AssetPostDeploySmokeCheck {
+            check_key: "permission_gated_precise_location",
+            route: "GET /api/assets/:id/location-history",
+            owner: "security owner",
+            expectation: "Precise latitude/longitude, telematics precise coordinates, and location-history precise coordinates are visible only to approved precise-location roles and redacted for ordinary Assets read roles.",
+            evidence: "smoke role, permission set, precise-location redaction flag, telematics redaction flag, location-history redaction flag, route status, and correlation id",
+            release_blocker: true,
+        },
+    ]
+}
+
+fn asset_post_deploy_smoke_release_blocked(checks: &[AssetPostDeploySmokeCheck]) -> bool {
+    checks.iter().any(|check| {
+        check.release_blocker
+            && (check.check_key.trim().is_empty()
+                || check.route.trim().is_empty()
+                || check.owner.trim().is_empty()
+                || check.expectation.trim().is_empty()
+                || check.evidence.trim().is_empty())
+    })
+}
+
+fn asset_release_blockers() -> &'static [AssetReleaseBlocker] {
+    &[
+        AssetReleaseBlocker {
+            blocker_key: "failed_tests",
+            owner: "engineering owner",
+            blocked_when: "Asset unit, contract, formatting, smoke, accessibility, browser support, performance, route documentation, migration, or production readiness checks fail.",
+            required_evidence: "Failing command, route or workflow, owner, remediation plan, rerun evidence, and correlation id when available.",
+            signoff_role: "engineering owner",
+            route_coverage: &["GET /api/assets", "GET /api/assets/:id"],
+        },
+        AssetReleaseBlocker {
+            blocker_key: "missing_route_docs",
+            owner: "engineering owner",
+            blocked_when: "Any implemented Assets browser route or API route is missing from `apiroutes.md` with permissions, stable errors, audit requirements, and route dependencies.",
+            required_evidence: "Updated `apiroutes.md` entry plus source route reference for every Assets browser and API route.",
+            signoff_role: "engineering owner",
+            route_coverage: &[
+                "/assets",
+                "/assets?selected_id={asset_id}",
+                "GET /api/assets",
+                "GET /api/assets/:id",
+                "GET /api/assets/export",
+                "POST /api/assets",
+                "PATCH /api/assets/:id",
+            ],
+        },
+        AssetReleaseBlocker {
+            blocker_key: "broken_auth",
+            owner: "security owner",
+            blocked_when: "Authenticated session, company scope, CSRF, idempotency, permission, or stable authorization error behavior fails for any Assets route.",
+            required_evidence: "`GET /api/auth/session` result, affected route, status, stable error code, CSRF/idempotency state where applicable, and sanitized correlation evidence.",
+            signoff_role: "security owner",
+            route_coverage: &[
+                "GET /api/auth/session",
+                "POST /api/assets",
+                "POST /api/assets/import/validate",
+                "POST /api/assets/import",
+                "PATCH /api/assets/:id",
+                "POST /api/assets/:id/assignments",
+                "PUT /api/assets/:id/compliance",
+            ],
+        },
+        AssetReleaseBlocker {
+            blocker_key: "tenant_isolation_failure",
+            owner: "security owner",
+            blocked_when: "Asset list, detail, assignment, maintenance, compliance, document, telematics, location-history, utilization, cost, import, export, audit, duplicate, or hold route leaks cross-company data.",
+            required_evidence: "Company-scope check, attempted cross-company Asset id or filter, stable not-found or denied error, and sanitized correlation evidence.",
+            signoff_role: "security owner",
+            route_coverage: &[
+                "GET /api/assets",
+                "GET /api/assets/:id",
+                "GET /api/assets/:id/assignments",
+                "GET /api/assets/:id/maintenance",
+                "GET /api/assets/:id/compliance",
+                "GET /api/assets/:id/documents",
+                "GET /api/assets/:id/telematics",
+                "GET /api/assets/:id/location-history",
+                "GET /api/assets/:id/costs",
+                "GET /api/assets/export",
+            ],
+        },
+        AssetReleaseBlocker {
+            blocker_key: "unsafe_migrations",
+            owner: "database owner",
+            blocked_when: "Asset migration lacks manifest coverage, rollback classification, restore-point evidence, schema compatibility review, tenant-scope indexes, or route impact notes.",
+            required_evidence: "Migration manifest, rollback classification, restore-point note, schema compatibility signoff, affected route list, and tenant isolation verification.",
+            signoff_role: "database owner",
+            route_coverage: &[
+                "GET /api/assets",
+                "GET /api/assets/:id",
+                "POST /api/assets/import",
+                "GET /api/assets/export",
+            ],
+        },
+        AssetReleaseBlocker {
+            blocker_key: "demo_data",
+            owner: "qa owner",
+            blocked_when: "Assets screens, API responses, imports, exports, smoke evidence, runbook evidence, or performance evidence contain demo records, placeholder rows, fake fallback rows, or fabricated telematics/location data.",
+            required_evidence: "Affected route, row count, no-placeholder rerun evidence, no-fabricated-location evidence, and owner remediation note.",
+            signoff_role: "qa owner",
+            route_coverage: &[
+                "/assets",
+                "GET /api/assets",
+                "GET /api/assets/:id",
+                "GET /api/assets/:id/telematics",
+                "GET /api/assets/:id/location-history",
+            ],
+        },
+        AssetReleaseBlocker {
+            blocker_key: "missing_audit",
+            owner: "compliance owner",
+            blocked_when: "Asset create, update, import, export, duplicate review, assignment, maintenance, compliance, document, tracking-provider, location-history, cost, hold, retirement, restore, inspection, out-of-service, or alert-sync action lacks audit evidence.",
+            required_evidence: "Route, operation, actor, company-safe label, Asset id when available, changed fields, reason, idempotency key when applicable, redacted before/after state, and correlation id.",
+            signoff_role: "compliance owner",
+            route_coverage: &[
+                "GET /api/assets/export",
+                "POST /api/assets",
+                "POST /api/assets/import",
+                "PATCH /api/assets/:id",
+                "POST /api/assets/:id/assignments",
+                "PATCH /api/assets/:id/assignments/:assignment_id",
+                "POST /api/assets/:id/maintenance",
+                "PUT /api/assets/:id/compliance",
+                "POST /api/assets/:id/documents",
+                "PUT /api/assets/:id/tracking-provider",
+                "POST /api/assets/:id/location-history",
+                "PUT /api/assets/:id/costs",
+            ],
+        },
+        AssetReleaseBlocker {
+            blocker_key: "broken_permissions",
+            owner: "security owner",
+            blocked_when: "Asset browser controls or API routes ignore read, create, update, assign, maintenance, compliance, document, telematics, cost, precise-location, export, retire, admin, or search-admin permissions.",
+            required_evidence: "Permission matrix row, visible control state, API status, stable error, denied-action evidence, and redaction evidence for cost, precise location, sensitive document, and provider values.",
+            signoff_role: "security owner",
+            route_coverage: &[
+                "GET /api/assets",
+                "POST /api/assets",
+                "GET /api/assets/export",
+                "POST /api/assets/:id/assignments",
+                "GET /api/assets/:id/documents",
+                "GET /api/assets/:id/telematics",
+                "GET /api/assets/:id/costs",
+            ],
+        },
+        AssetReleaseBlocker {
+            blocker_key: "broken_export_redaction",
+            owner: "finance owner",
+            blocked_when: "Asset export, detail, utilization, cost, document, telematics, location-history, or smoke evidence exposes restricted cost, revenue, margin, precise location, sensitive document, raw provider, credential, or audit values without permission.",
+            required_evidence: "Permission set, redacted-field list, export route, row count, active filters, audit id, and proof that sanitized evidence contains no restricted values.",
+            signoff_role: "finance owner",
+            route_coverage: &[
+                "GET /api/assets/export",
+                "GET /api/assets/:id/costs",
+                "GET /api/assets/:id/utilization",
+                "GET /api/assets/:id/telematics",
+                "GET /api/assets/:id/location-history",
+                "GET /api/assets/:id/documents",
+            ],
+        },
+        AssetReleaseBlocker {
+            blocker_key: "failed_assignment_validation",
+            owner: "dispatch owner",
+            blocked_when: "Asset assignment validation allows maintenance-held, compliance-held, dispatch-held, retired, out-of-service, setup-incomplete, incompatible, duplicate-active, or cross-company Asset assignment without approved override evidence.",
+            required_evidence: "Asset id, target type, target id, assignment state, blocker list, hold/setup evidence, route, status, stable error code, idempotency key, and correlation id.",
+            signoff_role: "dispatch owner",
+            route_coverage: &[
+                "GET /api/assets/:id/assignments",
+                "POST /api/assets/:id/assignments",
+                "PATCH /api/assets/:id/assignments/:assignment_id",
+                "GET /api/assets/:id/setup-completeness",
+                "GET /api/assets/:id/maintenance-hold",
+                "GET /api/assets/:id/compliance-hold",
+                "GET /api/assets/:id/dispatch-hold",
+            ],
+        },
+        AssetReleaseBlocker {
+            blocker_key: "failed_smoke_checks",
+            owner: "qa owner",
+            blocked_when: "Post-deploy smoke fails authenticated session, Asset list, Asset detail, assignments, maintenance, compliance, documents, telematics, permission-gated cost fields, permission-gated precise location fields, or credential-reference checks.",
+            required_evidence: "`scripts/assets-post-deploy-smoke.ps1` result, failed check key, route, browser route, status, role, redaction state, owner, and correlation evidence.",
+            signoff_role: "qa owner",
+            route_coverage: &[
+                "GET /api/auth/session",
+                "GET /api/assets",
+                "GET /api/assets/:id",
+                "GET /api/assets/:id/assignments",
+                "GET /api/assets/:id/maintenance",
+                "GET /api/assets/:id/compliance",
+                "GET /api/assets/:id/documents",
+                "GET /api/assets/:id/telematics",
+                "GET /api/assets/:id/costs",
+                "GET /api/assets/:id/location-history",
+            ],
+        },
+    ]
+}
+
+fn asset_release_blocked(blockers: &[AssetReleaseBlocker]) -> bool {
+    blockers.iter().any(|blocker| {
+        blocker.blocker_key.trim().is_empty()
+            || blocker.owner.trim().is_empty()
+            || blocker.blocked_when.trim().is_empty()
+            || blocker.required_evidence.trim().is_empty()
+            || blocker.signoff_role.trim().is_empty()
+            || blocker.route_coverage.is_empty()
+            || blocker
+                .route_coverage
+                .iter()
+                .any(|route| route.trim().is_empty())
+    })
+}
+
+fn asset_acceptance_criteria() -> &'static [AssetAcceptanceCriterion] {
+    &[
+        AssetAcceptanceCriterion {
+            area: "directory",
+            done_criteria: "Asset directory renders real company-scoped rows, route-backed filters, pagination, sort order, safe empty states, risk/setup indicators, and no demo records",
+            measurable_evidence: "GET /api/assets status, row count, active filters, selected page limit, no-placeholder confirmation, browser route /assets, accessibility evidence, browser support evidence, and route documentation gate result",
+            linked_tests: "asset_route_documentation_contract_lists_every_route_and_required_doc_fields; asset_browser_support_contract_covers_responsive_grid_filters_forms_exports_and_unsupported_browsers; scripts/assets-route-documentation-check.ps1",
+            production_review: "QA owner reviews directory evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "profile",
+            done_criteria: "Asset profile hydrates the selected company-scoped Asset and rejects missing, guessed, or cross-company ids",
+            measurable_evidence: "GET /api/assets/:id status, selected Asset id, visible profile fields, stable not_found evidence, restricted ownership/cost/provider redaction evidence, and correlation id",
+            linked_tests: "asset_route_documentation_contract_lists_every_route_and_required_doc_fields; asset_post_deploy_smoke_covers_session_sections_permissions_docs_script_and_routes",
+            production_review: "Engineering owner reviews profile evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "availability",
+            done_criteria: "Availability state reflects assignment, maintenance hold, compliance hold, dispatch hold, retirement, out-of-service, setup completeness, and next planned load without fabricated rows",
+            measurable_evidence: "GET /api/assets, GET /api/assets/:id, GET /api/assets/:id/setup-completeness, GET /api/assets/:id/out-of-service, hold route statuses, availability flags, blocker count, and stable denied/not-found samples",
+            linked_tests: "asset_route_documentation_contract_lists_every_route_and_required_doc_fields; asset_release_blocker_contract_covers_required_blockers_checklist_signoff_and_routes",
+            production_review: "Operations owner reviews availability evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "compatibility",
+            done_criteria: "Compatibility rules match assets against customer, commodity, lane, equipment, carrier, compliance, capability, and temperature requirements and surface assignment blockers without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/compatibility, PUT /api/assets/:id/compatibility, rule fields, compatibility decision blockers, permissioned override with reason, stable temperature validation error, and asset_compatibility_rules_update audit evidence",
+            linked_tests: "asset_compatibility_rules_contract_covers_requirements_assignment_blockers_overrides_and_audit; scripts/assets-compatibility-rules-check.ps1",
+            production_review: "Operations owner reviews compatibility evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "damage",
+            done_criteria: "Damage reports record severity, asset location, photos, reporter, reported date, owner, repair requirement, maintenance links, claim links, document links, dispatch-blocking state, and audit evidence without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/damage, POST /api/assets/:id/damage, PATCH /api/assets/:id/damage/:damage_id, repair-required maintenance link, claim link, document evidence, dispatch hold state, and asset_damage_report_created or asset_damage_report_updated audit evidence",
+            linked_tests: "asset_damage_workflow_contract_covers_reports_links_dispatch_hold_inspector_routes_and_audit; scripts/assets-damage-workflow-check.ps1",
+            production_review: "Operations owner reviews damage workflow evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "incidents",
+            done_criteria: "Accident and incident records capture accident date, location, driver, load, police report, severity, injuries, tow state, claim linkage, resolution, incident documents, permission-gated sensitive details, and audit evidence without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/incidents, POST /api/assets/:id/incidents, PATCH /api/assets/:id/incidents/:incident_id, sensitive detail redaction, claim-pending claim link, document evidence, and asset_incident_created or asset_incident_updated audit evidence",
+            linked_tests: "asset_incident_workflow_contract_covers_accident_details_sensitive_gate_documents_routes_and_audit; scripts/assets-incident-workflow-check.ps1",
+            production_review: "Operations owner and security owner review incident workflow evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "fuel/energy",
+            done_criteria: "Fuel and energy tracking captures fuel level, fuel purchases, fuel card reference, energy charge events, cost when permissioned, fuel efficiency, and links to assets, drivers, loads, and invoices without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/fuel-energy, POST /api/assets/:id/fuel-energy, cost redaction, fuel card reference, driver/load/invoice linkage, MPG calculation, miles/kWh calculation, and asset_fuel_energy_event_created audit evidence",
+            linked_tests: "asset_fuel_energy_tracking_contract_covers_levels_purchases_charges_cost_gates_links_efficiency_and_routes; scripts/assets-fuel-energy-tracking-check.ps1",
+            production_review: "Operations owner, finance owner, and security owner review fuel and energy evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "reefer controls",
+            done_criteria: "Reefer controls store setpoint, operating mode, fuel state, alarm state, temperature range, command availability, provider reference, and command result state without exposing provider secrets",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/reefer-controls, PUT /api/assets/:id/reefer-controls, command permission redaction, stable command failure code, temperature range validation, and asset_reefer_controls_updated audit evidence",
+            linked_tests: "asset_reefer_controls_contract_covers_state_command_gate_failures_routes_and_audit; scripts/assets-reefer-controls-check.ps1",
+            production_review: "Operations owner, integration owner, and security owner review reefer controls evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "reefer temperature history",
+            done_criteria: "Reefer temperature history stores temperature readings, setpoint, source, timestamp, probe, alarm state, recent inspector rows, and Tracking/Tasks exception links without exposing provider secrets",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/reefer-temperature-history, POST /api/assets/:id/reefer-temperature-history, state labels, recent reading evidence, Tracking route link, Tasks route link, exception-link validation, and asset_reefer_temperature_reading_created audit evidence",
+            linked_tests: "asset_reefer_temperature_history_contract_covers_readings_exception_links_routes_and_labels; scripts/assets-reefer-temperature-history-check.ps1",
+            production_review: "Operations owner, tracking owner, tasks owner, and security owner review reefer temperature history evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "reefer alarm history",
+            done_criteria: "Reefer alarm history stores alarm code, severity, timestamp, cleared state, cleared by, provider, Tasks routing, maintenance issue links, and audited clear actions without exposing provider secrets",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/reefer-alarms, POST /api/assets/:id/reefer-alarms, PATCH /api/assets/:id/reefer-alarms/:alarm_id, unresolved critical count, Tasks route link, maintenance issue link, clear metadata, and asset_reefer_alarm_cleared audit evidence",
+            linked_tests: "asset_reefer_alarm_history_contract_covers_critical_task_routes_maintenance_links_and_clear_audit; scripts/assets-reefer-alarm-history-check.ps1",
+            production_review: "Operations owner, tasks owner, maintenance owner, and security owner review reefer alarm history evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "reefer calibration workflow",
+            done_criteria: "Reefer calibration workflow stores calibration date, expiration, certificate document, provider, result, expiring or expired state, compliance hold behavior, and audited updates without exposing provider secrets",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/reefer-calibration, PUT /api/assets/:id/reefer-calibration, certificate document route, status label, compliance hold state, failed or expired hold evidence, and asset_reefer_calibration_updated audit evidence",
+            linked_tests: "asset_reefer_calibration_workflow_contract_covers_expiration_certificate_hold_routes_and_audit; scripts/assets-reefer-calibration-workflow-check.ps1",
+            production_review: "Operations owner, compliance owner, maintenance owner, and security owner review reefer calibration workflow evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "tire component tracking",
+            done_criteria: "Tire component tracking stores tire position, serial, install date, tread depth, pressure, inspection date, replacement state, defects, maintenance links, and audited component updates without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/tire-components, PUT /api/assets/:id/tire-components, Tread depth, Tire Components inspector state, Maintenance issue route, defect and overdue status labels, and asset_tire_component_updated audit evidence",
+            linked_tests: "asset_tire_component_tracking_contract_covers_components_defects_maintenance_routes_and_audit; scripts/assets-tire-component-tracking-check.ps1",
+            production_review: "Operations owner, maintenance owner, safety owner, and security owner review tire component tracking evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "brake component tracking",
+            done_criteria: "Brake component tracking stores brake inspection date, component state, defect state, repair date, next due date, inspection document link, maintenance hold behavior, and audited brake updates without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/brake-components, PUT /api/assets/:id/brake-components, Brake Components inspector state, Inspection document route, Maintenance hold state, critical defect hold evidence, and asset_brake_component_updated audit evidence",
+            linked_tests: "asset_brake_component_tracking_contract_covers_dates_documents_holds_routes_and_audit; scripts/assets-brake-component-tracking-check.ps1",
+            production_review: "Operations owner, maintenance owner, safety owner, compliance owner, and security owner review brake component tracking evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "assignment",
+            done_criteria: "Assignment create/end workflows block held, retired, out-of-service, setup-incomplete, incompatible, duplicate-active, and cross-company Asset assignments unless a documented override allows it",
+            measurable_evidence: "GET /api/assets/:id/assignments, POST /api/assets/:id/assignments, PATCH /api/assets/:id/assignments/:assignment_id, assignment validation state, blocker list, stable error code, idempotency key, and audit evidence",
+            linked_tests: "asset_release_blocker_contract_covers_required_blockers_checklist_signoff_and_routes; asset_route_documentation_contract_lists_every_route_and_required_doc_fields",
+            production_review: "Dispatch owner reviews assignment evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "maintenance",
+            done_criteria: "Maintenance summary, issue workflow, schedule, documents, inspections, maintenance hold, and out-of-service state load and mutate through documented routes",
+            measurable_evidence: "GET /api/assets/:id/maintenance, POST /api/assets/:id/maintenance, PATCH /api/assets/:id/maintenance/:maintenance_id, PUT /api/assets/:id/maintenance-schedule, maintenance document routes, inspection routes, out-of-service routes, changed fields, and audit evidence",
+            linked_tests: "asset_production_runbook_contract_covers_route_failures_diagnosis_fix_paths_and_smoke_checks; asset_route_documentation_contract_lists_every_route_and_required_doc_fields",
+            production_review: "Maintenance owner reviews maintenance evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "compliance",
+            done_criteria: "Compliance summary, required documents, expiration alerts, compliance hold, and alert sync load and mutate without weakening dispatch blockers",
+            measurable_evidence: "GET /api/assets/:id/compliance, PUT /api/assets/:id/compliance, GET /api/assets/:id/compliance-hold, PUT /api/assets/:id/compliance-hold, POST /api/assets/compliance/alerts/sync, required/expired counts, changed fields, and audit evidence",
+            linked_tests: "asset_production_runbook_contract_covers_route_failures_diagnosis_fix_paths_and_smoke_checks; asset_post_deploy_smoke_covers_session_sections_permissions_docs_script_and_routes",
+            production_review: "Compliance owner reviews compliance evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "documents",
+            done_criteria: "Document routes load and create permission-safe Asset document links, scan state, sensitive markers, and required compliance evidence without cross-company data",
+            measurable_evidence: "GET /api/assets/:id/documents, POST /api/assets/:id/documents, document count, sensitive redaction flag, scan state, changed fields, and audit evidence",
+            linked_tests: "asset_accessibility_contract_targets_wcag_aa_keyboard_focus_labels_tables_and_screen_reader_errors; asset_route_documentation_contract_lists_every_route_and_required_doc_fields",
+            production_review: "Compliance owner reviews document evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "telematics",
+            done_criteria: "Tracking provider, telematics latest state, location history, freshness labels, tracking links, and loads links render with precise-location and provider-value redaction",
+            measurable_evidence: "GET /api/assets/:id/tracking-provider, PUT /api/assets/:id/tracking-provider, GET /api/assets/:id/telematics, GET /api/assets/:id/location-history, POST /api/assets/:id/location-history, redaction flags, provider state, and audit evidence",
+            linked_tests: "asset_post_deploy_smoke_covers_session_sections_permissions_docs_script_and_routes; asset_release_blocker_contract_covers_required_blockers_checklist_signoff_and_routes",
+            production_review: "Integration owner and security owner review telematics evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "utilization",
+            done_criteria: "Utilization, cost, load history, and financial summaries remain bounded, company-scoped, and redacted unless the operator has the required permission",
+            measurable_evidence: "GET /api/assets/:id/utilization, GET /api/assets/:id/costs, PUT /api/assets/:id/costs, GET /api/assets/:id/load-history, permission set, redacted_fields, changed fields, and audit evidence",
+            linked_tests: "asset_performance_budget_contract_covers_routes_thresholds_query_plans_and_release_blockers; asset_route_documentation_contract_lists_every_route_and_required_doc_fields",
+            production_review: "Finance owner reviews utilization and redaction evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "permissions",
+            done_criteria: "Asset browser controls and API routes enforce read, create, update, assign, maintenance, compliance, document, telematics, cost, precise-location, export, retire, admin, and search-admin permissions consistently",
+            measurable_evidence: "permission matrix row, visible control state, API status, stable error code, denied-action evidence, redacted field list, export redaction state, and no restricted values in unpermissioned evidence",
+            linked_tests: "asset_release_blocker_contract_covers_required_blockers_checklist_signoff_and_routes; asset_post_deploy_smoke_covers_session_sections_permissions_docs_script_and_routes",
+            production_review: "Security owner reviews permission evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "import",
+            done_criteria: "Import validation reports accepted, rejected, parser, duplicate, and error counts without creating records, and import execution requires a valid token and idempotency key",
+            measurable_evidence: "POST /api/assets/import/validate result, created_count=0, validation token state, duplicate unit/VIN/serial/plate evidence, POST /api/assets/import result, idempotency evidence, created Asset ids, and asset_import audit evidence",
+            linked_tests: "asset_production_runbook_contract_covers_route_failures_diagnosis_fix_paths_and_smoke_checks; asset_route_documentation_contract_lists_every_route_and_required_doc_fields",
+            production_review: "Engineering owner reviews import evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "export",
+            done_criteria: "Export returns scoped CSV for permitted operators, redacts cost, precise location, provider, and sensitive ownership fields, caps row volume, and audits filters and row counts",
+            measurable_evidence: "GET /api/assets/export status, row count, active filters, redacted_fields, permission set, idempotency key, asset_export audit evidence, and no restricted values in sanitized evidence",
+            linked_tests: "asset_export_route_respects_filters_permissions_redaction_and_audit; asset_release_blocker_contract_covers_required_blockers_checklist_signoff_and_routes",
+            production_review: "Finance owner and security owner review export evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "monitoring",
+            done_criteria: "Asset production metrics, alerts, runbook, post-deploy smoke, route docs, release blockers, acceptance criteria, browser support, accessibility, and performance gates exist and have owners",
+            measurable_evidence: "monitoring alert owner, runbook section, smoke script result, release blocker result, route documentation result, acceptance criteria result, performance budget result, accessibility/browser support result, and correlation-safe evidence",
+            linked_tests: "asset_production_runbook_contract_covers_route_failures_diagnosis_fix_paths_and_smoke_checks; asset_post_deploy_smoke_covers_session_sections_permissions_docs_script_and_routes; scripts/assets-acceptance-criteria-check.ps1",
+            production_review: "Engineering owner and QA owner review monitoring evidence before production release",
+        },
+    ]
 }
 
 fn asset_operation_for_route(route: &str) -> &'static str {
@@ -1621,7 +2897,7 @@ pub struct AssetListQuery {
     pub retired: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, sqlx::FromRow)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
 pub struct AssetRecord {
     pub id: String,
     pub unit_number: String,
@@ -1692,6 +2968,12 @@ pub struct AssetRecord {
     pub ownership_notes: Option<String>,
     pub ownership_cost: Option<String>,
     pub dispatch_blocked: Option<bool>,
+    #[sqlx(default)]
+    pub active_reservation_count: Option<i32>,
+    #[sqlx(default)]
+    pub next_reservation_start: Option<String>,
+    #[sqlx(default)]
+    pub reservation_state: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1703,6 +2985,8 @@ const ASSET_DETAIL_ASSIGNMENT_LIMIT: usize = 25;
 const ASSET_DETAIL_DOCUMENT_LIMIT: usize = 25;
 const ASSET_DETAIL_LOCATION_LIMIT: i64 = 25;
 const ASSET_DETAIL_LOAD_HISTORY_LIMIT: i64 = 25;
+const ASSET_DETAIL_REEFER_TEMPERATURE_LIMIT: i64 = 25;
+const ASSET_DETAIL_REEFER_ALARM_LIMIT: i64 = 25;
 const ASSET_DETAIL_AUDIT_LIMIT: i64 = 10;
 
 #[derive(Debug, Serialize)]
@@ -1740,10 +3024,379 @@ pub struct AssetDetailAuditSummary {
     pub bounded_by: i64,
 }
 
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetHierarchyRelationshipRecord {
+    pub id: String,
+    pub asset_id: String,
+    pub unit_number: String,
+    pub related_asset_id: String,
+    pub related_unit_number: String,
+    pub related_asset_type: Option<String>,
+    pub related_status: Option<String>,
+    pub relationship_type: String,
+    pub relationship_label: Option<String>,
+    pub active: bool,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct AssetHierarchyResponse {
+    pub asset_id: String,
+    pub unit_number: String,
+    pub hierarchy: Vec<AssetHierarchyRelationshipRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetHierarchyRelationshipInput {
+    pub related_asset_id: String,
+    pub relationship_type: String,
+    pub relationship_label: Option<String>,
+    pub active: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetHierarchyUpdateRequest {
+    #[serde(default)]
+    pub relationships: Vec<AssetHierarchyRelationshipInput>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedAssetHierarchyRelationship {
+    related_asset_id: Uuid,
+    relationship_type: String,
+    relationship_label: Option<String>,
+    active: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetYardStateRecord {
+    pub id: String,
+    pub asset_id: String,
+    pub unit_number: String,
+    pub yard: String,
+    pub parking_spot: Option<String>,
+    pub checked_in_at: Option<String>,
+    pub checked_out_at: Option<String>,
+    pub move_status: String,
+    pub yard_notes: Option<String>,
+    pub active: bool,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct AssetYardStateResponse {
+    pub asset_id: String,
+    pub unit_number: String,
+    pub yard_state: Option<AssetYardStateRecord>,
+    pub asset: AssetRecord,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetYardStateUpdateRequest {
+    pub yard: Option<String>,
+    pub parking_spot: Option<String>,
+    pub checked_in_at: Option<String>,
+    pub checked_out_at: Option<String>,
+    pub move_status: Option<String>,
+    pub yard_notes: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedAssetYardStateUpdate {
+    yard: String,
+    parking_spot: Option<String>,
+    checked_in_at: Option<String>,
+    checked_out_at: Option<String>,
+    move_status: String,
+    yard_notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetReservationRecord {
+    pub id: String,
+    pub asset_id: String,
+    pub unit_number: String,
+    pub reserved_for_type: String,
+    pub reserved_for_id: Option<String>,
+    pub reserved_for_label: Option<String>,
+    pub starts_at: String,
+    pub ends_at: String,
+    pub status: String,
+    pub reason: Option<String>,
+    pub notes: Option<String>,
+    pub created_by: Option<String>,
+    pub updated_by: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct AssetReservationListResponse {
+    pub asset_id: String,
+    pub unit_number: String,
+    pub reservations: Vec<AssetReservationRecord>,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct AssetReservationMutationResponse {
+    pub asset_id: String,
+    pub unit_number: String,
+    pub reservation: AssetReservationRecord,
+    pub reservations: Vec<AssetReservationRecord>,
+    pub asset: AssetRecord,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetReservationCreateRequest {
+    pub reserved_for_type: String,
+    pub reserved_for_id: Option<String>,
+    pub reserved_for_label: Option<String>,
+    pub starts_at: String,
+    pub ends_at: String,
+    pub reason: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetReservationUpdateRequest {
+    pub reserved_for_type: Option<String>,
+    pub reserved_for_id: Option<String>,
+    pub reserved_for_label: Option<String>,
+    pub starts_at: Option<String>,
+    pub ends_at: Option<String>,
+    pub status: Option<String>,
+    pub reason: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedAssetReservationChange {
+    reserved_for_type: String,
+    reserved_for_id: Option<String>,
+    reserved_for_label: Option<String>,
+    starts_at: String,
+    ends_at: String,
+    status: String,
+    reason: Option<String>,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetDamageReportRecord {
+    pub id: String,
+    pub asset_id: String,
+    pub unit_number: String,
+    pub severity: String,
+    pub damage_location: String,
+    pub description: Option<String>,
+    pub photo_refs: Option<String>,
+    pub reporter: String,
+    pub reported_at: String,
+    pub owner: Option<String>,
+    pub repair_required: bool,
+    pub maintenance_issue_id: Option<String>,
+    pub claim_id: Option<String>,
+    pub document_ids: Option<String>,
+    pub status: String,
+    pub dispatch_blocking: bool,
+    pub active: bool,
+    pub created_by: Option<String>,
+    pub updated_by: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct AssetDamageListResponse {
+    pub asset_id: String,
+    pub unit_number: String,
+    pub damage_reports: Vec<AssetDamageReportRecord>,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct AssetDamageMutationResponse {
+    pub asset_id: String,
+    pub unit_number: String,
+    pub damage_report: AssetDamageReportRecord,
+    pub damage_reports: Vec<AssetDamageReportRecord>,
+    pub asset: AssetRecord,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetDamageCreateRequest {
+    pub severity: String,
+    pub damage_location: String,
+    pub description: Option<String>,
+    pub photo_refs: Option<String>,
+    pub reporter: String,
+    pub reported_at: String,
+    pub owner: Option<String>,
+    pub repair_required: Option<bool>,
+    pub maintenance_issue_id: Option<String>,
+    pub claim_id: Option<String>,
+    pub document_ids: Option<String>,
+    pub status: Option<String>,
+    pub dispatch_blocking: Option<bool>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetDamageUpdateRequest {
+    pub severity: Option<String>,
+    pub damage_location: Option<String>,
+    pub description: Option<String>,
+    pub photo_refs: Option<String>,
+    pub reporter: Option<String>,
+    pub reported_at: Option<String>,
+    pub owner: Option<String>,
+    pub repair_required: Option<bool>,
+    pub maintenance_issue_id: Option<String>,
+    pub claim_id: Option<String>,
+    pub document_ids: Option<String>,
+    pub status: Option<String>,
+    pub dispatch_blocking: Option<bool>,
+    pub active: Option<bool>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedAssetDamageReportChange {
+    severity: String,
+    damage_location: String,
+    description: Option<String>,
+    photo_refs: Option<String>,
+    reporter: String,
+    reported_at: String,
+    owner: Option<String>,
+    repair_required: bool,
+    maintenance_issue_id: Option<String>,
+    claim_id: Option<String>,
+    document_ids: Option<String>,
+    status: String,
+    dispatch_blocking: bool,
+    active: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetIncidentRecord {
+    pub id: String,
+    pub asset_id: String,
+    pub unit_number: String,
+    pub incident_type: String,
+    pub accident_date: String,
+    pub location: String,
+    pub driver: Option<String>,
+    pub load_id: Option<String>,
+    pub police_report_number: Option<String>,
+    pub severity: String,
+    pub injuries: Option<String>,
+    pub tow_state: String,
+    pub claim_id: Option<String>,
+    pub resolution: Option<String>,
+    pub document_ids: Option<String>,
+    pub status: String,
+    pub sensitive_restricted: bool,
+    pub active: bool,
+    pub created_by: Option<String>,
+    pub updated_by: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct AssetIncidentListResponse {
+    pub asset_id: String,
+    pub unit_number: String,
+    pub incidents: Vec<AssetIncidentRecord>,
+    pub sensitive_restricted: bool,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct AssetIncidentMutationResponse {
+    pub asset_id: String,
+    pub unit_number: String,
+    pub incident: AssetIncidentRecord,
+    pub incidents: Vec<AssetIncidentRecord>,
+    pub asset: AssetRecord,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetIncidentCreateRequest {
+    pub incident_type: Option<String>,
+    pub accident_date: String,
+    pub location: String,
+    pub driver: Option<String>,
+    pub load_id: Option<String>,
+    pub police_report_number: Option<String>,
+    pub severity: String,
+    pub injuries: Option<String>,
+    pub tow_state: Option<String>,
+    pub claim_id: Option<String>,
+    pub resolution: Option<String>,
+    pub document_ids: Option<String>,
+    pub status: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetIncidentUpdateRequest {
+    pub incident_type: Option<String>,
+    pub accident_date: Option<String>,
+    pub location: Option<String>,
+    pub driver: Option<String>,
+    pub load_id: Option<String>,
+    pub police_report_number: Option<String>,
+    pub severity: Option<String>,
+    pub injuries: Option<String>,
+    pub tow_state: Option<String>,
+    pub claim_id: Option<String>,
+    pub resolution: Option<String>,
+    pub document_ids: Option<String>,
+    pub status: Option<String>,
+    pub active: Option<bool>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedAssetIncidentChange {
+    incident_type: String,
+    accident_date: String,
+    location: String,
+    driver: Option<String>,
+    load_id: Option<String>,
+    police_report_number: Option<String>,
+    severity: String,
+    injuries: Option<String>,
+    tow_state: String,
+    claim_id: Option<String>,
+    resolution: Option<String>,
+    document_ids: Option<String>,
+    status: String,
+    active: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct AssetDetailResponse {
     pub profile: AssetRecord,
     pub availability: AssetDetailAvailability,
+    pub hierarchy: Vec<AssetHierarchyRelationshipRecord>,
+    pub yard_state: Option<AssetYardStateRecord>,
+    pub reservations: Vec<AssetReservationRecord>,
+    pub compatibility_rules: Option<AssetCompatibilityRuleRecord>,
+    pub compatibility_decision: AssetCompatibilityDecision,
+    pub damage_reports: Vec<AssetDamageReportRecord>,
+    pub incidents: Vec<AssetIncidentRecord>,
+    pub incidents_sensitive_restricted: bool,
+    pub fuel_energy: AssetFuelEnergyResponse,
+    pub reefer_controls: Option<AssetReeferControlView>,
+    pub reefer_temperature_history: AssetReeferTemperatureHistoryResponse,
+    pub reefer_alarm_history: AssetReeferAlarmHistoryResponse,
+    pub reefer_calibration: Option<AssetReeferCalibrationView>,
+    pub tire_components: Vec<AssetTireComponentView>,
+    pub brake_components: Vec<AssetBrakeComponentView>,
     pub assignments: Vec<AssetAssignmentRecord>,
     pub maintenance: Option<AssetMaintenanceSummaryRecord>,
     pub compliance: Option<AssetComplianceSummaryRecord>,
@@ -2753,6 +4406,688 @@ pub struct AssetCostProfileResponse {
     pub costs: AssetCostProfileView,
 }
 
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetFuelEnergyEventRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub event_type: String,
+    pub occurred_at: String,
+    pub fuel_level_percent: Option<f64>,
+    pub gallons: Option<f64>,
+    pub kwh: Option<f64>,
+    pub odometer_miles: Option<i64>,
+    pub driver_id: Option<String>,
+    pub driver_name: Option<String>,
+    pub load_id: Option<String>,
+    pub invoice_id: Option<String>,
+    pub fuel_card_reference: Option<String>,
+    pub vendor: Option<String>,
+    pub location: Option<String>,
+    pub cost_amount: Option<f64>,
+    pub currency: String,
+    pub source: String,
+    pub notes: Option<String>,
+    pub created_by: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetFuelEnergyEventView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub event_type: String,
+    pub occurred_at: String,
+    pub fuel_level_percent: Option<f64>,
+    pub gallons: Option<f64>,
+    pub kwh: Option<f64>,
+    pub odometer_miles: Option<i64>,
+    pub driver_id: Option<String>,
+    pub driver_name: Option<String>,
+    pub load_id: Option<String>,
+    pub invoice_id: Option<String>,
+    pub fuel_card_reference: Option<String>,
+    pub vendor: Option<String>,
+    pub location: Option<String>,
+    pub cost_amount: Option<f64>,
+    pub currency: Option<String>,
+    pub source: String,
+    pub notes: Option<String>,
+    pub costs_restricted: bool,
+    pub load_route: Option<String>,
+    pub invoice_route: Option<String>,
+    pub created_by: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetFuelEnergySummary {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub latest_fuel_level_percent: Option<f64>,
+    pub latest_fuel_level_at: Option<String>,
+    pub event_count: i64,
+    pub fuel_purchase_count: i64,
+    pub energy_charge_count: i64,
+    pub total_gallons: f64,
+    pub total_kwh: f64,
+    pub total_cost_amount: Option<f64>,
+    pub currency: Option<String>,
+    pub costs_restricted: bool,
+    pub fuel_efficiency_mpg: Option<f64>,
+    pub energy_efficiency_miles_per_kwh: Option<f64>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetFuelEnergyResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub summary: AssetFuelEnergySummary,
+    pub events: Vec<AssetFuelEnergyEventView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetFuelEnergyMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub summary: AssetFuelEnergySummary,
+    pub event: AssetFuelEnergyEventView,
+    pub events: Vec<AssetFuelEnergyEventView>,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetReeferControlRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub setpoint_f: Option<f64>,
+    pub operating_mode: String,
+    pub fuel_state: String,
+    pub alarm_state: String,
+    pub temperature_min_f: Option<f64>,
+    pub temperature_max_f: Option<f64>,
+    pub command_available: bool,
+    pub remote_commands_enabled: bool,
+    pub provider_key: Option<String>,
+    pub last_command: Option<String>,
+    pub last_command_status: Option<String>,
+    pub last_command_error_code: Option<String>,
+    pub last_command_at: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetReeferControlView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub setpoint_f: Option<f64>,
+    pub operating_mode: String,
+    pub fuel_state: String,
+    pub alarm_state: String,
+    pub temperature_min_f: Option<f64>,
+    pub temperature_max_f: Option<f64>,
+    pub command_available: bool,
+    pub remote_commands_enabled: bool,
+    pub remote_commands_restricted: bool,
+    pub provider_key: Option<String>,
+    pub last_command: Option<String>,
+    pub last_command_status: Option<String>,
+    pub last_command_error_code: Option<String>,
+    pub last_command_at: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetReeferControlsResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub controls: Option<AssetReeferControlView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetReeferControlsMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub controls: AssetReeferControlView,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetReeferControlsUpdateRequest {
+    pub setpoint_f: Option<f64>,
+    pub operating_mode: Option<String>,
+    pub fuel_state: Option<String>,
+    pub alarm_state: Option<String>,
+    pub temperature_min_f: Option<f64>,
+    pub temperature_max_f: Option<f64>,
+    pub command_available: Option<bool>,
+    pub remote_commands_enabled: Option<bool>,
+    pub provider_key: Option<String>,
+    pub command: Option<String>,
+    pub command_status: Option<String>,
+    pub command_error_code: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetReeferControlsUpdate {
+    setpoint_f: Option<f64>,
+    operating_mode: String,
+    fuel_state: String,
+    alarm_state: String,
+    temperature_min_f: Option<f64>,
+    temperature_max_f: Option<f64>,
+    command_available: bool,
+    remote_commands_enabled: bool,
+    provider_key: Option<String>,
+    command: Option<String>,
+    command_status: Option<String>,
+    command_error_code: Option<String>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetReeferTemperatureReadingRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub temperature_f: f64,
+    pub setpoint_f: Option<f64>,
+    pub source: String,
+    pub recorded_at: String,
+    pub probe: String,
+    pub alarm_state: String,
+    pub state_label: String,
+    pub tracking_event_id: Option<String>,
+    pub task_id: Option<String>,
+    pub created_by: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetReeferTemperatureReadingView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub temperature_f: f64,
+    pub setpoint_f: Option<f64>,
+    pub source: String,
+    pub recorded_at: String,
+    pub probe: String,
+    pub alarm_state: String,
+    pub state_label: String,
+    pub tracking_event_id: Option<String>,
+    pub task_id: Option<String>,
+    pub tracking_route: Option<String>,
+    pub tasks_route: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetReeferTemperatureHistoryResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub readings: Vec<AssetReeferTemperatureReadingView>,
+    pub exception_count: i64,
+    pub latest_state_label: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetReeferTemperatureHistoryMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub reading: AssetReeferTemperatureReadingView,
+    pub history: AssetReeferTemperatureHistoryResponse,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetReeferTemperatureReadingCreateRequest {
+    pub temperature_f: Option<f64>,
+    pub setpoint_f: Option<f64>,
+    pub source: Option<String>,
+    pub recorded_at: Option<String>,
+    pub probe: Option<String>,
+    pub alarm_state: Option<String>,
+    pub tracking_event_id: Option<String>,
+    pub task_id: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetReeferTemperatureReadingCreate {
+    temperature_f: f64,
+    setpoint_f: Option<f64>,
+    source: String,
+    recorded_at: String,
+    probe: String,
+    alarm_state: String,
+    state_label: String,
+    tracking_event_id: Option<String>,
+    task_id: Option<String>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetReeferAlarmRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub alarm_code: String,
+    pub severity: String,
+    pub occurred_at: String,
+    pub cleared: bool,
+    pub cleared_by: Option<String>,
+    pub cleared_at: Option<String>,
+    pub provider: String,
+    pub task_id: Option<String>,
+    pub maintenance_issue_id: Option<String>,
+    pub notes: Option<String>,
+    pub created_by: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetReeferAlarmView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub alarm_code: String,
+    pub severity: String,
+    pub severity_label: String,
+    pub occurred_at: String,
+    pub cleared: bool,
+    pub cleared_by: Option<String>,
+    pub cleared_at: Option<String>,
+    pub provider: String,
+    pub task_id: Option<String>,
+    pub maintenance_issue_id: Option<String>,
+    pub tasks_route: Option<String>,
+    pub maintenance_route: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetReeferAlarmHistoryResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub alarms: Vec<AssetReeferAlarmView>,
+    pub unresolved_critical_count: i64,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetReeferAlarmMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub alarm: AssetReeferAlarmView,
+    pub history: AssetReeferAlarmHistoryResponse,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetReeferAlarmCreateRequest {
+    pub alarm_code: Option<String>,
+    pub severity: Option<String>,
+    pub occurred_at: Option<String>,
+    pub provider: Option<String>,
+    pub task_id: Option<String>,
+    pub maintenance_issue_id: Option<String>,
+    pub notes: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetReeferAlarmUpdateRequest {
+    pub cleared: Option<bool>,
+    pub cleared_by: Option<String>,
+    pub cleared_at: Option<String>,
+    pub maintenance_issue_id: Option<String>,
+    pub notes: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetReeferAlarmCreate {
+    alarm_code: String,
+    severity: String,
+    occurred_at: String,
+    provider: String,
+    task_id: Option<String>,
+    maintenance_issue_id: Option<String>,
+    notes: Option<String>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetReeferAlarmUpdate {
+    cleared: bool,
+    cleared_by: Option<String>,
+    cleared_at: Option<String>,
+    maintenance_issue_id: Option<String>,
+    notes: Option<String>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetReeferCalibrationRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub calibration_date: String,
+    pub expires_at: String,
+    pub certificate_document_id: String,
+    pub provider: String,
+    pub result: String,
+    pub status: String,
+    pub compliance_hold_required: bool,
+    pub compliance_hold_applied: bool,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetReeferCalibrationView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub calibration_date: String,
+    pub expires_at: String,
+    pub certificate_document_id: String,
+    pub certificate_document_route: String,
+    pub provider: String,
+    pub result: String,
+    pub status: String,
+    pub status_label: String,
+    pub compliance_hold_required: bool,
+    pub compliance_hold_applied: bool,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetReeferCalibrationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub calibration: Option<AssetReeferCalibrationView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetReeferCalibrationMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub calibration: AssetReeferCalibrationView,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetReeferCalibrationUpdateRequest {
+    pub calibration_date: Option<String>,
+    pub expires_at: Option<String>,
+    pub certificate_document_id: Option<String>,
+    pub provider: Option<String>,
+    pub result: Option<String>,
+    pub compliance_hold_required: Option<bool>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetReeferCalibrationUpdate {
+    calibration_date: String,
+    expires_at: String,
+    certificate_document_id: String,
+    provider: String,
+    result: String,
+    status: String,
+    compliance_hold_required: bool,
+    compliance_hold_applied: bool,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetTireComponentRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub tire_position: String,
+    pub serial_number: String,
+    pub installed_at: String,
+    pub tread_depth_32nds: f64,
+    pub pressure_psi: Option<f64>,
+    pub inspected_at: String,
+    pub replacement_state: String,
+    pub defect_state: String,
+    pub maintenance_issue_id: Option<Uuid>,
+    pub status: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetTireComponentView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub tire_position: String,
+    pub serial_number: String,
+    pub installed_at: String,
+    pub tread_depth_32nds: f64,
+    pub pressure_psi: Option<f64>,
+    pub inspected_at: String,
+    pub replacement_state: String,
+    pub defect_state: String,
+    pub maintenance_issue_id: Option<Uuid>,
+    pub maintenance_issue_route: Option<String>,
+    pub status: String,
+    pub status_label: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetTireComponentsResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub tires: Vec<AssetTireComponentView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetTireComponentsMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub tires: Vec<AssetTireComponentView>,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetTireComponentUpdateRequest {
+    pub tires: Vec<AssetTireComponentInput>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetTireComponentInput {
+    pub tire_position: Option<String>,
+    pub serial_number: Option<String>,
+    pub installed_at: Option<String>,
+    pub tread_depth_32nds: Option<f64>,
+    pub pressure_psi: Option<f64>,
+    pub inspected_at: Option<String>,
+    pub replacement_state: Option<String>,
+    pub defect_state: Option<String>,
+    pub maintenance_issue_id: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetTireComponentUpdate {
+    tire_position: String,
+    serial_number: String,
+    installed_at: String,
+    tread_depth_32nds: f64,
+    pressure_psi: Option<f64>,
+    inspected_at: String,
+    replacement_state: String,
+    defect_state: String,
+    maintenance_issue_id: Option<Uuid>,
+    status: String,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetTireComponentsUpdate {
+    tires: Vec<NormalizedAssetTireComponentUpdate>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetBrakeComponentRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub brake_position: String,
+    pub inspected_at: String,
+    pub component_state: String,
+    pub defect_state: String,
+    pub repaired_at: Option<String>,
+    pub next_due_at: String,
+    pub inspection_document_id: Uuid,
+    pub status: String,
+    pub maintenance_hold_required: bool,
+    pub maintenance_hold_applied: bool,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetBrakeComponentView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub brake_position: String,
+    pub inspected_at: String,
+    pub component_state: String,
+    pub defect_state: String,
+    pub repaired_at: Option<String>,
+    pub next_due_at: String,
+    pub inspection_document_id: Uuid,
+    pub inspection_document_route: String,
+    pub status: String,
+    pub status_label: String,
+    pub maintenance_hold_required: bool,
+    pub maintenance_hold_applied: bool,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetBrakeComponentsResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub brakes: Vec<AssetBrakeComponentView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetBrakeComponentsMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub brakes: Vec<AssetBrakeComponentView>,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetBrakeComponentUpdateRequest {
+    pub brakes: Vec<AssetBrakeComponentInput>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetBrakeComponentInput {
+    pub brake_position: Option<String>,
+    pub inspected_at: Option<String>,
+    pub component_state: Option<String>,
+    pub defect_state: Option<String>,
+    pub repaired_at: Option<String>,
+    pub next_due_at: Option<String>,
+    pub inspection_document_id: Option<String>,
+    pub maintenance_hold_required: Option<bool>,
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetBrakeComponentUpdate {
+    brake_position: String,
+    inspected_at: String,
+    component_state: String,
+    defect_state: String,
+    repaired_at: Option<String>,
+    next_due_at: String,
+    inspection_document_id: Uuid,
+    status: String,
+    maintenance_hold_required: bool,
+    maintenance_hold_applied: bool,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetBrakeComponentsUpdate {
+    brakes: Vec<NormalizedAssetBrakeComponentUpdate>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetFuelEnergyEventCreateRequest {
+    pub event_type: Option<String>,
+    pub occurred_at: Option<String>,
+    pub fuel_level_percent: Option<f64>,
+    pub gallons: Option<f64>,
+    pub kwh: Option<f64>,
+    pub odometer_miles: Option<i64>,
+    pub driver_id: Option<String>,
+    pub driver_name: Option<String>,
+    pub load_id: Option<String>,
+    pub invoice_id: Option<String>,
+    pub fuel_card_reference: Option<String>,
+    pub vendor: Option<String>,
+    pub location: Option<String>,
+    pub cost_amount: Option<f64>,
+    pub currency: Option<String>,
+    pub source: Option<String>,
+    pub notes: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetFuelEnergyEventCreate {
+    event_type: String,
+    occurred_at: String,
+    fuel_level_percent: Option<f64>,
+    gallons: Option<f64>,
+    kwh: Option<f64>,
+    odometer_miles: Option<i64>,
+    driver_id: Option<String>,
+    driver_name: Option<String>,
+    load_id: Option<String>,
+    invoice_id: Option<String>,
+    fuel_card_reference: Option<String>,
+    vendor: Option<String>,
+    location: Option<String>,
+    cost_amount: Option<f64>,
+    currency: String,
+    source: String,
+    notes: Option<String>,
+    reason: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct AssetCostProfileUpdateRequest {
     pub ownership_cost_amount: Option<f64>,
@@ -3356,6 +5691,91 @@ struct AssetLoadCompatibilityRequirements {
     temperature_max_f: Option<i32>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetCompatibilityRuleRecord {
+    pub id: String,
+    pub asset_id: String,
+    pub unit_number: String,
+    pub customer_requirements: Option<String>,
+    pub commodity_requirements: Option<String>,
+    pub lane_requirements: Option<String>,
+    pub equipment_requirements: Option<String>,
+    pub carrier_requirements: Option<String>,
+    pub compliance_requirements: Option<String>,
+    pub capability_requirements: Option<String>,
+    pub temperature_min_f: Option<i32>,
+    pub temperature_max_f: Option<i32>,
+    pub override_allowed: bool,
+    pub override_requires_reason: bool,
+    pub active: bool,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct AssetCompatibilityRulesResponse {
+    pub asset_id: String,
+    pub unit_number: String,
+    pub compatibility_rules: Option<AssetCompatibilityRuleRecord>,
+    pub decision: AssetCompatibilityDecision,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetCompatibilityRulesUpdateRequest {
+    pub customer_requirements: Option<String>,
+    pub commodity_requirements: Option<String>,
+    pub lane_requirements: Option<String>,
+    pub equipment_requirements: Option<String>,
+    pub carrier_requirements: Option<String>,
+    pub compliance_requirements: Option<String>,
+    pub capability_requirements: Option<String>,
+    pub temperature_min_f: Option<i32>,
+    pub temperature_max_f: Option<i32>,
+    pub override_allowed: Option<bool>,
+    pub override_requires_reason: Option<bool>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct AssetCompatibilityDecision {
+    pub compatible: bool,
+    pub blockers: Vec<String>,
+    pub override_allowed: bool,
+    pub override_requires_reason: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedAssetCompatibilityRules {
+    customer_requirements: Option<String>,
+    commodity_requirements: Option<String>,
+    lane_requirements: Option<String>,
+    equipment_requirements: Option<String>,
+    carrier_requirements: Option<String>,
+    compliance_requirements: Option<String>,
+    capability_requirements: Option<String>,
+    temperature_min_f: Option<i32>,
+    temperature_max_f: Option<i32>,
+    override_allowed: bool,
+    override_requires_reason: bool,
+}
+
+impl Default for NormalizedAssetCompatibilityRules {
+    fn default() -> Self {
+        Self {
+            customer_requirements: None,
+            commodity_requirements: None,
+            lane_requirements: None,
+            equipment_requirements: None,
+            carrier_requirements: None,
+            compliance_requirements: None,
+            capability_requirements: None,
+            temperature_min_f: None,
+            temperature_max_f: None,
+            override_allowed: false,
+            override_requires_reason: true,
+        }
+    }
+}
+
 async fn list_assets(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3507,6 +5927,1430 @@ async fn get_asset_detail(
             )
         }
     }
+}
+
+async fn get_asset_hierarchy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/hierarchy
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_hierarchy_query_failed",
+            )
+        }
+    };
+
+    match fetch_asset_hierarchy(db, company_name, id).await {
+        Ok(hierarchy) => Json(AssetHierarchyResponse {
+            asset_id: asset.id,
+            unit_number: asset.unit_number,
+            hierarchy,
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_hierarchy_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_hierarchy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetHierarchyUpdateRequest>,
+) -> Response {
+    // PUT /api/assets/:id/hierarchy
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_hierarchy_query_failed",
+            )
+        }
+    };
+
+    let before = match fetch_asset_hierarchy(db, company_name, id).await {
+        Ok(hierarchy) => hierarchy,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_hierarchy_query_failed",
+            )
+        }
+    };
+
+    let normalized = match validate_asset_hierarchy_update_request(id, &request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+
+    match asset_hierarchy_related_assets_exist(db, company_name, &normalized).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "invalid_asset_hierarchy_related_asset",
+            )
+        }
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_hierarchy_query_failed",
+            )
+        }
+    }
+
+    let existing_edges = match fetch_asset_hierarchy_edges(db, company_name, id).await {
+        Ok(edges) => edges,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_hierarchy_query_failed",
+            )
+        }
+    };
+
+    if asset_hierarchy_would_create_cycle(id, &normalized, &existing_edges) {
+        return asset_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "asset_hierarchy_cycle_detected",
+        );
+    }
+
+    if replace_asset_hierarchy(db, company_name, id, &normalized, &user)
+        .await
+        .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_hierarchy_update_failed",
+        );
+    }
+
+    let after = match fetch_asset_hierarchy(db, company_name, id).await {
+        Ok(hierarchy) => hierarchy,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_hierarchy_query_failed",
+            )
+        }
+    };
+
+    if write_asset_mutation_audit(
+        db,
+        asset_hierarchy_audit_event(
+            &user,
+            company_name,
+            &asset,
+            &before,
+            &after,
+            request.reason.as_deref(),
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_hierarchy_audit_failed",
+        );
+    }
+
+    Json(AssetHierarchyResponse {
+        asset_id: asset.id,
+        unit_number: asset.unit_number,
+        hierarchy: after,
+    })
+    .into_response()
+}
+
+async fn get_asset_yard_state(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/yard
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_active_asset_yard_state(db, company_name, id).await {
+        Ok(yard_state) => Json(AssetYardStateResponse {
+            asset_id: asset.id.clone(),
+            unit_number: asset.unit_number.clone(),
+            yard_state,
+            asset,
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_yard_state_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_yard_state(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetYardStateUpdateRequest>,
+) -> Response {
+    // PUT /api/assets/:id/yard
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let update = match validate_asset_yard_state_update_request(&request) {
+        Ok(update) => update,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before_yard = match fetch_active_asset_yard_state(db, company_name, id).await {
+        Ok(yard) => yard,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_yard_state_query_failed",
+            )
+        }
+    };
+    if apply_asset_yard_state_update(db, company_name, id, &update, &user)
+        .await
+        .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_yard_state_update_failed",
+        );
+    }
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let after_yard = match fetch_active_asset_yard_state(db, company_name, id).await {
+        Ok(yard) => yard,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_yard_state_query_failed",
+            )
+        }
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_yard_state_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before_yard.as_ref(),
+            after_yard.as_ref(),
+            request.reason.as_deref(),
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_yard_state_audit_failed",
+        );
+    }
+    Json(AssetYardStateResponse {
+        asset_id: after_asset.id.clone(),
+        unit_number: after_asset.unit_number.clone(),
+        yard_state: after_yard,
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn list_asset_reservations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/reservations
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_reservations(db, company_name, id).await {
+        Ok(reservations) => Json(AssetReservationListResponse {
+            asset_id: asset.id,
+            unit_number: asset.unit_number,
+            reservations,
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reservation_query_failed",
+        ),
+    }
+}
+
+async fn create_asset_reservation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetReservationCreateRequest>,
+) -> Response {
+    // POST /api/assets/:id/reservations
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let reservation = match validate_asset_reservation_create_request(&request) {
+        Ok(reservation) => reservation,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match asset_reservation_conflict_exists(db, company_name, id, None, &reservation).await {
+        Ok(true) => {
+            return asset_api_error(&headers, StatusCode::CONFLICT, "asset_reservation_conflict")
+        }
+        Ok(false) => {}
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_reservation_query_failed",
+            )
+        }
+    }
+    let reservation_id =
+        match insert_asset_reservation(db, company_name, id, &reservation, &user).await {
+            Ok(id) => id,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_reservation_create_failed",
+                )
+            }
+        };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let record = match fetch_asset_reservation_record(db, company_name, reservation_id).await {
+        Ok(Some(record)) => record,
+        _ => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_reservation_query_failed",
+            )
+        }
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_reservation_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            None,
+            Some(&record),
+            "asset_reservation_created",
+            request.reason.as_deref(),
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reservation_audit_failed",
+        );
+    }
+    let reservations = fetch_asset_reservations(db, company_name, id)
+        .await
+        .unwrap_or_else(|_| vec![record.clone()]);
+    Json(AssetReservationMutationResponse {
+        asset_id: after_asset.id.clone(),
+        unit_number: after_asset.unit_number.clone(),
+        reservation: record,
+        reservations,
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn update_asset_reservation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, reservation_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<AssetReservationUpdateRequest>,
+) -> Response {
+    // PATCH /api/assets/:id/reservations/:reservation_id
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_reservation_record(db, company_name, reservation_id).await {
+        Ok(Some(record)) if record.asset_id == id.to_string() => record,
+        Ok(_) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_reservation_query_failed",
+            )
+        }
+    };
+    let reservation = match validate_asset_reservation_update_request(&request, &before) {
+        Ok(reservation) => reservation,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    match asset_reservation_conflict_exists(
+        db,
+        company_name,
+        id,
+        Some(reservation_id),
+        &reservation,
+    )
+    .await
+    {
+        Ok(true) => {
+            return asset_api_error(&headers, StatusCode::CONFLICT, "asset_reservation_conflict")
+        }
+        Ok(false) => {}
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_reservation_query_failed",
+            )
+        }
+    }
+    if apply_asset_reservation_update(db, company_name, reservation_id, &reservation, &user)
+        .await
+        .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reservation_update_failed",
+        );
+    }
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let after = match fetch_asset_reservation_record(db, company_name, reservation_id).await {
+        Ok(Some(record)) => record,
+        _ => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_reservation_query_failed",
+            )
+        }
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_reservation_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            Some(&before),
+            Some(&after),
+            "asset_reservation_updated",
+            request.reason.as_deref(),
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reservation_audit_failed",
+        );
+    }
+    let reservations = fetch_asset_reservations(db, company_name, id)
+        .await
+        .unwrap_or_else(|_| vec![after.clone()]);
+    Json(AssetReservationMutationResponse {
+        asset_id: after_asset.id.clone(),
+        unit_number: after_asset.unit_number.clone(),
+        reservation: after,
+        reservations,
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_compatibility_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/compatibility
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let compatibility_rules = match fetch_asset_compatibility_rules(db, company_name, id).await {
+        Ok(rules) => rules,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_compatibility_query_failed",
+            )
+        }
+    };
+    let decision = asset_compatibility_decision(&asset, compatibility_rules.as_ref(), None);
+    Json(AssetCompatibilityRulesResponse {
+        asset_id: asset.id,
+        unit_number: asset.unit_number,
+        compatibility_rules,
+        decision,
+    })
+    .into_response()
+}
+
+async fn update_asset_compatibility_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetCompatibilityRulesUpdateRequest>,
+) -> Response {
+    // PUT /api/assets/:id/compatibility
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let normalized = match validate_asset_compatibility_rules_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before_rules = match fetch_asset_compatibility_rules(db, company_name, id).await {
+        Ok(rules) => rules,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_compatibility_query_failed",
+            )
+        }
+    };
+    if upsert_asset_compatibility_rules(db, company_name, id, &normalized, &user)
+        .await
+        .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_compatibility_update_failed",
+        );
+    }
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let after_rules = match fetch_asset_compatibility_rules(db, company_name, id).await {
+        Ok(rules) => rules,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_compatibility_query_failed",
+            )
+        }
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_compatibility_rules_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before_rules.as_ref(),
+            after_rules.as_ref(),
+            request.reason.as_deref(),
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_compatibility_audit_failed",
+        );
+    }
+    let decision = asset_compatibility_decision(&after_asset, after_rules.as_ref(), None);
+    Json(AssetCompatibilityRulesResponse {
+        asset_id: after_asset.id,
+        unit_number: after_asset.unit_number,
+        compatibility_rules: after_rules,
+        decision,
+    })
+    .into_response()
+}
+
+async fn list_asset_damage_reports(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/damage
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_damage_reports(db, company_name, id).await {
+        Ok(damage_reports) => Json(AssetDamageListResponse {
+            asset_id: asset.id,
+            unit_number: asset.unit_number,
+            damage_reports,
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_damage_query_failed",
+        ),
+    }
+}
+
+async fn create_asset_damage_report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetDamageCreateRequest>,
+) -> Response {
+    // POST /api/assets/:id/damage
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let damage = match validate_asset_damage_create_request(&request) {
+        Ok(damage) => damage,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let damage_id = match insert_asset_damage_report(db, company_name, id, &damage, &user).await {
+        Ok(id) => id,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_damage_create_failed",
+            )
+        }
+    };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let record = match fetch_asset_damage_report_record(db, company_name, damage_id).await {
+        Ok(Some(record)) => record,
+        _ => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_damage_query_failed",
+            )
+        }
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_damage_report_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            None,
+            Some(&record),
+            "asset_damage_report_created",
+            request.reason.as_deref(),
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_damage_audit_failed",
+        );
+    }
+    let damage_reports = fetch_asset_damage_reports(db, company_name, id)
+        .await
+        .unwrap_or_else(|_| vec![record.clone()]);
+    Json(AssetDamageMutationResponse {
+        asset_id: after_asset.id.clone(),
+        unit_number: after_asset.unit_number.clone(),
+        damage_report: record,
+        damage_reports,
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn update_asset_damage_report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, damage_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<AssetDamageUpdateRequest>,
+) -> Response {
+    // PATCH /api/assets/:id/damage/:damage_id
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_damage_report_record(db, company_name, damage_id).await {
+        Ok(Some(record)) if record.asset_id == id.to_string() => record,
+        Ok(_) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_damage_query_failed",
+            )
+        }
+    };
+    let damage = match validate_asset_damage_update_request(&request, &before) {
+        Ok(damage) => damage,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    if apply_asset_damage_report_update(db, company_name, damage_id, &damage, &user)
+        .await
+        .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_damage_update_failed",
+        );
+    }
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let after = match fetch_asset_damage_report_record(db, company_name, damage_id).await {
+        Ok(Some(record)) => record,
+        _ => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_damage_query_failed",
+            )
+        }
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_damage_report_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            Some(&before),
+            Some(&after),
+            "asset_damage_report_updated",
+            request.reason.as_deref(),
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_damage_audit_failed",
+        );
+    }
+    let damage_reports = fetch_asset_damage_reports(db, company_name, id)
+        .await
+        .unwrap_or_else(|_| vec![after.clone()]);
+    Json(AssetDamageMutationResponse {
+        asset_id: after_asset.id.clone(),
+        unit_number: after_asset.unit_number.clone(),
+        damage_report: after,
+        damage_reports,
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn list_asset_incidents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/incidents
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_incidents(db, company_name, id, &user).await {
+        Ok(incidents) => Json(AssetIncidentListResponse {
+            asset_id: asset.id,
+            unit_number: asset.unit_number,
+            incidents,
+            sensitive_restricted: !asset_can_view_sensitive_incidents(&user),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_incident_query_failed",
+        ),
+    }
+}
+
+async fn create_asset_incident(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetIncidentCreateRequest>,
+) -> Response {
+    // POST /api/assets/:id/incidents
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    if asset_incident_request_has_sensitive_fields(&request)
+        && !asset_can_view_sensitive_incidents(&user)
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::FORBIDDEN,
+            "asset_incident_sensitive_forbidden",
+        );
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let incident = match validate_asset_incident_create_request(&request) {
+        Ok(incident) => incident,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let incident_id = match insert_asset_incident(db, company_name, id, &incident, &user).await {
+        Ok(id) => id,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_incident_create_failed",
+            )
+        }
+    };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let record = match fetch_asset_incident_record(db, company_name, incident_id, &user).await {
+        Ok(Some(record)) => record,
+        _ => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_incident_query_failed",
+            )
+        }
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_incident_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            None,
+            Some(&record),
+            "asset_incident_created",
+            request.reason.as_deref(),
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_incident_audit_failed",
+        );
+    }
+    let incidents = fetch_asset_incidents(db, company_name, id, &user)
+        .await
+        .unwrap_or_else(|_| vec![record.clone()]);
+    Json(AssetIncidentMutationResponse {
+        asset_id: after_asset.id.clone(),
+        unit_number: after_asset.unit_number.clone(),
+        incident: record,
+        incidents,
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn update_asset_incident(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, incident_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<AssetIncidentUpdateRequest>,
+) -> Response {
+    // PATCH /api/assets/:id/incidents/:incident_id
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    if asset_incident_update_has_sensitive_fields(&request)
+        && !asset_can_view_sensitive_incidents(&user)
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::FORBIDDEN,
+            "asset_incident_sensitive_forbidden",
+        );
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before_raw =
+        match fetch_asset_incident_record_unredacted(db, company_name, incident_id).await {
+            Ok(Some(record)) if record.asset_id == id.to_string() => record,
+            Ok(_) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_incident_query_failed",
+                )
+            }
+        };
+    let incident = match validate_asset_incident_update_request(&request, &before_raw) {
+        Ok(incident) => incident,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    if apply_asset_incident_update(db, company_name, incident_id, &incident, &user)
+        .await
+        .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_incident_update_failed",
+        );
+    }
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let before = redact_asset_incident_record(before_raw, &user);
+    let after = match fetch_asset_incident_record(db, company_name, incident_id, &user).await {
+        Ok(Some(record)) => record,
+        _ => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_incident_query_failed",
+            )
+        }
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_incident_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            Some(&before),
+            Some(&after),
+            "asset_incident_updated",
+            request.reason.as_deref(),
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_incident_audit_failed",
+        );
+    }
+    let incidents = fetch_asset_incidents(db, company_name, id, &user)
+        .await
+        .unwrap_or_else(|_| vec![after.clone()]);
+    Json(AssetIncidentMutationResponse {
+        asset_id: after_asset.id.clone(),
+        unit_number: after_asset.unit_number.clone(),
+        incident: after,
+        incidents,
+        asset: after_asset,
+    })
+    .into_response()
 }
 
 async fn export_assets(
@@ -7380,6 +11224,1628 @@ async fn update_asset_cost_profile(
     Json(asset_cost_profile_response(after, &user)).into_response()
 }
 
+async fn get_asset_fuel_energy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/fuel-energy
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+
+    match fetch_asset_fuel_energy_events(db, company_name, id).await {
+        Ok(events) => Json(asset_fuel_energy_response(
+            id,
+            asset.unit_number,
+            events,
+            &user,
+        ))
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_fuel_energy_query_failed",
+        ),
+    }
+}
+
+async fn create_asset_fuel_energy_event(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetFuelEnergyEventCreateRequest>,
+) -> Response {
+    // POST /api/assets/:id/fuel-energy
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    if request.cost_amount.is_some() && !asset_can_view_fuel_energy_costs(&user) {
+        return asset_api_error(
+            &headers,
+            StatusCode::FORBIDDEN,
+            "asset_fuel_energy_cost_forbidden",
+        );
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let event = match validate_asset_fuel_energy_event_create_request(&request) {
+        Ok(event) => event,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+
+    let created = match insert_asset_fuel_energy_event(db, company_name, id, &event, &user).await {
+        Ok(event) => event,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_fuel_energy_create_failed",
+            )
+        }
+    };
+
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+
+    if write_asset_mutation_audit(
+        db,
+        asset_fuel_energy_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            &created,
+            &event,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_fuel_energy_audit_failed",
+        );
+    }
+
+    let events = fetch_asset_fuel_energy_events(db, company_name, id)
+        .await
+        .unwrap_or_else(|_| vec![created.clone()]);
+    let response = asset_fuel_energy_response(id, after_asset.unit_number.clone(), events, &user);
+    let event_view = asset_fuel_energy_event_view(created, &user);
+    Json(AssetFuelEnergyMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        summary: response.summary,
+        event: event_view,
+        events: response.events,
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_reefer_controls(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/reefer-controls
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_reefer_controls(db, company_name, id).await {
+        Ok(controls) => Json(AssetReeferControlsResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            controls: controls.map(|record| asset_reefer_control_view(record, &user)),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reefer_controls_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_reefer_controls(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetReeferControlsUpdateRequest>,
+) -> Response {
+    // PUT /api/assets/:id/reefer-controls
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let remote_command_requested =
+        request.command.is_some() || request.remote_commands_enabled == Some(true);
+    if remote_command_requested && !asset_can_use_reefer_remote_commands(&user) {
+        return asset_api_error(
+            &headers,
+            StatusCode::FORBIDDEN,
+            "asset_reefer_remote_command_forbidden",
+        );
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_reefer_controls(db, company_name, id).await {
+        Ok(before) => before,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_reefer_controls_query_failed",
+            )
+        }
+    };
+    let normalized = match validate_asset_reefer_controls_update_request(&request, before.as_ref())
+    {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let after = match upsert_asset_reefer_controls(db, company_name, id, &normalized, &user).await {
+        Ok(after) => after,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_reefer_controls_update_failed",
+            )
+        }
+    };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_reefer_controls_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &after,
+            &normalized,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reefer_controls_audit_failed",
+        );
+    }
+    Json(AssetReeferControlsMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        controls: asset_reefer_control_view(after, &user),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_reefer_temperature_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/reefer-temperature-history
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_reefer_temperature_readings(
+        db,
+        company_name,
+        id,
+        ASSET_DETAIL_REEFER_TEMPERATURE_LIMIT,
+    )
+    .await
+    {
+        Ok(readings) => Json(asset_reefer_temperature_history_response(
+            id,
+            asset.unit_number,
+            readings,
+        ))
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reefer_temperature_query_failed",
+        ),
+    }
+}
+
+async fn create_asset_reefer_temperature_reading(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetReeferTemperatureReadingCreateRequest>,
+) -> Response {
+    // POST /api/assets/:id/reefer-temperature-history
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let normalized = match validate_asset_reefer_temperature_reading_create_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let created =
+        match insert_asset_reefer_temperature_reading(db, company_name, id, &normalized, &user)
+            .await
+        {
+            Ok(created) => created,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_reefer_temperature_create_failed",
+                )
+            }
+        };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_reefer_temperature_history_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            &created,
+            &normalized,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reefer_temperature_audit_failed",
+        );
+    }
+    let readings = fetch_asset_reefer_temperature_readings(
+        db,
+        company_name,
+        id,
+        ASSET_DETAIL_REEFER_TEMPERATURE_LIMIT,
+    )
+    .await
+    .unwrap_or_else(|_| vec![created.clone()]);
+    Json(AssetReeferTemperatureHistoryMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        reading: asset_reefer_temperature_reading_view(created),
+        history: asset_reefer_temperature_history_response(
+            id,
+            after_asset.unit_number.clone(),
+            readings,
+        ),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_reefer_alarm_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/reefer-alarms
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_reefer_alarms(db, company_name, id, ASSET_DETAIL_REEFER_ALARM_LIMIT).await {
+        Ok(alarms) => Json(asset_reefer_alarm_history_response(
+            id,
+            asset.unit_number,
+            alarms,
+        ))
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reefer_alarm_query_failed",
+        ),
+    }
+}
+
+async fn create_asset_reefer_alarm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetReeferAlarmCreateRequest>,
+) -> Response {
+    // POST /api/assets/:id/reefer-alarms
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let normalized = match validate_asset_reefer_alarm_create_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let created = match insert_asset_reefer_alarm(db, company_name, id, &normalized, &user).await {
+        Ok(created) => created,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_reefer_alarm_create_failed",
+            )
+        }
+    };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_reefer_alarm_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            None,
+            &created,
+            "asset_reefer_alarm_created",
+            &normalized.reason,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reefer_alarm_audit_failed",
+        );
+    }
+    let alarms = fetch_asset_reefer_alarms(db, company_name, id, ASSET_DETAIL_REEFER_ALARM_LIMIT)
+        .await
+        .unwrap_or_else(|_| vec![created.clone()]);
+    Json(AssetReeferAlarmMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        alarm: asset_reefer_alarm_view(created),
+        history: asset_reefer_alarm_history_response(id, after_asset.unit_number.clone(), alarms),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn update_asset_reefer_alarm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, alarm_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<AssetReeferAlarmUpdateRequest>,
+) -> Response {
+    // PATCH /api/assets/:id/reefer-alarms/:alarm_id
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_reefer_alarm(db, company_name, id, alarm_id).await {
+        Ok(Some(alarm)) => alarm,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_reefer_alarm_query_failed",
+            )
+        }
+    };
+    let normalized = match validate_asset_reefer_alarm_update_request(&request, &before, &user) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let updated =
+        match update_asset_reefer_alarm_record(db, company_name, id, alarm_id, &normalized).await {
+            Ok(updated) => updated,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_reefer_alarm_update_failed",
+                )
+            }
+        };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let operation = if !before.cleared && updated.cleared {
+        "asset_reefer_alarm_cleared"
+    } else {
+        "asset_reefer_alarm_updated"
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_reefer_alarm_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            Some(&before),
+            &updated,
+            operation,
+            &normalized.reason,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reefer_alarm_audit_failed",
+        );
+    }
+    let alarms = fetch_asset_reefer_alarms(db, company_name, id, ASSET_DETAIL_REEFER_ALARM_LIMIT)
+        .await
+        .unwrap_or_else(|_| vec![updated.clone()]);
+    Json(AssetReeferAlarmMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        alarm: asset_reefer_alarm_view(updated),
+        history: asset_reefer_alarm_history_response(id, after_asset.unit_number.clone(), alarms),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_reefer_calibration(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/reefer-calibration
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_reefer_calibration(db, company_name, id).await {
+        Ok(calibration) => Json(AssetReeferCalibrationResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            calibration: calibration.map(asset_reefer_calibration_view),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reefer_calibration_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_reefer_calibration(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetReeferCalibrationUpdateRequest>,
+) -> Response {
+    // PUT /api/assets/:id/reefer-calibration
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_reefer_calibration(db, company_name, id).await {
+        Ok(before) => before,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_reefer_calibration_query_failed",
+            )
+        }
+    };
+    let normalized =
+        match validate_asset_reefer_calibration_update_request(&request, before.as_ref()) {
+            Ok(normalized) => normalized,
+            Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+        };
+    let updated =
+        match upsert_asset_reefer_calibration(db, company_name, id, &normalized, &user).await {
+            Ok(updated) => updated,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_reefer_calibration_update_failed",
+                )
+            }
+        };
+    if normalized.compliance_hold_applied
+        && apply_asset_compliance_hold_for_reefer_calibration(
+            db,
+            company_name,
+            id,
+            "Reefer calibration expired or failed",
+        )
+        .await
+        .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reefer_calibration_hold_failed",
+        );
+    }
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_reefer_calibration_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &updated,
+            &normalized,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_reefer_calibration_audit_failed",
+        );
+    }
+    Json(AssetReeferCalibrationMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        calibration: asset_reefer_calibration_view(updated),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn fetch_asset_tire_components(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetTireComponentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetTireComponentRecord>(
+        r#"
+        select atc.id,
+               atc.asset_id,
+               a.unit_number,
+               atc.tire_position,
+               atc.serial_number,
+               atc.installed_at::text as installed_at,
+               atc.tread_depth_32nds,
+               atc.pressure_psi,
+               atc.inspected_at::text as inspected_at,
+               atc.replacement_state,
+               atc.defect_state,
+               atc.maintenance_issue_id,
+               atc.status,
+               atc.notes,
+               atc.updated_by,
+               atc.updated_at::text as updated_at
+        from asset_tire_components atc
+        join assets a on a.company_name = atc.company_name and a.id = atc.asset_id
+        where atc.company_name = $1 and atc.asset_id = $2
+        order by atc.tire_position
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn replace_asset_tire_components(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    update: &NormalizedAssetTireComponentsUpdate,
+    user: &AuthUser,
+) -> Result<Vec<AssetTireComponentRecord>, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        delete from asset_tire_components
+        where company_name = $1 and asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .execute(tx.as_mut())
+    .await?;
+
+    for tire in &update.tires {
+        sqlx::query(
+            r#"
+            insert into asset_tire_components (
+                id, company_name, asset_id, tire_position, serial_number,
+                installed_at, tread_depth_32nds, pressure_psi, inspected_at,
+                replacement_state, defect_state, maintenance_issue_id, status,
+                notes, updated_by
+            )
+            values (
+                $1, $2, $3, $4, $5, $6::date, $7, $8, $9::date,
+                $10, $11, $12, $13, $14, $15
+            )
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(asset_id)
+        .bind(&tire.tire_position)
+        .bind(&tire.serial_number)
+        .bind(&tire.installed_at)
+        .bind(tire.tread_depth_32nds)
+        .bind(tire.pressure_psi)
+        .bind(&tire.inspected_at)
+        .bind(&tire.replacement_state)
+        .bind(&tire.defect_state)
+        .bind(tire.maintenance_issue_id)
+        .bind(&tire.status)
+        .bind(tire.notes.as_deref())
+        .bind(user.email.as_str())
+        .execute(tx.as_mut())
+        .await?;
+    }
+    tx.commit().await?;
+    fetch_asset_tire_components(db, company_name, asset_id).await
+}
+
+fn asset_tire_component_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: &[AssetTireComponentRecord],
+    after: &[AssetTireComponentRecord],
+    request: &NormalizedAssetTireComponentsUpdate,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let asset_id = after
+        .first()
+        .map(|tire| tire.asset_id)
+        .or_else(|| Uuid::parse_str(&after_asset.id).ok())
+        .unwrap_or_default();
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.iter().map(asset_tire_component_audit_snapshot).collect::<Vec<_>>(),
+            "after": after.iter().map(asset_tire_component_audit_snapshot).collect::<Vec<_>>(),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": [
+                "asset_tire_components",
+                "tire_position",
+                "serial_number",
+                "installed_at",
+                "tread_depth_32nds",
+                "pressure_psi",
+                "inspected_at",
+                "replacement_state",
+                "defect_state",
+                "maintenance_issue_id"
+            ],
+            "reason": request.reason,
+            "maintenance_routes": after
+                .iter()
+                .filter_map(|tire| tire.maintenance_issue_id.map(|issue_id| format!("/assets/{}/maintenance?issue_id={issue_id}", tire.asset_id)))
+                .collect::<Vec<_>>(),
+            "defect_count": after.iter().filter(|tire| matches!(tire.status.as_str(), "defect" | "replace")).count(),
+            "overdue_count": after.iter().filter(|tire| tire.status == "overdue").count(),
+        }),
+        after.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/tire-components")
+    .with_operation("asset_tire_component_updated")
+    .with_record(Some("asset"), Some(&asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_tire_component_audit_snapshot(tire: &AssetTireComponentRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": tire.id,
+        "asset_id": tire.asset_id,
+        "unit_number": tire.unit_number,
+        "tire_position": tire.tire_position,
+        "serial_number": tire.serial_number,
+        "installed_at": tire.installed_at,
+        "tread_depth_32nds": tire.tread_depth_32nds,
+        "pressure_psi": tire.pressure_psi,
+        "inspected_at": tire.inspected_at,
+        "replacement_state": tire.replacement_state,
+        "defect_state": tire.defect_state,
+        "maintenance_issue_id": tire.maintenance_issue_id,
+        "maintenance_issue_route": tire.maintenance_issue_id.map(|issue_id| format!("/assets/{}/maintenance?issue_id={issue_id}", tire.asset_id)),
+        "status": tire.status,
+        "status_label": asset_tire_component_status_label(&tire.status),
+        "notes": tire.notes,
+        "updated_by": tire.updated_by,
+        "updated_at": tire.updated_at,
+    })
+}
+
+async fn fetch_asset_brake_components(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetBrakeComponentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetBrakeComponentRecord>(
+        r#"
+        select abc.id,
+               abc.asset_id,
+               a.unit_number,
+               abc.brake_position,
+               abc.inspected_at::text as inspected_at,
+               abc.component_state,
+               abc.defect_state,
+               abc.repaired_at::text as repaired_at,
+               abc.next_due_at::text as next_due_at,
+               abc.inspection_document_id,
+               abc.status,
+               abc.maintenance_hold_required,
+               abc.maintenance_hold_applied,
+               abc.notes,
+               abc.updated_by,
+               abc.updated_at::text as updated_at
+        from asset_brake_components abc
+        join assets a on a.company_name = abc.company_name and a.id = abc.asset_id
+        where abc.company_name = $1 and abc.asset_id = $2
+        order by abc.brake_position
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn replace_asset_brake_components(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    update: &NormalizedAssetBrakeComponentsUpdate,
+    user: &AuthUser,
+) -> Result<Vec<AssetBrakeComponentRecord>, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        delete from asset_brake_components
+        where company_name = $1 and asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .execute(tx.as_mut())
+    .await?;
+
+    for brake in &update.brakes {
+        sqlx::query(
+            r#"
+            insert into asset_brake_components (
+                id, company_name, asset_id, brake_position, inspected_at,
+                component_state, defect_state, repaired_at, next_due_at,
+                inspection_document_id, status, maintenance_hold_required,
+                maintenance_hold_applied, notes, updated_by
+            )
+            values (
+                $1, $2, $3, $4, $5::date, $6, $7, $8::date, $9::date,
+                $10, $11, $12, $13, $14, $15
+            )
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(asset_id)
+        .bind(&brake.brake_position)
+        .bind(&brake.inspected_at)
+        .bind(&brake.component_state)
+        .bind(&brake.defect_state)
+        .bind(brake.repaired_at.as_deref())
+        .bind(&brake.next_due_at)
+        .bind(brake.inspection_document_id)
+        .bind(&brake.status)
+        .bind(brake.maintenance_hold_required)
+        .bind(brake.maintenance_hold_applied)
+        .bind(brake.notes.as_deref())
+        .bind(user.email.as_str())
+        .execute(tx.as_mut())
+        .await?;
+    }
+    tx.commit().await?;
+    fetch_asset_brake_components(db, company_name, asset_id).await
+}
+
+async fn apply_asset_maintenance_hold_for_brake_components(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    reason: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update assets
+        set maintenance_hold = true,
+            available_now = false,
+            availability_status = 'maintenance_hold',
+            status_reason = $3,
+            updated_at = now()
+        where company_name = $1 and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(reason)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+fn asset_brake_component_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: &[AssetBrakeComponentRecord],
+    after: &[AssetBrakeComponentRecord],
+    request: &NormalizedAssetBrakeComponentsUpdate,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let asset_id = after
+        .first()
+        .map(|brake| brake.asset_id)
+        .or_else(|| Uuid::parse_str(&after_asset.id).ok())
+        .unwrap_or_default();
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.iter().map(asset_brake_component_audit_snapshot).collect::<Vec<_>>(),
+            "after": after.iter().map(asset_brake_component_audit_snapshot).collect::<Vec<_>>(),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": [
+                "asset_brake_components",
+                "brake_position",
+                "inspected_at",
+                "component_state",
+                "defect_state",
+                "repaired_at",
+                "next_due_at",
+                "inspection_document_id",
+                "maintenance_hold_required",
+                "maintenance_hold_applied"
+            ],
+            "reason": request.reason,
+            "inspection_document_routes": after
+                .iter()
+                .map(|brake| format!("/assets/{}/documents", brake.asset_id))
+                .collect::<Vec<_>>(),
+            "critical_count": after.iter().filter(|brake| brake.status == "critical").count(),
+            "maintenance_hold": after.iter().any(|brake| brake.maintenance_hold_applied),
+        }),
+        after.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/brake-components")
+    .with_operation("asset_brake_component_updated")
+    .with_record(Some("asset"), Some(&asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_brake_component_audit_snapshot(brake: &AssetBrakeComponentRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": brake.id,
+        "asset_id": brake.asset_id,
+        "unit_number": brake.unit_number,
+        "brake_position": brake.brake_position,
+        "inspected_at": brake.inspected_at,
+        "component_state": brake.component_state,
+        "defect_state": brake.defect_state,
+        "repaired_at": brake.repaired_at,
+        "next_due_at": brake.next_due_at,
+        "inspection_document_id": brake.inspection_document_id,
+        "inspection_document_route": format!("/assets/{}/documents", brake.asset_id),
+        "status": brake.status,
+        "status_label": asset_brake_component_status_label(&brake.status),
+        "maintenance_hold_required": brake.maintenance_hold_required,
+        "maintenance_hold_applied": brake.maintenance_hold_applied,
+        "notes": brake.notes,
+        "updated_by": brake.updated_by,
+        "updated_at": brake.updated_at,
+    })
+}
+
+async fn get_asset_tire_components(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/tire-components
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_tire_components(db, company_name, id).await {
+        Ok(tires) => Json(AssetTireComponentsResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            tires: tires.into_iter().map(asset_tire_component_view).collect(),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_tire_component_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_tire_components(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetTireComponentUpdateRequest>,
+) -> Response {
+    // PUT /api/assets/:id/tire-components
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_tire_components(db, company_name, id).await {
+        Ok(tires) => tires,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_tire_component_query_failed",
+            )
+        }
+    };
+    let normalized = match validate_asset_tire_component_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let updated =
+        match replace_asset_tire_components(db, company_name, id, &normalized, &user).await {
+            Ok(tires) => tires,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_tire_component_update_failed",
+                )
+            }
+        };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_tire_component_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            &before,
+            &updated,
+            &normalized,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_tire_component_audit_failed",
+        );
+    }
+    Json(AssetTireComponentsMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        tires: updated.into_iter().map(asset_tire_component_view).collect(),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_brake_components(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/brake-components
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_brake_components(db, company_name, id).await {
+        Ok(brakes) => Json(AssetBrakeComponentsResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            brakes: brakes.into_iter().map(asset_brake_component_view).collect(),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_brake_component_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_brake_components(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetBrakeComponentUpdateRequest>,
+) -> Response {
+    // PUT /api/assets/:id/brake-components
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_brake_components(db, company_name, id).await {
+        Ok(brakes) => brakes,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_brake_component_query_failed",
+            )
+        }
+    };
+    let normalized = match validate_asset_brake_component_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let updated =
+        match replace_asset_brake_components(db, company_name, id, &normalized, &user).await {
+            Ok(brakes) => brakes,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_brake_component_update_failed",
+                )
+            }
+        };
+    if normalized
+        .brakes
+        .iter()
+        .any(|brake| brake.maintenance_hold_applied)
+        && apply_asset_maintenance_hold_for_brake_components(
+            db,
+            company_name,
+            id,
+            "Critical brake defect",
+        )
+        .await
+        .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_brake_component_hold_failed",
+        );
+    }
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_brake_component_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            &before,
+            &updated,
+            &normalized,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_brake_component_audit_failed",
+        );
+    }
+    Json(AssetBrakeComponentsMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        brakes: updated
+            .into_iter()
+            .map(asset_brake_component_view)
+            .collect(),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
 async fn get_asset_load_history(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -10533,6 +15999,18 @@ fn validate_asset_location_coordinate(
     }
 }
 
+fn validate_asset_optional_f64_range(
+    value: Option<f64>,
+    minimum: f64,
+    maximum: f64,
+) -> Result<(), ()> {
+    match value {
+        Some(value) if value.is_finite() && value >= minimum && value <= maximum => Ok(()),
+        Some(_) => Err(()),
+        None => Ok(()),
+    }
+}
+
 fn asset_location_label(city: &str, state: &str) -> String {
     match (city.trim(), state.trim()) {
         ("", "") => String::new(),
@@ -10618,6 +16096,1094 @@ fn asset_cost_profile_response(
             updated_at: record.updated_at,
         },
     }
+}
+
+fn asset_fuel_energy_response(
+    asset_id: Uuid,
+    unit_number: String,
+    records: Vec<AssetFuelEnergyEventRecord>,
+    user: &AuthUser,
+) -> AssetFuelEnergyResponse {
+    let summary = asset_fuel_energy_summary(asset_id, unit_number.clone(), &records, user);
+    let events = records
+        .into_iter()
+        .map(|record| asset_fuel_energy_event_view(record, user))
+        .collect();
+    AssetFuelEnergyResponse {
+        asset_id,
+        unit_number,
+        summary,
+        events,
+    }
+}
+
+fn asset_fuel_energy_summary(
+    asset_id: Uuid,
+    unit_number: String,
+    records: &[AssetFuelEnergyEventRecord],
+    user: &AuthUser,
+) -> AssetFuelEnergySummary {
+    let can_view_costs = asset_can_view_fuel_energy_costs(user);
+    let latest_fuel = records
+        .iter()
+        .filter(|event| event.fuel_level_percent.is_some())
+        .max_by(|left, right| left.occurred_at.cmp(&right.occurred_at));
+    let total_gallons = records
+        .iter()
+        .filter_map(|event| event.gallons)
+        .sum::<f64>();
+    let total_kwh = records.iter().filter_map(|event| event.kwh).sum::<f64>();
+    let total_cost = records
+        .iter()
+        .filter_map(|event| event.cost_amount)
+        .sum::<f64>();
+    let cost_present = records.iter().any(|event| event.cost_amount.is_some());
+    let currency = records
+        .iter()
+        .find(|event| event.cost_amount.is_some())
+        .map(|event| event.currency.clone());
+    let miles = asset_fuel_energy_miles_delta(records);
+    AssetFuelEnergySummary {
+        asset_id,
+        unit_number,
+        latest_fuel_level_percent: latest_fuel.and_then(|event| event.fuel_level_percent),
+        latest_fuel_level_at: latest_fuel.map(|event| event.occurred_at.clone()),
+        event_count: records.len() as i64,
+        fuel_purchase_count: records
+            .iter()
+            .filter(|event| event.event_type == "fuel_purchase")
+            .count() as i64,
+        energy_charge_count: records
+            .iter()
+            .filter(|event| event.event_type == "energy_charge")
+            .count() as i64,
+        total_gallons: asset_round_two(total_gallons),
+        total_kwh: asset_round_two(total_kwh),
+        total_cost_amount: cost_present
+            .then_some(asset_round_two(total_cost))
+            .filter(|_| can_view_costs),
+        currency: can_view_costs.then_some(currency).flatten(),
+        costs_restricted: cost_present && !can_view_costs,
+        fuel_efficiency_mpg: asset_fuel_efficiency_mpg(miles, total_gallons),
+        energy_efficiency_miles_per_kwh: asset_energy_efficiency_miles_per_kwh(miles, total_kwh),
+    }
+}
+
+fn asset_fuel_energy_event_view(
+    record: AssetFuelEnergyEventRecord,
+    user: &AuthUser,
+) -> AssetFuelEnergyEventView {
+    let can_view_costs = asset_can_view_fuel_energy_costs(user);
+    let load_route = record
+        .load_id
+        .as_ref()
+        .map(|load_id| format!("/loads?selected_id={load_id}"));
+    let invoice_route = record
+        .invoice_id
+        .as_ref()
+        .map(|invoice_id| format!("/finance/invoices?selected_id={invoice_id}"));
+    let cost_present = record.cost_amount.is_some();
+    AssetFuelEnergyEventView {
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        event_type: record.event_type,
+        occurred_at: record.occurred_at,
+        fuel_level_percent: record.fuel_level_percent,
+        gallons: record.gallons,
+        kwh: record.kwh,
+        odometer_miles: record.odometer_miles,
+        driver_id: record.driver_id,
+        driver_name: record.driver_name,
+        load_id: record.load_id,
+        invoice_id: record.invoice_id,
+        fuel_card_reference: record.fuel_card_reference,
+        vendor: record.vendor,
+        location: record.location,
+        cost_amount: record.cost_amount.filter(|_| can_view_costs),
+        currency: can_view_costs.then_some(record.currency),
+        source: record.source,
+        notes: record.notes,
+        costs_restricted: cost_present && !can_view_costs,
+        load_route,
+        invoice_route,
+        created_by: record.created_by,
+        created_at: record.created_at,
+    }
+}
+
+fn asset_fuel_energy_miles_delta(records: &[AssetFuelEnergyEventRecord]) -> Option<f64> {
+    let mut odometers = records
+        .iter()
+        .filter_map(|event| event.odometer_miles)
+        .collect::<Vec<_>>();
+    odometers.sort_unstable();
+    match (odometers.first(), odometers.last()) {
+        (Some(first), Some(last)) if last > first => Some((*last - *first) as f64),
+        _ => None,
+    }
+}
+
+fn asset_fuel_efficiency_mpg(miles: Option<f64>, gallons: f64) -> Option<f64> {
+    let miles = miles?;
+    (gallons > 0.0).then_some(asset_round_two(miles / gallons))
+}
+
+fn asset_energy_efficiency_miles_per_kwh(miles: Option<f64>, kwh: f64) -> Option<f64> {
+    let miles = miles?;
+    (kwh > 0.0).then_some(asset_round_two(miles / kwh))
+}
+
+fn asset_round_two(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+fn validate_asset_fuel_energy_event_create_request(
+    request: &AssetFuelEnergyEventCreateRequest,
+) -> Result<NormalizedAssetFuelEnergyEventCreate, &'static str> {
+    let event_type = normalize_asset_fuel_energy_event_type(request.event_type.as_deref())?;
+    let occurred_at = normalize_asset_fuel_energy_occurred_at(request.occurred_at.as_deref())?;
+    validate_asset_optional_f64_range(request.fuel_level_percent, 0.0, 100.0)
+        .map_err(|_| "asset_fuel_level_invalid")?;
+    validate_asset_optional_f64_range(request.gallons, 0.0, 100000.0)
+        .map_err(|_| "asset_fuel_gallons_invalid")?;
+    validate_asset_optional_f64_range(request.kwh, 0.0, 100000.0)
+        .map_err(|_| "asset_energy_kwh_invalid")?;
+    if request.odometer_miles.is_some_and(|value| value < 0) {
+        return Err("asset_fuel_odometer_invalid");
+    }
+    if request
+        .cost_amount
+        .is_some_and(|value| !value.is_finite() || value < 0.0)
+    {
+        return Err("asset_fuel_cost_invalid");
+    }
+    if event_type == "fuel_purchase" && request.gallons.unwrap_or_default() <= 0.0 {
+        return Err("asset_fuel_gallons_required");
+    }
+    if event_type == "energy_charge" && request.kwh.unwrap_or_default() <= 0.0 {
+        return Err("asset_energy_kwh_required");
+    }
+    if request.fuel_level_percent.is_none()
+        && request.gallons.is_none()
+        && request.kwh.is_none()
+        && request.odometer_miles.is_none()
+    {
+        return Err("asset_fuel_energy_measurement_required");
+    }
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_fuel_energy_reason_required")?;
+    Ok(NormalizedAssetFuelEnergyEventCreate {
+        event_type,
+        occurred_at,
+        fuel_level_percent: request.fuel_level_percent.map(asset_round_two),
+        gallons: request.gallons.map(asset_round_two),
+        kwh: request.kwh.map(asset_round_two),
+        odometer_miles: request.odometer_miles,
+        driver_id: normalize_asset_text(request.driver_id.as_deref()),
+        driver_name: normalize_asset_text(request.driver_name.as_deref()),
+        load_id: normalize_asset_text(request.load_id.as_deref()),
+        invoice_id: normalize_asset_text(request.invoice_id.as_deref()),
+        fuel_card_reference: normalize_asset_text(request.fuel_card_reference.as_deref()),
+        vendor: normalize_asset_text(request.vendor.as_deref()),
+        location: normalize_asset_text(request.location.as_deref()),
+        cost_amount: request.cost_amount.map(asset_round_two),
+        currency: normalize_asset_cost_currency(request.currency.as_deref())?,
+        source: normalize_asset_fuel_energy_source(request.source.as_deref())?,
+        notes: normalize_asset_text(request.notes.as_deref()),
+        reason,
+    })
+}
+
+fn normalize_asset_fuel_energy_event_type(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "fuel_purchase".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "fuel_purchase" | "energy_charge" | "fuel_level" | "efficiency_reading" => Ok(token),
+        _ => Err("asset_fuel_energy_event_type_invalid"),
+    }
+}
+
+fn normalize_asset_fuel_energy_source(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "manual".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "manual" | "fuel_card" | "telematics" | "invoice" | "finance_fuel" => Ok(token),
+        _ => Err("asset_fuel_energy_source_invalid"),
+    }
+}
+
+fn normalize_asset_fuel_energy_occurred_at(value: Option<&str>) -> Result<String, &'static str> {
+    let occurred_at =
+        normalize_asset_text(value).ok_or("asset_fuel_energy_occurred_at_required")?;
+    DateTime::parse_from_rfc3339(&occurred_at)
+        .map_err(|_| "asset_fuel_energy_occurred_at_invalid")?;
+    Ok(occurred_at)
+}
+
+fn asset_reefer_control_view(
+    record: AssetReeferControlRecord,
+    user: &AuthUser,
+) -> AssetReeferControlView {
+    let can_command = asset_can_use_reefer_remote_commands(user);
+    AssetReeferControlView {
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        setpoint_f: record.setpoint_f,
+        operating_mode: record.operating_mode,
+        fuel_state: record.fuel_state,
+        alarm_state: record.alarm_state,
+        temperature_min_f: record.temperature_min_f,
+        temperature_max_f: record.temperature_max_f,
+        command_available: record.command_available && can_command,
+        remote_commands_enabled: record.remote_commands_enabled && can_command,
+        remote_commands_restricted: !can_command
+            && (record.command_available || record.remote_commands_enabled),
+        provider_key: record.provider_key,
+        last_command: can_command.then_some(record.last_command).flatten(),
+        last_command_status: record.last_command_status,
+        last_command_error_code: record.last_command_error_code,
+        last_command_at: record.last_command_at,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_reefer_controls_update_request(
+    request: &AssetReeferControlsUpdateRequest,
+    before: Option<&AssetReeferControlRecord>,
+) -> Result<NormalizedAssetReeferControlsUpdate, &'static str> {
+    let setpoint_f = request
+        .setpoint_f
+        .or_else(|| before.and_then(|value| value.setpoint_f));
+    validate_asset_optional_f64_range(setpoint_f, -40.0, 90.0)
+        .map_err(|_| "asset_reefer_setpoint_invalid")?;
+    let temperature_min_f = request
+        .temperature_min_f
+        .or_else(|| before.and_then(|value| value.temperature_min_f));
+    let temperature_max_f = request
+        .temperature_max_f
+        .or_else(|| before.and_then(|value| value.temperature_max_f));
+    validate_asset_optional_f64_range(temperature_min_f, -40.0, 90.0)
+        .map_err(|_| "asset_reefer_temperature_range_invalid")?;
+    validate_asset_optional_f64_range(temperature_max_f, -40.0, 90.0)
+        .map_err(|_| "asset_reefer_temperature_range_invalid")?;
+    if let (Some(min), Some(max)) = (temperature_min_f, temperature_max_f) {
+        if min > max {
+            return Err("asset_reefer_temperature_range_invalid");
+        }
+    }
+    let operating_mode = normalize_asset_reefer_operating_mode(
+        request
+            .operating_mode
+            .as_deref()
+            .or_else(|| before.map(|value| value.operating_mode.as_str())),
+    )?;
+    let fuel_state = normalize_asset_reefer_fuel_state(
+        request
+            .fuel_state
+            .as_deref()
+            .or_else(|| before.map(|value| value.fuel_state.as_str())),
+    )?;
+    let alarm_state = normalize_asset_reefer_alarm_state(
+        request
+            .alarm_state
+            .as_deref()
+            .or_else(|| before.map(|value| value.alarm_state.as_str())),
+    )?;
+    let command_status = request
+        .command_status
+        .as_deref()
+        .map(|value| normalize_asset_reefer_command_status(Some(value)))
+        .transpose()?
+        .or_else(|| before.and_then(|value| value.last_command_status.clone()));
+    let command = normalize_asset_text(request.command.as_deref())
+        .or_else(|| before.and_then(|value| value.last_command.clone()));
+    let command_error_code = normalize_asset_text(request.command_error_code.as_deref())
+        .map(|value| value.chars().take(80).collect())
+        .or_else(|| before.and_then(|value| value.last_command_error_code.clone()));
+    if request.command.is_some() && request.command_status.is_none() {
+        return Err("asset_reefer_command_status_required");
+    }
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_reefer_controls_reason_required")?;
+    Ok(NormalizedAssetReeferControlsUpdate {
+        setpoint_f: setpoint_f.map(asset_round_two),
+        operating_mode,
+        fuel_state,
+        alarm_state,
+        temperature_min_f: temperature_min_f.map(asset_round_two),
+        temperature_max_f: temperature_max_f.map(asset_round_two),
+        command_available: request
+            .command_available
+            .or_else(|| before.map(|value| value.command_available))
+            .unwrap_or(false),
+        remote_commands_enabled: request
+            .remote_commands_enabled
+            .or_else(|| before.map(|value| value.remote_commands_enabled))
+            .unwrap_or(false),
+        provider_key: normalize_asset_text(request.provider_key.as_deref())
+            .or_else(|| before.and_then(|value| value.provider_key.clone())),
+        command,
+        command_status,
+        command_error_code,
+        reason,
+    })
+}
+
+fn normalize_asset_reefer_operating_mode(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "off".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "off" | "continuous" | "cycle_sentry" | "standby" | "defrost" => Ok(token),
+        _ => Err("asset_reefer_operating_mode_invalid"),
+    }
+}
+
+fn normalize_asset_reefer_fuel_state(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "unknown".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "unknown" | "empty" | "low" | "normal" | "full" | "charging" => Ok(token),
+        _ => Err("asset_reefer_fuel_state_invalid"),
+    }
+}
+
+fn normalize_asset_reefer_alarm_state(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "none".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "none" | "warning" | "critical" | "cleared" | "unknown" => Ok(token),
+        _ => Err("asset_reefer_alarm_state_invalid"),
+    }
+}
+
+fn normalize_asset_reefer_command_status(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "queued".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "queued" | "sent" | "acknowledged" | "failed" | "rejected" | "unavailable" => Ok(token),
+        _ => Err("asset_reefer_command_status_invalid"),
+    }
+}
+
+fn asset_reefer_temperature_history_response(
+    asset_id: Uuid,
+    unit_number: String,
+    records: Vec<AssetReeferTemperatureReadingRecord>,
+) -> AssetReeferTemperatureHistoryResponse {
+    let exception_count = records
+        .iter()
+        .filter(|record| matches!(record.alarm_state.as_str(), "warning" | "critical"))
+        .count() as i64;
+    let latest_state_label = records.first().map(|record| record.state_label.clone());
+    AssetReeferTemperatureHistoryResponse {
+        asset_id,
+        unit_number,
+        readings: records
+            .into_iter()
+            .map(asset_reefer_temperature_reading_view)
+            .collect(),
+        exception_count,
+        latest_state_label,
+    }
+}
+
+fn asset_reefer_temperature_reading_view(
+    record: AssetReeferTemperatureReadingRecord,
+) -> AssetReeferTemperatureReadingView {
+    AssetReeferTemperatureReadingView {
+        tracking_route: record
+            .tracking_event_id
+            .as_ref()
+            .map(|id| format!("/tracking?event_id={id}")),
+        tasks_route: record
+            .task_id
+            .as_ref()
+            .map(|id| format!("/tasks?task_id={id}")),
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        temperature_f: record.temperature_f,
+        setpoint_f: record.setpoint_f,
+        source: record.source,
+        recorded_at: record.recorded_at,
+        probe: record.probe,
+        alarm_state: record.alarm_state,
+        state_label: record.state_label,
+        tracking_event_id: record.tracking_event_id,
+        task_id: record.task_id,
+        created_at: record.created_at,
+    }
+}
+
+fn validate_asset_reefer_temperature_reading_create_request(
+    request: &AssetReeferTemperatureReadingCreateRequest,
+) -> Result<NormalizedAssetReeferTemperatureReadingCreate, &'static str> {
+    let temperature_f = request
+        .temperature_f
+        .ok_or("asset_reefer_temperature_required")?;
+    validate_asset_optional_f64_range(Some(temperature_f), -40.0, 90.0)
+        .map_err(|_| "asset_reefer_temperature_invalid")?;
+    let setpoint_f = request.setpoint_f;
+    validate_asset_optional_f64_range(setpoint_f, -40.0, 90.0)
+        .map_err(|_| "asset_reefer_setpoint_invalid")?;
+    let recorded_at = normalize_asset_text(request.recorded_at.as_deref())
+        .ok_or("asset_reefer_recorded_at_required")?;
+    DateTime::parse_from_rfc3339(&recorded_at).map_err(|_| "asset_reefer_recorded_at_invalid")?;
+    let source = normalize_asset_reefer_temperature_source(request.source.as_deref())?;
+    let probe = normalize_asset_text(request.probe.as_deref())
+        .ok_or("asset_reefer_probe_required")?
+        .chars()
+        .take(80)
+        .collect::<String>();
+    let alarm_state = normalize_asset_reefer_alarm_state(request.alarm_state.as_deref())?;
+    let tracking_event_id = normalize_asset_text(request.tracking_event_id.as_deref());
+    let task_id = normalize_asset_text(request.task_id.as_deref());
+    if matches!(alarm_state.as_str(), "warning" | "critical")
+        && (tracking_event_id.is_none() || task_id.is_none())
+    {
+        return Err("asset_reefer_temperature_exception_links_required");
+    }
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_reefer_temperature_reason_required")?;
+    Ok(NormalizedAssetReeferTemperatureReadingCreate {
+        temperature_f: asset_round_two(temperature_f),
+        setpoint_f: setpoint_f.map(asset_round_two),
+        source,
+        recorded_at,
+        probe,
+        alarm_state: alarm_state.clone(),
+        state_label: asset_reefer_temperature_state_label(&alarm_state),
+        tracking_event_id,
+        task_id,
+        reason,
+    })
+}
+
+fn normalize_asset_reefer_temperature_source(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "manual".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "manual" | "telematics" | "provider" | "import" | "tracking" => Ok(token),
+        _ => Err("asset_reefer_temperature_source_invalid"),
+    }
+}
+
+fn asset_reefer_temperature_state_label(alarm_state: &str) -> String {
+    match alarm_state {
+        "none" => "In range".to_string(),
+        "warning" => "Warning".to_string(),
+        "critical" => "Critical".to_string(),
+        "cleared" => "Cleared".to_string(),
+        "unknown" => "Unknown".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn asset_reefer_alarm_history_response(
+    asset_id: Uuid,
+    unit_number: String,
+    records: Vec<AssetReeferAlarmRecord>,
+) -> AssetReeferAlarmHistoryResponse {
+    let unresolved_critical_count = records
+        .iter()
+        .filter(|record| record.severity == "critical" && !record.cleared)
+        .count() as i64;
+    AssetReeferAlarmHistoryResponse {
+        asset_id,
+        unit_number,
+        alarms: records.into_iter().map(asset_reefer_alarm_view).collect(),
+        unresolved_critical_count,
+    }
+}
+
+fn asset_reefer_alarm_view(record: AssetReeferAlarmRecord) -> AssetReeferAlarmView {
+    AssetReeferAlarmView {
+        tasks_route: record
+            .task_id
+            .as_ref()
+            .map(|task_id| format!("/tasks?task_id={task_id}")),
+        maintenance_route: record.maintenance_issue_id.as_ref().map(|issue_id| {
+            format!(
+                "/assets/{}/maintenance?issue_id={issue_id}",
+                record.asset_id
+            )
+        }),
+        severity_label: asset_reefer_alarm_severity_label(&record.severity),
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        alarm_code: record.alarm_code,
+        severity: record.severity,
+        occurred_at: record.occurred_at,
+        cleared: record.cleared,
+        cleared_by: record.cleared_by,
+        cleared_at: record.cleared_at,
+        provider: record.provider,
+        task_id: record.task_id,
+        maintenance_issue_id: record.maintenance_issue_id,
+        notes: record.notes,
+        created_at: record.created_at,
+    }
+}
+
+fn validate_asset_reefer_alarm_create_request(
+    request: &AssetReeferAlarmCreateRequest,
+) -> Result<NormalizedAssetReeferAlarmCreate, &'static str> {
+    let alarm_code = normalize_asset_text(request.alarm_code.as_deref())
+        .ok_or("asset_reefer_alarm_code_required")?
+        .chars()
+        .take(80)
+        .collect::<String>();
+    let severity = normalize_asset_reefer_alarm_severity(request.severity.as_deref())?;
+    let occurred_at = normalize_asset_text(request.occurred_at.as_deref())
+        .ok_or("asset_reefer_alarm_timestamp_required")?;
+    DateTime::parse_from_rfc3339(&occurred_at)
+        .map_err(|_| "asset_reefer_alarm_timestamp_invalid")?;
+    let provider = normalize_asset_text(request.provider.as_deref())
+        .ok_or("asset_reefer_alarm_provider_required")?
+        .chars()
+        .take(80)
+        .collect::<String>();
+    let task_id = normalize_asset_text(request.task_id.as_deref());
+    let maintenance_issue_id = normalize_asset_text(request.maintenance_issue_id.as_deref());
+    if severity == "critical" && task_id.is_none() {
+        return Err("asset_reefer_critical_alarm_task_required");
+    }
+    let notes = normalize_asset_text(request.notes.as_deref())
+        .map(|value| value.chars().take(500).collect());
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_reefer_alarm_reason_required")?;
+    Ok(NormalizedAssetReeferAlarmCreate {
+        alarm_code,
+        severity,
+        occurred_at,
+        provider,
+        task_id,
+        maintenance_issue_id,
+        notes,
+        reason,
+    })
+}
+
+fn validate_asset_reefer_alarm_update_request(
+    request: &AssetReeferAlarmUpdateRequest,
+    before: &AssetReeferAlarmRecord,
+    user: &AuthUser,
+) -> Result<NormalizedAssetReeferAlarmUpdate, &'static str> {
+    let cleared = request.cleared.unwrap_or(before.cleared);
+    let mut cleared_by =
+        normalize_asset_text(request.cleared_by.as_deref()).or_else(|| before.cleared_by.clone());
+    let mut cleared_at =
+        normalize_asset_text(request.cleared_at.as_deref()).or_else(|| before.cleared_at.clone());
+    if cleared {
+        if cleared_by.is_none() {
+            cleared_by = Some(user.email.clone());
+        }
+        if cleared_at.is_none() {
+            cleared_at = Some(Utc::now().to_rfc3339());
+        }
+    }
+    if let Some(value) = cleared_at.as_deref() {
+        DateTime::parse_from_rfc3339(value).map_err(|_| "asset_reefer_alarm_cleared_at_invalid")?;
+    }
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_reefer_alarm_reason_required")?;
+    Ok(NormalizedAssetReeferAlarmUpdate {
+        cleared,
+        cleared_by,
+        cleared_at,
+        maintenance_issue_id: normalize_asset_text(request.maintenance_issue_id.as_deref())
+            .or_else(|| before.maintenance_issue_id.clone()),
+        notes: normalize_asset_text(request.notes.as_deref()).or_else(|| before.notes.clone()),
+        reason,
+    })
+}
+
+fn normalize_asset_reefer_alarm_severity(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "warning".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "info" | "warning" | "critical" | "cleared" => Ok(token),
+        _ => Err("asset_reefer_alarm_severity_invalid"),
+    }
+}
+
+fn asset_reefer_alarm_severity_label(severity: &str) -> String {
+    match severity {
+        "info" => "Info".to_string(),
+        "warning" => "Warning".to_string(),
+        "critical" => "Critical".to_string(),
+        "cleared" => "Cleared".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn asset_reefer_calibration_view(
+    record: AssetReeferCalibrationRecord,
+) -> AssetReeferCalibrationView {
+    AssetReeferCalibrationView {
+        certificate_document_route: format!("/assets/{}/documents", record.asset_id),
+        status_label: asset_reefer_calibration_status_label(&record.status),
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        calibration_date: record.calibration_date,
+        expires_at: record.expires_at,
+        certificate_document_id: record.certificate_document_id,
+        provider: record.provider,
+        result: record.result,
+        status: record.status,
+        compliance_hold_required: record.compliance_hold_required,
+        compliance_hold_applied: record.compliance_hold_applied,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_reefer_calibration_update_request(
+    request: &AssetReeferCalibrationUpdateRequest,
+    before: Option<&AssetReeferCalibrationRecord>,
+) -> Result<NormalizedAssetReeferCalibrationUpdate, &'static str> {
+    let calibration_date = normalize_asset_text(request.calibration_date.as_deref())
+        .or_else(|| before.map(|value| value.calibration_date.clone()))
+        .ok_or("asset_reefer_calibration_date_required")?;
+    let expires_at = normalize_asset_text(request.expires_at.as_deref())
+        .or_else(|| before.map(|value| value.expires_at.clone()))
+        .ok_or("asset_reefer_calibration_expiration_required")?;
+    let calibration = NaiveDate::parse_from_str(&calibration_date, "%Y-%m-%d")
+        .map_err(|_| "asset_reefer_calibration_date_invalid")?;
+    let expiration = NaiveDate::parse_from_str(&expires_at, "%Y-%m-%d")
+        .map_err(|_| "asset_reefer_calibration_expiration_invalid")?;
+    if calibration > expiration {
+        return Err("asset_reefer_calibration_date_range_invalid");
+    }
+    let certificate_document_id = normalize_asset_text(request.certificate_document_id.as_deref())
+        .or_else(|| before.map(|value| value.certificate_document_id.clone()))
+        .ok_or("asset_reefer_calibration_certificate_required")?;
+    Uuid::parse_str(&certificate_document_id)
+        .map_err(|_| "asset_reefer_calibration_certificate_invalid")?;
+    let provider = normalize_asset_text(request.provider.as_deref())
+        .or_else(|| before.map(|value| value.provider.clone()))
+        .ok_or("asset_reefer_calibration_provider_required")?
+        .chars()
+        .take(80)
+        .collect::<String>();
+    let result = normalize_asset_reefer_calibration_result(
+        request
+            .result
+            .as_deref()
+            .or_else(|| before.map(|value| value.result.as_str())),
+    )?;
+    let status = asset_reefer_calibration_status(&expiration, &result);
+    let compliance_hold_required = request
+        .compliance_hold_required
+        .or_else(|| before.map(|value| value.compliance_hold_required))
+        .unwrap_or_else(|| asset_reefer_calibration_requires_hold(&status, &result));
+    let compliance_hold_applied =
+        compliance_hold_required && asset_reefer_calibration_requires_hold(&status, &result);
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_reefer_calibration_reason_required")?;
+    Ok(NormalizedAssetReeferCalibrationUpdate {
+        calibration_date,
+        expires_at,
+        certificate_document_id,
+        provider,
+        result,
+        status,
+        compliance_hold_required,
+        compliance_hold_applied,
+        reason,
+    })
+}
+
+fn normalize_asset_reefer_calibration_result(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "passed".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "passed" | "failed" | "conditional" | "pending" => Ok(token),
+        _ => Err("asset_reefer_calibration_result_invalid"),
+    }
+}
+
+fn asset_reefer_calibration_status(expires_at: &NaiveDate, result: &str) -> String {
+    if matches!(result, "failed") {
+        return "hold".to_string();
+    }
+    let today = Utc::now().date_naive();
+    if *expires_at < today {
+        "expired".to_string()
+    } else if *expires_at <= today + Duration::days(30) {
+        "expiring".to_string()
+    } else {
+        "active".to_string()
+    }
+}
+
+fn asset_reefer_calibration_requires_hold(status: &str, result: &str) -> bool {
+    matches!(status, "expired" | "hold") || result == "failed"
+}
+
+fn asset_reefer_calibration_status_label(status: &str) -> String {
+    match status {
+        "active" => "Active".to_string(),
+        "expiring" => "Expiring".to_string(),
+        "expired" => "Expired".to_string(),
+        "hold" => "Compliance hold".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_tire_component_view(record: AssetTireComponentRecord) -> AssetTireComponentView {
+    AssetTireComponentView {
+        maintenance_issue_route: record
+            .maintenance_issue_id
+            .map(|_| format!("/assets/{}/maintenance", record.asset_id)),
+        status_label: asset_tire_component_status_label(&record.status),
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        tire_position: record.tire_position,
+        serial_number: record.serial_number,
+        installed_at: record.installed_at,
+        tread_depth_32nds: record.tread_depth_32nds,
+        pressure_psi: record.pressure_psi,
+        inspected_at: record.inspected_at,
+        replacement_state: record.replacement_state,
+        defect_state: record.defect_state,
+        maintenance_issue_id: record.maintenance_issue_id,
+        status: record.status,
+        notes: record.notes,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_tire_component_update_request(
+    request: &AssetTireComponentUpdateRequest,
+) -> Result<NormalizedAssetTireComponentsUpdate, &'static str> {
+    if request.tires.is_empty() {
+        return Err("asset_tire_component_required");
+    }
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_tire_component_reason_required")?;
+    let mut seen_positions = std::collections::HashSet::new();
+    let mut tires = Vec::with_capacity(request.tires.len());
+    for tire in &request.tires {
+        let tire_position = normalize_asset_text(tire.tire_position.as_deref())
+            .ok_or("asset_tire_component_position_required")?
+            .chars()
+            .take(40)
+            .collect::<String>();
+        if !seen_positions.insert(tire_position.to_ascii_lowercase()) {
+            return Err("asset_tire_component_position_duplicate");
+        }
+        let serial_number = normalize_asset_text(tire.serial_number.as_deref())
+            .ok_or("asset_tire_component_serial_required")?
+            .chars()
+            .take(80)
+            .collect::<String>();
+        let installed_at = normalize_asset_text(tire.installed_at.as_deref())
+            .ok_or("asset_tire_component_install_date_required")?;
+        NaiveDate::parse_from_str(&installed_at, "%Y-%m-%d")
+            .map_err(|_| "asset_tire_component_install_date_invalid")?;
+        let inspected_at = normalize_asset_text(tire.inspected_at.as_deref())
+            .ok_or("asset_tire_component_inspection_date_required")?;
+        let inspected_date = NaiveDate::parse_from_str(&inspected_at, "%Y-%m-%d")
+            .map_err(|_| "asset_tire_component_inspection_date_invalid")?;
+        let tread_depth_32nds = tire
+            .tread_depth_32nds
+            .ok_or("asset_tire_component_tread_depth_required")?;
+        if !(0.0..=32.0).contains(&tread_depth_32nds) {
+            return Err("asset_tire_component_tread_depth_invalid");
+        }
+        if let Some(pressure_psi) = tire.pressure_psi {
+            if !(0.0..=160.0).contains(&pressure_psi) {
+                return Err("asset_tire_component_pressure_invalid");
+            }
+        }
+        let replacement_state =
+            normalize_asset_tire_replacement_state(tire.replacement_state.as_deref())?;
+        let defect_state = normalize_asset_tire_defect_state(tire.defect_state.as_deref())?;
+        let maintenance_issue_id = match normalize_asset_text(tire.maintenance_issue_id.as_deref())
+        {
+            Some(value) => Some(
+                Uuid::parse_str(&value)
+                    .map_err(|_| "asset_tire_component_maintenance_issue_invalid")?,
+            ),
+            None => None,
+        };
+        let status = asset_tire_component_status(
+            &inspected_date,
+            tread_depth_32nds,
+            &replacement_state,
+            &defect_state,
+        );
+        if asset_tire_component_requires_maintenance(&status, &replacement_state, &defect_state)
+            && maintenance_issue_id.is_none()
+        {
+            return Err("asset_tire_component_maintenance_issue_required");
+        }
+        tires.push(NormalizedAssetTireComponentUpdate {
+            tire_position,
+            serial_number,
+            installed_at,
+            tread_depth_32nds,
+            pressure_psi: tire.pressure_psi,
+            inspected_at,
+            replacement_state,
+            defect_state,
+            maintenance_issue_id,
+            status,
+            notes: normalize_asset_text(tire.notes.as_deref())
+                .map(|value| value.chars().take(500).collect()),
+        });
+    }
+    Ok(NormalizedAssetTireComponentsUpdate { tires, reason })
+}
+
+fn normalize_asset_tire_replacement_state(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "in_service".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "in_service" | "monitor" | "replace" | "replaced" | "removed" => Ok(token),
+        _ => Err("asset_tire_component_replacement_state_invalid"),
+    }
+}
+
+fn normalize_asset_tire_defect_state(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "clear".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "clear" | "minor" | "major" | "critical" => Ok(token),
+        _ => Err("asset_tire_component_defect_state_invalid"),
+    }
+}
+
+fn asset_tire_component_status(
+    inspected_at: &NaiveDate,
+    tread_depth_32nds: f64,
+    replacement_state: &str,
+    defect_state: &str,
+) -> String {
+    let today = Utc::now().date_naive();
+    if matches!(replacement_state, "replace" | "removed") || matches!(defect_state, "critical") {
+        "replace".to_string()
+    } else if matches!(defect_state, "minor" | "major") || tread_depth_32nds <= 4.0 {
+        "defect".to_string()
+    } else if *inspected_at < today - Duration::days(30) {
+        "overdue".to_string()
+    } else {
+        "active".to_string()
+    }
+}
+
+fn asset_tire_component_requires_maintenance(
+    status: &str,
+    replacement_state: &str,
+    defect_state: &str,
+) -> bool {
+    matches!(status, "defect" | "overdue" | "replace")
+        || matches!(replacement_state, "monitor" | "replace" | "removed")
+        || matches!(defect_state, "minor" | "major" | "critical")
+}
+
+fn asset_tire_component_status_label(status: &str) -> String {
+    match status {
+        "active" => "Active".to_string(),
+        "defect" => "Defect".to_string(),
+        "overdue" => "Inspection overdue".to_string(),
+        "replace" => "Replace".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_brake_component_view(record: AssetBrakeComponentRecord) -> AssetBrakeComponentView {
+    AssetBrakeComponentView {
+        inspection_document_route: format!("/assets/{}/documents", record.asset_id),
+        status_label: asset_brake_component_status_label(&record.status),
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        brake_position: record.brake_position,
+        inspected_at: record.inspected_at,
+        component_state: record.component_state,
+        defect_state: record.defect_state,
+        repaired_at: record.repaired_at,
+        next_due_at: record.next_due_at,
+        inspection_document_id: record.inspection_document_id,
+        status: record.status,
+        maintenance_hold_required: record.maintenance_hold_required,
+        maintenance_hold_applied: record.maintenance_hold_applied,
+        notes: record.notes,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_brake_component_update_request(
+    request: &AssetBrakeComponentUpdateRequest,
+) -> Result<NormalizedAssetBrakeComponentsUpdate, &'static str> {
+    if request.brakes.is_empty() {
+        return Err("asset_brake_component_required");
+    }
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_brake_component_reason_required")?;
+    let mut seen_positions = std::collections::HashSet::new();
+    let mut brakes = Vec::with_capacity(request.brakes.len());
+    for brake in &request.brakes {
+        let brake_position = normalize_asset_text(brake.brake_position.as_deref())
+            .ok_or("asset_brake_component_position_required")?
+            .chars()
+            .take(40)
+            .collect::<String>();
+        if !seen_positions.insert(brake_position.to_ascii_lowercase()) {
+            return Err("asset_brake_component_position_duplicate");
+        }
+        let inspected_at = normalize_asset_text(brake.inspected_at.as_deref())
+            .ok_or("asset_brake_component_inspection_date_required")?;
+        let inspected_date = NaiveDate::parse_from_str(&inspected_at, "%Y-%m-%d")
+            .map_err(|_| "asset_brake_component_inspection_date_invalid")?;
+        let next_due_at = normalize_asset_text(brake.next_due_at.as_deref())
+            .ok_or("asset_brake_component_next_due_date_required")?;
+        let next_due_date = NaiveDate::parse_from_str(&next_due_at, "%Y-%m-%d")
+            .map_err(|_| "asset_brake_component_next_due_date_invalid")?;
+        if next_due_date < inspected_date {
+            return Err("asset_brake_component_next_due_before_inspection");
+        }
+        let repaired_at = match normalize_asset_text(brake.repaired_at.as_deref()) {
+            Some(value) => {
+                NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+                    .map_err(|_| "asset_brake_component_repair_date_invalid")?;
+                Some(value)
+            }
+            None => None,
+        };
+        let component_state =
+            normalize_asset_brake_component_state(brake.component_state.as_deref())?;
+        let defect_state = normalize_asset_brake_defect_state(brake.defect_state.as_deref())?;
+        let inspection_document_id = normalize_asset_text(brake.inspection_document_id.as_deref())
+            .ok_or("asset_brake_component_inspection_document_required")
+            .and_then(|value| {
+                Uuid::parse_str(&value)
+                    .map_err(|_| "asset_brake_component_inspection_document_invalid")
+            })?;
+        let status = asset_brake_component_status(&next_due_date, &component_state, &defect_state);
+        let maintenance_hold_required = brake
+            .maintenance_hold_required
+            .unwrap_or_else(|| asset_brake_component_requires_hold(&status, &defect_state));
+        let maintenance_hold_applied = maintenance_hold_required
+            && asset_brake_component_requires_hold(&status, &defect_state);
+        brakes.push(NormalizedAssetBrakeComponentUpdate {
+            brake_position,
+            inspected_at,
+            component_state,
+            defect_state,
+            repaired_at,
+            next_due_at,
+            inspection_document_id,
+            status,
+            maintenance_hold_required,
+            maintenance_hold_applied,
+            notes: normalize_asset_text(brake.notes.as_deref())
+                .map(|value| value.chars().take(500).collect()),
+        });
+    }
+    Ok(NormalizedAssetBrakeComponentsUpdate { brakes, reason })
+}
+
+fn normalize_asset_brake_component_state(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "serviceable".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "serviceable" | "monitor" | "repair_required" | "repaired" | "out_of_service" => Ok(token),
+        _ => Err("asset_brake_component_state_invalid"),
+    }
+}
+
+fn normalize_asset_brake_defect_state(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "clear".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "clear" | "minor" | "major" | "critical" => Ok(token),
+        _ => Err("asset_brake_component_defect_state_invalid"),
+    }
+}
+
+fn asset_brake_component_status(
+    next_due_at: &NaiveDate,
+    component_state: &str,
+    defect_state: &str,
+) -> String {
+    let today = Utc::now().date_naive();
+    if matches!(defect_state, "critical") || matches!(component_state, "out_of_service") {
+        "critical".to_string()
+    } else if matches!(defect_state, "minor" | "major")
+        || matches!(component_state, "monitor" | "repair_required")
+    {
+        "defect".to_string()
+    } else if *next_due_at < today {
+        "overdue".to_string()
+    } else {
+        "active".to_string()
+    }
+}
+
+fn asset_brake_component_requires_hold(status: &str, defect_state: &str) -> bool {
+    status == "critical" || defect_state == "critical"
+}
+
+fn asset_brake_component_status_label(status: &str) -> String {
+    match status {
+        "active" => "Active".to_string(),
+        "defect" => "Defect".to_string(),
+        "overdue" => "Inspection overdue".to_string(),
+        "critical" => "Maintenance hold".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_reefer_state_label(value: &str) -> String {
+    value
+        .replace('_', " ")
+        .split_whitespace()
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn validate_asset_cost_profile_update_request(
@@ -10752,6 +17318,24 @@ async fn asset_detail_response(
     redact_asset_ownership_financials(&mut profile, user);
 
     let availability = asset_detail_availability(&profile);
+    let hierarchy = fetch_asset_hierarchy(db, company_name, asset_id).await?;
+    let yard_state = fetch_active_asset_yard_state(db, company_name, asset_id).await?;
+    let reservations = fetch_asset_reservations(db, company_name, asset_id).await?;
+    let compatibility_rules = fetch_asset_compatibility_rules(db, company_name, asset_id).await?;
+    let compatibility_decision =
+        asset_compatibility_decision(&profile, compatibility_rules.as_ref(), None);
+    let damage_reports = fetch_asset_damage_reports(db, company_name, asset_id).await?;
+    let incidents = fetch_asset_incidents(db, company_name, asset_id, user).await?;
+    let incidents_sensitive_restricted = !asset_can_view_sensitive_incidents(user);
+    let fuel_energy = asset_fuel_energy_response(
+        asset_id,
+        profile.unit_number.clone(),
+        fetch_asset_fuel_energy_events(db, company_name, asset_id).await?,
+        user,
+    );
+    let reefer_controls = fetch_asset_reefer_controls(db, company_name, asset_id)
+        .await?
+        .map(|record| asset_reefer_control_view(record, user));
     let mut assignments = fetch_asset_assignments(db, company_name, asset_id).await?;
     assignments.truncate(ASSET_DETAIL_ASSIGNMENT_LIMIT);
 
@@ -10800,6 +17384,36 @@ async fn asset_detail_response(
         fetch_asset_load_history(db, company_name, asset_id, ASSET_DETAIL_LOAD_HISTORY_LIMIT)
             .await?,
     );
+    let reefer_temperature_history = asset_reefer_temperature_history_response(
+        asset_id,
+        profile.unit_number.clone(),
+        fetch_asset_reefer_temperature_readings(
+            db,
+            company_name,
+            asset_id,
+            ASSET_DETAIL_REEFER_TEMPERATURE_LIMIT,
+        )
+        .await?,
+    );
+    let reefer_alarm_history = asset_reefer_alarm_history_response(
+        asset_id,
+        profile.unit_number.clone(),
+        fetch_asset_reefer_alarms(db, company_name, asset_id, ASSET_DETAIL_REEFER_ALARM_LIMIT)
+            .await?,
+    );
+    let reefer_calibration = fetch_asset_reefer_calibration(db, company_name, asset_id)
+        .await?
+        .map(asset_reefer_calibration_view);
+    let tire_components = fetch_asset_tire_components(db, company_name, asset_id)
+        .await?
+        .into_iter()
+        .map(asset_tire_component_view)
+        .collect();
+    let brake_components = fetch_asset_brake_components(db, company_name, asset_id)
+        .await?
+        .into_iter()
+        .map(asset_brake_component_view)
+        .collect();
     let risk_summary = fetch_asset_risk_evidence(db, company_name, asset_id)
         .await?
         .map(|evidence| {
@@ -10813,6 +17427,21 @@ async fn asset_detail_response(
     Ok(Some(AssetDetailResponse {
         profile,
         availability,
+        hierarchy,
+        yard_state,
+        reservations,
+        compatibility_rules,
+        compatibility_decision,
+        damage_reports,
+        incidents,
+        incidents_sensitive_restricted,
+        fuel_energy,
+        reefer_controls,
+        reefer_temperature_history,
+        reefer_alarm_history,
+        reefer_calibration,
+        tire_components,
+        brake_components,
         assignments,
         maintenance,
         compliance,
@@ -11170,6 +17799,19 @@ fn asset_can_view_utilization_financials(user: &AuthUser) -> bool {
         || has_permission(user, "assets.sensitive")
         || has_permission(user, "assets.admin")
         || has_permission(user, SEARCH_ACCOUNTING)
+        || has_permission(user, "search.admin")
+}
+
+fn asset_can_view_fuel_energy_costs(user: &AuthUser) -> bool {
+    asset_can_view_utilization_financials(user)
+        || has_permission(user, "assets.fuel.cost")
+        || has_permission(user, "finance.fuel.restricted")
+}
+
+fn asset_can_use_reefer_remote_commands(user: &AuthUser) -> bool {
+    has_permission(user, "assets.reefer.command")
+        || has_permission(user, "assets.telematics.command")
+        || has_permission(user, "assets.admin")
         || has_permission(user, "search.admin")
 }
 
@@ -13267,8 +19909,25 @@ async fn asset_list_records(
             a.lessor,
             a.ownership_notes,
             a.ownership_cost,
-            a.dispatch_blocked
+            a.dispatch_blocked,
+            coalesce(reservation_summary.active_reservation_count, 0)::int
+                as active_reservation_count,
+            reservation_summary.next_reservation_start::text as next_reservation_start,
+            case
+                when coalesce(reservation_summary.active_reservation_count, 0) > 0
+                    then 'reserved'
+                else null
+            end as reservation_state
         from assets a
+        left join lateral (
+            select
+                count(*) filter (where status in ('active', 'held') and ends_at >= now())::int
+                    as active_reservation_count,
+                min(starts_at) filter (where status in ('active', 'held') and ends_at >= now())
+                    as next_reservation_start
+            from asset_reservations ar
+            where ar.company_name = a.company_name and ar.asset_id = a.id
+        ) reservation_summary on true
         where a.company_name = $1
             and ($2::text is null or lower(a.asset_type) = lower($2))
             and ($3::text is null or lower(a.status) = lower($3))
@@ -13969,9 +20628,26 @@ async fn fetch_asset_record(
             operational_capabilities, reefer_capable, hazmat_capable, liftgate, pallet_jack,
             straps, e_track, team_capable, temperature_controlled, high_value_capable,
             oversized_capable, ownership_type, lease_start::text as lease_start,
-            lease_end::text as lease_end, lessor, ownership_notes, ownership_cost, dispatch_blocked
-        from assets
-        where id = $1 and company_name = $2
+            lease_end::text as lease_end, lessor, ownership_notes, ownership_cost, dispatch_blocked,
+            coalesce(reservation_summary.active_reservation_count, 0)::int
+                as active_reservation_count,
+            reservation_summary.next_reservation_start::text as next_reservation_start,
+            case
+                when coalesce(reservation_summary.active_reservation_count, 0) > 0
+                    then 'reserved'
+                else null
+            end as reservation_state
+        from assets a
+        left join lateral (
+            select
+                count(*) filter (where status in ('active', 'held') and ends_at >= now())::int
+                    as active_reservation_count,
+                min(starts_at) filter (where status in ('active', 'held') and ends_at >= now())
+                    as next_reservation_start
+            from asset_reservations ar
+            where ar.company_name = a.company_name and ar.asset_id = a.id
+        ) reservation_summary on true
+        where a.id = $1 and a.company_name = $2
         "#,
     )
     .bind(id)
@@ -14082,6 +20758,1819 @@ async fn fetch_asset_risk_evidence(
     .bind(asset_id)
     .fetch_optional(db)
     .await
+}
+
+async fn fetch_asset_hierarchy(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetHierarchyRelationshipRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetHierarchyRelationshipRecord>(
+        r#"
+        select
+            r.id::text as id,
+            r.asset_id::text as asset_id,
+            a.unit_number,
+            r.related_asset_id::text as related_asset_id,
+            related.unit_number as related_unit_number,
+            related.asset_type as related_asset_type,
+            related.status as related_status,
+            r.relationship_type,
+            r.relationship_label,
+            r.active,
+            r.created_at::text as created_at,
+            r.updated_at::text as updated_at
+        from asset_hierarchy_relationships r
+        join assets a
+          on a.id = r.asset_id
+         and a.company_name = r.company_name
+        join assets related
+          on related.id = r.related_asset_id
+         and related.company_name = r.company_name
+        where r.company_name = $1
+          and r.asset_id = $2
+          and r.active
+        order by r.relationship_type asc, lower(related.unit_number) asc, r.created_at asc
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_active_asset_yard_state(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetYardStateRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetYardStateRecord>(
+        r#"
+        select
+            y.id::text as id,
+            y.asset_id::text as asset_id,
+            a.unit_number,
+            y.yard,
+            y.parking_spot,
+            y.checked_in_at::text as checked_in_at,
+            y.checked_out_at::text as checked_out_at,
+            y.move_status,
+            y.yard_notes,
+            y.active,
+            y.updated_at::text as updated_at
+        from asset_yard_states y
+        join assets a on a.company_name = y.company_name and a.id = y.asset_id
+        where y.company_name = $1
+          and y.asset_id = $2
+          and y.active
+        order by y.updated_at desc, y.created_at desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn apply_asset_yard_state_update(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    update: &NormalizedAssetYardStateUpdate,
+    user: &AuthUser,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        update asset_yard_states
+        set active = false,
+            updated_by = $3,
+            updated_at = now()
+        where company_name = $1
+          and asset_id = $2
+          and active
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        insert into asset_yard_states (
+            id, company_name, asset_id, yard, parking_spot, checked_in_at,
+            checked_out_at, move_status, yard_notes, active, created_by, updated_by
+        )
+        values ($1, $2, $3, $4, $5, $6::timestamptz, $7::timestamptz, $8, $9, true, $10, $10)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&update.yard)
+    .bind(&update.parking_spot)
+    .bind(&update.checked_in_at)
+    .bind(&update.checked_out_at)
+    .bind(&update.move_status)
+    .bind(&update.yard_notes)
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        update assets
+        set yard = $3,
+            current_location = concat_ws(' ', $3, $4),
+            location_confidence = 'yard',
+            available_now = case when $5 in ('checked_out', 'departed') then available_now else false end,
+            availability_status = case when $5 in ('checked_out', 'departed') then availability_status else 'yard' end,
+            updated_at = now()
+        where company_name = $1 and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&update.yard)
+    .bind(&update.parking_spot)
+    .bind(&update.move_status)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await
+}
+
+fn validate_asset_yard_state_update_request(
+    request: &AssetYardStateUpdateRequest,
+) -> Result<NormalizedAssetYardStateUpdate, &'static str> {
+    let yard = normalize_asset_text(request.yard.as_deref())
+        .ok_or("asset_yard_required")?
+        .chars()
+        .take(120)
+        .collect::<String>();
+    let move_status = normalize_asset_yard_move_status(request.move_status.as_deref())?;
+    let checked_in_at = normalize_asset_text(request.checked_in_at.as_deref());
+    let checked_out_at = normalize_asset_text(request.checked_out_at.as_deref());
+    if checked_out_at.is_some() && checked_in_at.is_none() {
+        return Err("asset_yard_checkout_requires_checkin");
+    }
+    Ok(NormalizedAssetYardStateUpdate {
+        yard,
+        parking_spot: normalize_asset_text(request.parking_spot.as_deref())
+            .map(|value| value.chars().take(80).collect()),
+        checked_in_at,
+        checked_out_at,
+        move_status,
+        yard_notes: normalize_asset_text(request.yard_notes.as_deref())
+            .map(|value| value.chars().take(500).collect()),
+    })
+}
+
+fn normalize_asset_yard_move_status(value: Option<&str>) -> Result<String, &'static str> {
+    let normalized = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("checked_in")
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "checked_in" | "moving" | "spotted" | "checked_out" | "departed" => Ok(normalized),
+        _ => Err("invalid_asset_yard_move_status"),
+    }
+}
+
+async fn fetch_asset_reservations(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetReservationRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetReservationRecord>(
+        r#"
+        select
+            r.id::text as id,
+            r.asset_id::text as asset_id,
+            a.unit_number,
+            r.reserved_for_type,
+            r.reserved_for_id,
+            r.reserved_for_label,
+            r.starts_at::text as starts_at,
+            r.ends_at::text as ends_at,
+            r.status,
+            r.reason,
+            r.notes,
+            r.created_by::text as created_by,
+            r.updated_by::text as updated_by,
+            r.created_at::text as created_at,
+            r.updated_at::text as updated_at
+        from asset_reservations r
+        join assets a on a.company_name = r.company_name and a.id = r.asset_id
+        where r.company_name = $1 and r.asset_id = $2
+        order by
+            case when r.status in ('active', 'held') then 0 else 1 end,
+            r.starts_at asc,
+            r.updated_at desc
+        limit 50
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_asset_reservation_record(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    reservation_id: Uuid,
+) -> Result<Option<AssetReservationRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetReservationRecord>(
+        r#"
+        select
+            r.id::text as id,
+            r.asset_id::text as asset_id,
+            a.unit_number,
+            r.reserved_for_type,
+            r.reserved_for_id,
+            r.reserved_for_label,
+            r.starts_at::text as starts_at,
+            r.ends_at::text as ends_at,
+            r.status,
+            r.reason,
+            r.notes,
+            r.created_by::text as created_by,
+            r.updated_by::text as updated_by,
+            r.created_at::text as created_at,
+            r.updated_at::text as updated_at
+        from asset_reservations r
+        join assets a on a.company_name = r.company_name and a.id = r.asset_id
+        where r.company_name = $1 and r.id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(reservation_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn asset_reservation_conflict_exists(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    excluding_reservation_id: Option<Uuid>,
+    reservation: &NormalizedAssetReservationChange,
+) -> Result<bool, sqlx::Error> {
+    if !asset_reservation_blocks_availability(&reservation.status) {
+        return Ok(false);
+    }
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists (
+            select 1
+            from asset_reservations
+            where company_name = $1
+              and asset_id = $2
+              and status in ('active', 'held')
+              and ($3::uuid is null or id <> $3)
+              and tstzrange(starts_at, ends_at, '[)') &&
+                  tstzrange($4::timestamptz, $5::timestamptz, '[)')
+        )
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(excluding_reservation_id)
+    .bind(&reservation.starts_at)
+    .bind(&reservation.ends_at)
+    .fetch_one(db)
+    .await
+}
+
+async fn insert_asset_reservation(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    reservation: &NormalizedAssetReservationChange,
+    user: &AuthUser,
+) -> Result<Uuid, sqlx::Error> {
+    let reservation_id = Uuid::new_v4();
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        insert into asset_reservations (
+            id, company_name, asset_id, reserved_for_type, reserved_for_id,
+            reserved_for_label, starts_at, ends_at, status, reason, notes,
+            created_by, updated_by
+        )
+        values (
+            $1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz,
+            $9, $10, $11, $12, $12
+        )
+        "#,
+    )
+    .bind(reservation_id)
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&reservation.reserved_for_type)
+    .bind(&reservation.reserved_for_id)
+    .bind(&reservation.reserved_for_label)
+    .bind(&reservation.starts_at)
+    .bind(&reservation.ends_at)
+    .bind(&reservation.status)
+    .bind(&reservation.reason)
+    .bind(&reservation.notes)
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await?;
+    refresh_asset_reservation_summary(&mut tx, company_name, asset_id).await?;
+    tx.commit().await?;
+    Ok(reservation_id)
+}
+
+async fn apply_asset_reservation_update(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    reservation_id: Uuid,
+    reservation: &NormalizedAssetReservationChange,
+    user: &AuthUser,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let asset_id = sqlx::query_scalar::<_, Uuid>(
+        r#"
+        update asset_reservations
+        set reserved_for_type = $3,
+            reserved_for_id = $4,
+            reserved_for_label = $5,
+            starts_at = $6::timestamptz,
+            ends_at = $7::timestamptz,
+            status = $8,
+            reason = $9,
+            notes = $10,
+            updated_by = $11,
+            updated_at = now()
+        where company_name = $1 and id = $2
+        returning asset_id
+        "#,
+    )
+    .bind(company_name)
+    .bind(reservation_id)
+    .bind(&reservation.reserved_for_type)
+    .bind(&reservation.reserved_for_id)
+    .bind(&reservation.reserved_for_label)
+    .bind(&reservation.starts_at)
+    .bind(&reservation.ends_at)
+    .bind(&reservation.status)
+    .bind(&reservation.reason)
+    .bind(&reservation.notes)
+    .bind(user.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    refresh_asset_reservation_summary(&mut tx, company_name, asset_id).await?;
+    tx.commit().await
+}
+
+async fn refresh_asset_reservation_summary(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        with reservation_summary as (
+            select
+                count(*) filter (where status in ('active', 'held') and ends_at >= now())::int
+                    as active_count,
+                min(starts_at) filter (where status in ('active', 'held') and ends_at >= now())
+                    as next_start
+            from asset_reservations
+            where company_name = $1 and asset_id = $2
+        )
+        update assets
+        set available_now = case
+                when coalesce(reservation_summary.active_count, 0) > 0 then false
+                else available_now
+            end,
+            next_planned_load = case
+                when reservation_summary.next_start is not null
+                then coalesce(next_planned_load, 'reserved')
+                else next_planned_load
+            end,
+            updated_at = now()
+        from reservation_summary
+        where assets.company_name = $1 and assets.id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .execute(tx.as_mut())
+    .await
+    .map(|_| ())
+}
+
+async fn fetch_asset_compatibility_rules(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetCompatibilityRuleRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetCompatibilityRuleRecord>(
+        r#"
+        select
+            r.id::text as id,
+            r.asset_id::text as asset_id,
+            a.unit_number,
+            r.customer_requirements,
+            r.commodity_requirements,
+            r.lane_requirements,
+            r.equipment_requirements,
+            r.carrier_requirements,
+            r.compliance_requirements,
+            r.capability_requirements,
+            r.temperature_min_f,
+            r.temperature_max_f,
+            r.override_allowed,
+            r.override_requires_reason,
+            r.active,
+            r.updated_at::text as updated_at
+        from asset_compatibility_rules r
+        join assets a on a.company_name = r.company_name and a.id = r.asset_id
+        where r.company_name = $1
+          and r.asset_id = $2
+          and r.active
+        order by r.updated_at desc, r.created_at desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_compatibility_rules(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    rules: &NormalizedAssetCompatibilityRules,
+    user: &AuthUser,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into asset_compatibility_rules (
+            id, company_name, asset_id, customer_requirements, commodity_requirements,
+            lane_requirements, equipment_requirements, carrier_requirements,
+            compliance_requirements, capability_requirements, temperature_min_f,
+            temperature_max_f, override_allowed, override_requires_reason,
+            active, created_by, updated_by
+        )
+        values (
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+            $14, true, $15, $15
+        )
+        on conflict (company_name, asset_id) where active
+        do update set
+            customer_requirements = excluded.customer_requirements,
+            commodity_requirements = excluded.commodity_requirements,
+            lane_requirements = excluded.lane_requirements,
+            equipment_requirements = excluded.equipment_requirements,
+            carrier_requirements = excluded.carrier_requirements,
+            compliance_requirements = excluded.compliance_requirements,
+            capability_requirements = excluded.capability_requirements,
+            temperature_min_f = excluded.temperature_min_f,
+            temperature_max_f = excluded.temperature_max_f,
+            override_allowed = excluded.override_allowed,
+            override_requires_reason = excluded.override_requires_reason,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&rules.customer_requirements)
+    .bind(&rules.commodity_requirements)
+    .bind(&rules.lane_requirements)
+    .bind(&rules.equipment_requirements)
+    .bind(&rules.carrier_requirements)
+    .bind(&rules.compliance_requirements)
+    .bind(&rules.capability_requirements)
+    .bind(rules.temperature_min_f)
+    .bind(rules.temperature_max_f)
+    .bind(rules.override_allowed)
+    .bind(rules.override_requires_reason)
+    .bind(user.id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+fn validate_asset_compatibility_rules_update_request(
+    request: &AssetCompatibilityRulesUpdateRequest,
+) -> Result<NormalizedAssetCompatibilityRules, &'static str> {
+    if let (Some(min), Some(max)) = (request.temperature_min_f, request.temperature_max_f) {
+        if min > max {
+            return Err("invalid_asset_compatibility_temperature_range");
+        }
+    }
+
+    Ok(NormalizedAssetCompatibilityRules {
+        customer_requirements: asset_compatibility_text_field(
+            request.customer_requirements.as_deref(),
+        ),
+        commodity_requirements: asset_compatibility_text_field(
+            request.commodity_requirements.as_deref(),
+        ),
+        lane_requirements: asset_compatibility_text_field(request.lane_requirements.as_deref()),
+        equipment_requirements: asset_compatibility_text_field(
+            request.equipment_requirements.as_deref(),
+        ),
+        carrier_requirements: asset_compatibility_text_field(
+            request.carrier_requirements.as_deref(),
+        ),
+        compliance_requirements: asset_compatibility_text_field(
+            request.compliance_requirements.as_deref(),
+        ),
+        capability_requirements: asset_compatibility_text_field(
+            request.capability_requirements.as_deref(),
+        ),
+        temperature_min_f: request.temperature_min_f,
+        temperature_max_f: request.temperature_max_f,
+        override_allowed: request.override_allowed.unwrap_or(false),
+        override_requires_reason: request.override_requires_reason.unwrap_or(true),
+    })
+}
+
+fn asset_compatibility_text_field(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect())
+}
+
+fn asset_compatibility_decision(
+    asset: &AssetRecord,
+    rules: Option<&AssetCompatibilityRuleRecord>,
+    requirements: Option<&AssetLoadCompatibilityRequirements>,
+) -> AssetCompatibilityDecision {
+    let mut blockers = Vec::new();
+    if let Some(requirements) = requirements {
+        if let Err(error) = validate_asset_load_compatibility(asset, requirements) {
+            blockers.push(error.to_string());
+        }
+    }
+    let (override_allowed, override_requires_reason) = rules
+        .map(|rules| (rules.override_allowed, rules.override_requires_reason))
+        .unwrap_or((false, true));
+
+    if let Some(rules) = rules {
+        if rules
+            .customer_requirements
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            blockers.push("asset_customer_requirement_review_required".to_string());
+        }
+        if rules
+            .commodity_requirements
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            blockers.push("asset_commodity_requirement_review_required".to_string());
+        }
+        if rules
+            .lane_requirements
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            blockers.push("asset_lane_requirement_review_required".to_string());
+        }
+        if let Some(requirement) = rules.equipment_requirements.as_deref() {
+            if !asset_compatibility_tokens_match(asset, requirement) {
+                blockers.push("asset_equipment_requirement_blocked".to_string());
+            }
+        }
+        if let Some(requirement) = rules.carrier_requirements.as_deref() {
+            if !asset_text_contains_all_tokens(asset.assigned_carrier.as_deref(), requirement) {
+                blockers.push("asset_carrier_requirement_blocked".to_string());
+            }
+        }
+        if rules
+            .compliance_requirements
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+            && (asset.compliance_hold == Some(true)
+                || asset
+                    .compliance_flags
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty()))
+        {
+            blockers.push("asset_compliance_requirement_blocked".to_string());
+        }
+        if let Some(requirement) = rules.capability_requirements.as_deref() {
+            if !asset_compatibility_tokens_match(asset, requirement) {
+                blockers.push("asset_capability_requirement_blocked".to_string());
+            }
+        }
+        let rule_requirements = AssetLoadCompatibilityRequirements {
+            temperature_min_f: rules.temperature_min_f,
+            temperature_max_f: rules.temperature_max_f,
+            ..Default::default()
+        };
+        if let Err(error) = validate_asset_load_compatibility(asset, &rule_requirements) {
+            if !blockers.iter().any(|blocker| blocker == error) {
+                blockers.push(error.to_string());
+            }
+        }
+    }
+
+    AssetCompatibilityDecision {
+        compatible: blockers.is_empty(),
+        blockers,
+        override_allowed,
+        override_requires_reason,
+    }
+}
+
+fn asset_compatibility_tokens_match(asset: &AssetRecord, requirement: &str) -> bool {
+    let mut haystack = [
+        asset.equipment_type.as_deref(),
+        asset.equipment_class.as_deref(),
+        asset.capabilities.as_deref(),
+        asset.operational_capabilities.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ")
+    .replace([' ', '-'], "_")
+    .to_ascii_lowercase();
+    haystack.push_str(&format!(
+        " reefer_capable:{} hazmat_capable:{} liftgate:{} pallet_jack:{} straps:{} e_track:{} team_capable:{} temperature_controlled:{} high_value_capable:{} oversized_capable:{}",
+        asset.reefer_capable.unwrap_or(false),
+        asset.hazmat_capable.unwrap_or(false),
+        asset.liftgate.unwrap_or(false),
+        asset.pallet_jack.unwrap_or(false),
+        asset.straps.unwrap_or(false),
+        asset.e_track.unwrap_or(false),
+        asset.team_capable.unwrap_or(false),
+        asset.temperature_controlled.unwrap_or(false),
+        asset.high_value_capable.unwrap_or(false),
+        asset.oversized_capable.unwrap_or(false)
+    ));
+    requirement
+        .split([',', ';', '|'])
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .all(|token| haystack.contains(&token.replace([' ', '-'], "_").to_ascii_lowercase()))
+}
+
+fn asset_text_contains_all_tokens(value: Option<&str>, requirement: &str) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let haystack = value.to_ascii_lowercase();
+    requirement
+        .split([',', ';', '|'])
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .all(|token| haystack.contains(&token.to_ascii_lowercase()))
+}
+
+async fn fetch_asset_damage_reports(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetDamageReportRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetDamageReportRecord>(
+        r#"
+        select
+            d.id::text as id,
+            d.asset_id::text as asset_id,
+            a.unit_number,
+            d.severity,
+            d.damage_location,
+            d.description,
+            d.photo_refs,
+            d.reporter,
+            d.reported_at::text as reported_at,
+            d.owner,
+            d.repair_required,
+            d.maintenance_issue_id::text as maintenance_issue_id,
+            d.claim_id,
+            d.document_ids,
+            d.status,
+            d.dispatch_blocking,
+            d.active,
+            d.created_by::text as created_by,
+            d.updated_by::text as updated_by,
+            d.created_at::text as created_at,
+            d.updated_at::text as updated_at
+        from asset_damage_reports d
+        join assets a on a.company_name = d.company_name and a.id = d.asset_id
+        where d.company_name = $1
+          and d.asset_id = $2
+          and d.active
+        order by
+            case when d.status in ('open', 'in_repair', 'claim_pending') then 0 else 1 end,
+            d.dispatch_blocking desc,
+            d.reported_at desc,
+            d.updated_at desc
+        limit 50
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_asset_damage_report_record(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    damage_id: Uuid,
+) -> Result<Option<AssetDamageReportRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetDamageReportRecord>(
+        r#"
+        select
+            d.id::text as id,
+            d.asset_id::text as asset_id,
+            a.unit_number,
+            d.severity,
+            d.damage_location,
+            d.description,
+            d.photo_refs,
+            d.reporter,
+            d.reported_at::text as reported_at,
+            d.owner,
+            d.repair_required,
+            d.maintenance_issue_id::text as maintenance_issue_id,
+            d.claim_id,
+            d.document_ids,
+            d.status,
+            d.dispatch_blocking,
+            d.active,
+            d.created_by::text as created_by,
+            d.updated_by::text as updated_by,
+            d.created_at::text as created_at,
+            d.updated_at::text as updated_at
+        from asset_damage_reports d
+        join assets a on a.company_name = d.company_name and a.id = d.asset_id
+        where d.company_name = $1 and d.id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(damage_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn insert_asset_damage_report(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    damage: &NormalizedAssetDamageReportChange,
+    user: &AuthUser,
+) -> Result<Uuid, sqlx::Error> {
+    let damage_id = Uuid::new_v4();
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        insert into asset_damage_reports (
+            id, company_name, asset_id, severity, damage_location, description,
+            photo_refs, reporter, reported_at, owner, repair_required,
+            maintenance_issue_id, claim_id, document_ids, status, dispatch_blocking,
+            active, created_by, updated_by
+        )
+        values (
+            $1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz, $10,
+            $11, $12, $13, $14, $15, $16, $17, $18, $18
+        )
+        "#,
+    )
+    .bind(damage_id)
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&damage.severity)
+    .bind(&damage.damage_location)
+    .bind(&damage.description)
+    .bind(&damage.photo_refs)
+    .bind(&damage.reporter)
+    .bind(&damage.reported_at)
+    .bind(&damage.owner)
+    .bind(damage.repair_required)
+    .bind(damage.maintenance_issue_id.as_deref().and_then(parse_uuid))
+    .bind(&damage.claim_id)
+    .bind(&damage.document_ids)
+    .bind(&damage.status)
+    .bind(damage.dispatch_blocking)
+    .bind(damage.active)
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await?;
+    apply_asset_damage_dispatch_hold(&mut tx, company_name, asset_id, damage).await?;
+    tx.commit().await?;
+    Ok(damage_id)
+}
+
+async fn apply_asset_damage_report_update(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    damage_id: Uuid,
+    damage: &NormalizedAssetDamageReportChange,
+    user: &AuthUser,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let asset_id = sqlx::query_scalar::<_, Uuid>(
+        r#"
+        update asset_damage_reports
+        set severity = $3,
+            damage_location = $4,
+            description = $5,
+            photo_refs = $6,
+            reporter = $7,
+            reported_at = $8::timestamptz,
+            owner = $9,
+            repair_required = $10,
+            maintenance_issue_id = $11,
+            claim_id = $12,
+            document_ids = $13,
+            status = $14,
+            dispatch_blocking = $15,
+            active = $16,
+            updated_by = $17,
+            updated_at = now()
+        where company_name = $1 and id = $2
+        returning asset_id
+        "#,
+    )
+    .bind(company_name)
+    .bind(damage_id)
+    .bind(&damage.severity)
+    .bind(&damage.damage_location)
+    .bind(&damage.description)
+    .bind(&damage.photo_refs)
+    .bind(&damage.reporter)
+    .bind(&damage.reported_at)
+    .bind(&damage.owner)
+    .bind(damage.repair_required)
+    .bind(damage.maintenance_issue_id.as_deref().and_then(parse_uuid))
+    .bind(&damage.claim_id)
+    .bind(&damage.document_ids)
+    .bind(&damage.status)
+    .bind(damage.dispatch_blocking)
+    .bind(damage.active)
+    .bind(user.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    apply_asset_damage_dispatch_hold(&mut tx, company_name, asset_id, damage).await?;
+    tx.commit().await
+}
+
+async fn apply_asset_damage_dispatch_hold(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    damage: &NormalizedAssetDamageReportChange,
+) -> Result<(), sqlx::Error> {
+    if !asset_damage_blocks_dispatch(damage) {
+        return Ok(());
+    }
+    sqlx::query(
+        r#"
+        update assets
+        set dispatch_hold = true,
+            available_now = false,
+            status_reason = coalesce(status_reason, 'Damage blocks dispatch'),
+            updated_at = now()
+        where company_name = $1 and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .execute(tx.as_mut())
+    .await
+    .map(|_| ())
+}
+
+fn validate_asset_damage_create_request(
+    request: &AssetDamageCreateRequest,
+) -> Result<NormalizedAssetDamageReportChange, &'static str> {
+    let damage = NormalizedAssetDamageReportChange {
+        severity: normalize_asset_damage_severity(Some(&request.severity))?,
+        damage_location: asset_damage_required_text(
+            Some(&request.damage_location),
+            "asset_damage_location_required",
+            160,
+        )?,
+        description: asset_damage_text_field(request.description.as_deref(), 1000),
+        photo_refs: asset_damage_text_field(request.photo_refs.as_deref(), 1000),
+        reporter: asset_damage_required_text(
+            Some(&request.reporter),
+            "asset_damage_reporter_required",
+            160,
+        )?,
+        reported_at: normalize_asset_damage_reported_at(Some(&request.reported_at))?,
+        owner: asset_damage_text_field(request.owner.as_deref(), 160),
+        repair_required: request.repair_required.unwrap_or(false),
+        maintenance_issue_id: normalize_asset_uuid_text(
+            request.maintenance_issue_id.as_deref(),
+            "invalid_asset_damage_maintenance_issue",
+        )?,
+        claim_id: asset_damage_text_field(request.claim_id.as_deref(), 120),
+        document_ids: asset_damage_text_field(request.document_ids.as_deref(), 1000),
+        status: normalize_asset_damage_status(request.status.as_deref())?,
+        dispatch_blocking: request.dispatch_blocking.unwrap_or(false),
+        active: true,
+    };
+    validate_asset_damage_links(&damage)?;
+    Ok(damage)
+}
+
+fn validate_asset_damage_update_request(
+    request: &AssetDamageUpdateRequest,
+    before: &AssetDamageReportRecord,
+) -> Result<NormalizedAssetDamageReportChange, &'static str> {
+    let damage = NormalizedAssetDamageReportChange {
+        severity: match request.severity.as_deref() {
+            Some(value) => normalize_asset_damage_severity(Some(value))?,
+            None => before.severity.clone(),
+        },
+        damage_location: match request.damage_location.as_deref() {
+            Some(value) => {
+                asset_damage_required_text(Some(value), "asset_damage_location_required", 160)?
+            }
+            None => before.damage_location.clone(),
+        },
+        description: request
+            .description
+            .as_deref()
+            .and_then(|value| asset_damage_text_field(Some(value), 1000))
+            .or_else(|| before.description.clone()),
+        photo_refs: request
+            .photo_refs
+            .as_deref()
+            .and_then(|value| asset_damage_text_field(Some(value), 1000))
+            .or_else(|| before.photo_refs.clone()),
+        reporter: match request.reporter.as_deref() {
+            Some(value) => {
+                asset_damage_required_text(Some(value), "asset_damage_reporter_required", 160)?
+            }
+            None => before.reporter.clone(),
+        },
+        reported_at: match request.reported_at.as_deref() {
+            Some(value) => normalize_asset_damage_reported_at(Some(value))?,
+            None => before.reported_at.clone(),
+        },
+        owner: request
+            .owner
+            .as_deref()
+            .and_then(|value| asset_damage_text_field(Some(value), 160))
+            .or_else(|| before.owner.clone()),
+        repair_required: request.repair_required.unwrap_or(before.repair_required),
+        maintenance_issue_id: match request.maintenance_issue_id.as_deref() {
+            Some(value) => Some(normalize_asset_uuid_text(
+                Some(value),
+                "invalid_asset_damage_maintenance_issue",
+            )?)
+            .flatten(),
+            None => before.maintenance_issue_id.clone(),
+        },
+        claim_id: request
+            .claim_id
+            .as_deref()
+            .and_then(|value| asset_damage_text_field(Some(value), 120))
+            .or_else(|| before.claim_id.clone()),
+        document_ids: request
+            .document_ids
+            .as_deref()
+            .and_then(|value| asset_damage_text_field(Some(value), 1000))
+            .or_else(|| before.document_ids.clone()),
+        status: match request.status.as_deref() {
+            Some(value) => normalize_asset_damage_status(Some(value))?,
+            None => before.status.clone(),
+        },
+        dispatch_blocking: request
+            .dispatch_blocking
+            .unwrap_or(before.dispatch_blocking),
+        active: request.active.unwrap_or(before.active),
+    };
+    validate_asset_damage_links(&damage)?;
+    Ok(damage)
+}
+
+fn normalize_asset_damage_severity(value: Option<&str>) -> Result<String, &'static str> {
+    let token = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or("asset_damage_severity_required")?
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match token.as_str() {
+        "minor" | "moderate" | "major" | "critical" => Ok(token),
+        _ => Err("invalid_asset_damage_severity"),
+    }
+}
+
+fn normalize_asset_damage_status(value: Option<&str>) -> Result<String, &'static str> {
+    let token = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("open")
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match token.as_str() {
+        "open" | "in_repair" | "claim_pending" | "repaired" | "closed" => Ok(token),
+        _ => Err("invalid_asset_damage_status"),
+    }
+}
+
+fn normalize_asset_damage_reported_at(value: Option<&str>) -> Result<String, &'static str> {
+    let reported_at = asset_damage_required_text(value, "asset_damage_reported_at_required", 80)?;
+    DateTime::parse_from_rfc3339(&reported_at).map_err(|_| "invalid_asset_damage_reported_at")?;
+    Ok(reported_at)
+}
+
+fn asset_damage_required_text(
+    value: Option<&str>,
+    error: &'static str,
+    max_len: usize,
+) -> Result<String, &'static str> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(max_len).collect())
+        .ok_or(error)
+}
+
+fn asset_damage_text_field(value: Option<&str>, max_len: usize) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(max_len).collect())
+}
+
+fn normalize_asset_uuid_text(
+    value: Option<&str>,
+    error: &'static str,
+) -> Result<Option<String>, &'static str> {
+    let Some(value) = asset_damage_text_field(value, 80) else {
+        return Ok(None);
+    };
+    Uuid::parse_str(&value).map_err(|_| error)?;
+    Ok(Some(value))
+}
+
+fn parse_uuid(value: &str) -> Option<Uuid> {
+    Uuid::parse_str(value).ok()
+}
+
+fn validate_asset_damage_links(
+    damage: &NormalizedAssetDamageReportChange,
+) -> Result<(), &'static str> {
+    if damage.repair_required && damage.maintenance_issue_id.is_none() {
+        return Err("asset_damage_repair_requires_maintenance_link");
+    }
+    if damage.status == "claim_pending" && damage.claim_id.is_none() {
+        return Err("asset_damage_claim_required");
+    }
+    Ok(())
+}
+
+fn asset_damage_blocks_dispatch(damage: &NormalizedAssetDamageReportChange) -> bool {
+    damage.active
+        && damage.dispatch_blocking
+        && matches!(
+            damage.status.as_str(),
+            "open" | "in_repair" | "claim_pending"
+        )
+}
+
+async fn fetch_asset_incidents(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    user: &AuthUser,
+) -> Result<Vec<AssetIncidentRecord>, sqlx::Error> {
+    let mut incidents = sqlx::query_as::<_, AssetIncidentRecord>(
+        r#"
+        select
+            i.id::text as id,
+            i.asset_id::text as asset_id,
+            a.unit_number,
+            i.incident_type,
+            i.accident_date::text as accident_date,
+            i.location,
+            i.driver,
+            i.load_id,
+            i.police_report_number,
+            i.severity,
+            i.injuries,
+            i.tow_state,
+            i.claim_id,
+            i.resolution,
+            i.document_ids,
+            i.status,
+            false as sensitive_restricted,
+            i.active,
+            i.created_by::text as created_by,
+            i.updated_by::text as updated_by,
+            i.created_at::text as created_at,
+            i.updated_at::text as updated_at
+        from asset_incidents i
+        join assets a on a.company_name = i.company_name and a.id = i.asset_id
+        where i.company_name = $1 and i.asset_id = $2 and i.active
+        order by i.accident_date desc, i.updated_at desc
+        limit 50
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await?;
+    for incident in &mut incidents {
+        redact_asset_incident_record_in_place(incident, user);
+    }
+    Ok(incidents)
+}
+
+async fn fetch_asset_incident_record(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    incident_id: Uuid,
+    user: &AuthUser,
+) -> Result<Option<AssetIncidentRecord>, sqlx::Error> {
+    Ok(
+        fetch_asset_incident_record_unredacted(db, company_name, incident_id)
+            .await?
+            .map(|record| redact_asset_incident_record(record, user)),
+    )
+}
+
+async fn fetch_asset_incident_record_unredacted(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    incident_id: Uuid,
+) -> Result<Option<AssetIncidentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetIncidentRecord>(
+        r#"
+        select
+            i.id::text as id,
+            i.asset_id::text as asset_id,
+            a.unit_number,
+            i.incident_type,
+            i.accident_date::text as accident_date,
+            i.location,
+            i.driver,
+            i.load_id,
+            i.police_report_number,
+            i.severity,
+            i.injuries,
+            i.tow_state,
+            i.claim_id,
+            i.resolution,
+            i.document_ids,
+            i.status,
+            false as sensitive_restricted,
+            i.active,
+            i.created_by::text as created_by,
+            i.updated_by::text as updated_by,
+            i.created_at::text as created_at,
+            i.updated_at::text as updated_at
+        from asset_incidents i
+        join assets a on a.company_name = i.company_name and a.id = i.asset_id
+        where i.company_name = $1 and i.id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(incident_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn insert_asset_incident(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    incident: &NormalizedAssetIncidentChange,
+    user: &AuthUser,
+) -> Result<Uuid, sqlx::Error> {
+    let incident_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        insert into asset_incidents (
+            id, company_name, asset_id, incident_type, accident_date, location,
+            driver, load_id, police_report_number, severity, injuries, tow_state,
+            claim_id, resolution, document_ids, status, active, created_by, updated_by
+        )
+        values (
+            $1, $2, $3, $4, $5::timestamptz, $6, $7, $8, $9, $10,
+            $11, $12, $13, $14, $15, $16, $17, $18, $18
+        )
+        "#,
+    )
+    .bind(incident_id)
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&incident.incident_type)
+    .bind(&incident.accident_date)
+    .bind(&incident.location)
+    .bind(&incident.driver)
+    .bind(&incident.load_id)
+    .bind(&incident.police_report_number)
+    .bind(&incident.severity)
+    .bind(&incident.injuries)
+    .bind(&incident.tow_state)
+    .bind(&incident.claim_id)
+    .bind(&incident.resolution)
+    .bind(&incident.document_ids)
+    .bind(&incident.status)
+    .bind(incident.active)
+    .bind(user.id)
+    .execute(db)
+    .await?;
+    Ok(incident_id)
+}
+
+async fn apply_asset_incident_update(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    incident_id: Uuid,
+    incident: &NormalizedAssetIncidentChange,
+    user: &AuthUser,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update asset_incidents
+        set incident_type = $3,
+            accident_date = $4::timestamptz,
+            location = $5,
+            driver = $6,
+            load_id = $7,
+            police_report_number = $8,
+            severity = $9,
+            injuries = $10,
+            tow_state = $11,
+            claim_id = $12,
+            resolution = $13,
+            document_ids = $14,
+            status = $15,
+            active = $16,
+            updated_by = $17,
+            updated_at = now()
+        where company_name = $1 and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(incident_id)
+    .bind(&incident.incident_type)
+    .bind(&incident.accident_date)
+    .bind(&incident.location)
+    .bind(&incident.driver)
+    .bind(&incident.load_id)
+    .bind(&incident.police_report_number)
+    .bind(&incident.severity)
+    .bind(&incident.injuries)
+    .bind(&incident.tow_state)
+    .bind(&incident.claim_id)
+    .bind(&incident.resolution)
+    .bind(&incident.document_ids)
+    .bind(&incident.status)
+    .bind(incident.active)
+    .bind(user.id)
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+fn validate_asset_incident_create_request(
+    request: &AssetIncidentCreateRequest,
+) -> Result<NormalizedAssetIncidentChange, &'static str> {
+    let incident = NormalizedAssetIncidentChange {
+        incident_type: normalize_asset_incident_type(request.incident_type.as_deref())?,
+        accident_date: normalize_asset_incident_accident_date(Some(&request.accident_date))?,
+        location: asset_incident_required_text(
+            Some(&request.location),
+            "asset_incident_location_required",
+            200,
+        )?,
+        driver: asset_damage_text_field(request.driver.as_deref(), 160),
+        load_id: asset_damage_text_field(request.load_id.as_deref(), 120),
+        police_report_number: asset_damage_text_field(request.police_report_number.as_deref(), 120),
+        severity: normalize_asset_incident_severity(Some(&request.severity))?,
+        injuries: asset_damage_text_field(request.injuries.as_deref(), 500),
+        tow_state: normalize_asset_incident_tow_state(request.tow_state.as_deref())?,
+        claim_id: asset_damage_text_field(request.claim_id.as_deref(), 120),
+        resolution: asset_damage_text_field(request.resolution.as_deref(), 1000),
+        document_ids: asset_damage_text_field(request.document_ids.as_deref(), 1000),
+        status: normalize_asset_incident_status(request.status.as_deref())?,
+        active: true,
+    };
+    validate_asset_incident_links(&incident)?;
+    Ok(incident)
+}
+
+fn validate_asset_incident_update_request(
+    request: &AssetIncidentUpdateRequest,
+    before: &AssetIncidentRecord,
+) -> Result<NormalizedAssetIncidentChange, &'static str> {
+    let incident = NormalizedAssetIncidentChange {
+        incident_type: request
+            .incident_type
+            .as_deref()
+            .map(|value| normalize_asset_incident_type(Some(value)))
+            .transpose()?
+            .unwrap_or_else(|| before.incident_type.clone()),
+        accident_date: request
+            .accident_date
+            .as_deref()
+            .map(|value| normalize_asset_incident_accident_date(Some(value)))
+            .transpose()?
+            .unwrap_or_else(|| before.accident_date.clone()),
+        location: request
+            .location
+            .as_deref()
+            .map(|value| {
+                asset_incident_required_text(Some(value), "asset_incident_location_required", 200)
+            })
+            .transpose()?
+            .unwrap_or_else(|| before.location.clone()),
+        driver: request
+            .driver
+            .as_deref()
+            .and_then(|value| asset_damage_text_field(Some(value), 160))
+            .or_else(|| before.driver.clone()),
+        load_id: request
+            .load_id
+            .as_deref()
+            .and_then(|value| asset_damage_text_field(Some(value), 120))
+            .or_else(|| before.load_id.clone()),
+        police_report_number: request
+            .police_report_number
+            .as_deref()
+            .and_then(|value| asset_damage_text_field(Some(value), 120))
+            .or_else(|| before.police_report_number.clone()),
+        severity: request
+            .severity
+            .as_deref()
+            .map(|value| normalize_asset_incident_severity(Some(value)))
+            .transpose()?
+            .unwrap_or_else(|| before.severity.clone()),
+        injuries: request
+            .injuries
+            .as_deref()
+            .and_then(|value| asset_damage_text_field(Some(value), 500))
+            .or_else(|| before.injuries.clone()),
+        tow_state: request
+            .tow_state
+            .as_deref()
+            .map(|value| normalize_asset_incident_tow_state(Some(value)))
+            .transpose()?
+            .unwrap_or_else(|| before.tow_state.clone()),
+        claim_id: request
+            .claim_id
+            .as_deref()
+            .and_then(|value| asset_damage_text_field(Some(value), 120))
+            .or_else(|| before.claim_id.clone()),
+        resolution: request
+            .resolution
+            .as_deref()
+            .and_then(|value| asset_damage_text_field(Some(value), 1000))
+            .or_else(|| before.resolution.clone()),
+        document_ids: request
+            .document_ids
+            .as_deref()
+            .and_then(|value| asset_damage_text_field(Some(value), 1000))
+            .or_else(|| before.document_ids.clone()),
+        status: request
+            .status
+            .as_deref()
+            .map(|value| normalize_asset_incident_status(Some(value)))
+            .transpose()?
+            .unwrap_or_else(|| before.status.clone()),
+        active: request.active.unwrap_or(before.active),
+    };
+    validate_asset_incident_links(&incident)?;
+    Ok(incident)
+}
+
+fn normalize_asset_incident_type(value: Option<&str>) -> Result<String, &'static str> {
+    let token = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("accident")
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match token.as_str() {
+        "accident" | "incident" | "near_miss" | "safety" | "claim" => Ok(token),
+        _ => Err("invalid_asset_incident_type"),
+    }
+}
+
+fn normalize_asset_incident_severity(value: Option<&str>) -> Result<String, &'static str> {
+    let token = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or("asset_incident_severity_required")?
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match token.as_str() {
+        "minor" | "moderate" | "major" | "critical" => Ok(token),
+        _ => Err("invalid_asset_incident_severity"),
+    }
+}
+
+fn normalize_asset_incident_tow_state(value: Option<&str>) -> Result<String, &'static str> {
+    let token = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("not_towed")
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match token.as_str() {
+        "not_towed" | "tow_required" | "towed" | "released" => Ok(token),
+        _ => Err("invalid_asset_incident_tow_state"),
+    }
+}
+
+fn normalize_asset_incident_status(value: Option<&str>) -> Result<String, &'static str> {
+    let token = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("open")
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match token.as_str() {
+        "open" | "investigating" | "claim_pending" | "resolved" | "closed" => Ok(token),
+        _ => Err("invalid_asset_incident_status"),
+    }
+}
+
+fn normalize_asset_incident_accident_date(value: Option<&str>) -> Result<String, &'static str> {
+    let accident_date =
+        asset_incident_required_text(value, "asset_incident_accident_date_required", 80)?;
+    DateTime::parse_from_rfc3339(&accident_date)
+        .map_err(|_| "invalid_asset_incident_accident_date")?;
+    Ok(accident_date)
+}
+
+fn asset_incident_required_text(
+    value: Option<&str>,
+    error: &'static str,
+    max_len: usize,
+) -> Result<String, &'static str> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(max_len).collect())
+        .ok_or(error)
+}
+
+fn validate_asset_incident_links(
+    incident: &NormalizedAssetIncidentChange,
+) -> Result<(), &'static str> {
+    if incident.status == "claim_pending" && incident.claim_id.is_none() {
+        return Err("asset_incident_claim_required");
+    }
+    Ok(())
+}
+
+fn asset_incident_request_has_sensitive_fields(request: &AssetIncidentCreateRequest) -> bool {
+    request.police_report_number.is_some() || request.injuries.is_some()
+}
+
+fn asset_incident_update_has_sensitive_fields(request: &AssetIncidentUpdateRequest) -> bool {
+    request.police_report_number.is_some() || request.injuries.is_some()
+}
+
+fn asset_can_view_sensitive_incidents(user: &AuthUser) -> bool {
+    has_permission(user, "assets.incidents.sensitive")
+        || has_permission(user, "assets.sensitive")
+        || has_permission(user, ASSETS_ADMIN)
+        || has_permission(user, "search.admin")
+}
+
+fn redact_asset_incident_record(
+    mut record: AssetIncidentRecord,
+    user: &AuthUser,
+) -> AssetIncidentRecord {
+    redact_asset_incident_record_in_place(&mut record, user);
+    record
+}
+
+fn redact_asset_incident_record_in_place(record: &mut AssetIncidentRecord, user: &AuthUser) {
+    if asset_can_view_sensitive_incidents(user) {
+        record.sensitive_restricted = false;
+        return;
+    }
+    record.police_report_number = None;
+    record.injuries = None;
+    record.sensitive_restricted = true;
+}
+
+fn validate_asset_reservation_create_request(
+    request: &AssetReservationCreateRequest,
+) -> Result<NormalizedAssetReservationChange, &'static str> {
+    let reservation = NormalizedAssetReservationChange {
+        reserved_for_type: normalize_asset_reservation_target_type(&request.reserved_for_type)?,
+        reserved_for_id: normalize_asset_text(request.reserved_for_id.as_deref())
+            .map(|value| value.chars().take(120).collect()),
+        reserved_for_label: normalize_asset_text(request.reserved_for_label.as_deref())
+            .map(|value| value.chars().take(160).collect()),
+        starts_at: normalize_asset_text(Some(&request.starts_at))
+            .ok_or("asset_reservation_start_required")?,
+        ends_at: normalize_asset_text(Some(&request.ends_at))
+            .ok_or("asset_reservation_end_required")?,
+        status: "active".to_string(),
+        reason: normalize_asset_text(request.reason.as_deref())
+            .map(|value| value.chars().take(240).collect()),
+        notes: normalize_asset_text(request.notes.as_deref())
+            .map(|value| value.chars().take(500).collect()),
+    };
+    validate_asset_reservation_window(&reservation)?;
+    Ok(reservation)
+}
+
+fn validate_asset_reservation_update_request(
+    request: &AssetReservationUpdateRequest,
+    before: &AssetReservationRecord,
+) -> Result<NormalizedAssetReservationChange, &'static str> {
+    let reservation = NormalizedAssetReservationChange {
+        reserved_for_type: match request.reserved_for_type.as_deref() {
+            Some(value) => normalize_asset_reservation_target_type(value)?,
+            None => before.reserved_for_type.clone(),
+        },
+        reserved_for_id: request
+            .reserved_for_id
+            .as_deref()
+            .and_then(|value| normalize_asset_text(Some(value)))
+            .or_else(|| before.reserved_for_id.clone()),
+        reserved_for_label: request
+            .reserved_for_label
+            .as_deref()
+            .and_then(|value| normalize_asset_text(Some(value)))
+            .or_else(|| before.reserved_for_label.clone()),
+        starts_at: request
+            .starts_at
+            .as_deref()
+            .and_then(|value| normalize_asset_text(Some(value)))
+            .unwrap_or_else(|| before.starts_at.clone()),
+        ends_at: request
+            .ends_at
+            .as_deref()
+            .and_then(|value| normalize_asset_text(Some(value)))
+            .unwrap_or_else(|| before.ends_at.clone()),
+        status: match request.status.as_deref() {
+            Some(value) => normalize_asset_reservation_status(value)?,
+            None => before.status.clone(),
+        },
+        reason: request
+            .reason
+            .as_deref()
+            .and_then(|value| normalize_asset_text(Some(value)))
+            .or_else(|| before.reason.clone()),
+        notes: request
+            .notes
+            .as_deref()
+            .and_then(|value| normalize_asset_text(Some(value)))
+            .or_else(|| before.notes.clone()),
+    };
+    validate_asset_reservation_window(&reservation)?;
+    Ok(reservation)
+}
+
+fn normalize_asset_reservation_target_type(value: &str) -> Result<String, &'static str> {
+    let normalized = value.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "load" | "customer" | "driver" | "carrier" | "maintenance" => Ok(normalized),
+        _ => Err("invalid_asset_reservation_target_type"),
+    }
+}
+
+fn normalize_asset_reservation_status(value: &str) -> Result<String, &'static str> {
+    let normalized = value.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "active" | "held" | "cancelled" | "completed" | "expired" => Ok(normalized),
+        _ => Err("invalid_asset_reservation_status"),
+    }
+}
+
+fn validate_asset_reservation_window(
+    reservation: &NormalizedAssetReservationChange,
+) -> Result<(), &'static str> {
+    let starts_at = DateTime::parse_from_rfc3339(&reservation.starts_at)
+        .map_err(|_| "invalid_asset_reservation_start")?;
+    let ends_at = DateTime::parse_from_rfc3339(&reservation.ends_at)
+        .map_err(|_| "invalid_asset_reservation_end")?;
+    if ends_at <= starts_at {
+        return Err("asset_reservation_end_before_start");
+    }
+    Ok(())
+}
+
+fn asset_reservation_blocks_availability(status: &str) -> bool {
+    matches!(status, "active" | "held")
+}
+
+async fn asset_hierarchy_related_assets_exist(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    relationships: &[NormalizedAssetHierarchyRelationship],
+) -> Result<bool, sqlx::Error> {
+    if relationships.is_empty() {
+        return Ok(true);
+    }
+
+    let mut related_ids = Vec::new();
+    for relationship in relationships
+        .iter()
+        .filter(|relationship| relationship.active)
+    {
+        if !related_ids.contains(&relationship.related_asset_id) {
+            related_ids.push(relationship.related_asset_id);
+        }
+    }
+
+    if related_ids.is_empty() {
+        return Ok(true);
+    }
+
+    let count = sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from assets
+        where company_name = $1
+          and id = any($2)
+        "#,
+    )
+    .bind(company_name)
+    .bind(&related_ids)
+    .fetch_one(db)
+    .await?;
+
+    Ok(count as usize == related_ids.len())
+}
+
+async fn fetch_asset_hierarchy_edges(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    replacing_asset_id: Uuid,
+) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
+    sqlx::query_as::<_, (Uuid, Uuid)>(
+        r#"
+        select asset_id, related_asset_id
+        from asset_hierarchy_relationships
+        where company_name = $1
+          and active
+          and asset_id <> $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(replacing_asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn replace_asset_hierarchy(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    relationships: &[NormalizedAssetHierarchyRelationship],
+    user: &AuthUser,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+
+    sqlx::query(
+        r#"
+        update asset_hierarchy_relationships
+        set active = false,
+            updated_by = $3,
+            updated_at = now()
+        where company_name = $1
+          and asset_id = $2
+          and active
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await?;
+
+    for relationship in relationships
+        .iter()
+        .filter(|relationship| relationship.active)
+    {
+        sqlx::query(
+            r#"
+            insert into asset_hierarchy_relationships (
+                id, company_name, asset_id, related_asset_id, relationship_type,
+                relationship_label, active, created_by, updated_by
+            )
+            values ($1, $2, $3, $4, $5, $6, true, $7, $7)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(asset_id)
+        .bind(relationship.related_asset_id)
+        .bind(&relationship.relationship_type)
+        .bind(&relationship.relationship_label)
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await
+}
+
+fn validate_asset_hierarchy_update_request(
+    asset_id: Uuid,
+    request: &AssetHierarchyUpdateRequest,
+) -> Result<Vec<NormalizedAssetHierarchyRelationship>, &'static str> {
+    if request.relationships.len() > 50 {
+        return Err("asset_hierarchy_relationship_limit_exceeded");
+    }
+
+    let mut normalized = Vec::new();
+    let mut seen = Vec::<(Uuid, String)>::new();
+    for relationship in &request.relationships {
+        let related_asset_id = Uuid::parse_str(relationship.related_asset_id.trim())
+            .map_err(|_| "invalid_asset_hierarchy_related_asset")?;
+        if related_asset_id == asset_id {
+            return Err("invalid_asset_hierarchy_self_relationship");
+        }
+
+        let relationship_type =
+            normalize_asset_hierarchy_relationship_type(relationship.relationship_type.trim())?;
+        if seen
+            .iter()
+            .any(|(id, kind)| *id == related_asset_id && kind == &relationship_type)
+        {
+            return Err("duplicate_asset_hierarchy_relationship");
+        }
+        seen.push((related_asset_id, relationship_type.clone()));
+
+        normalized.push(NormalizedAssetHierarchyRelationship {
+            related_asset_id,
+            relationship_type,
+            relationship_label: relationship
+                .relationship_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(|value| value.chars().take(120).collect()),
+            active: relationship.active.unwrap_or(true),
+        });
+    }
+
+    Ok(normalized)
+}
+
+fn normalize_asset_hierarchy_relationship_type(value: &str) -> Result<String, &'static str> {
+    let normalized = value.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "tractor_trailer" | "container_chassis" | "dolly" | "parent_child" => Ok(normalized),
+        _ => Err("invalid_asset_hierarchy_relationship_type"),
+    }
+}
+
+fn asset_hierarchy_would_create_cycle(
+    asset_id: Uuid,
+    relationships: &[NormalizedAssetHierarchyRelationship],
+    existing_edges: &[(Uuid, Uuid)],
+) -> bool {
+    let mut edges = existing_edges.to_vec();
+    edges.extend(
+        relationships
+            .iter()
+            .filter(|relationship| relationship.active)
+            .map(|relationship| (asset_id, relationship.related_asset_id)),
+    );
+
+    edges.iter().any(|(parent, child)| {
+        asset_hierarchy_path_exists(*child, *parent, &edges, &mut Vec::new())
+    })
+}
+
+fn asset_hierarchy_path_exists(
+    current: Uuid,
+    target: Uuid,
+    edges: &[(Uuid, Uuid)],
+    visited: &mut Vec<Uuid>,
+) -> bool {
+    if current == target {
+        return true;
+    }
+    if visited.contains(&current) {
+        return false;
+    }
+    visited.push(current);
+
+    edges
+        .iter()
+        .filter(|(parent, _)| *parent == current)
+        .any(|(_, child)| asset_hierarchy_path_exists(*child, target, edges, visited))
 }
 
 async fn fetch_asset_detail_audit_summary(
@@ -16764,6 +25253,710 @@ async fn upsert_asset_cost_profile(
     .await
 }
 
+async fn fetch_asset_fuel_energy_events(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetFuelEnergyEventRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetFuelEnergyEventRecord>(
+        r#"
+        select afe.id,
+               afe.asset_id,
+               a.unit_number,
+               afe.event_type,
+               afe.occurred_at::text as occurred_at,
+               afe.fuel_level_percent,
+               afe.gallons,
+               afe.kwh,
+               afe.odometer_miles,
+               afe.driver_id,
+               afe.driver_name,
+               afe.load_id,
+               afe.invoice_id,
+               afe.fuel_card_reference,
+               afe.vendor,
+               afe.location,
+               afe.cost_amount,
+               afe.currency,
+               afe.source,
+               afe.notes,
+               afe.created_by,
+               afe.created_at::text as created_at
+        from asset_fuel_energy_events afe
+        join assets a on a.company_name = afe.company_name and a.id = afe.asset_id
+        where afe.company_name = $1 and afe.asset_id = $2
+        order by afe.occurred_at desc, afe.created_at desc
+        limit 100
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn insert_asset_fuel_energy_event(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    event: &NormalizedAssetFuelEnergyEventCreate,
+    user: &AuthUser,
+) -> Result<AssetFuelEnergyEventRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetFuelEnergyEventRecord>(
+        r#"
+        with inserted as (
+            insert into asset_fuel_energy_events (
+                id, company_name, asset_id, event_type, occurred_at, fuel_level_percent,
+                gallons, kwh, odometer_miles, driver_id, driver_name, load_id, invoice_id,
+                fuel_card_reference, vendor, location, cost_amount, currency, source, notes,
+                created_by
+            )
+            values (
+                $1, $2, $3, $4, $5::timestamptz, $6, $7, $8, $9, $10,
+                $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
+            )
+            returning *
+        )
+        select inserted.id,
+               inserted.asset_id,
+               a.unit_number,
+               inserted.event_type,
+               inserted.occurred_at::text as occurred_at,
+               inserted.fuel_level_percent,
+               inserted.gallons,
+               inserted.kwh,
+               inserted.odometer_miles,
+               inserted.driver_id,
+               inserted.driver_name,
+               inserted.load_id,
+               inserted.invoice_id,
+               inserted.fuel_card_reference,
+               inserted.vendor,
+               inserted.location,
+               inserted.cost_amount,
+               inserted.currency,
+               inserted.source,
+               inserted.notes,
+               inserted.created_by,
+               inserted.created_at::text as created_at
+        from inserted
+        join assets a on a.company_name = inserted.company_name and a.id = inserted.asset_id
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&event.event_type)
+    .bind(&event.occurred_at)
+    .bind(event.fuel_level_percent)
+    .bind(event.gallons)
+    .bind(event.kwh)
+    .bind(event.odometer_miles)
+    .bind(event.driver_id.as_deref())
+    .bind(event.driver_name.as_deref())
+    .bind(event.load_id.as_deref())
+    .bind(event.invoice_id.as_deref())
+    .bind(event.fuel_card_reference.as_deref())
+    .bind(event.vendor.as_deref())
+    .bind(event.location.as_deref())
+    .bind(event.cost_amount)
+    .bind(&event.currency)
+    .bind(&event.source)
+    .bind(event.notes.as_deref())
+    .bind(user.email.as_str())
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_asset_reefer_controls(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetReeferControlRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetReeferControlRecord>(
+        r#"
+        select arc.id,
+               arc.asset_id,
+               a.unit_number,
+               arc.setpoint_f,
+               arc.operating_mode,
+               arc.fuel_state,
+               arc.alarm_state,
+               arc.temperature_min_f,
+               arc.temperature_max_f,
+               arc.command_available,
+               arc.remote_commands_enabled,
+               arc.provider_key,
+               arc.last_command,
+               arc.last_command_status,
+               arc.last_command_error_code,
+               arc.last_command_at::text as last_command_at,
+               arc.updated_by,
+               arc.updated_at::text as updated_at
+        from asset_reefer_controls arc
+        join assets a on a.company_name = arc.company_name and a.id = arc.asset_id
+        where arc.company_name = $1 and arc.asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_reefer_controls(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    controls: &NormalizedAssetReeferControlsUpdate,
+    user: &AuthUser,
+) -> Result<AssetReeferControlRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetReeferControlRecord>(
+        r#"
+        with upserted as (
+            insert into asset_reefer_controls (
+                id, company_name, asset_id, setpoint_f, operating_mode, fuel_state,
+                alarm_state, temperature_min_f, temperature_max_f, command_available,
+                remote_commands_enabled, provider_key, last_command, last_command_status,
+                last_command_error_code, last_command_at, updated_by
+            )
+            values (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                $11, $12, $13, $14, $15, case when $13::text is null then null else now() end, $16
+            )
+            on conflict (company_name, asset_id) do update
+            set setpoint_f = excluded.setpoint_f,
+                operating_mode = excluded.operating_mode,
+                fuel_state = excluded.fuel_state,
+                alarm_state = excluded.alarm_state,
+                temperature_min_f = excluded.temperature_min_f,
+                temperature_max_f = excluded.temperature_max_f,
+                command_available = excluded.command_available,
+                remote_commands_enabled = excluded.remote_commands_enabled,
+                provider_key = excluded.provider_key,
+                last_command = excluded.last_command,
+                last_command_status = excluded.last_command_status,
+                last_command_error_code = excluded.last_command_error_code,
+                last_command_at = excluded.last_command_at,
+                updated_by = excluded.updated_by,
+                updated_at = now()
+            returning *
+        )
+        select upserted.id,
+               upserted.asset_id,
+               a.unit_number,
+               upserted.setpoint_f,
+               upserted.operating_mode,
+               upserted.fuel_state,
+               upserted.alarm_state,
+               upserted.temperature_min_f,
+               upserted.temperature_max_f,
+               upserted.command_available,
+               upserted.remote_commands_enabled,
+               upserted.provider_key,
+               upserted.last_command,
+               upserted.last_command_status,
+               upserted.last_command_error_code,
+               upserted.last_command_at::text as last_command_at,
+               upserted.updated_by,
+               upserted.updated_at::text as updated_at
+        from upserted
+        join assets a on a.company_name = upserted.company_name and a.id = upserted.asset_id
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(controls.setpoint_f)
+    .bind(&controls.operating_mode)
+    .bind(&controls.fuel_state)
+    .bind(&controls.alarm_state)
+    .bind(controls.temperature_min_f)
+    .bind(controls.temperature_max_f)
+    .bind(controls.command_available)
+    .bind(controls.remote_commands_enabled)
+    .bind(controls.provider_key.as_deref())
+    .bind(controls.command.as_deref())
+    .bind(controls.command_status.as_deref())
+    .bind(controls.command_error_code.as_deref())
+    .bind(user.email.as_str())
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_asset_reefer_temperature_readings(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    limit: i64,
+) -> Result<Vec<AssetReeferTemperatureReadingRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetReeferTemperatureReadingRecord>(
+        r#"
+        select art.id,
+               art.asset_id,
+               a.unit_number,
+               art.temperature_f,
+               art.setpoint_f,
+               art.source,
+               art.recorded_at::text as recorded_at,
+               art.probe,
+               art.alarm_state,
+               art.state_label,
+               art.tracking_event_id,
+               art.task_id,
+               art.created_by,
+               art.created_at::text as created_at
+        from asset_reefer_temperature_readings art
+        join assets a on a.company_name = art.company_name and a.id = art.asset_id
+        where art.company_name = $1 and art.asset_id = $2
+        order by art.recorded_at desc, art.created_at desc
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+async fn insert_asset_reefer_temperature_reading(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    reading: &NormalizedAssetReeferTemperatureReadingCreate,
+    user: &AuthUser,
+) -> Result<AssetReeferTemperatureReadingRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetReeferTemperatureReadingRecord>(
+        r#"
+        with inserted as (
+            insert into asset_reefer_temperature_readings (
+                id, company_name, asset_id, temperature_f, setpoint_f, source,
+                recorded_at, probe, alarm_state, state_label, tracking_event_id,
+                task_id, created_by
+            )
+            values (
+                $1, $2, $3, $4, $5, $6, $7::timestamptz, $8, $9, $10, $11, $12, $13
+            )
+            returning *
+        )
+        select inserted.id,
+               inserted.asset_id,
+               a.unit_number,
+               inserted.temperature_f,
+               inserted.setpoint_f,
+               inserted.source,
+               inserted.recorded_at::text as recorded_at,
+               inserted.probe,
+               inserted.alarm_state,
+               inserted.state_label,
+               inserted.tracking_event_id,
+               inserted.task_id,
+               inserted.created_by,
+               inserted.created_at::text as created_at
+        from inserted
+        join assets a on a.company_name = inserted.company_name and a.id = inserted.asset_id
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(reading.temperature_f)
+    .bind(reading.setpoint_f)
+    .bind(&reading.source)
+    .bind(&reading.recorded_at)
+    .bind(&reading.probe)
+    .bind(&reading.alarm_state)
+    .bind(&reading.state_label)
+    .bind(reading.tracking_event_id.as_deref())
+    .bind(reading.task_id.as_deref())
+    .bind(user.email.as_str())
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_asset_reefer_alarms(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    limit: i64,
+) -> Result<Vec<AssetReeferAlarmRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetReeferAlarmRecord>(
+        r#"
+        select ara.id,
+               ara.asset_id,
+               a.unit_number,
+               ara.alarm_code,
+               ara.severity,
+               ara.occurred_at::text as occurred_at,
+               ara.cleared,
+               ara.cleared_by,
+               ara.cleared_at::text as cleared_at,
+               ara.provider,
+               ara.task_id,
+               ara.maintenance_issue_id,
+               ara.notes,
+               ara.created_by,
+               ara.created_at::text as created_at
+        from asset_reefer_alarms ara
+        join assets a on a.company_name = ara.company_name and a.id = ara.asset_id
+        where ara.company_name = $1 and ara.asset_id = $2
+        order by ara.occurred_at desc, ara.created_at desc
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_asset_reefer_alarm(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    alarm_id: Uuid,
+) -> Result<Option<AssetReeferAlarmRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetReeferAlarmRecord>(
+        r#"
+        select ara.id,
+               ara.asset_id,
+               a.unit_number,
+               ara.alarm_code,
+               ara.severity,
+               ara.occurred_at::text as occurred_at,
+               ara.cleared,
+               ara.cleared_by,
+               ara.cleared_at::text as cleared_at,
+               ara.provider,
+               ara.task_id,
+               ara.maintenance_issue_id,
+               ara.notes,
+               ara.created_by,
+               ara.created_at::text as created_at
+        from asset_reefer_alarms ara
+        join assets a on a.company_name = ara.company_name and a.id = ara.asset_id
+        where ara.company_name = $1 and ara.asset_id = $2 and ara.id = $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(alarm_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn insert_asset_reefer_alarm(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    alarm: &NormalizedAssetReeferAlarmCreate,
+    user: &AuthUser,
+) -> Result<AssetReeferAlarmRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetReeferAlarmRecord>(
+        r#"
+        with inserted as (
+            insert into asset_reefer_alarms (
+                id, company_name, asset_id, alarm_code, severity, occurred_at,
+                cleared, provider, task_id, maintenance_issue_id, notes, created_by
+            )
+            values ($1, $2, $3, $4, $5, $6::timestamptz, false, $7, $8, $9, $10, $11)
+            returning *
+        )
+        select inserted.id,
+               inserted.asset_id,
+               a.unit_number,
+               inserted.alarm_code,
+               inserted.severity,
+               inserted.occurred_at::text as occurred_at,
+               inserted.cleared,
+               inserted.cleared_by,
+               inserted.cleared_at::text as cleared_at,
+               inserted.provider,
+               inserted.task_id,
+               inserted.maintenance_issue_id,
+               inserted.notes,
+               inserted.created_by,
+               inserted.created_at::text as created_at
+        from inserted
+        join assets a on a.company_name = inserted.company_name and a.id = inserted.asset_id
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&alarm.alarm_code)
+    .bind(&alarm.severity)
+    .bind(&alarm.occurred_at)
+    .bind(&alarm.provider)
+    .bind(alarm.task_id.as_deref())
+    .bind(alarm.maintenance_issue_id.as_deref())
+    .bind(alarm.notes.as_deref())
+    .bind(user.email.as_str())
+    .fetch_one(db)
+    .await
+}
+
+async fn update_asset_reefer_alarm_record(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    alarm_id: Uuid,
+    alarm: &NormalizedAssetReeferAlarmUpdate,
+) -> Result<AssetReeferAlarmRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetReeferAlarmRecord>(
+        r#"
+        with updated as (
+            update asset_reefer_alarms
+            set cleared = $4,
+                cleared_by = $5,
+                cleared_at = $6::timestamptz,
+                maintenance_issue_id = $7,
+                notes = $8
+            where company_name = $1 and asset_id = $2 and id = $3
+            returning *
+        )
+        select updated.id,
+               updated.asset_id,
+               a.unit_number,
+               updated.alarm_code,
+               updated.severity,
+               updated.occurred_at::text as occurred_at,
+               updated.cleared,
+               updated.cleared_by,
+               updated.cleared_at::text as cleared_at,
+               updated.provider,
+               updated.task_id,
+               updated.maintenance_issue_id,
+               updated.notes,
+               updated.created_by,
+               updated.created_at::text as created_at
+        from updated
+        join assets a on a.company_name = updated.company_name and a.id = updated.asset_id
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(alarm_id)
+    .bind(alarm.cleared)
+    .bind(alarm.cleared_by.as_deref())
+    .bind(alarm.cleared_at.as_deref())
+    .bind(alarm.maintenance_issue_id.as_deref())
+    .bind(alarm.notes.as_deref())
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_asset_reefer_calibration(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetReeferCalibrationRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetReeferCalibrationRecord>(
+        r#"
+        select arc.id,
+               arc.asset_id,
+               a.unit_number,
+               arc.calibration_date::text as calibration_date,
+               arc.expires_at::text as expires_at,
+               arc.certificate_document_id::text as certificate_document_id,
+               arc.provider,
+               arc.result,
+               arc.status,
+               arc.compliance_hold_required,
+               arc.compliance_hold_applied,
+               arc.updated_by,
+               arc.updated_at::text as updated_at
+        from asset_reefer_calibrations arc
+        join assets a on a.company_name = arc.company_name and a.id = arc.asset_id
+        where arc.company_name = $1 and arc.asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_reefer_calibration(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    calibration: &NormalizedAssetReeferCalibrationUpdate,
+    user: &AuthUser,
+) -> Result<AssetReeferCalibrationRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetReeferCalibrationRecord>(
+        r#"
+        with upserted as (
+            insert into asset_reefer_calibrations (
+                id, company_name, asset_id, calibration_date, expires_at,
+                certificate_document_id, provider, result, status,
+                compliance_hold_required, compliance_hold_applied, updated_by
+            )
+            values ($1, $2, $3, $4::date, $5::date, $6::uuid, $7, $8, $9, $10, $11, $12)
+            on conflict (company_name, asset_id) do update
+            set calibration_date = excluded.calibration_date,
+                expires_at = excluded.expires_at,
+                certificate_document_id = excluded.certificate_document_id,
+                provider = excluded.provider,
+                result = excluded.result,
+                status = excluded.status,
+                compliance_hold_required = excluded.compliance_hold_required,
+                compliance_hold_applied = excluded.compliance_hold_applied,
+                updated_by = excluded.updated_by,
+                updated_at = now()
+            returning *
+        )
+        select upserted.id,
+               upserted.asset_id,
+               a.unit_number,
+               upserted.calibration_date::text as calibration_date,
+               upserted.expires_at::text as expires_at,
+               upserted.certificate_document_id::text as certificate_document_id,
+               upserted.provider,
+               upserted.result,
+               upserted.status,
+               upserted.compliance_hold_required,
+               upserted.compliance_hold_applied,
+               upserted.updated_by,
+               upserted.updated_at::text as updated_at
+        from upserted
+        join assets a on a.company_name = upserted.company_name and a.id = upserted.asset_id
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&calibration.calibration_date)
+    .bind(&calibration.expires_at)
+    .bind(&calibration.certificate_document_id)
+    .bind(&calibration.provider)
+    .bind(&calibration.result)
+    .bind(&calibration.status)
+    .bind(calibration.compliance_hold_required)
+    .bind(calibration.compliance_hold_applied)
+    .bind(user.email.as_str())
+    .fetch_one(db)
+    .await
+}
+
+async fn apply_asset_compliance_hold_for_reefer_calibration(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    reason: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        update assets
+        set compliance_hold = true,
+            available_now = false,
+            availability_status = 'compliance_hold',
+            status_reason = $3,
+            updated_at = now()
+        where company_name = $1 and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(reason)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn fetch_asset_tire_components_late_copy(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetTireComponentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetTireComponentRecord>(
+        r#"
+        select atc.id,
+               atc.asset_id,
+               a.unit_number,
+               atc.tire_position,
+               atc.serial_number,
+               atc.installed_at::text as installed_at,
+               atc.tread_depth_32nds,
+               atc.pressure_psi,
+               atc.inspected_at::text as inspected_at,
+               atc.replacement_state,
+               atc.defect_state,
+               atc.maintenance_issue_id,
+               atc.status,
+               atc.notes,
+               atc.updated_by,
+               atc.updated_at::text as updated_at
+        from asset_tire_components atc
+        join assets a on a.company_name = atc.company_name and a.id = atc.asset_id
+        where atc.company_name = $1 and atc.asset_id = $2
+        order by atc.tire_position
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn replace_asset_tire_components_late_copy(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    update: &NormalizedAssetTireComponentsUpdate,
+    user: &AuthUser,
+) -> Result<Vec<AssetTireComponentRecord>, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        delete from asset_tire_components
+        where company_name = $1 and asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .execute(tx.as_mut())
+    .await?;
+
+    for tire in &update.tires {
+        sqlx::query(
+            r#"
+            insert into asset_tire_components (
+                id, company_name, asset_id, tire_position, serial_number,
+                installed_at, tread_depth_32nds, pressure_psi, inspected_at,
+                replacement_state, defect_state, maintenance_issue_id, status,
+                notes, updated_by
+            )
+            values (
+                $1, $2, $3, $4, $5, $6::date, $7, $8, $9::date,
+                $10, $11, $12, $13, $14, $15
+            )
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(asset_id)
+        .bind(&tire.tire_position)
+        .bind(&tire.serial_number)
+        .bind(&tire.installed_at)
+        .bind(tire.tread_depth_32nds)
+        .bind(tire.pressure_psi)
+        .bind(&tire.inspected_at)
+        .bind(&tire.replacement_state)
+        .bind(&tire.defect_state)
+        .bind(tire.maintenance_issue_id)
+        .bind(&tire.status)
+        .bind(tire.notes.as_deref())
+        .bind(user.email.as_str())
+        .execute(tx.as_mut())
+        .await?;
+    }
+    tx.commit().await?;
+    fetch_asset_tire_components_late_copy(db, company_name, asset_id).await
+}
+
 async fn fetch_asset_load_history(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -18585,12 +27778,25 @@ fn asset_audit_event_metadata(event: &SearchAuditEvent, idempotency_key: Option<
 fn asset_audit_event_type(event: &SearchAuditEvent) -> &'static str {
     match event.operation.as_str() {
         "asset_assigned" | "asset_unassigned" => "assignment",
+        operation if operation.contains("tire_component") => "tire_component",
+        operation if operation.contains("brake_component") => "brake_component",
         operation if operation.contains("maintenance") => "maintenance",
         operation if operation.contains("compliance") => "compliance",
         operation if operation.contains("document") => "document",
         operation if operation.contains("tracking") || operation.contains("telematics") => {
             "telematics"
         }
+        operation if operation.contains("hierarchy") => "hierarchy",
+        operation if operation.contains("yard") => "yard",
+        operation if operation.contains("reservation") => "reservation",
+        operation if operation.contains("compatibility") => "compatibility",
+        operation if operation.contains("damage") => "damage",
+        operation if operation.contains("incident") => "incident",
+        operation if operation.contains("fuel") || operation.contains("energy") => "fuel_energy",
+        operation if operation.contains("reefer_temperature") => "reefer_temperature",
+        operation if operation.contains("reefer_alarm") => "reefer_alarm",
+        operation if operation.contains("reefer_calibration") => "reefer_calibration",
+        operation if operation.contains("reefer") => "reefer_controls",
         operation if operation.contains("location") => "location",
         operation if operation.contains("cost") => "cost",
         operation if operation.contains("export") => "export",
@@ -18722,6 +27928,287 @@ fn asset_duplicate_review_audit_event(
     .with_route("POST /api/assets/:id/duplicate-review")
     .with_operation("asset_duplicate_review")
     .with_record(Some("asset"), Some(&asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_hierarchy_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    asset: &AssetRecord,
+    before: &[AssetHierarchyRelationshipRecord],
+    after: &[AssetHierarchyRelationshipRecord],
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "asset_id": asset.id,
+            "unit_number": asset.unit_number,
+            "before": before,
+            "after": after,
+            "reason": reason,
+            "changed_fields": ["asset_hierarchy_relationships"],
+            "relationship_count": after.len(),
+            "sensitive_values_redacted": true
+        }),
+        1,
+        1,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/hierarchy")
+    .with_operation("asset_hierarchy_update")
+    .with_record(Some("asset"), Some(asset.id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_yard_state_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetYardStateRecord>,
+    after: Option<&AssetYardStateRecord>,
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "asset_id": after_asset.id,
+            "unit_number": after_asset.unit_number,
+            "before": before,
+            "after": after,
+            "reason": reason,
+            "changed_fields": ["asset_yard_state", "yard", "parking_spot", "move_status"],
+            "availability_before": asset_detail_availability(before_asset),
+            "availability_after": asset_detail_availability(after_asset),
+            "sensitive_values_redacted": true
+        }),
+        1,
+        1,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/yard")
+    .with_operation("asset_yard_move")
+    .with_record(Some("asset"), Some(after_asset.id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_reservation_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetReservationRecord>,
+    after: Option<&AssetReservationRecord>,
+    operation: &'static str,
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let route = if operation == "asset_reservation_created" {
+        "POST /api/assets/:id/reservations"
+    } else {
+        "PATCH /api/assets/:id/reservations/:reservation_id"
+    };
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "asset_id": after_asset.id,
+            "unit_number": after_asset.unit_number,
+            "before": before,
+            "after": after,
+            "reason": reason,
+            "changed_fields": [
+                "asset_reservation",
+                "reserved_for_type",
+                "starts_at",
+                "ends_at",
+                "status"
+            ],
+            "availability_before": asset_detail_availability(before_asset),
+            "availability_after": asset_detail_availability(after_asset),
+            "sensitive_values_redacted": true
+        }),
+        1,
+        1,
+    )
+    .for_company(Some(company_name))
+    .with_route(route)
+    .with_operation(operation)
+    .with_record(Some("asset"), Some(after_asset.id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_compatibility_rules_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetCompatibilityRuleRecord>,
+    after: Option<&AssetCompatibilityRuleRecord>,
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "asset_id": after_asset.id,
+            "unit_number": after_asset.unit_number,
+            "before": before,
+            "after": after,
+            "reason": reason,
+            "changed_fields": [
+                "asset_compatibility_rules",
+                "customer_requirements",
+                "commodity_requirements",
+                "lane_requirements",
+                "equipment_requirements",
+                "carrier_requirements",
+                "compliance_requirements",
+                "capability_requirements",
+                "temperature_requirements",
+                "override_policy"
+            ],
+            "compatibility_before": asset_compatibility_decision(before_asset, before, None),
+            "compatibility_after": asset_compatibility_decision(after_asset, after, None),
+            "availability_before": asset_detail_availability(before_asset),
+            "availability_after": asset_detail_availability(after_asset),
+            "sensitive_values_redacted": true
+        }),
+        1,
+        1,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/compatibility")
+    .with_operation("asset_compatibility_rules_update")
+    .with_record(Some("asset"), Some(after_asset.id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_damage_report_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetDamageReportRecord>,
+    after: Option<&AssetDamageReportRecord>,
+    operation: &'static str,
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let route = if operation == "asset_damage_report_created" {
+        "POST /api/assets/:id/damage"
+    } else {
+        "PATCH /api/assets/:id/damage/:damage_id"
+    };
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "asset_id": after_asset.id,
+            "unit_number": after_asset.unit_number,
+            "before": before,
+            "after": after,
+            "reason": reason,
+            "changed_fields": [
+                "asset_damage_report",
+                "severity",
+                "damage_location",
+                "photo_refs",
+                "reporter",
+                "reported_at",
+                "owner",
+                "repair_required",
+                "maintenance_issue_id",
+                "claim_id",
+                "document_ids",
+                "status",
+                "dispatch_blocking"
+            ],
+            "availability_before": asset_detail_availability(before_asset),
+            "availability_after": asset_detail_availability(after_asset),
+            "dispatch_hold_after": after_asset.dispatch_hold,
+            "sensitive_values_redacted": true
+        }),
+        1,
+        1,
+    )
+    .for_company(Some(company_name))
+    .with_route(route)
+    .with_operation(operation)
+    .with_record(Some("asset"), Some(after_asset.id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_incident_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetIncidentRecord>,
+    after: Option<&AssetIncidentRecord>,
+    operation: &'static str,
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let route = if operation == "asset_incident_created" {
+        "POST /api/assets/:id/incidents"
+    } else {
+        "PATCH /api/assets/:id/incidents/:incident_id"
+    };
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "asset_id": after_asset.id,
+            "unit_number": after_asset.unit_number,
+            "before": before,
+            "after": after,
+            "reason": reason,
+            "changed_fields": [
+                "asset_incident",
+                "incident_type",
+                "accident_date",
+                "location",
+                "driver",
+                "load_id",
+                "police_report_number",
+                "severity",
+                "injuries",
+                "tow_state",
+                "claim_id",
+                "resolution",
+                "document_ids",
+                "status"
+            ],
+            "availability_before": asset_detail_availability(before_asset),
+            "availability_after": asset_detail_availability(after_asset),
+            "sensitive_values_redacted": true
+        }),
+        1,
+        1,
+    )
+    .for_company(Some(company_name))
+    .with_route(route)
+    .with_operation(operation)
+    .with_record(Some("asset"), Some(after_asset.id.as_str()))
     .with_correlation_id(correlation_id)
 }
 
@@ -19600,6 +29087,435 @@ fn asset_cost_profile_audit_snapshot(costs: &AssetCostProfileRecord) -> serde_js
         "profitability_route": format!("/loads?asset={}&view=profitability", costs.unit_number),
         "updated_by": costs.updated_by.as_ref(),
         "updated_at": costs.updated_at.as_ref(),
+    })
+}
+
+fn asset_fuel_energy_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    event: &AssetFuelEnergyEventRecord,
+    request: &NormalizedAssetFuelEnergyEventCreate,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": asset_update_audit_snapshot(before_asset),
+            "after": asset_update_audit_snapshot(after_asset),
+            "event": asset_fuel_energy_audit_snapshot(event),
+            "changed_fields": [
+                "asset_fuel_energy_event",
+                "fuel_level_percent",
+                "fuel_purchase",
+                "fuel_card_reference",
+                "energy_charge",
+                "cost_amount",
+                "fuel_efficiency",
+                "driver_id",
+                "load_id",
+                "invoice_id"
+            ],
+            "reason": request.reason,
+            "cost_policy": "cost_values_redacted",
+            "linked_driver": request.driver_id,
+            "linked_load": request.load_id,
+            "linked_invoice": request.invoice_id,
+            "sensitive_values_redacted": true
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/assets/:id/fuel-energy")
+    .with_operation("asset_fuel_energy_event_created")
+    .with_record(Some("asset"), Some(&event.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_fuel_energy_audit_snapshot(event: &AssetFuelEnergyEventRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": event.id,
+        "asset_id": event.asset_id,
+        "unit_number": event.unit_number,
+        "event_type": event.event_type,
+        "occurred_at": event.occurred_at,
+        "fuel_level_percent": event.fuel_level_percent,
+        "gallons": event.gallons,
+        "kwh": event.kwh,
+        "odometer_miles": event.odometer_miles,
+        "driver_id": event.driver_id,
+        "driver_name": event.driver_name,
+        "load_id": event.load_id,
+        "invoice_id": event.invoice_id,
+        "fuel_card_reference_present": event.fuel_card_reference.is_some(),
+        "vendor": event.vendor,
+        "location": event.location,
+        "cost_values_present": event.cost_amount.is_some(),
+        "cost_values": event.cost_amount.map(|_| "cost_values_redacted"),
+        "currency_present": !event.currency.is_empty(),
+        "source": event.source,
+        "notes_present": event.notes.is_some(),
+        "created_by": event.created_by,
+        "created_at": event.created_at,
+    })
+}
+
+fn asset_reefer_controls_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetReeferControlRecord>,
+    after: &AssetReeferControlRecord,
+    request: &NormalizedAssetReeferControlsUpdate,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_reefer_controls_audit_snapshot),
+            "after": asset_reefer_controls_audit_snapshot(after),
+            "asset_before": asset_update_audit_snapshot(before_asset),
+            "asset_after": asset_update_audit_snapshot(after_asset),
+            "changed_fields": [
+                "asset_reefer_controls",
+                "setpoint_f",
+                "operating_mode",
+                "fuel_state",
+                "alarm_state",
+                "temperature_range",
+                "command_available",
+                "remote_commands_enabled",
+                "last_command_status"
+            ],
+            "reason": request.reason,
+            "provider_values_redacted": true,
+            "command_failure_surface": request.command_error_code,
+            "sensitive_values_redacted": true
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/reefer-controls")
+    .with_operation("asset_reefer_controls_updated")
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_reefer_controls_audit_snapshot(controls: &AssetReeferControlRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": controls.id,
+        "asset_id": controls.asset_id,
+        "unit_number": controls.unit_number,
+        "setpoint_f": controls.setpoint_f,
+        "operating_mode": controls.operating_mode,
+        "fuel_state": controls.fuel_state,
+        "alarm_state": controls.alarm_state,
+        "temperature_min_f": controls.temperature_min_f,
+        "temperature_max_f": controls.temperature_max_f,
+        "command_available": controls.command_available,
+        "remote_commands_enabled": controls.remote_commands_enabled,
+        "provider_key_present": controls.provider_key.is_some(),
+        "last_command_present": controls.last_command.is_some(),
+        "last_command_status": controls.last_command_status,
+        "last_command_error_code": controls.last_command_error_code,
+        "last_command_at": controls.last_command_at,
+        "updated_by": controls.updated_by,
+        "updated_at": controls.updated_at,
+    })
+}
+
+fn asset_reefer_temperature_history_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    reading: &AssetReeferTemperatureReadingRecord,
+    request: &NormalizedAssetReeferTemperatureReadingCreate,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "reading": asset_reefer_temperature_audit_snapshot(reading),
+            "changed_fields": [
+                "asset_reefer_temperature_readings",
+                "temperature_f",
+                "setpoint_f",
+                "source",
+                "recorded_at",
+                "probe",
+                "alarm_state",
+                "state_label",
+                "tracking_event_id",
+                "task_id"
+            ],
+            "reason": request.reason,
+            "tracking_route": request.tracking_event_id.as_ref().map(|id| format!("/tracking?event_id={id}")),
+            "tasks_route": request.task_id.as_ref().map(|id| format!("/tasks?task_id={id}")),
+            "exception_linked_to_tracking_and_tasks": matches!(request.alarm_state.as_str(), "warning" | "critical")
+                && request.tracking_event_id.is_some()
+                && request.task_id.is_some(),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/assets/:id/reefer-temperature-history")
+    .with_operation("asset_reefer_temperature_reading_created")
+    .with_record(Some("asset"), Some(&reading.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_reefer_temperature_audit_snapshot(
+    reading: &AssetReeferTemperatureReadingRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": reading.id,
+        "asset_id": reading.asset_id,
+        "unit_number": reading.unit_number,
+        "temperature_f": reading.temperature_f,
+        "setpoint_f": reading.setpoint_f,
+        "source": reading.source,
+        "recorded_at": reading.recorded_at,
+        "probe": reading.probe,
+        "alarm_state": reading.alarm_state,
+        "state_label": reading.state_label,
+        "tracking_event_id": reading.tracking_event_id,
+        "task_id": reading.task_id,
+        "created_by": reading.created_by,
+        "created_at": reading.created_at,
+    })
+}
+
+fn asset_reefer_alarm_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetReeferAlarmRecord>,
+    after: &AssetReeferAlarmRecord,
+    operation: &str,
+    reason: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_reefer_alarm_audit_snapshot),
+            "after": asset_reefer_alarm_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": [
+                "asset_reefer_alarms",
+                "alarm_code",
+                "severity",
+                "occurred_at",
+                "cleared",
+                "cleared_by",
+                "provider",
+                "task_id",
+                "maintenance_issue_id"
+            ],
+            "reason": reason,
+            "tasks_route": after.task_id.as_ref().map(|task_id| format!("/tasks?task_id={task_id}")),
+            "maintenance_route": after.maintenance_issue_id.as_ref().map(|issue_id| format!("/assets/{}/maintenance?issue_id={issue_id}", after.asset_id)),
+            "unresolved_critical_routed_to_tasks": after.severity == "critical" && !after.cleared && after.task_id.is_some(),
+            "alarm_clear_action": operation == "asset_reefer_alarm_cleared",
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route(if operation == "asset_reefer_alarm_cleared" {
+        "PATCH /api/assets/:id/reefer-alarms/:alarm_id"
+    } else {
+        "POST /api/assets/:id/reefer-alarms"
+    })
+    .with_operation(operation)
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_reefer_alarm_audit_snapshot(alarm: &AssetReeferAlarmRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": alarm.id,
+        "asset_id": alarm.asset_id,
+        "unit_number": alarm.unit_number,
+        "alarm_code": alarm.alarm_code,
+        "severity": alarm.severity,
+        "occurred_at": alarm.occurred_at,
+        "cleared": alarm.cleared,
+        "cleared_by": alarm.cleared_by,
+        "cleared_at": alarm.cleared_at,
+        "provider": alarm.provider,
+        "task_id": alarm.task_id,
+        "maintenance_issue_id": alarm.maintenance_issue_id,
+        "notes_present": alarm.notes.is_some(),
+        "created_by": alarm.created_by,
+        "created_at": alarm.created_at,
+    })
+}
+
+fn asset_reefer_calibration_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetReeferCalibrationRecord>,
+    after: &AssetReeferCalibrationRecord,
+    request: &NormalizedAssetReeferCalibrationUpdate,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_reefer_calibration_audit_snapshot),
+            "after": asset_reefer_calibration_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": [
+                "asset_reefer_calibrations",
+                "calibration_date",
+                "expires_at",
+                "certificate_document_id",
+                "provider",
+                "result",
+                "status",
+                "compliance_hold_required",
+                "compliance_hold_applied"
+            ],
+            "reason": request.reason,
+            "certificate_document_route": format!("/assets/{}/documents", after.asset_id),
+            "compliance_hold": request.compliance_hold_applied,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/reefer-calibration")
+    .with_operation("asset_reefer_calibration_updated")
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_reefer_calibration_audit_snapshot(
+    calibration: &AssetReeferCalibrationRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": calibration.id,
+        "asset_id": calibration.asset_id,
+        "unit_number": calibration.unit_number,
+        "calibration_date": calibration.calibration_date,
+        "expires_at": calibration.expires_at,
+        "certificate_document_id": calibration.certificate_document_id,
+        "provider": calibration.provider,
+        "result": calibration.result,
+        "status": calibration.status,
+        "compliance_hold_required": calibration.compliance_hold_required,
+        "compliance_hold_applied": calibration.compliance_hold_applied,
+        "updated_by": calibration.updated_by,
+        "updated_at": calibration.updated_at,
+    })
+}
+
+fn asset_tire_component_audit_event_late_copy(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: &[AssetTireComponentRecord],
+    after: &[AssetTireComponentRecord],
+    request: &NormalizedAssetTireComponentsUpdate,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let asset_id = after
+        .first()
+        .map(|tire| tire.asset_id)
+        .or_else(|| Uuid::parse_str(&after_asset.id).ok())
+        .unwrap_or_default();
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.iter().map(asset_tire_component_audit_snapshot).collect::<Vec<_>>(),
+            "after": after.iter().map(asset_tire_component_audit_snapshot).collect::<Vec<_>>(),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": [
+                "asset_tire_components",
+                "tire_position",
+                "serial_number",
+                "installed_at",
+                "tread_depth_32nds",
+                "pressure_psi",
+                "inspected_at",
+                "replacement_state",
+                "defect_state",
+                "maintenance_issue_id"
+            ],
+            "reason": request.reason,
+            "maintenance_routes": after
+                .iter()
+                .filter_map(|tire| tire.maintenance_issue_id.map(|issue_id| format!("/assets/{}/maintenance?issue_id={issue_id}", tire.asset_id)))
+                .collect::<Vec<_>>(),
+            "defect_count": after.iter().filter(|tire| matches!(tire.status.as_str(), "defect" | "replace")).count(),
+            "overdue_count": after.iter().filter(|tire| tire.status == "overdue").count(),
+        }),
+        after.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/tire-components")
+    .with_operation("asset_tire_component_updated")
+    .with_record(Some("asset"), Some(&asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_tire_component_audit_snapshot_late_copy(
+    tire: &AssetTireComponentRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": tire.id,
+        "asset_id": tire.asset_id,
+        "unit_number": tire.unit_number,
+        "tire_position": tire.tire_position,
+        "serial_number": tire.serial_number,
+        "installed_at": tire.installed_at,
+        "tread_depth_32nds": tire.tread_depth_32nds,
+        "pressure_psi": tire.pressure_psi,
+        "inspected_at": tire.inspected_at,
+        "replacement_state": tire.replacement_state,
+        "defect_state": tire.defect_state,
+        "maintenance_issue_id": tire.maintenance_issue_id,
+        "maintenance_issue_route": tire.maintenance_issue_id.map(|issue_id| format!("/assets/{}/maintenance?issue_id={issue_id}", tire.asset_id)),
+        "status": tire.status,
+        "status_label": asset_tire_component_status_label(&tire.status),
+        "notes": tire.notes,
+        "updated_by": tire.updated_by,
+        "updated_at": tire.updated_at,
     })
 }
 
@@ -21649,6 +31565,3070 @@ mod tests {
             assert!(
                 route_docs.contains(required),
                 "missing Asset performance route documentation {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_browser_support_checks_cover_layout_mobile_exports_routes_and_fallback() {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let styles = include_str!("../../../frontend/styles.css");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let checks = super::asset_browser_support_checks();
+        let check_keys = checks
+            .iter()
+            .map(|check| check.check_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "table_scrolling",
+            "inspector_scrolling",
+            "forms_modals",
+            "filters",
+            "exports",
+            "mobile_usability",
+            "overlap_prevention",
+            "unsupported_browser_behavior",
+        ] {
+            assert!(
+                check_keys.contains(&required),
+                "missing Asset browser support check {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing Asset browser support source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Asset browser support route doc token {required}"
+            );
+        }
+
+        for check in checks {
+            assert!(
+                !check.supported_browsers.is_empty(),
+                "missing supported browser matrix for {}",
+                check.check_key
+            );
+            assert!(
+                check.required_evidence.len() >= 2,
+                "missing browser evidence for {}",
+                check.check_key
+            );
+            assert!(
+                !check.route_coverage.is_empty(),
+                "missing browser route coverage for {}",
+                check.check_key
+            );
+            assert!(
+                check.release_blocker,
+                "browser support misses must block release for {}",
+                check.check_key
+            );
+            assert!(
+                !check.surface.trim().is_empty(),
+                "missing browser support surface for {}",
+                check.check_key
+            );
+            for route in check.route_coverage {
+                assert!(
+                    route_docs.contains(route),
+                    "missing Asset browser route docs {route}"
+                );
+            }
+        }
+
+        for expected in [
+            "class=\"filter-bar\"",
+            "class=\"table-scroll\"",
+            "class=\"inspector-panel\"",
+            "class=\"asset-profile-inspector",
+            "class=\"asset-inspector-section\"",
+            "asset_can_export",
+            "asset_export_route",
+            "asset-browser-support-notice",
+            "mode=create",
+        ] {
+            assert!(
+                frontend.contains(expected),
+                "missing Asset browser frontend contract {expected}"
+            );
+        }
+
+        for expected in [
+            ".asset-browser-support-notice",
+            "@supports not (display: grid)",
+            "display: block",
+            "Asset browser support checks",
+            "Chrome stable",
+            "Edge stable",
+            "Firefox ESR",
+            "Safari current",
+            "iOS Safari current",
+            "Android Chrome stable",
+            "mobile_usability",
+            "overlap_prevention",
+            "unsupported browser",
+            "no demo data",
+            "asset_browser_support_release_blockers",
+            "missing Asset browser matrix",
+            "missing Asset browser evidence",
+            "missing Asset browser route coverage",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || styles.contains(expected)
+                    || route_docs.contains(expected),
+                "missing Asset browser support contract {expected}"
+            );
+        }
+
+        assert_eq!(super::asset_browser_support_release_blockers(checks), None);
+        let missing_matrix = [super::AssetBrowserSupportCheck {
+            check_key: "missing_matrix",
+            surface: "test",
+            supported_browsers: &[],
+            required_evidence: &["Evidence one.", "Evidence two."],
+            route_coverage: &["GET /api/assets"],
+            release_blocker: true,
+        }];
+        assert_eq!(
+            super::asset_browser_support_release_blockers(&missing_matrix).as_deref(),
+            Some("missing Asset browser matrix")
+        );
+
+        let missing_routes = [super::AssetBrowserSupportCheck {
+            check_key: "missing_routes",
+            surface: "test",
+            supported_browsers: &["Chrome stable"],
+            required_evidence: &["Evidence one.", "Evidence two."],
+            route_coverage: &[],
+            release_blocker: true,
+        }];
+        assert_eq!(
+            super::asset_browser_support_release_blockers(&missing_routes).as_deref(),
+            Some("missing Asset browser route coverage")
+        );
+    }
+
+    #[test]
+    fn asset_accessibility_checks_cover_wcag_keyboard_focus_labels_errors_and_routes() {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let styles = include_str!("../../../frontend/styles.css");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let checks = super::asset_accessibility_checks();
+        let check_keys = checks
+            .iter()
+            .map(|check| check.check_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "wcag_aa",
+            "keyboard_table_navigation",
+            "keyboard_filter_navigation",
+            "keyboard_inspector_sections",
+            "keyboard_forms",
+            "keyboard_modals",
+            "visible_focus_states",
+            "screen_reader_labels",
+            "screen_reader_errors",
+        ] {
+            assert!(
+                check_keys.contains(&required),
+                "missing Asset accessibility check {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing Asset accessibility source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Asset accessibility route doc token {required}"
+            );
+        }
+
+        let blockers = super::asset_accessibility_release_blockers();
+        for check in checks {
+            assert_eq!(check.wcag_target, "WCAG 2.2 AA");
+            assert!(!check.surface.trim().is_empty());
+            assert!(!check.keyboard_expectation.trim().is_empty());
+            assert!(!check.focus_expectation.trim().is_empty());
+            assert!(!check.screen_reader_expectation.trim().is_empty());
+            assert!(
+                !check.route_coverage.is_empty(),
+                "missing route coverage for {}",
+                check.check_key
+            );
+            assert!(
+                check.release_blocker,
+                "Asset accessibility miss must block release for {}",
+                check.check_key
+            );
+            assert!(
+                blockers.iter().any(|blocker| {
+                    blocker.check_key == check.check_key
+                        && !blocker.owner.trim().is_empty()
+                        && !blocker.condition.trim().is_empty()
+                        && !blocker.response.trim().is_empty()
+                }),
+                "missing accessibility release blocker for {}",
+                check.check_key
+            );
+            for route in check.route_coverage {
+                assert!(
+                    route_docs.contains(route),
+                    "missing Asset accessibility route docs {route}"
+                );
+            }
+        }
+
+        for expected in [
+            "AssetAccessibilityCheck",
+            "asset_accessibility_checks",
+            "AssetAccessibilityReleaseBlocker",
+            "asset_accessibility_release_blockers",
+            "WCAG 2.2 AA",
+            "aria-label=\"Assets directory\"",
+            "role=\"grid\"",
+            "scope=\"col\"",
+            "tabindex=\"0\"",
+            "aria-selected",
+            "aria-label=\"Asset filters\"",
+            "aria-label=\"Asset sorting and pagination\"",
+            "aria-label=\"Asset profile links\"",
+            "aria-describedby=\"asset-create-feedback\"",
+            "aria-invalid",
+            "role=\"status\"",
+            "aria-live=\"polite\"",
+            "asset_api_error_copy",
+            "asset_create_validation_error",
+            "form-feedback",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected),
+                "missing Asset accessibility contract {expected}"
+            );
+        }
+
+        for expected in [
+            "--ops-control-focus-ring",
+            ".feature-page :is(button:focus",
+            ".feature-page .data-table tbody tr:focus-visible td",
+            ".feature-page .data-table tbody tr[aria-selected=\"true\"] td",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing Asset focus style contract {expected}"
+            );
+        }
+
+        for required in [
+            "Asset accessibility checks",
+            "WCAG 2.2 AA",
+            "keyboard navigation",
+            "visible focus states",
+            "screen-reader usable",
+            "GET /api/auth/session",
+            "GET /api/assets",
+            "GET /api/assets/:id",
+            "GET /api/assets/export",
+            "POST /api/assets",
+            "POST /api/assets/import/validate",
+            "POST /api/assets/import",
+            "PATCH /api/assets/:id",
+            "POST /api/assets/:id/assignments",
+            "PUT /api/assets/:id/compliance",
+            "POST /api/assets/:id/documents",
+            "POST /api/assets/compliance/alerts/sync",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Asset accessibility route documentation {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_production_runbook_covers_failures_diagnosis_recovery_smoke_and_routes() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let sections = super::asset_production_runbook_sections();
+        let incident_keys = sections
+            .iter()
+            .map(|section| section.incident_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "asset_route_failures",
+            "assignment_conflicts",
+            "maintenance_hold_issues",
+            "compliance_hold_issues",
+            "import_failures",
+            "export_failures",
+            "telematics_failures",
+        ] {
+            assert!(
+                incident_keys.contains(&required),
+                "missing Asset production runbook incident {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing Asset production runbook source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Asset production runbook route doc token {required}"
+            );
+        }
+
+        assert!(
+            !super::asset_production_runbook_release_blocked(sections),
+            "complete Asset production runbook sections must not block release"
+        );
+
+        for section in sections {
+            assert!(!section.title.trim().is_empty());
+            assert!(!section.owner.trim().is_empty());
+            assert!(section.diagnosis_steps.len() >= 2);
+            assert!(section.rollback_or_forward_fix_steps.len() >= 2);
+            assert!(section.smoke_checks.len() >= 2);
+            assert!(!section.route_coverage.is_empty());
+            assert!(section.release_blocker);
+            for route in section.route_coverage {
+                assert!(
+                    route_docs.contains(route),
+                    "missing Asset runbook route documentation {route}"
+                );
+            }
+        }
+
+        let missing_owner = [super::AssetProductionRunbookSection {
+            incident_key: "missing_owner",
+            title: "Missing owner",
+            owner: "",
+            diagnosis_steps: &["diagnose", "compare"],
+            rollback_or_forward_fix_steps: &["forward fix", "preserve evidence"],
+            smoke_checks: &["smoke one", "smoke two"],
+            route_coverage: &["GET /api/assets"],
+            release_blocker: true,
+        }];
+        assert!(
+            super::asset_production_runbook_release_blocked(&missing_owner),
+            "missing runbook owner must block release"
+        );
+
+        for required in [
+            "Asset production runbook",
+            "Document asset route failures",
+            "assignment conflicts",
+            "maintenance hold issues",
+            "compliance hold issues",
+            "import failures",
+            "export failures",
+            "telematics failures",
+            "Diagnosis steps",
+            "Rollback or forward-fix steps",
+            "Smoke checks",
+            "authenticated session",
+            "company scope",
+            "correlation id",
+            "idempotency key",
+            "CSRF state",
+            "saber_tms.assets.metrics",
+            "search_audit_log",
+            "asset_audit_events",
+            "assets_assignment_conflicts_total",
+            "assets_maintenance_holds_total",
+            "assets_compliance_holds_total",
+            "assets_import_failures_total",
+            "assets_export_failures_total",
+            "assets_telematics_failures_total",
+            "permission-gated cost fields",
+            "precise-location redaction",
+            "no destructive Asset data change",
+            "Release is blocked",
+            "no STLoads publication",
+            "no IBM deployment",
+            "no build step",
+            "no git push",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Asset production runbook documentation {required}"
+            );
+        }
+
+        for route in [
+            "GET /api/auth/session",
+            "GET /api/assets",
+            "GET /api/assets/export",
+            "POST /api/assets",
+            "POST /api/assets/import/validate",
+            "POST /api/assets/import",
+            "GET /api/assets/:id",
+            "PATCH /api/assets/:id",
+            "GET /api/assets/:id/hierarchy",
+            "PUT /api/assets/:id/hierarchy",
+            "GET /api/assets/:id/yard",
+            "PUT /api/assets/:id/yard",
+            "GET /api/assets/:id/reservations",
+            "POST /api/assets/:id/reservations",
+            "PATCH /api/assets/:id/reservations/:reservation_id",
+            "GET /api/assets/:id/compatibility",
+            "PUT /api/assets/:id/compatibility",
+            "GET /api/assets/:id/risk-flags",
+            "GET /api/assets/:id/setup-completeness",
+            "GET /api/assets/:id/assignments",
+            "POST /api/assets/:id/assignments",
+            "PATCH /api/assets/:id/assignments/:assignment_id",
+            "GET /api/assets/:id/maintenance",
+            "POST /api/assets/:id/maintenance",
+            "PATCH /api/assets/:id/maintenance/:maintenance_id",
+            "PUT /api/assets/:id/maintenance-schedule",
+            "GET /api/assets/:id/maintenance-documents",
+            "PUT /api/assets/:id/maintenance-documents",
+            "GET /api/assets/:id/maintenance-hold",
+            "PUT /api/assets/:id/maintenance-hold",
+            "GET /api/assets/:id/compliance",
+            "PUT /api/assets/:id/compliance",
+            "GET /api/assets/:id/compliance-hold",
+            "PUT /api/assets/:id/compliance-hold",
+            "GET /api/assets/:id/dispatch-hold",
+            "PUT /api/assets/:id/dispatch-hold",
+            "GET /api/assets/:id/retirement",
+            "PUT /api/assets/:id/retirement",
+            "POST /api/assets/:id/retirement/restore",
+            "GET /api/assets/:id/inspections",
+            "POST /api/assets/:id/inspections",
+            "GET /api/assets/:id/out-of-service",
+            "PUT /api/assets/:id/out-of-service",
+            "GET /api/assets/:id/documents",
+            "POST /api/assets/:id/documents",
+            "GET /api/assets/:id/tracking-provider",
+            "PUT /api/assets/:id/tracking-provider",
+            "GET /api/assets/:id/telematics",
+            "GET /api/assets/:id/location-history",
+            "POST /api/assets/:id/location-history",
+            "GET /api/assets/:id/utilization",
+            "GET /api/assets/:id/costs",
+            "PUT /api/assets/:id/costs",
+            "GET /api/assets/:id/load-history",
+            "POST /api/assets/compliance/alerts/sync",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Asset production runbook route doc {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_post_deploy_smoke_covers_session_sections_permissions_docs_script_and_routes() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let smoke_docs = include_str!("../../../docs/assets-post-deploy-smoke.md");
+        let smoke_script = include_str!("../../../scripts/assets-post-deploy-smoke.ps1");
+        let checks = super::asset_post_deploy_smoke_checks();
+        let check_keys = checks
+            .iter()
+            .map(|check| check.check_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "authenticated_session",
+            "asset_list",
+            "asset_detail",
+            "assignments_section",
+            "maintenance_section",
+            "compliance_section",
+            "documents_section",
+            "telematics_section",
+            "permission_gated_cost_fields",
+            "permission_gated_precise_location",
+        ] {
+            assert!(
+                check_keys.contains(&required),
+                "missing Asset post-deploy smoke check {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing Asset post-deploy smoke source token {required}"
+            );
+            assert!(
+                route_docs.contains(required) || smoke_docs.contains(required),
+                "missing Asset post-deploy smoke docs token {required}"
+            );
+        }
+
+        assert!(
+            !super::asset_post_deploy_smoke_release_blocked(checks),
+            "complete Asset post-deploy smoke checks must not block release"
+        );
+
+        for check in checks {
+            assert!(!check.route.trim().is_empty());
+            assert!(!check.owner.trim().is_empty());
+            assert!(!check.expectation.trim().is_empty());
+            assert!(!check.evidence.trim().is_empty());
+            assert!(check.release_blocker);
+            assert!(
+                route_docs.contains(check.route) || smoke_docs.contains(check.route),
+                "missing Asset smoke route documentation {}",
+                check.route
+            );
+        }
+
+        let missing_route = [super::AssetPostDeploySmokeCheck {
+            check_key: "missing_route",
+            route: "",
+            owner: "qa owner",
+            expectation: "expectation",
+            evidence: "evidence",
+            release_blocker: true,
+        }];
+        assert!(
+            super::asset_post_deploy_smoke_release_blocked(&missing_route),
+            "missing smoke route must block release"
+        );
+
+        for required in [
+            "Asset post-deploy smoke is documented in `docs/assets-post-deploy-smoke.md`",
+            "scripts/assets-post-deploy-smoke.ps1",
+            "authenticated session, asset list, asset detail, assignments, maintenance, compliance, documents, telematics, permission-gated cost fields, permission-gated precise location fields, and credential references",
+            "Assets Post-Deploy Smoke",
+            "ASSETS_PUBLIC_BASE_URL",
+            "ASSETS_SMOKE_EMAIL",
+            "ASSETS_SMOKE_ASSET_ID",
+            "ASSETS_SMOKE_REDACTED_ROLE",
+            "ASSETS_SMOKE_COST_ROLE",
+            "ASSETS_SMOKE_PRECISE_LOCATION_ROLE",
+            "Assets post-deploy smoke contract passed.",
+            "release is blocked",
+            "no demo records",
+            "no placeholder records",
+            "redaction",
+        ] {
+            assert!(
+                route_docs.contains(required)
+                    || smoke_docs.contains(required)
+                    || smoke_script.contains(required),
+                "missing Asset post-deploy smoke artifact {required}"
+            );
+        }
+
+        for route in [
+            "/assets",
+            "/assets?selected_id={asset_id}",
+            "/assets/:asset_id/assignments",
+            "/assets/:asset_id/maintenance",
+            "/assets/:asset_id/compliance",
+            "/assets/:asset_id/documents",
+            "/assets/:asset_id/tracking-provider",
+            "/assets/:asset_id/telematics",
+            "/assets/:asset_id/location-history",
+            "/tracking?asset={unit_number}",
+            "/loads?asset={unit_number}",
+            "GET /api/auth/session",
+            "GET /api/assets",
+            "GET /api/assets/:id",
+            "GET /api/assets/:id/assignments",
+            "GET /api/assets/:id/maintenance",
+            "GET /api/assets/:id/maintenance-documents",
+            "GET /api/assets/:id/maintenance-hold",
+            "GET /api/assets/:id/inspections",
+            "GET /api/assets/:id/out-of-service",
+            "GET /api/assets/:id/compliance",
+            "GET /api/assets/:id/compliance-hold",
+            "GET /api/assets/:id/documents",
+            "GET /api/assets/:id/tracking-provider",
+            "GET /api/assets/:id/telematics",
+            "GET /api/assets/:id/location-history",
+            "GET /api/assets/:id/utilization",
+            "GET /api/assets/:id/costs",
+            "GET /api/assets/:id/load-history",
+        ] {
+            assert!(
+                route_docs.contains(route) && smoke_docs.contains(route),
+                "missing Asset post-deploy smoke route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_release_blocker_contract_covers_required_blockers_checklist_signoff_and_routes() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let checklist = include_str!("../../../docs/assets-release-blockers.md");
+        let blocker_script = include_str!("../../../scripts/assets-release-blockers-check.ps1");
+        let blockers = super::asset_release_blockers();
+        let blocker_keys = blockers
+            .iter()
+            .map(|blocker| blocker.blocker_key)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "failed_tests",
+            "missing_route_docs",
+            "broken_auth",
+            "tenant_isolation_failure",
+            "unsafe_migrations",
+            "demo_data",
+            "missing_audit",
+            "broken_permissions",
+            "broken_export_redaction",
+            "failed_assignment_validation",
+            "failed_smoke_checks",
+        ] {
+            assert!(
+                blocker_keys.contains(&required),
+                "missing Asset release blocker {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing Asset release blocker source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Asset release blocker route-doc token {required}"
+            );
+
+            let checklist_phrase = required.replace('_', " ");
+            assert!(
+                checklist
+                    .to_ascii_lowercase()
+                    .contains(&checklist_phrase.to_ascii_lowercase()),
+                "missing Asset release blocker checklist phrase {checklist_phrase}"
+            );
+        }
+
+        assert!(
+            !super::asset_release_blocked(blockers),
+            "complete Asset release blockers must not block release"
+        );
+
+        let missing_signoff = [super::AssetReleaseBlocker {
+            blocker_key: "missing_signoff",
+            owner: "qa owner",
+            blocked_when: "condition",
+            required_evidence: "evidence",
+            signoff_role: "",
+            route_coverage: &["GET /api/assets"],
+        }];
+        assert!(
+            super::asset_release_blocked(&missing_signoff),
+            "missing release blocker signoff role must block release"
+        );
+
+        for blocker in blockers {
+            assert!(!blocker.owner.trim().is_empty());
+            assert!(!blocker.blocked_when.trim().is_empty());
+            assert!(!blocker.required_evidence.trim().is_empty());
+            assert!(!blocker.signoff_role.trim().is_empty());
+            assert!(!blocker.route_coverage.is_empty());
+            for route in blocker.route_coverage {
+                assert!(
+                    route_docs.contains(route),
+                    "missing Asset release blocker route documentation {route}"
+                );
+            }
+        }
+
+        for required in [
+            "Asset release blockers are documented in `docs/assets-release-blockers.md`",
+            "scripts/assets-release-blockers-check.ps1",
+            "Assets Release Blockers",
+            "Document blockers in a production checklist",
+            "Require signoff before deploy",
+            "must stay current as asset tasks are completed",
+            "signoff before deploy",
+            "keep blockers current as asset tasks are completed",
+            "engineering owner",
+            "security owner",
+            "database owner",
+            "compliance owner",
+            "finance owner",
+            "dispatch owner",
+            "QA owner",
+            "scripts/assets-post-deploy-smoke.ps1",
+            "Assets release blockers contract passed.",
+        ] {
+            assert!(
+                route_docs.contains(required)
+                    || checklist.contains(required)
+                    || blocker_script.contains(required),
+                "missing Asset release blocker artifact {required}"
+            );
+        }
+
+        for route in [
+            "/assets",
+            "/assets?selected_id={asset_id}",
+            "/assets?mode=create",
+            "/assets?mode=import",
+            "/assets/:asset_id/assignments",
+            "/assets/:asset_id/maintenance",
+            "/assets/:asset_id/compliance",
+            "/assets/:asset_id/documents",
+            "/assets/:asset_id/tracking-provider",
+            "/assets/:asset_id/telematics",
+            "/assets/:asset_id/location-history",
+            "/assets/:asset_id/audit",
+            "/assets/:asset_id/setup-completeness",
+            "/tracking?asset={unit_number}",
+            "/loads?asset={unit_number}",
+            "GET /api/auth/session",
+            "GET /api/assets",
+            "GET /api/assets/export",
+            "POST /api/assets",
+            "POST /api/assets/import/validate",
+            "POST /api/assets/import",
+            "GET /api/assets/:id",
+            "PATCH /api/assets/:id",
+            "GET /api/assets/:id/hierarchy",
+            "PUT /api/assets/:id/hierarchy",
+            "GET /api/assets/:id/yard",
+            "PUT /api/assets/:id/yard",
+            "GET /api/assets/:id/reservations",
+            "POST /api/assets/:id/reservations",
+            "PATCH /api/assets/:id/reservations/:reservation_id",
+            "GET /api/assets/:id/compatibility",
+            "PUT /api/assets/:id/compatibility",
+            "GET /api/assets/:id/risk-flags",
+            "GET /api/assets/:id/setup-completeness",
+            "GET /api/assets/:id/duplicate-candidates",
+            "POST /api/assets/:id/duplicate-review",
+            "GET /api/assets/:id/assignments",
+            "POST /api/assets/:id/assignments",
+            "PATCH /api/assets/:id/assignments/:assignment_id",
+            "GET /api/assets/:id/maintenance",
+            "POST /api/assets/:id/maintenance",
+            "PATCH /api/assets/:id/maintenance/:maintenance_id",
+            "PUT /api/assets/:id/maintenance-schedule",
+            "GET /api/assets/:id/maintenance-documents",
+            "PUT /api/assets/:id/maintenance-documents",
+            "GET /api/assets/:id/maintenance-hold",
+            "PUT /api/assets/:id/maintenance-hold",
+            "GET /api/assets/:id/compliance",
+            "PUT /api/assets/:id/compliance",
+            "GET /api/assets/:id/compliance-hold",
+            "PUT /api/assets/:id/compliance-hold",
+            "GET /api/assets/:id/dispatch-hold",
+            "PUT /api/assets/:id/dispatch-hold",
+            "GET /api/assets/:id/retirement",
+            "PUT /api/assets/:id/retirement",
+            "POST /api/assets/:id/retirement/restore",
+            "GET /api/assets/:id/inspections",
+            "POST /api/assets/:id/inspections",
+            "GET /api/assets/:id/out-of-service",
+            "PUT /api/assets/:id/out-of-service",
+            "GET /api/assets/:id/documents",
+            "POST /api/assets/:id/documents",
+            "GET /api/assets/:id/tracking-provider",
+            "PUT /api/assets/:id/tracking-provider",
+            "GET /api/assets/:id/telematics",
+            "GET /api/assets/:id/location-history",
+            "POST /api/assets/:id/location-history",
+            "GET /api/assets/:id/utilization",
+            "GET /api/assets/:id/costs",
+            "PUT /api/assets/:id/costs",
+            "GET /api/assets/:id/load-history",
+            "POST /api/assets/compliance/alerts/sync",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Asset release blocker route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_route_documentation_contract_lists_every_route_and_required_doc_fields() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let route_guide = include_str!("../../../docs/assets-route-documentation.md");
+        let route_script = include_str!("../../../scripts/assets-route-documentation-check.ps1");
+        let backend = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+
+        for required in [
+            "Asset route documentation is documented in `docs/assets-route-documentation.md`",
+            "scripts/assets-route-documentation-check.ps1",
+            "request fields",
+            "response fields",
+            "permissions",
+            "stable errors",
+            "audit requirements",
+            "route dependencies",
+            "Update `apiroutes.md` whenever an Assets browser route or API route changes",
+            "Treat missing route docs as a production blocker",
+            "Assets route documentation contract passed.",
+        ] {
+            assert!(
+                route_docs.contains(required)
+                    || route_guide.contains(required)
+                    || route_script.contains(required),
+                "missing Asset route documentation artifact {required}"
+            );
+        }
+
+        for route in [
+            "/assets",
+            "/assets?selected_id={asset_id}",
+            "/assets?mode=create",
+            "/assets?mode=import",
+            "/assets?{filters}",
+            "/assets/:asset_id/assignments",
+            "/assets/:asset_id/maintenance",
+            "/assets/:asset_id/compliance",
+            "/assets/:asset_id/documents",
+            "/assets/:asset_id/tracking-provider",
+            "/assets/:asset_id/telematics",
+            "/assets/:asset_id/location-history",
+            "/assets/:asset_id/audit",
+            "/assets/:asset_id/setup-completeness",
+            "/tracking?asset={unit_number}",
+            "/loads?asset={unit_number}",
+            "GET /api/auth/session",
+            "GET /api/assets",
+            "GET /api/assets/export",
+            "POST /api/assets",
+            "POST /api/assets/import/validate",
+            "POST /api/assets/import",
+            "GET /api/assets/:id",
+            "PATCH /api/assets/:id",
+            "GET /api/assets/:id/hierarchy",
+            "PUT /api/assets/:id/hierarchy",
+            "GET /api/assets/:id/yard",
+            "PUT /api/assets/:id/yard",
+            "GET /api/assets/:id/reservations",
+            "POST /api/assets/:id/reservations",
+            "PATCH /api/assets/:id/reservations/:reservation_id",
+            "GET /api/assets/:id/compatibility",
+            "PUT /api/assets/:id/compatibility",
+            "GET /api/assets/:id/damage",
+            "POST /api/assets/:id/damage",
+            "PATCH /api/assets/:id/damage/:damage_id",
+            "GET /api/assets/:id/incidents",
+            "POST /api/assets/:id/incidents",
+            "PATCH /api/assets/:id/incidents/:incident_id",
+            "GET /api/assets/:id/fuel-energy",
+            "POST /api/assets/:id/fuel-energy",
+            "GET /api/assets/:id/reefer-controls",
+            "PUT /api/assets/:id/reefer-controls",
+            "GET /api/assets/:id/reefer-temperature-history",
+            "POST /api/assets/:id/reefer-temperature-history",
+            "GET /api/assets/:id/reefer-alarms",
+            "POST /api/assets/:id/reefer-alarms",
+            "PATCH /api/assets/:id/reefer-alarms/:alarm_id",
+            "GET /api/assets/:id/reefer-calibration",
+            "PUT /api/assets/:id/reefer-calibration",
+            "GET /api/assets/:id/tire-components",
+            "PUT /api/assets/:id/tire-components",
+            "GET /api/assets/:id/brake-components",
+            "PUT /api/assets/:id/brake-components",
+            "GET /api/assets/:id/risk-flags",
+            "GET /api/assets/:id/setup-completeness",
+            "GET /api/assets/:id/duplicate-candidates",
+            "POST /api/assets/:id/duplicate-review",
+            "GET /api/assets/:id/assignments",
+            "POST /api/assets/:id/assignments",
+            "PATCH /api/assets/:id/assignments/:assignment_id",
+            "GET /api/assets/:id/maintenance",
+            "POST /api/assets/:id/maintenance",
+            "PATCH /api/assets/:id/maintenance/:maintenance_id",
+            "PUT /api/assets/:id/maintenance-schedule",
+            "GET /api/assets/:id/maintenance-documents",
+            "PUT /api/assets/:id/maintenance-documents",
+            "GET /api/assets/:id/maintenance-hold",
+            "PUT /api/assets/:id/maintenance-hold",
+            "GET /api/assets/:id/compliance",
+            "PUT /api/assets/:id/compliance",
+            "GET /api/assets/:id/compliance-hold",
+            "PUT /api/assets/:id/compliance-hold",
+            "GET /api/assets/:id/dispatch-hold",
+            "PUT /api/assets/:id/dispatch-hold",
+            "GET /api/assets/:id/retirement",
+            "PUT /api/assets/:id/retirement",
+            "POST /api/assets/:id/retirement/restore",
+            "GET /api/assets/:id/inspections",
+            "POST /api/assets/:id/inspections",
+            "GET /api/assets/:id/out-of-service",
+            "PUT /api/assets/:id/out-of-service",
+            "GET /api/assets/:id/documents",
+            "POST /api/assets/:id/documents",
+            "GET /api/assets/:id/tracking-provider",
+            "PUT /api/assets/:id/tracking-provider",
+            "GET /api/assets/:id/telematics",
+            "GET /api/assets/:id/location-history",
+            "POST /api/assets/:id/location-history",
+            "GET /api/assets/:id/utilization",
+            "GET /api/assets/:id/costs",
+            "PUT /api/assets/:id/costs",
+            "GET /api/assets/:id/load-history",
+            "POST /api/assets/compliance/alerts/sync",
+        ] {
+            assert!(
+                route_docs.contains(route) && route_guide.contains(route),
+                "missing documented Asset route {route}"
+            );
+        }
+
+        for backend_fragment in [
+            ".route(\"/\", get(list_assets).post(create_asset))",
+            ".route(\"/export\", get(export_assets))",
+            ".route(\"/import\", post(import_assets))",
+            ".route(\"/import/validate\", post(validate_asset_import))",
+            "\"/compliance/alerts/sync\"",
+            ".route(\"/:id\", get(get_asset_detail).patch(update_asset))",
+            "\"/:id/hierarchy\"",
+            "\"/:id/yard\"",
+            "\"/:id/reservations\"",
+            "\"/:id/reservations/:reservation_id\"",
+            "\"/:id/compatibility\"",
+            "\"/:id/damage\"",
+            "\"/:id/damage/:damage_id\"",
+            "\"/:id/incidents\"",
+            "\"/:id/incidents/:incident_id\"",
+            "\"/:id/fuel-energy\"",
+            "\"/:id/reefer-controls\"",
+            "\"/:id/reefer-temperature-history\"",
+            "\"/:id/reefer-alarms\"",
+            "\"/:id/reefer-alarms/:alarm_id\"",
+            "\"/:id/reefer-calibration\"",
+            "\"/:id/maintenance\"",
+            "\"/:id/risk-flags\"",
+            "\"/:id/setup-completeness\"",
+            "\"/:id/duplicate-candidates\"",
+            "\"/:id/duplicate-review\"",
+            "\"/:id/maintenance/:maintenance_id\"",
+            "\"/:id/maintenance-schedule\"",
+            "\"/:id/maintenance-documents\"",
+            "\"/:id/maintenance-hold\"",
+            "\"/:id/compliance-hold\"",
+            "\"/:id/dispatch-hold\"",
+            "\"/:id/retirement\"",
+            "\"/:id/retirement/restore\"",
+            "\"/:id/inspections\"",
+            "\"/:id/out-of-service\"",
+            "\"/:id/documents\"",
+            "\"/:id/tracking-provider\"",
+            "\"/:id/telematics\"",
+            "\"/:id/location-history\"",
+            "\"/:id/utilization\"",
+            "\"/:id/costs\"",
+            "\"/:id/compliance\"",
+            "\"/:id/assignments\"",
+            "\"/:id/load-history\"",
+            "\"/:id/assignments/:assignment_id\"",
+        ] {
+            assert!(
+                backend.contains(backend_fragment),
+                "missing backend Asset route fragment {backend_fragment}"
+            );
+        }
+
+        for frontend_fragment in [
+            "\"/api/assets?limit=25\"",
+            "\"/assets?mode=create\"",
+            "\"/assets?selected_id={}\"",
+            "\"/api/assets/{}\"",
+            "\"/api/assets/{}/assignments\"",
+            "\"/api/assets/{}/maintenance\"",
+            "\"/api/assets/export?\"",
+            "\"/tracking?asset={}\"",
+            "\"/loads?asset={id}\"",
+            "\"/assets/{id}/setup-completeness\"",
+            "\"/assets/{id}/maintenance\"",
+            "\"/assets/{id}/compliance\"",
+            "\"/assets/{id}/assignments\"",
+            "\"/assets/{id}/audit\"",
+        ] {
+            assert!(
+                frontend.contains(frontend_fragment),
+                "missing frontend Asset route fragment {frontend_fragment}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_hierarchy_support_contract_covers_relationships_cycles_inspector_routes_and_audit() {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let hierarchy_docs = include_str!("../../../docs/assets-hierarchy-support.md");
+        let hierarchy_script = include_str!("../../../scripts/assets-hierarchy-support-check.ps1");
+        let migration = include_str!("../../migrations/0303_asset_hierarchy_support.sql");
+
+        for expected in [
+            "AssetHierarchyRelationshipRecord",
+            "AssetHierarchyResponse",
+            "AssetHierarchyUpdateRequest",
+            "asset_hierarchy_relationships",
+            "tractor_trailer",
+            "container_chassis",
+            "dolly",
+            "parent_child",
+            "prevent_asset_hierarchy_cycle",
+            "asset_hierarchy_cycle_guard",
+            "asset_hierarchy_would_create_cycle",
+            "validate_asset_hierarchy_update_request",
+            "asset_hierarchy_audit_event",
+            "asset_hierarchy_update",
+            "asset_hierarchy_audit_failed",
+            "GET /api/assets/:id/hierarchy",
+            "PUT /api/assets/:id/hierarchy",
+            "Hierarchy",
+            "Audit hierarchy changes",
+            "Assets hierarchy support contract passed.",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || hierarchy_docs.contains(expected)
+                    || hierarchy_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset hierarchy support contract term {expected}"
+            );
+        }
+
+        let asset_id = uuid::Uuid::from_u128(100);
+        let trailer_id = uuid::Uuid::from_u128(200);
+        let chassis_id = uuid::Uuid::from_u128(201);
+        let dolly_id = uuid::Uuid::from_u128(202);
+        let child_id = uuid::Uuid::from_u128(203);
+        let request = super::AssetHierarchyUpdateRequest {
+            relationships: vec![
+                super::AssetHierarchyRelationshipInput {
+                    related_asset_id: trailer_id.to_string(),
+                    relationship_type: "tractor_trailer".to_string(),
+                    relationship_label: Some("Primary trailer".to_string()),
+                    active: Some(true),
+                },
+                super::AssetHierarchyRelationshipInput {
+                    related_asset_id: chassis_id.to_string(),
+                    relationship_type: "container_chassis".to_string(),
+                    ..Default::default()
+                },
+                super::AssetHierarchyRelationshipInput {
+                    related_asset_id: dolly_id.to_string(),
+                    relationship_type: "dolly".to_string(),
+                    ..Default::default()
+                },
+                super::AssetHierarchyRelationshipInput {
+                    related_asset_id: child_id.to_string(),
+                    relationship_type: "parent_child".to_string(),
+                    ..Default::default()
+                },
+            ],
+            reason: Some("Pairing update".to_string()),
+        };
+        let normalized =
+            super::validate_asset_hierarchy_update_request(asset_id, &request).unwrap();
+        assert_eq!(normalized.len(), 4);
+
+        let self_request = super::AssetHierarchyUpdateRequest {
+            relationships: vec![super::AssetHierarchyRelationshipInput {
+                related_asset_id: asset_id.to_string(),
+                relationship_type: "tractor_trailer".to_string(),
+                ..Default::default()
+            }],
+            reason: None,
+        };
+        assert_eq!(
+            super::validate_asset_hierarchy_update_request(asset_id, &self_request),
+            Err("invalid_asset_hierarchy_self_relationship")
+        );
+
+        let invalid_type_request = super::AssetHierarchyUpdateRequest {
+            relationships: vec![super::AssetHierarchyRelationshipInput {
+                related_asset_id: trailer_id.to_string(),
+                relationship_type: "unsupported_pairing".to_string(),
+                ..Default::default()
+            }],
+            reason: None,
+        };
+        assert_eq!(
+            super::validate_asset_hierarchy_update_request(asset_id, &invalid_type_request),
+            Err("invalid_asset_hierarchy_relationship_type")
+        );
+
+        let duplicate_request = super::AssetHierarchyUpdateRequest {
+            relationships: vec![
+                super::AssetHierarchyRelationshipInput {
+                    related_asset_id: trailer_id.to_string(),
+                    relationship_type: "tractor_trailer".to_string(),
+                    ..Default::default()
+                },
+                super::AssetHierarchyRelationshipInput {
+                    related_asset_id: trailer_id.to_string(),
+                    relationship_type: "tractor_trailer".to_string(),
+                    ..Default::default()
+                },
+            ],
+            reason: None,
+        };
+        assert_eq!(
+            super::validate_asset_hierarchy_update_request(asset_id, &duplicate_request),
+            Err("duplicate_asset_hierarchy_relationship")
+        );
+
+        assert!(super::asset_hierarchy_would_create_cycle(
+            asset_id,
+            &normalized[..1],
+            &[(trailer_id, asset_id)]
+        ));
+        assert!(!super::asset_hierarchy_would_create_cycle(
+            asset_id,
+            &normalized[..1],
+            &[(chassis_id, child_id)]
+        ));
+        let hierarchy_event = crate::search::audit::SearchAuditEvent::new(
+            None,
+            None,
+            "assets",
+            serde_json::json!({}),
+            1,
+            1,
+        )
+        .with_operation("asset_hierarchy_update");
+        assert_eq!(super::asset_audit_event_type(&hierarchy_event), "hierarchy");
+    }
+
+    #[test]
+    fn asset_yard_management_contract_covers_state_availability_routes_and_audit() {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let yard_docs = include_str!("../../../docs/assets-yard-management.md");
+        let yard_script = include_str!("../../../scripts/assets-yard-management-check.ps1");
+        let migration = include_str!("../../migrations/0304_asset_yard_management.sql");
+
+        for expected in [
+            "AssetYardStateRecord",
+            "AssetYardStateResponse",
+            "AssetYardStateUpdateRequest",
+            "asset_yard_states",
+            "yard",
+            "parking_spot",
+            "checked_in_at",
+            "checked_out_at",
+            "move_status",
+            "yard_notes",
+            "asset_yard_move",
+            "asset_yard_state_audit_event",
+            "asset_yard_state_audit_failed",
+            "asset_yard_state_query_failed",
+            "asset_yard_state_update_failed",
+            "GET /api/assets/:id/yard",
+            "PUT /api/assets/:id/yard",
+            "GET /api/assets/:id/reservations",
+            "POST /api/assets/:id/reservations",
+            "PATCH /api/assets/:id/reservations/:reservation_id",
+            "GET /api/assets/:id/compatibility",
+            "PUT /api/assets/:id/compatibility",
+            "Yard",
+            "Audit yard moves",
+            "Assets yard management contract passed.",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || yard_docs.contains(expected)
+                    || yard_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset yard management contract term {expected}"
+            );
+        }
+
+        let request = super::AssetYardStateUpdateRequest {
+            yard: Some("Dallas Yard".to_string()),
+            parking_spot: Some("B-12".to_string()),
+            checked_in_at: Some("2026-06-08T12:00:00Z".to_string()),
+            move_status: Some("spotted".to_string()),
+            yard_notes: Some("Ready by west gate".to_string()),
+            reason: Some("Yard move".to_string()),
+            ..Default::default()
+        };
+        let normalized = super::validate_asset_yard_state_update_request(&request).unwrap();
+        assert_eq!(normalized.yard, "Dallas Yard");
+        assert_eq!(normalized.parking_spot.as_deref(), Some("B-12"));
+        assert_eq!(normalized.move_status, "spotted");
+
+        assert_eq!(
+            super::validate_asset_yard_state_update_request(&super::AssetYardStateUpdateRequest {
+                yard: None,
+                ..Default::default()
+            }),
+            Err("asset_yard_required")
+        );
+        assert_eq!(
+            super::validate_asset_yard_state_update_request(&super::AssetYardStateUpdateRequest {
+                yard: Some("Dallas Yard".to_string()),
+                move_status: Some("invalid".to_string()),
+                ..Default::default()
+            }),
+            Err("invalid_asset_yard_move_status")
+        );
+        assert_eq!(
+            super::validate_asset_yard_state_update_request(&super::AssetYardStateUpdateRequest {
+                yard: Some("Dallas Yard".to_string()),
+                checked_out_at: Some("2026-06-08T13:00:00Z".to_string()),
+                ..Default::default()
+            }),
+            Err("asset_yard_checkout_requires_checkin")
+        );
+        let yard_event = crate::search::audit::SearchAuditEvent::new(
+            None,
+            None,
+            "assets",
+            serde_json::json!({}),
+            1,
+            1,
+        )
+        .with_operation("asset_yard_move");
+        assert_eq!(super::asset_audit_event_type(&yard_event), "yard");
+    }
+
+    #[test]
+    fn asset_reservations_contract_covers_future_targets_conflicts_directory_inspector_and_audit() {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let reservation_docs = include_str!("../../../docs/assets-reservations.md");
+        let reservation_script = include_str!("../../../scripts/assets-reservations-check.ps1");
+        let migration = include_str!("../../migrations/0305_asset_reservations.sql");
+
+        for expected in [
+            "AssetReservationRecord",
+            "AssetReservationListResponse",
+            "AssetReservationMutationResponse",
+            "AssetReservationCreateRequest",
+            "AssetReservationUpdateRequest",
+            "asset_reservations",
+            "asset_reservation_conflict_exists",
+            "asset_reservation_audit_event",
+            "asset_reservation_created",
+            "asset_reservation_updated",
+            "asset_reservation_conflict",
+            "asset_reservation_audit_failed",
+            "active_reservation_count",
+            "next_reservation_start",
+            "reservation_state",
+            "GET /api/assets/:id/reservations",
+            "POST /api/assets/:id/reservations",
+            "PATCH /api/assets/:id/reservations/:reservation_id",
+            "Reservations",
+            "Audit reservation lifecycle",
+            "Assets reservations contract passed.",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || reservation_docs.contains(expected)
+                    || reservation_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset reservations contract term {expected}"
+            );
+        }
+
+        let request = super::AssetReservationCreateRequest {
+            reserved_for_type: "load".to_string(),
+            reserved_for_id: Some("LD-88".to_string()),
+            reserved_for_label: Some("Load LD-88".to_string()),
+            starts_at: "2026-06-10T12:00:00Z".to_string(),
+            ends_at: "2026-06-11T12:00:00Z".to_string(),
+            reason: Some("Future load".to_string()),
+            ..Default::default()
+        };
+        let normalized = super::validate_asset_reservation_create_request(&request).unwrap();
+        assert_eq!(normalized.reserved_for_type, "load");
+        assert_eq!(normalized.status, "active");
+        assert!(super::asset_reservation_blocks_availability(
+            &normalized.status
+        ));
+
+        assert_eq!(
+            super::validate_asset_reservation_create_request(
+                &super::AssetReservationCreateRequest {
+                    reserved_for_type: "unsupported".to_string(),
+                    starts_at: "2026-06-10T12:00:00Z".to_string(),
+                    ends_at: "2026-06-11T12:00:00Z".to_string(),
+                    ..Default::default()
+                }
+            ),
+            Err("invalid_asset_reservation_target_type")
+        );
+        assert_eq!(
+            super::validate_asset_reservation_create_request(
+                &super::AssetReservationCreateRequest {
+                    reserved_for_type: "maintenance".to_string(),
+                    starts_at: "2026-06-11T12:00:00Z".to_string(),
+                    ends_at: "2026-06-10T12:00:00Z".to_string(),
+                    ..Default::default()
+                }
+            ),
+            Err("asset_reservation_end_before_start")
+        );
+
+        let before = super::AssetReservationRecord {
+            id: uuid::Uuid::from_u128(77).to_string(),
+            asset_id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRK-100".to_string(),
+            reserved_for_type: "load".to_string(),
+            reserved_for_id: Some("LD-88".to_string()),
+            reserved_for_label: Some("Load LD-88".to_string()),
+            starts_at: "2026-06-10T12:00:00Z".to_string(),
+            ends_at: "2026-06-11T12:00:00Z".to_string(),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let update = super::AssetReservationUpdateRequest {
+            status: Some("cancelled".to_string()),
+            reason: Some("Released".to_string()),
+            ..Default::default()
+        };
+        let normalized_update =
+            super::validate_asset_reservation_update_request(&update, &before).unwrap();
+        assert_eq!(normalized_update.status, "cancelled");
+        assert!(!super::asset_reservation_blocks_availability(
+            &normalized_update.status
+        ));
+        let reservation_event = crate::search::audit::SearchAuditEvent::new(
+            None,
+            None,
+            "assets",
+            serde_json::json!({}),
+            1,
+            1,
+        )
+        .with_operation("asset_reservation_created");
+        assert_eq!(
+            super::asset_audit_event_type(&reservation_event),
+            "reservation"
+        );
+    }
+
+    #[test]
+    fn asset_compatibility_rules_contract_covers_requirements_assignment_blockers_overrides_and_audit(
+    ) {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let compatibility_docs = include_str!("../../../docs/assets-compatibility-rules.md");
+        let compatibility_script =
+            include_str!("../../../scripts/assets-compatibility-rules-check.ps1");
+        let migration = include_str!("../../migrations/0306_asset_compatibility_rules.sql");
+
+        for expected in [
+            "AssetCompatibilityRuleRecord",
+            "AssetCompatibilityRulesResponse",
+            "AssetCompatibilityRulesUpdateRequest",
+            "asset_compatibility_rules",
+            "asset_compatibility_decision",
+            "validate_asset_compatibility_rules_update_request",
+            "validate_asset_load_compatibility",
+            "asset_compatibility_rules_audit_event",
+            "asset_compatibility_rules_update",
+            "asset_compatibility_audit_failed",
+            "GET /api/assets/:id/compatibility",
+            "PUT /api/assets/:id/compatibility",
+            "customer, commodity, lane, equipment, carrier, compliance, capability, and temperature requirements",
+            "permissioned override with reason",
+            "assignment blockers",
+            "Compatibility",
+            "Assets compatibility rules contract passed.",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || compatibility_docs.contains(expected)
+                    || compatibility_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset compatibility contract term {expected}"
+            );
+        }
+
+        assert_eq!(
+            super::validate_asset_compatibility_rules_update_request(
+                &super::AssetCompatibilityRulesUpdateRequest {
+                    temperature_min_f: Some(45),
+                    temperature_max_f: Some(10),
+                    ..Default::default()
+                }
+            ),
+            Err("invalid_asset_compatibility_temperature_range")
+        );
+
+        let asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRL-100".to_string(),
+            equipment_type: Some("reefer".to_string()),
+            equipment_class: Some("reefer".to_string()),
+            capabilities: Some("reefer hazmat food_grade temperature_controlled".to_string()),
+            operational_capabilities: Some("trailer temperature_controlled".to_string()),
+            assigned_carrier: Some("preferred carrier".to_string()),
+            compliance_hold: Some(false),
+            temperature_min_f: Some(-20),
+            temperature_max_f: Some(45),
+            reefer_capable: Some(true),
+            hazmat_capable: Some(true),
+            temperature_controlled: Some(true),
+            ..Default::default()
+        };
+        let rule = super::AssetCompatibilityRuleRecord {
+            equipment_requirements: Some("reefer".to_string()),
+            carrier_requirements: Some("preferred carrier".to_string()),
+            capability_requirements: Some("temperature_controlled".to_string()),
+            temperature_min_f: Some(-10),
+            temperature_max_f: Some(40),
+            override_allowed: true,
+            override_requires_reason: true,
+            ..Default::default()
+        };
+        let decision = super::asset_compatibility_decision(&asset, Some(&rule), None);
+        assert!(decision.compatible);
+        assert!(decision.override_allowed);
+        assert!(decision.override_requires_reason);
+
+        let blocked_rule = super::AssetCompatibilityRuleRecord {
+            equipment_requirements: Some("flatbed".to_string()),
+            temperature_min_f: Some(-30),
+            temperature_max_f: Some(50),
+            override_allowed: true,
+            override_requires_reason: true,
+            ..Default::default()
+        };
+        let blocked = super::asset_compatibility_decision(&asset, Some(&blocked_rule), None);
+        assert!(!blocked.compatible);
+        assert!(blocked
+            .blockers
+            .contains(&"asset_equipment_requirement_blocked".to_string()));
+        assert!(blocked
+            .blockers
+            .contains(&"asset_temperature_range_insufficient".to_string()));
+
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.update".to_string()],
+        };
+        let event = super::asset_compatibility_rules_audit_event(
+            &actor,
+            "Saber",
+            &asset,
+            &asset,
+            None,
+            Some(&rule),
+            Some("Policy review"),
+            Some("corr-1"),
+        );
+        assert_eq!(event.operation, "asset_compatibility_rules_update");
+        assert_eq!(super::asset_audit_event_type(&event), "compatibility");
+    }
+
+    #[test]
+    fn asset_damage_workflow_contract_covers_reports_links_dispatch_hold_inspector_routes_and_audit(
+    ) {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let damage_docs = include_str!("../../../docs/assets-damage-workflow.md");
+        let damage_script = include_str!("../../../scripts/assets-damage-workflow-check.ps1");
+        let migration = include_str!("../../migrations/0307_asset_damage_reports.sql");
+
+        for expected in [
+            "AssetDamageReportRecord",
+            "AssetDamageListResponse",
+            "AssetDamageMutationResponse",
+            "AssetDamageCreateRequest",
+            "AssetDamageUpdateRequest",
+            "asset_damage_reports",
+            "validate_asset_damage_create_request",
+            "validate_asset_damage_update_request",
+            "asset_damage_blocks_dispatch",
+            "apply_asset_damage_dispatch_hold",
+            "asset_damage_report_audit_event",
+            "asset_damage_report_created",
+            "asset_damage_report_updated",
+            "asset_damage_audit_failed",
+            "GET /api/assets/:id/damage",
+            "POST /api/assets/:id/damage",
+            "PATCH /api/assets/:id/damage/:damage_id",
+            "severity, location on asset, photos, reporter, reported date, owner, repair requirement, maintenance linkage, claim linkage, document linkage, and dispatch-blocking state",
+            "dispatch hold",
+            "Audit damage updates",
+            "Damage",
+            "Assets damage workflow contract passed.",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || damage_docs.contains(expected)
+                    || damage_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset damage workflow contract term {expected}"
+            );
+        }
+
+        let maintenance_id = uuid::Uuid::from_u128(77).to_string();
+        let create = super::AssetDamageCreateRequest {
+            severity: "Major".to_string(),
+            damage_location: "left side panel".to_string(),
+            description: Some("Forklift scrape".to_string()),
+            photo_refs: Some("photo-1,photo-2".to_string()),
+            reporter: "Dock lead".to_string(),
+            reported_at: "2026-06-07T12:00:00Z".to_string(),
+            owner: Some("Maintenance".to_string()),
+            repair_required: Some(true),
+            maintenance_issue_id: Some(maintenance_id.clone()),
+            claim_id: Some("CLM-44".to_string()),
+            document_ids: Some("doc-1,doc-2".to_string()),
+            status: Some("claim pending".to_string()),
+            dispatch_blocking: Some(true),
+            ..Default::default()
+        };
+        let normalized = super::validate_asset_damage_create_request(&create).unwrap();
+        assert_eq!(normalized.severity, "major");
+        assert_eq!(normalized.status, "claim_pending");
+        assert!(normalized.repair_required);
+        assert!(super::asset_damage_blocks_dispatch(&normalized));
+
+        assert_eq!(
+            super::validate_asset_damage_create_request(&super::AssetDamageCreateRequest {
+                severity: "major".to_string(),
+                damage_location: "left side panel".to_string(),
+                reporter: "Dock lead".to_string(),
+                reported_at: "2026-06-07T12:00:00Z".to_string(),
+                repair_required: Some(true),
+                ..Default::default()
+            }),
+            Err("asset_damage_repair_requires_maintenance_link")
+        );
+        assert_eq!(
+            super::validate_asset_damage_create_request(&super::AssetDamageCreateRequest {
+                severity: "major".to_string(),
+                damage_location: "left side panel".to_string(),
+                reporter: "Dock lead".to_string(),
+                reported_at: "not-a-date".to_string(),
+                ..Default::default()
+            }),
+            Err("invalid_asset_damage_reported_at")
+        );
+
+        let before_asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRL-100".to_string(),
+            dispatch_hold: Some(false),
+            available_now: Some(true),
+            ..Default::default()
+        };
+        let after_asset = super::AssetRecord {
+            dispatch_hold: Some(true),
+            available_now: Some(false),
+            ..before_asset.clone()
+        };
+        let damage = super::AssetDamageReportRecord {
+            id: uuid::Uuid::from_u128(88).to_string(),
+            asset_id: before_asset.id.clone(),
+            unit_number: before_asset.unit_number.clone(),
+            severity: "major".to_string(),
+            damage_location: "left side panel".to_string(),
+            reporter: "Dock lead".to_string(),
+            reported_at: "2026-06-07T12:00:00Z".to_string(),
+            repair_required: true,
+            maintenance_issue_id: Some(maintenance_id),
+            claim_id: Some("CLM-44".to_string()),
+            document_ids: Some("doc-1,doc-2".to_string()),
+            status: "claim_pending".to_string(),
+            dispatch_blocking: true,
+            active: true,
+            ..Default::default()
+        };
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.update".to_string()],
+        };
+        let event = super::asset_damage_report_audit_event(
+            &actor,
+            "Saber",
+            &before_asset,
+            &after_asset,
+            None,
+            Some(&damage),
+            "asset_damage_report_created",
+            Some("Damage blocks dispatch"),
+            Some("corr-1"),
+        );
+        assert_eq!(event.operation, "asset_damage_report_created");
+        assert_eq!(super::asset_audit_event_type(&event), "damage");
+        assert_eq!(
+            event.filters["dispatch_hold_after"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn asset_incident_workflow_contract_covers_accident_details_sensitive_gate_documents_routes_and_audit(
+    ) {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let incident_docs = include_str!("../../../docs/assets-incident-workflow.md");
+        let incident_script = include_str!("../../../scripts/assets-incident-workflow-check.ps1");
+        let migration = include_str!("../../migrations/0308_asset_incidents.sql");
+
+        for expected in [
+            "AssetIncidentRecord",
+            "AssetIncidentListResponse",
+            "AssetIncidentMutationResponse",
+            "AssetIncidentCreateRequest",
+            "AssetIncidentUpdateRequest",
+            "asset_incidents",
+            "validate_asset_incident_create_request",
+            "validate_asset_incident_update_request",
+            "asset_can_view_sensitive_incidents",
+            "asset_incident_audit_event",
+            "asset_incident_created",
+            "asset_incident_updated",
+            "asset_incident_audit_failed",
+            "GET /api/assets/:id/incidents",
+            "POST /api/assets/:id/incidents",
+            "PATCH /api/assets/:id/incidents/:incident_id",
+            "accident date, location, driver, load, police report, severity, injuries, tow state, claim linkage, and resolution",
+            "permission-gate sensitive incident details",
+            "Audit incident updates",
+            "Incidents",
+            "Assets incident workflow contract passed.",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || incident_docs.contains(expected)
+                    || incident_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset incident workflow contract term {expected}"
+            );
+        }
+
+        let create = super::AssetIncidentCreateRequest {
+            incident_type: Some("Accident".to_string()),
+            accident_date: "2026-06-08T12:00:00Z".to_string(),
+            location: "I-35 Dallas".to_string(),
+            driver: Some("Driver A".to_string()),
+            load_id: Some("LD-99".to_string()),
+            police_report_number: Some("PR-100".to_string()),
+            severity: "Critical".to_string(),
+            injuries: Some("reported".to_string()),
+            tow_state: Some("Towed".to_string()),
+            claim_id: Some("CLM-55".to_string()),
+            resolution: Some("Under review".to_string()),
+            document_ids: Some("doc-incident-1".to_string()),
+            status: Some("claim pending".to_string()),
+            ..Default::default()
+        };
+        let normalized = super::validate_asset_incident_create_request(&create).unwrap();
+        assert_eq!(normalized.incident_type, "accident");
+        assert_eq!(normalized.severity, "critical");
+        assert_eq!(normalized.tow_state, "towed");
+        assert_eq!(normalized.status, "claim_pending");
+        assert_eq!(normalized.claim_id.as_deref(), Some("CLM-55"));
+        assert!(super::asset_incident_request_has_sensitive_fields(&create));
+
+        assert_eq!(
+            super::validate_asset_incident_create_request(&super::AssetIncidentCreateRequest {
+                accident_date: "2026-06-08T12:00:00Z".to_string(),
+                location: "I-35 Dallas".to_string(),
+                severity: "critical".to_string(),
+                status: Some("claim_pending".to_string()),
+                ..Default::default()
+            }),
+            Err("asset_incident_claim_required")
+        );
+        assert_eq!(
+            super::validate_asset_incident_create_request(&super::AssetIncidentCreateRequest {
+                accident_date: "not-a-date".to_string(),
+                location: "I-35 Dallas".to_string(),
+                severity: "critical".to_string(),
+                ..Default::default()
+            }),
+            Err("invalid_asset_incident_accident_date")
+        );
+
+        let restricted_actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.read".to_string()],
+        };
+        let sensitive_actor = crate::api::auth::AuthUser {
+            permissions: vec!["assets.incidents.sensitive".to_string()],
+            ..restricted_actor.clone()
+        };
+        let incident = super::AssetIncidentRecord {
+            id: uuid::Uuid::from_u128(55).to_string(),
+            asset_id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRK-100".to_string(),
+            incident_type: "accident".to_string(),
+            accident_date: "2026-06-08T12:00:00Z".to_string(),
+            location: "I-35 Dallas".to_string(),
+            driver: Some("Driver A".to_string()),
+            load_id: Some("LD-99".to_string()),
+            police_report_number: Some("PR-100".to_string()),
+            severity: "critical".to_string(),
+            injuries: Some("reported".to_string()),
+            tow_state: "towed".to_string(),
+            claim_id: Some("CLM-55".to_string()),
+            resolution: Some("Under review".to_string()),
+            document_ids: Some("doc-incident-1".to_string()),
+            status: "claim_pending".to_string(),
+            active: true,
+            ..Default::default()
+        };
+        let redacted = super::redact_asset_incident_record(incident.clone(), &restricted_actor);
+        assert_eq!(redacted.police_report_number, None);
+        assert_eq!(redacted.injuries, None);
+        assert!(redacted.sensitive_restricted);
+
+        let visible = super::redact_asset_incident_record(incident.clone(), &sensitive_actor);
+        assert_eq!(visible.police_report_number.as_deref(), Some("PR-100"));
+        assert_eq!(visible.injuries.as_deref(), Some("reported"));
+        assert!(!visible.sensitive_restricted);
+
+        let asset = super::AssetRecord {
+            id: incident.asset_id.clone(),
+            unit_number: incident.unit_number.clone(),
+            available_now: Some(true),
+            ..Default::default()
+        };
+        let event = super::asset_incident_audit_event(
+            &sensitive_actor,
+            "Saber",
+            &asset,
+            &asset,
+            None,
+            Some(&visible),
+            "asset_incident_created",
+            Some("Incident reported"),
+            Some("corr-incident"),
+        );
+        assert_eq!(event.operation, "asset_incident_created");
+        assert_eq!(super::asset_audit_event_type(&event), "incident");
+        assert_eq!(
+            event.filters["sensitive_values_redacted"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn asset_fuel_energy_tracking_contract_covers_levels_purchases_charges_cost_gates_links_efficiency_and_routes(
+    ) {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let fuel_docs = include_str!("../../../docs/assets-fuel-energy-tracking.md");
+        let fuel_script = include_str!("../../../scripts/assets-fuel-energy-tracking-check.ps1");
+        let migration = include_str!("../../migrations/0309_asset_fuel_energy_events.sql");
+
+        for expected in [
+            "AssetFuelEnergyEventRecord",
+            "AssetFuelEnergySummary",
+            "AssetFuelEnergyResponse",
+            "AssetFuelEnergyMutationResponse",
+            "AssetFuelEnergyEventCreateRequest",
+            "asset_fuel_energy_events",
+            "validate_asset_fuel_energy_event_create_request",
+            "asset_can_view_fuel_energy_costs",
+            "asset_fuel_efficiency_mpg",
+            "asset_energy_efficiency_miles_per_kwh",
+            "asset_fuel_energy_audit_event",
+            "asset_fuel_energy_event_created",
+            "asset_fuel_energy_audit_failed",
+            "GET /api/assets/:id/fuel-energy",
+            "POST /api/assets/:id/fuel-energy",
+            "fuel level, fuel purchases, fuel card reference, energy charge events, cost when permissioned, and fuel efficiency",
+            "assets, drivers, loads, and invoices",
+            "permission-gate cost fields",
+            "Fuel/Energy",
+            "Assets fuel and energy tracking contract passed.",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || fuel_docs.contains(expected)
+                    || fuel_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset fuel and energy tracking contract term {expected}"
+            );
+        }
+
+        let create = super::AssetFuelEnergyEventCreateRequest {
+            event_type: Some("fuel purchase".to_string()),
+            occurred_at: Some("2026-06-08T13:00:00Z".to_string()),
+            fuel_level_percent: Some(68.456),
+            gallons: Some(50.0),
+            odometer_miles: Some(120050),
+            driver_id: Some("driver-1".to_string()),
+            driver_name: Some("Driver A".to_string()),
+            load_id: Some("LD-99".to_string()),
+            invoice_id: Some("INV-9".to_string()),
+            fuel_card_reference: Some("CARD-1234".to_string()),
+            cost_amount: Some(225.75),
+            source: Some("fuel card".to_string()),
+            reason: Some("Receipt import".to_string()),
+            ..Default::default()
+        };
+        let normalized = super::validate_asset_fuel_energy_event_create_request(&create).unwrap();
+        assert_eq!(normalized.event_type, "fuel_purchase");
+        assert_eq!(normalized.fuel_level_percent, Some(68.46));
+        assert_eq!(normalized.gallons, Some(50.0));
+        assert_eq!(normalized.source, "fuel_card");
+
+        assert_eq!(
+            super::validate_asset_fuel_energy_event_create_request(
+                &super::AssetFuelEnergyEventCreateRequest {
+                    event_type: Some("fuel_purchase".to_string()),
+                    occurred_at: Some("2026-06-08T13:00:00Z".to_string()),
+                    reason: Some("missing gallons".to_string()),
+                    ..Default::default()
+                }
+            ),
+            Err("asset_fuel_gallons_required")
+        );
+        assert_eq!(
+            super::validate_asset_fuel_energy_event_create_request(
+                &super::AssetFuelEnergyEventCreateRequest {
+                    event_type: Some("energy_charge".to_string()),
+                    occurred_at: Some("bad-date".to_string()),
+                    kwh: Some(120.0),
+                    reason: Some("bad date".to_string()),
+                    ..Default::default()
+                }
+            ),
+            Err("asset_fuel_energy_occurred_at_invalid")
+        );
+
+        let records = vec![
+            super::AssetFuelEnergyEventRecord {
+                id: uuid::Uuid::from_u128(1),
+                asset_id: uuid::Uuid::from_u128(100),
+                unit_number: "TRK-100".to_string(),
+                event_type: "fuel_purchase".to_string(),
+                occurred_at: "2026-06-08T13:00:00Z".to_string(),
+                fuel_level_percent: Some(68.5),
+                gallons: Some(50.0),
+                odometer_miles: Some(120050),
+                driver_id: Some("driver-1".to_string()),
+                driver_name: Some("Driver A".to_string()),
+                load_id: Some("LD-99".to_string()),
+                invoice_id: Some("INV-9".to_string()),
+                fuel_card_reference: Some("CARD-1234".to_string()),
+                cost_amount: Some(225.75),
+                currency: "USD".to_string(),
+                source: "fuel_card".to_string(),
+                ..Default::default()
+            },
+            super::AssetFuelEnergyEventRecord {
+                id: uuid::Uuid::from_u128(2),
+                asset_id: uuid::Uuid::from_u128(100),
+                unit_number: "TRK-100".to_string(),
+                event_type: "energy_charge".to_string(),
+                occurred_at: "2026-06-08T12:00:00Z".to_string(),
+                kwh: Some(120.0),
+                odometer_miles: Some(119730),
+                currency: "USD".to_string(),
+                source: "manual".to_string(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(super::asset_fuel_energy_miles_delta(&records), Some(320.0));
+        assert_eq!(
+            super::asset_fuel_efficiency_mpg(Some(320.0), 50.0),
+            Some(6.4)
+        );
+        assert_eq!(
+            super::asset_energy_efficiency_miles_per_kwh(Some(320.0), 120.0),
+            Some(2.67)
+        );
+
+        let restricted_actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.read".to_string()],
+        };
+        let cost_actor = crate::api::auth::AuthUser {
+            permissions: vec!["assets.fuel.cost".to_string()],
+            ..restricted_actor.clone()
+        };
+        let restricted = super::asset_fuel_energy_response(
+            uuid::Uuid::from_u128(100),
+            "TRK-100".to_string(),
+            records.clone(),
+            &restricted_actor,
+        );
+        assert!(restricted.summary.costs_restricted);
+        assert_eq!(restricted.summary.total_cost_amount, None);
+        assert!(restricted.events.iter().any(|event| event.costs_restricted));
+
+        let visible = super::asset_fuel_energy_response(
+            uuid::Uuid::from_u128(100),
+            "TRK-100".to_string(),
+            records.clone(),
+            &cost_actor,
+        );
+        assert_eq!(visible.summary.total_cost_amount, Some(225.75));
+        assert!(visible
+            .events
+            .iter()
+            .any(|event| event.cost_amount == Some(225.75)));
+
+        let asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRK-100".to_string(),
+            ..Default::default()
+        };
+        let event = super::asset_fuel_energy_audit_event(
+            &cost_actor,
+            "Saber",
+            &asset,
+            &asset,
+            &records[0],
+            &normalized,
+            Some("corr-fuel"),
+        );
+        assert_eq!(event.operation, "asset_fuel_energy_event_created");
+        assert_eq!(super::asset_audit_event_type(&event), "fuel_energy");
+        assert_eq!(
+            event.filters["event"]["cost_values"],
+            serde_json::json!("cost_values_redacted")
+        );
+    }
+
+    #[test]
+    fn asset_reefer_controls_contract_covers_state_command_gate_failures_routes_and_audit() {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let reefer_docs = include_str!("../../../docs/assets-reefer-controls.md");
+        let reefer_script = include_str!("../../../scripts/assets-reefer-controls-check.ps1");
+        let migration = include_str!("../../migrations/0310_asset_reefer_controls.sql");
+
+        for expected in [
+            "AssetReeferControlRecord",
+            "AssetReeferControlView",
+            "AssetReeferControlsResponse",
+            "AssetReeferControlsMutationResponse",
+            "AssetReeferControlsUpdateRequest",
+            "asset_reefer_controls",
+            "validate_asset_reefer_controls_update_request",
+            "asset_can_use_reefer_remote_commands",
+            "asset_reefer_controls_audit_event",
+            "asset_reefer_controls_updated",
+            "asset_reefer_controls_audit_failed",
+            "GET /api/assets/:id/reefer-controls",
+            "PUT /api/assets/:id/reefer-controls",
+            "reefer setpoint, operating mode, fuel state, alarm state, temperature range, and command availability",
+            "Permission-gate remote commands",
+            "Surface command failures without exposing provider secrets",
+            "Reefer Controls",
+            "Assets reefer controls contract passed.",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || reefer_docs.contains(expected)
+                    || reefer_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset reefer controls contract term {expected}"
+            );
+        }
+
+        let request = super::AssetReeferControlsUpdateRequest {
+            setpoint_f: Some(34.456),
+            operating_mode: Some("cycle sentry".to_string()),
+            fuel_state: Some("normal".to_string()),
+            alarm_state: Some("warning".to_string()),
+            temperature_min_f: Some(32.0),
+            temperature_max_f: Some(38.0),
+            command_available: Some(true),
+            remote_commands_enabled: Some(true),
+            provider_key: Some("thermo-king".to_string()),
+            command: Some("setpoint_update".to_string()),
+            command_status: Some("failed".to_string()),
+            command_error_code: Some("provider_timeout".to_string()),
+            reason: Some("Customer setpoint change".to_string()),
+        };
+        let normalized = super::validate_asset_reefer_controls_update_request(&request, None)
+            .expect("reefer controls update should normalize");
+        assert_eq!(normalized.setpoint_f, Some(34.46));
+        assert_eq!(normalized.operating_mode, "cycle_sentry");
+        assert_eq!(normalized.command_status.as_deref(), Some("failed"));
+
+        assert_eq!(
+            super::validate_asset_reefer_controls_update_request(
+                &super::AssetReeferControlsUpdateRequest {
+                    temperature_min_f: Some(40.0),
+                    temperature_max_f: Some(32.0),
+                    reason: Some("bad range".to_string()),
+                    ..Default::default()
+                },
+                None
+            ),
+            Err("asset_reefer_temperature_range_invalid")
+        );
+        assert_eq!(
+            super::validate_asset_reefer_controls_update_request(
+                &super::AssetReeferControlsUpdateRequest {
+                    command: Some("setpoint_update".to_string()),
+                    reason: Some("missing command status".to_string()),
+                    ..Default::default()
+                },
+                None
+            ),
+            Err("asset_reefer_command_status_required")
+        );
+
+        let restricted_actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.read".to_string()],
+        };
+        let command_actor = crate::api::auth::AuthUser {
+            permissions: vec!["assets.reefer.command".to_string()],
+            ..restricted_actor.clone()
+        };
+        let record = super::AssetReeferControlRecord {
+            id: uuid::Uuid::from_u128(10),
+            asset_id: uuid::Uuid::from_u128(100),
+            unit_number: "TRL-100".to_string(),
+            setpoint_f: Some(34.0),
+            operating_mode: "cycle_sentry".to_string(),
+            fuel_state: "normal".to_string(),
+            alarm_state: "warning".to_string(),
+            temperature_min_f: Some(32.0),
+            temperature_max_f: Some(38.0),
+            command_available: true,
+            remote_commands_enabled: true,
+            provider_key: Some("thermo-king".to_string()),
+            last_command: Some("setpoint_update".to_string()),
+            last_command_status: Some("failed".to_string()),
+            last_command_error_code: Some("provider_timeout".to_string()),
+            last_command_at: Some("2026-06-08T14:00:00Z".to_string()),
+            updated_by: Some("ops@example.com".to_string()),
+            updated_at: Some("2026-06-08T14:00:00Z".to_string()),
+        };
+        let restricted = super::asset_reefer_control_view(record.clone(), &restricted_actor);
+        assert!(restricted.remote_commands_restricted);
+        assert!(!restricted.command_available);
+        assert!(!restricted.remote_commands_enabled);
+        assert_eq!(restricted.last_command, None);
+        assert_eq!(
+            restricted.last_command_error_code.as_deref(),
+            Some("provider_timeout")
+        );
+
+        let visible = super::asset_reefer_control_view(record.clone(), &command_actor);
+        assert!(visible.command_available);
+        assert!(visible.remote_commands_enabled);
+        assert_eq!(visible.last_command.as_deref(), Some("setpoint_update"));
+
+        let asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRL-100".to_string(),
+            ..Default::default()
+        };
+        let event = super::asset_reefer_controls_audit_event(
+            &command_actor,
+            "Saber",
+            &asset,
+            &asset,
+            None,
+            &record,
+            &normalized,
+            Some("corr-reefer"),
+        );
+        assert_eq!(event.operation, "asset_reefer_controls_updated");
+        assert_eq!(super::asset_audit_event_type(&event), "reefer_controls");
+        assert_eq!(
+            event.filters["command_failure_surface"],
+            serde_json::json!("provider_timeout")
+        );
+        assert_eq!(
+            event.filters["provider_values_redacted"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn asset_reefer_temperature_history_contract_covers_readings_exception_links_routes_and_labels()
+    {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let temperature_docs = include_str!("../../../docs/assets-reefer-temperature-history.md");
+        let temperature_script =
+            include_str!("../../../scripts/assets-reefer-temperature-history-check.ps1");
+        let migration = include_str!("../../migrations/0311_asset_reefer_temperature_history.sql");
+
+        for expected in [
+            "AssetReeferTemperatureReadingRecord",
+            "AssetReeferTemperatureReadingView",
+            "AssetReeferTemperatureHistoryResponse",
+            "AssetReeferTemperatureReadingCreateRequest",
+            "asset_reefer_temperature_readings",
+            "validate_asset_reefer_temperature_reading_create_request",
+            "asset_reefer_temperature_state_label",
+            "asset_reefer_temperature_history_audit_event",
+            "asset_reefer_temperature_reading_created",
+            "asset_reefer_temperature_audit_failed",
+            "GET /api/assets/:id/reefer-temperature-history",
+            "POST /api/assets/:id/reefer-temperature-history",
+            "temperature readings, setpoint, source, timestamp, probe, and alarm state",
+            "recent temperature history in the inspector",
+            "Link temperature exceptions to Tracking and Tasks",
+            "Reefer Temperature",
+            "Tracking route",
+            "Tasks route",
+            "Assets reefer temperature history contract passed.",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || temperature_docs.contains(expected)
+                    || temperature_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset reefer temperature history contract term {expected}"
+            );
+        }
+
+        let request = super::AssetReeferTemperatureReadingCreateRequest {
+            temperature_f: Some(42.456),
+            setpoint_f: Some(34.0),
+            source: Some("telematics".to_string()),
+            recorded_at: Some("2026-06-08T14:05:00Z".to_string()),
+            probe: Some("return_air".to_string()),
+            alarm_state: Some("warning".to_string()),
+            tracking_event_id: Some("track-77".to_string()),
+            task_id: Some("task-88".to_string()),
+            reason: Some("Temperature exception from provider".to_string()),
+        };
+        let normalized = super::validate_asset_reefer_temperature_reading_create_request(&request)
+            .expect("reefer temperature reading should normalize");
+        assert_eq!(normalized.temperature_f, 42.46);
+        assert_eq!(normalized.state_label, "Warning");
+        assert_eq!(normalized.tracking_event_id.as_deref(), Some("track-77"));
+        assert_eq!(normalized.task_id.as_deref(), Some("task-88"));
+
+        assert_eq!(
+            super::validate_asset_reefer_temperature_reading_create_request(
+                &super::AssetReeferTemperatureReadingCreateRequest {
+                    temperature_f: Some(120.0),
+                    recorded_at: Some("2026-06-08T14:05:00Z".to_string()),
+                    probe: Some("return_air".to_string()),
+                    reason: Some("bad temp".to_string()),
+                    ..Default::default()
+                }
+            ),
+            Err("asset_reefer_temperature_invalid")
+        );
+        assert_eq!(
+            super::validate_asset_reefer_temperature_reading_create_request(
+                &super::AssetReeferTemperatureReadingCreateRequest {
+                    temperature_f: Some(42.0),
+                    recorded_at: Some("2026-06-08T14:05:00Z".to_string()),
+                    probe: Some("return_air".to_string()),
+                    alarm_state: Some("critical".to_string()),
+                    reason: Some("missing links".to_string()),
+                    ..Default::default()
+                }
+            ),
+            Err("asset_reefer_temperature_exception_links_required")
+        );
+        assert_eq!(
+            super::asset_reefer_temperature_state_label("none"),
+            "In range".to_string()
+        );
+        assert_eq!(
+            super::asset_reefer_temperature_state_label("critical"),
+            "Critical".to_string()
+        );
+
+        let reading = super::AssetReeferTemperatureReadingRecord {
+            id: uuid::Uuid::from_u128(11),
+            asset_id: uuid::Uuid::from_u128(100),
+            unit_number: "TRL-100".to_string(),
+            temperature_f: 42.46,
+            setpoint_f: Some(34.0),
+            source: "telematics".to_string(),
+            recorded_at: "2026-06-08T14:05:00Z".to_string(),
+            probe: "return_air".to_string(),
+            alarm_state: "warning".to_string(),
+            state_label: "Warning".to_string(),
+            tracking_event_id: Some("track-77".to_string()),
+            task_id: Some("task-88".to_string()),
+            created_by: Some("ops@example.com".to_string()),
+            created_at: Some("2026-06-08T14:05:01Z".to_string()),
+        };
+        let response = super::asset_reefer_temperature_history_response(
+            uuid::Uuid::from_u128(100),
+            "TRL-100".to_string(),
+            vec![reading.clone()],
+        );
+        assert_eq!(response.exception_count, 1);
+        assert_eq!(response.latest_state_label.as_deref(), Some("Warning"));
+        assert_eq!(
+            response.readings[0].tracking_route.as_deref(),
+            Some("/tracking?event_id=track-77")
+        );
+        assert_eq!(
+            response.readings[0].tasks_route.as_deref(),
+            Some("/tasks?task_id=task-88")
+        );
+
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.update".to_string()],
+        };
+        let asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRL-100".to_string(),
+            ..Default::default()
+        };
+        let event = super::asset_reefer_temperature_history_audit_event(
+            &actor,
+            "Saber",
+            &asset,
+            &asset,
+            &reading,
+            &normalized,
+            Some("corr-temp"),
+        );
+        assert_eq!(event.operation, "asset_reefer_temperature_reading_created");
+        assert_eq!(super::asset_audit_event_type(&event), "reefer_temperature");
+        assert_eq!(
+            event.filters["exception_linked_to_tracking_and_tasks"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn asset_reefer_alarm_history_contract_covers_critical_task_routes_maintenance_links_and_clear_audit(
+    ) {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let alarm_docs = include_str!("../../../docs/assets-reefer-alarm-history.md");
+        let alarm_script = include_str!("../../../scripts/assets-reefer-alarm-history-check.ps1");
+        let migration = include_str!("../../migrations/0312_asset_reefer_alarm_history.sql");
+
+        for expected in [
+            "AssetReeferAlarmRecord",
+            "AssetReeferAlarmView",
+            "AssetReeferAlarmHistoryResponse",
+            "AssetReeferAlarmCreateRequest",
+            "AssetReeferAlarmUpdateRequest",
+            "asset_reefer_alarms",
+            "validate_asset_reefer_alarm_create_request",
+            "validate_asset_reefer_alarm_update_request",
+            "asset_reefer_alarm_severity_label",
+            "asset_reefer_alarm_audit_event",
+            "asset_reefer_alarm_created",
+            "asset_reefer_alarm_cleared",
+            "asset_reefer_alarm_audit_failed",
+            "GET /api/assets/:id/reefer-alarms",
+            "POST /api/assets/:id/reefer-alarms",
+            "PATCH /api/assets/:id/reefer-alarms/:alarm_id",
+            "alarm code, severity, timestamp, cleared state, cleared by, and provider",
+            "Route unresolved critical alarms to Tasks",
+            "Link alarm records to maintenance issues",
+            "Audit alarm clear actions",
+            "Reefer Alarms",
+            "Tasks route",
+            "Maintenance issue",
+            "Assets reefer alarm history contract passed.",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || alarm_docs.contains(expected)
+                    || alarm_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset reefer alarm history contract term {expected}"
+            );
+        }
+
+        let create = super::AssetReeferAlarmCreateRequest {
+            alarm_code: Some("A-101".to_string()),
+            severity: Some("critical".to_string()),
+            occurred_at: Some("2026-06-08T14:10:00Z".to_string()),
+            provider: Some("thermo-king".to_string()),
+            task_id: Some("task-99".to_string()),
+            maintenance_issue_id: Some("maint-88".to_string()),
+            reason: Some("Provider alarm import".to_string()),
+            ..Default::default()
+        };
+        let normalized = super::validate_asset_reefer_alarm_create_request(&create)
+            .expect("critical reefer alarm should normalize");
+        assert_eq!(normalized.alarm_code, "A-101");
+        assert_eq!(normalized.severity, "critical");
+        assert_eq!(normalized.task_id.as_deref(), Some("task-99"));
+        assert_eq!(normalized.maintenance_issue_id.as_deref(), Some("maint-88"));
+        assert_eq!(
+            super::validate_asset_reefer_alarm_create_request(
+                &super::AssetReeferAlarmCreateRequest {
+                    alarm_code: Some("A-101".to_string()),
+                    severity: Some("critical".to_string()),
+                    occurred_at: Some("2026-06-08T14:10:00Z".to_string()),
+                    provider: Some("thermo-king".to_string()),
+                    reason: Some("missing task".to_string()),
+                    ..Default::default()
+                }
+            ),
+            Err("asset_reefer_critical_alarm_task_required")
+        );
+        assert_eq!(
+            super::asset_reefer_alarm_severity_label("critical"),
+            "Critical".to_string()
+        );
+
+        let before = super::AssetReeferAlarmRecord {
+            id: uuid::Uuid::from_u128(12),
+            asset_id: uuid::Uuid::from_u128(100),
+            unit_number: "TRL-100".to_string(),
+            alarm_code: "A-101".to_string(),
+            severity: "critical".to_string(),
+            occurred_at: "2026-06-08T14:10:00Z".to_string(),
+            cleared: false,
+            provider: "thermo-king".to_string(),
+            task_id: Some("task-99".to_string()),
+            maintenance_issue_id: Some("maint-88".to_string()),
+            ..Default::default()
+        };
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.update".to_string()],
+        };
+        let update = super::AssetReeferAlarmUpdateRequest {
+            cleared: Some(true),
+            cleared_at: Some("2026-06-08T15:00:00Z".to_string()),
+            reason: Some("Alarm cleared after inspection".to_string()),
+            ..Default::default()
+        };
+        let clear = super::validate_asset_reefer_alarm_update_request(&update, &before, &actor)
+            .expect("alarm clear should normalize");
+        assert!(clear.cleared);
+        assert_eq!(clear.cleared_by.as_deref(), Some("ops@example.com"));
+        assert_eq!(clear.cleared_at.as_deref(), Some("2026-06-08T15:00:00Z"));
+
+        let after = super::AssetReeferAlarmRecord {
+            cleared: true,
+            cleared_by: clear.cleared_by.clone(),
+            cleared_at: clear.cleared_at.clone(),
+            ..before.clone()
+        };
+        let response = super::asset_reefer_alarm_history_response(
+            uuid::Uuid::from_u128(100),
+            "TRL-100".to_string(),
+            vec![before.clone()],
+        );
+        assert_eq!(response.unresolved_critical_count, 1);
+        assert_eq!(
+            response.alarms[0].tasks_route.as_deref(),
+            Some("/tasks?task_id=task-99")
+        );
+        assert_eq!(
+            response.alarms[0].maintenance_route.as_deref(),
+            Some("/assets/00000000-0000-0000-0000-000000000064/maintenance?issue_id=maint-88")
+        );
+
+        let asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRL-100".to_string(),
+            ..Default::default()
+        };
+        let event = super::asset_reefer_alarm_audit_event(
+            &actor,
+            "Saber",
+            &asset,
+            &asset,
+            Some(&before),
+            &after,
+            "asset_reefer_alarm_cleared",
+            &clear.reason,
+            Some("corr-alarm"),
+        );
+        assert_eq!(event.operation, "asset_reefer_alarm_cleared");
+        assert_eq!(super::asset_audit_event_type(&event), "reefer_alarm");
+        assert_eq!(event.filters["alarm_clear_action"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn asset_reefer_calibration_workflow_contract_covers_expiration_certificate_hold_routes_and_audit(
+    ) {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let calibration_docs = include_str!("../../../docs/assets-reefer-calibration-workflow.md");
+        let calibration_script =
+            include_str!("../../../scripts/assets-reefer-calibration-workflow-check.ps1");
+        let migration = include_str!("../../migrations/0313_asset_reefer_calibration_workflow.sql");
+
+        for expected in [
+            "AssetReeferCalibrationRecord",
+            "AssetReeferCalibrationView",
+            "AssetReeferCalibrationResponse",
+            "AssetReeferCalibrationUpdateRequest",
+            "asset_reefer_calibrations",
+            "validate_asset_reefer_calibration_update_request",
+            "asset_reefer_calibration_status_label",
+            "asset_reefer_calibration_requires_hold",
+            "asset_reefer_calibration_audit_event",
+            "asset_reefer_calibration_updated",
+            "asset_reefer_calibration_audit_failed",
+            "GET /api/assets/:id/reefer-calibration",
+            "PUT /api/assets/:id/reefer-calibration",
+            "calibration date, expiration, certificate document, provider, and result",
+            "Surface expiring and expired calibration",
+            "Put asset on compliance hold when required",
+            "Audit calibration updates",
+            "Reefer Calibration",
+            "Certificate document",
+            "Compliance hold",
+            "Assets reefer calibration workflow contract passed.",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || calibration_docs.contains(expected)
+                    || calibration_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset reefer calibration workflow contract term {expected}"
+            );
+        }
+
+        let request = super::AssetReeferCalibrationUpdateRequest {
+            calibration_date: Some("2026-05-01".to_string()),
+            expires_at: Some("2026-06-15".to_string()),
+            certificate_document_id: Some("550e8400-e29b-41d4-a716-446655440000".to_string()),
+            provider: Some("Thermo King".to_string()),
+            result: Some("failed".to_string()),
+            compliance_hold_required: Some(true),
+            reason: Some("Calibration failed".to_string()),
+        };
+        let normalized = super::validate_asset_reefer_calibration_update_request(&request, None)
+            .expect("reefer calibration should normalize");
+        assert_eq!(normalized.result, "failed");
+        assert_eq!(normalized.status, "hold");
+        assert!(normalized.compliance_hold_required);
+        assert!(normalized.compliance_hold_applied);
+        assert!(super::asset_reefer_calibration_requires_hold(
+            &normalized.status,
+            &normalized.result
+        ));
+        assert_eq!(
+            super::asset_reefer_calibration_status_label("expiring"),
+            "Expiring".to_string()
+        );
+        assert_eq!(
+            super::validate_asset_reefer_calibration_update_request(
+                &super::AssetReeferCalibrationUpdateRequest {
+                    calibration_date: Some("bad-date".to_string()),
+                    expires_at: Some("2026-06-15".to_string()),
+                    certificate_document_id: Some(
+                        "550e8400-e29b-41d4-a716-446655440000".to_string()
+                    ),
+                    provider: Some("Thermo King".to_string()),
+                    reason: Some("bad date".to_string()),
+                    ..Default::default()
+                },
+                None
+            ),
+            Err("asset_reefer_calibration_date_invalid")
+        );
+
+        let record = super::AssetReeferCalibrationRecord {
+            id: uuid::Uuid::from_u128(13),
+            asset_id: uuid::Uuid::from_u128(100),
+            unit_number: "TRL-100".to_string(),
+            calibration_date: "2026-05-01".to_string(),
+            expires_at: "2026-06-15".to_string(),
+            certificate_document_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+            provider: "Thermo King".to_string(),
+            result: "failed".to_string(),
+            status: "hold".to_string(),
+            compliance_hold_required: true,
+            compliance_hold_applied: true,
+            updated_by: Some("ops@example.com".to_string()),
+            updated_at: Some("2026-06-08T15:30:00Z".to_string()),
+        };
+        let view = super::asset_reefer_calibration_view(record.clone());
+        assert_eq!(
+            view.certificate_document_route,
+            "/assets/00000000-0000-0000-0000-000000000064/documents"
+        );
+        assert_eq!(view.status_label, "Compliance hold");
+
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.update".to_string()],
+        };
+        let asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRL-100".to_string(),
+            ..Default::default()
+        };
+        let event = super::asset_reefer_calibration_audit_event(
+            &actor,
+            "Saber",
+            &asset,
+            &asset,
+            None,
+            &record,
+            &normalized,
+            Some("corr-calibration"),
+        );
+        assert_eq!(event.operation, "asset_reefer_calibration_updated");
+        assert_eq!(super::asset_audit_event_type(&event), "reefer_calibration");
+        assert_eq!(event.filters["compliance_hold"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn asset_tire_component_tracking_contract_covers_components_defects_maintenance_routes_and_audit(
+    ) {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let tire_docs = include_str!("../../../docs/assets-tire-component-tracking.md");
+        let tire_script = include_str!("../../../scripts/assets-tire-component-tracking-check.ps1");
+        let migration = include_str!("../../migrations/0314_asset_tire_component_tracking.sql");
+
+        for expected in [
+            "AssetTireComponentRecord",
+            "AssetTireComponentView",
+            "AssetTireComponentsResponse",
+            "AssetTireComponentUpdateRequest",
+            "asset_tire_components",
+            "validate_asset_tire_component_update_request",
+            "asset_tire_component_status_label",
+            "asset_tire_component_requires_maintenance",
+            "asset_tire_component_audit_event",
+            "asset_tire_component_updated",
+            "asset_tire_component_audit_failed",
+            "GET /api/assets/:id/tire-components",
+            "PUT /api/assets/:id/tire-components",
+            "tire position, serial, install date, tread depth, pressure, inspection date, and replacement state",
+            "Surface tire defects and overdue inspections",
+            "Link tire issues to maintenance",
+            "Audit tire component changes",
+            "Tire Components",
+            "Tread depth",
+            "Maintenance issue",
+            "Assets tire component tracking contract passed.",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || tire_docs.contains(expected)
+                    || tire_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset tire component tracking contract term {expected}"
+            );
+        }
+
+        let request = super::AssetTireComponentUpdateRequest {
+            tires: vec![super::AssetTireComponentInput {
+                tire_position: Some("LF".to_string()),
+                serial_number: Some("TIRE-001".to_string()),
+                installed_at: Some("2026-04-01".to_string()),
+                tread_depth_32nds: Some(3.5),
+                pressure_psi: Some(101.0),
+                inspected_at: Some("2026-05-01".to_string()),
+                replacement_state: Some("replace".to_string()),
+                defect_state: Some("critical".to_string()),
+                maintenance_issue_id: Some("550e8400-e29b-41d4-a716-446655440000".to_string()),
+                notes: Some("Outer shoulder wear".to_string()),
+            }],
+            reason: Some("Tire inspection found critical wear".to_string()),
+        };
+        let normalized = super::validate_asset_tire_component_update_request(&request)
+            .expect("tire component update should normalize");
+        assert_eq!(normalized.tires[0].status, "replace");
+        assert!(super::asset_tire_component_requires_maintenance(
+            &normalized.tires[0].status,
+            &normalized.tires[0].replacement_state,
+            &normalized.tires[0].defect_state
+        ));
+        assert_eq!(
+            super::asset_tire_component_status_label("overdue"),
+            "Inspection overdue".to_string()
+        );
+        assert_eq!(
+            super::validate_asset_tire_component_update_request(
+                &super::AssetTireComponentUpdateRequest {
+                    tires: vec![super::AssetTireComponentInput {
+                        tire_position: Some("LF".to_string()),
+                        serial_number: Some("TIRE-002".to_string()),
+                        installed_at: Some("2026-04-01".to_string()),
+                        tread_depth_32nds: Some(3.0),
+                        inspected_at: Some("bad-date".to_string()),
+                        ..Default::default()
+                    }],
+                    reason: Some("bad inspection date".to_string()),
+                }
+            ),
+            Err("asset_tire_component_inspection_date_invalid")
+        );
+
+        let record = super::AssetTireComponentRecord {
+            id: uuid::Uuid::from_u128(14),
+            asset_id: uuid::Uuid::from_u128(100),
+            unit_number: "TRL-100".to_string(),
+            tire_position: "LF".to_string(),
+            serial_number: "TIRE-001".to_string(),
+            installed_at: "2026-04-01".to_string(),
+            tread_depth_32nds: 3.5,
+            pressure_psi: Some(101.0),
+            inspected_at: "2026-05-01".to_string(),
+            replacement_state: "replace".to_string(),
+            defect_state: "critical".to_string(),
+            maintenance_issue_id: Some(uuid::Uuid::from_u128(88)),
+            status: "replace".to_string(),
+            notes: Some("Outer shoulder wear".to_string()),
+            updated_by: Some("ops@example.com".to_string()),
+            updated_at: Some("2026-06-08T15:30:00Z".to_string()),
+        };
+        let view = super::asset_tire_component_view(record.clone());
+        assert_eq!(
+            view.maintenance_issue_route,
+            Some("/assets/00000000-0000-0000-0000-000000000064/maintenance".to_string())
+        );
+        assert_eq!(view.status_label, "Replace");
+
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.update".to_string()],
+        };
+        let asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRL-100".to_string(),
+            ..Default::default()
+        };
+        let event = super::asset_tire_component_audit_event(
+            &actor,
+            "Saber",
+            &asset,
+            &asset,
+            &[],
+            &[record],
+            &normalized,
+            Some("corr-tire"),
+        );
+        assert_eq!(event.operation, "asset_tire_component_updated");
+        assert_eq!(super::asset_audit_event_type(&event), "tire_component");
+    }
+
+    #[test]
+    fn asset_brake_component_tracking_contract_covers_dates_documents_holds_routes_and_audit() {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let brake_docs = include_str!("../../../docs/assets-brake-component-tracking.md");
+        let brake_script =
+            include_str!("../../../scripts/assets-brake-component-tracking-check.ps1");
+        let migration = include_str!("../../migrations/0315_asset_brake_component_tracking.sql");
+
+        for expected in [
+            "AssetBrakeComponentRecord",
+            "AssetBrakeComponentView",
+            "AssetBrakeComponentsResponse",
+            "AssetBrakeComponentUpdateRequest",
+            "asset_brake_components",
+            "validate_asset_brake_component_update_request",
+            "asset_brake_component_status_label",
+            "asset_brake_component_requires_hold",
+            "asset_brake_component_audit_event",
+            "asset_brake_component_updated",
+            "asset_brake_component_audit_failed",
+            "GET /api/assets/:id/brake-components",
+            "PUT /api/assets/:id/brake-components",
+            "brake inspection date, component state, defect state, repair date, and next due date",
+            "Put asset on hold for critical brake defects",
+            "Link brake records to inspection documents",
+            "Audit brake updates",
+            "Brake Components",
+            "Inspection document",
+            "Maintenance hold",
+            "Assets brake component tracking contract passed.",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || brake_docs.contains(expected)
+                    || brake_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset brake component tracking contract term {expected}"
+            );
+        }
+
+        let request = super::AssetBrakeComponentUpdateRequest {
+            brakes: vec![super::AssetBrakeComponentInput {
+                brake_position: Some("Axle 1 left".to_string()),
+                inspected_at: Some("2026-06-01".to_string()),
+                component_state: Some("out_of_service".to_string()),
+                defect_state: Some("critical".to_string()),
+                repaired_at: Some("2026-06-02".to_string()),
+                next_due_at: Some("2026-09-01".to_string()),
+                inspection_document_id: Some("550e8400-e29b-41d4-a716-446655440000".to_string()),
+                maintenance_hold_required: Some(true),
+                notes: Some("Critical brake defect".to_string()),
+            }],
+            reason: Some("Brake inspection found critical defect".to_string()),
+        };
+        let normalized = super::validate_asset_brake_component_update_request(&request)
+            .expect("brake component update should normalize");
+        assert_eq!(normalized.brakes[0].status, "critical");
+        assert!(normalized.brakes[0].maintenance_hold_applied);
+        assert!(super::asset_brake_component_requires_hold(
+            &normalized.brakes[0].status,
+            &normalized.brakes[0].defect_state
+        ));
+        assert_eq!(
+            super::asset_brake_component_status_label("critical"),
+            "Maintenance hold".to_string()
+        );
+        assert_eq!(
+            super::validate_asset_brake_component_update_request(
+                &super::AssetBrakeComponentUpdateRequest {
+                    brakes: vec![super::AssetBrakeComponentInput {
+                        brake_position: Some("Axle 1 left".to_string()),
+                        inspected_at: Some("bad-date".to_string()),
+                        next_due_at: Some("2026-09-01".to_string()),
+                        inspection_document_id: Some(
+                            "550e8400-e29b-41d4-a716-446655440000".to_string()
+                        ),
+                        ..Default::default()
+                    }],
+                    reason: Some("bad inspection date".to_string()),
+                }
+            ),
+            Err("asset_brake_component_inspection_date_invalid")
+        );
+
+        let record = super::AssetBrakeComponentRecord {
+            id: uuid::Uuid::from_u128(15),
+            asset_id: uuid::Uuid::from_u128(100),
+            unit_number: "TRL-100".to_string(),
+            brake_position: "Axle 1 left".to_string(),
+            inspected_at: "2026-06-01".to_string(),
+            component_state: "out_of_service".to_string(),
+            defect_state: "critical".to_string(),
+            repaired_at: Some("2026-06-02".to_string()),
+            next_due_at: "2026-09-01".to_string(),
+            inspection_document_id: uuid::Uuid::from_u128(77),
+            status: "critical".to_string(),
+            maintenance_hold_required: true,
+            maintenance_hold_applied: true,
+            notes: Some("Critical brake defect".to_string()),
+            updated_by: Some("ops@example.com".to_string()),
+            updated_at: Some("2026-06-08T15:30:00Z".to_string()),
+        };
+        let view = super::asset_brake_component_view(record.clone());
+        assert_eq!(
+            view.inspection_document_route,
+            "/assets/00000000-0000-0000-0000-000000000064/documents"
+        );
+        assert_eq!(view.status_label, "Maintenance hold");
+
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.update".to_string()],
+        };
+        let asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRL-100".to_string(),
+            ..Default::default()
+        };
+        let event = super::asset_brake_component_audit_event(
+            &actor,
+            "Saber",
+            &asset,
+            &asset,
+            &[],
+            &[record],
+            &normalized,
+            Some("corr-brake"),
+        );
+        assert_eq!(event.operation, "asset_brake_component_updated");
+        assert_eq!(super::asset_audit_event_type(&event), "brake_component");
+    }
+
+    #[test]
+    fn asset_acceptance_criteria_contract_covers_required_done_areas_routes_and_release_review() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let criteria_docs = include_str!("../../../docs/assets-acceptance-criteria.md");
+        let criteria_script = include_str!("../../../scripts/assets-acceptance-criteria-check.ps1");
+        let criteria = super::asset_acceptance_criteria();
+        let areas = criteria
+            .iter()
+            .map(|criterion| criterion.area)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "directory",
+            "profile",
+            "availability",
+            "compatibility",
+            "damage",
+            "incidents",
+            "fuel/energy",
+            "reefer controls",
+            "reefer temperature history",
+            "reefer alarm history",
+            "reefer calibration workflow",
+            "tire component tracking",
+            "brake component tracking",
+            "assignment",
+            "maintenance",
+            "compliance",
+            "documents",
+            "telematics",
+            "utilization",
+            "permissions",
+            "import",
+            "export",
+            "monitoring",
+        ] {
+            assert!(
+                areas.contains(&required),
+                "missing Asset acceptance criterion {required}"
+            );
+            assert!(
+                source.contains(required),
+                "missing Asset acceptance criteria source token {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Asset acceptance criteria route doc token {required}"
+            );
+            assert!(
+                criteria_docs.contains(required),
+                "missing Asset acceptance criteria docs token {required}"
+            );
+        }
+
+        for required in [
+            "AssetAcceptanceCriterion",
+            "asset_acceptance_criteria",
+            "done_criteria",
+            "measurable_evidence",
+            "linked_tests",
+            "production_review",
+            "docs/assets-acceptance-criteria.md",
+            "scripts/assets-acceptance-criteria-check.ps1",
+            "GET /api/assets",
+            "GET /api/assets/:id",
+            "GET /api/assets/:id/hierarchy",
+            "PUT /api/assets/:id/hierarchy",
+            "GET /api/assets/:id/yard",
+            "PUT /api/assets/:id/yard",
+            "GET /api/assets/:id/reservations",
+            "POST /api/assets/:id/reservations",
+            "PATCH /api/assets/:id/reservations/:reservation_id",
+            "GET /api/assets/:id/compatibility",
+            "PUT /api/assets/:id/compatibility",
+            "GET /api/assets/:id/damage",
+            "POST /api/assets/:id/damage",
+            "PATCH /api/assets/:id/damage/:damage_id",
+            "GET /api/assets/:id/incidents",
+            "POST /api/assets/:id/incidents",
+            "PATCH /api/assets/:id/incidents/:incident_id",
+            "GET /api/assets/:id/fuel-energy",
+            "POST /api/assets/:id/fuel-energy",
+            "GET /api/assets/:id/reefer-controls",
+            "PUT /api/assets/:id/reefer-controls",
+            "GET /api/assets/:id/reefer-temperature-history",
+            "POST /api/assets/:id/reefer-temperature-history",
+            "GET /api/assets/:id/reefer-alarms",
+            "POST /api/assets/:id/reefer-alarms",
+            "PATCH /api/assets/:id/reefer-alarms/:alarm_id",
+            "GET /api/assets/:id/reefer-calibration",
+            "PUT /api/assets/:id/reefer-calibration",
+            "GET /api/assets/:id/tire-components",
+            "PUT /api/assets/:id/tire-components",
+            "GET /api/assets/:id/brake-components",
+            "PUT /api/assets/:id/brake-components",
+            "GET /api/assets/:id/assignments",
+            "GET /api/assets/:id/maintenance",
+            "GET /api/assets/:id/compliance",
+            "GET /api/assets/:id/documents",
+            "GET /api/assets/:id/telematics",
+            "GET /api/assets/:id/utilization",
+            "POST /api/assets/import/validate",
+            "GET /api/assets/export",
+            "asset_export",
+            "asset_import",
+            "redacted_fields",
+            "assignment validation",
+            "production release",
+            "review before production release",
+            "Assets acceptance criteria contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    || route_docs.contains(required)
+                    || criteria_docs.contains(required)
+                    || criteria_script.contains(required),
+                "missing Asset acceptance criteria artifact {required}"
+            );
+        }
+
+        for criterion in criteria {
+            assert!(!criterion.area.trim().is_empty());
+            assert!(!criterion.done_criteria.trim().is_empty());
+            assert!(!criterion.measurable_evidence.trim().is_empty());
+            assert!(!criterion.linked_tests.trim().is_empty());
+            assert!(!criterion.production_review.trim().is_empty());
+            assert!(
+                criterion
+                    .production_review
+                    .contains("before production release"),
+                "acceptance criterion {} must require review before production release",
+                criterion.area
+            );
+            assert!(
+                criterion.linked_tests.contains("asset_")
+                    || criterion.linked_tests.contains("scripts/"),
+                "acceptance criterion {} must link to a test or local gate",
+                criterion.area
+            );
+        }
+
+        for route in [
+            "/assets",
+            "/assets?selected_id={asset_id}",
+            "/assets?mode=create",
+            "/assets?mode=import",
+            "/assets/:asset_id/assignments",
+            "/assets/:asset_id/maintenance",
+            "/assets/:asset_id/compliance",
+            "/assets/:asset_id/documents",
+            "/assets/:asset_id/tracking-provider",
+            "/assets/:asset_id/telematics",
+            "/assets/:asset_id/location-history",
+            "/assets/:asset_id/audit",
+            "/assets/:asset_id/setup-completeness",
+            "/tracking?asset={unit_number}",
+            "/loads?asset={unit_number}",
+            "GET /api/auth/session",
+            "GET /api/assets",
+            "GET /api/assets/export",
+            "POST /api/assets",
+            "POST /api/assets/import/validate",
+            "POST /api/assets/import",
+            "GET /api/assets/:id",
+            "PATCH /api/assets/:id",
+            "GET /api/assets/:id/hierarchy",
+            "PUT /api/assets/:id/hierarchy",
+            "GET /api/assets/:id/yard",
+            "PUT /api/assets/:id/yard",
+            "GET /api/assets/:id/reservations",
+            "POST /api/assets/:id/reservations",
+            "PATCH /api/assets/:id/reservations/:reservation_id",
+            "GET /api/assets/:id/compatibility",
+            "PUT /api/assets/:id/compatibility",
+            "GET /api/assets/:id/damage",
+            "POST /api/assets/:id/damage",
+            "PATCH /api/assets/:id/damage/:damage_id",
+            "GET /api/assets/:id/incidents",
+            "POST /api/assets/:id/incidents",
+            "PATCH /api/assets/:id/incidents/:incident_id",
+            "GET /api/assets/:id/fuel-energy",
+            "POST /api/assets/:id/fuel-energy",
+            "GET /api/assets/:id/risk-flags",
+            "GET /api/assets/:id/setup-completeness",
+            "GET /api/assets/:id/duplicate-candidates",
+            "POST /api/assets/:id/duplicate-review",
+            "GET /api/assets/:id/assignments",
+            "POST /api/assets/:id/assignments",
+            "PATCH /api/assets/:id/assignments/:assignment_id",
+            "GET /api/assets/:id/maintenance",
+            "POST /api/assets/:id/maintenance",
+            "PATCH /api/assets/:id/maintenance/:maintenance_id",
+            "PUT /api/assets/:id/maintenance-schedule",
+            "GET /api/assets/:id/maintenance-documents",
+            "PUT /api/assets/:id/maintenance-documents",
+            "GET /api/assets/:id/maintenance-hold",
+            "PUT /api/assets/:id/maintenance-hold",
+            "GET /api/assets/:id/compliance",
+            "PUT /api/assets/:id/compliance",
+            "GET /api/assets/:id/compliance-hold",
+            "PUT /api/assets/:id/compliance-hold",
+            "GET /api/assets/:id/dispatch-hold",
+            "PUT /api/assets/:id/dispatch-hold",
+            "GET /api/assets/:id/retirement",
+            "PUT /api/assets/:id/retirement",
+            "POST /api/assets/:id/retirement/restore",
+            "GET /api/assets/:id/inspections",
+            "POST /api/assets/:id/inspections",
+            "GET /api/assets/:id/out-of-service",
+            "PUT /api/assets/:id/out-of-service",
+            "GET /api/assets/:id/documents",
+            "POST /api/assets/:id/documents",
+            "GET /api/assets/:id/tracking-provider",
+            "PUT /api/assets/:id/tracking-provider",
+            "GET /api/assets/:id/telematics",
+            "GET /api/assets/:id/location-history",
+            "POST /api/assets/:id/location-history",
+            "GET /api/assets/:id/utilization",
+            "GET /api/assets/:id/costs",
+            "PUT /api/assets/:id/costs",
+            "GET /api/assets/:id/load-history",
+            "POST /api/assets/compliance/alerts/sync",
+        ] {
+            assert!(
+                route_docs.contains(route),
+                "missing Asset acceptance criteria route {route}"
             );
         }
     }

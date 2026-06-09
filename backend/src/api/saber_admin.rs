@@ -13,9 +13,9 @@ use uuid::Uuid;
 use crate::{
     api::auth::{api_error, require_user, AuthUser},
     api::permissions::{
-        has_permission, SABERTECH_ADMIN_ACCESS, SABERTECH_IMPERSONATION, SABERTECH_LEADS_EXPORT,
-        SABERTECH_LEADS_READ, SABERTECH_LEADS_UPDATE, SABERTECH_SUPPRESSION,
-        SABERTECH_SYSTEM_HEALTH,
+        has_permission, SABERTECH_ADMIN_ACCESS, SABERTECH_AUDIT_READ, SABERTECH_IMPERSONATION,
+        SABERTECH_LEADS_EXPORT, SABERTECH_LEADS_READ, SABERTECH_LEADS_UPDATE,
+        SABERTECH_SUPPRESSION, SABERTECH_SYSTEM_HEALTH,
     },
     middleware::rate_limit::RateLimitTier,
     search::audit::{correlation_id_for_request, write_search_audit, SearchAuditEvent},
@@ -56,6 +56,7 @@ pub fn saber_admin_routes() -> Router<AppState> {
 pub struct LeadListFilters {
     pub status: Option<String>,
     pub trial_status: Option<String>,
+    pub source: Option<String>,
     pub company: Option<String>,
     pub owner: Option<String>,
     pub date_from: Option<String>,
@@ -95,6 +96,7 @@ pub struct LeadListRecord {
     pub converted_at: Option<DateTime<Utc>>,
     pub do_not_contact: bool,
     pub hot_lead_state: String,
+    pub lead_source: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +126,7 @@ pub struct LeadActivityItem {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct LeadDetailMetadata {
     pub source_route: String,
+    pub lead_source: String,
     pub privacy_policy_version: Option<String>,
     pub marketing_contact_consent: bool,
     pub phone_contact_consent: bool,
@@ -274,6 +277,7 @@ struct LeadExportRecord {
     lead_owner: Option<String>,
     follow_up_at: Option<DateTime<Utc>>,
     hot_lead_state: String,
+    lead_source: String,
     load_created_count: i64,
     document_generated_count: i64,
     search_use_count: i64,
@@ -325,6 +329,7 @@ struct SaberAdminSystemHealthMetrics {
 struct LeadMetricFilters {
     date_from: Option<String>,
     date_to: Option<String>,
+    source: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -404,6 +409,7 @@ struct SaberAdminSystemHealthRow {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SaberAdminPermission {
+    AuditRead,
     LeadRead,
     LeadUpdate,
     LeadExport,
@@ -468,7 +474,7 @@ fn saber_admin_route_policies() -> Vec<SaberAdminRoutePolicy> {
         },
         SaberAdminRoutePolicy {
             route: "GET /api/saber-admin/audit",
-            permission: SABERTECH_LEADS_READ,
+            permission: SABERTECH_AUDIT_READ,
             csrf_required: false,
             idempotency_required: false,
             rate_limit: None,
@@ -551,6 +557,7 @@ fn saber_admin_route_policies() -> Vec<SaberAdminRoutePolicy> {
 
 fn saber_admin_permission_key(permission: SaberAdminPermission) -> &'static str {
     match permission {
+        SaberAdminPermission::AuditRead => SABERTECH_AUDIT_READ,
         SaberAdminPermission::LeadRead => SABERTECH_LEADS_READ,
         SaberAdminPermission::LeadUpdate => SABERTECH_LEADS_UPDATE,
         SaberAdminPermission::LeadExport => SABERTECH_LEADS_EXPORT,
@@ -780,9 +787,85 @@ fn saber_admin_audit_response(
     next_cursor: Option<String>,
 ) -> SaberAdminAuditResponse {
     SaberAdminAuditResponse {
-        records,
+        records: records
+            .into_iter()
+            .map(sanitize_saber_admin_audit_record)
+            .collect(),
         filters,
         next_cursor,
+    }
+}
+
+fn sanitize_saber_admin_audit_record(mut record: SaberAdminAuditRecord) -> SaberAdminAuditRecord {
+    record.actor = sanitize_saber_admin_audit_text(&record.actor);
+    record.operation = sanitize_saber_admin_audit_text(&record.operation);
+    record.lead_id = record
+        .lead_id
+        .as_deref()
+        .map(sanitize_saber_admin_audit_text);
+    record.reason = record
+        .reason
+        .as_deref()
+        .map(sanitize_saber_admin_audit_text);
+    record.before_state = sanitize_saber_admin_audit_value(record.before_state);
+    record.after_state = sanitize_saber_admin_audit_value(record.after_state);
+    record
+}
+
+fn sanitize_saber_admin_audit_text(value: &str) -> String {
+    let lower = value.to_ascii_lowercase();
+    let restricted = [
+        concat!("pass", "word"),
+        concat!("to", "ken"),
+        concat!("coo", "kie"),
+        concat!("sec", "ret"),
+        concat!("private", "_note"),
+        "credential",
+        "database_url",
+        "postgres://",
+        "restricted_customer",
+        "customer_operational_data",
+        "raw_payload",
+    ];
+
+    if restricted
+        .iter()
+        .any(|restricted| lower.contains(restricted))
+    {
+        "[redacted]".to_string()
+    } else {
+        value.trim().chars().take(240).collect()
+    }
+}
+
+fn sanitize_saber_admin_audit_value(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(value) => {
+            serde_json::Value::String(sanitize_saber_admin_audit_text(&value))
+        }
+        serde_json::Value::Array(values) => serde_json::Value::Array(
+            values
+                .into_iter()
+                .map(sanitize_saber_admin_audit_value)
+                .collect(),
+        ),
+        serde_json::Value::Object(values) => serde_json::Value::Object(
+            values
+                .into_iter()
+                .map(|(key, value)| {
+                    let safe_key = sanitize_saber_admin_audit_text(&key);
+                    if safe_key == "[redacted]" {
+                        (
+                            "redacted".to_string(),
+                            serde_json::Value::String("[redacted]".to_string()),
+                        )
+                    } else {
+                        (safe_key, sanitize_saber_admin_audit_value(value))
+                    }
+                })
+                .collect(),
+        ),
+        value => value,
     }
 }
 
@@ -801,6 +884,9 @@ fn lead_metric_date_suffix(filters: &LeadMetricFilters) -> String {
     }
     if let Some(value) = normalize_optional_text(filters.date_to.as_deref()) {
         values.push(format!("date_to={}", safe_metric_query_value(&value)));
+    }
+    if let Some(value) = normalize_saber_admin_lead_source_filter(filters.source.as_deref()) {
+        values.push(format!("source={}", safe_metric_query_value(&value)));
     }
 
     if values.is_empty() {
@@ -842,6 +928,7 @@ fn lead_read_audit_filters(filters: &LeadListFilters) -> serde_json::Value {
         "reason": "Lead list read",
         "status": normalize_optional_text(filters.status.as_deref()),
         "trial_status": normalize_optional_text(filters.trial_status.as_deref()),
+        "source": normalize_saber_admin_lead_source_filter(filters.source.as_deref()),
         "company_filter_present": filters.company.as_deref().is_some_and(|value| !value.trim().is_empty()),
         "owner_filter_present": filters.owner.as_deref().is_some_and(|value| !value.trim().is_empty()),
         "date_from": normalize_optional_text(filters.date_from.as_deref()),
@@ -986,9 +1073,11 @@ async fn get_lead_metrics(
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
+    let source = normalize_saber_admin_lead_source_filter(filters.source.as_deref());
     match sqlx::query_as::<_, SaberAdminLeadMetricsRow>(SABER_ADMIN_LEAD_METRICS_SQL)
         .bind(filters.date_from.as_deref())
         .bind(filters.date_to.as_deref())
+        .bind(source.as_deref())
         .fetch_one(db)
         .await
     {
@@ -1010,7 +1099,7 @@ async fn list_admin_audit(
         Err(response) => return response,
     };
 
-    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::LeadRead) {
+    if let Err(response) = require_saber_admin_permission(&user, SaberAdminPermission::AuditRead) {
         return response;
     }
 
@@ -1931,6 +2020,17 @@ async fn fetch_leads(
     let limit = filters.limit.unwrap_or(50).clamp(1, 100);
     let cursor = filters.cursor.unwrap_or(0).clamp(0, 10_000);
     let sort = lead_list_sort(filters.sort.as_deref());
+    let query_exact =
+        normalize_optional_text(filters.q.as_deref()).map(|value| value.to_lowercase());
+    let query_digits = filters
+        .q
+        .as_deref()
+        .and_then(normalize_admin_lead_search_digits);
+    let query_text = filters
+        .q
+        .as_deref()
+        .and_then(normalize_admin_lead_search_text);
+    let source = normalize_saber_admin_lead_source_filter(filters.source.as_deref());
     let mut records = sqlx::query_as::<_, LeadListRecord>(LEAD_LIST_SQL)
         .bind(filters.trial_status.as_deref())
         .bind(filters.company.as_deref())
@@ -1939,9 +2039,12 @@ async fn fetch_leads(
         .bind(filters.date_to.as_deref())
         .bind(filters.status.as_deref())
         .bind(limit + 1)
-        .bind(filters.q.as_deref())
+        .bind(query_exact.as_deref())
         .bind(sort)
         .bind(cursor)
+        .bind(query_digits.as_deref())
+        .bind(query_text.as_deref())
+        .bind(source.as_deref())
         .fetch_all(db)
         .await?;
     let next_cursor = if records.len() > limit as usize {
@@ -2021,6 +2124,17 @@ async fn fetch_lead_export_records(
     filters: &LeadListFilters,
 ) -> Result<Vec<LeadExportRecord>, sqlx::Error> {
     let limit = filters.limit.unwrap_or(500).clamp(1, 1000);
+    let query_exact =
+        normalize_optional_text(filters.q.as_deref()).map(|value| value.to_lowercase());
+    let query_digits = filters
+        .q
+        .as_deref()
+        .and_then(normalize_admin_lead_search_digits);
+    let query_text = filters
+        .q
+        .as_deref()
+        .and_then(normalize_admin_lead_search_text);
+    let source = normalize_saber_admin_lead_source_filter(filters.source.as_deref());
     sqlx::query_as::<_, LeadExportRecord>(LEAD_EXPORT_SQL)
         .bind(filters.trial_status.as_deref())
         .bind(filters.company.as_deref())
@@ -2029,6 +2143,10 @@ async fn fetch_lead_export_records(
         .bind(filters.date_to.as_deref())
         .bind(filters.status.as_deref())
         .bind(limit)
+        .bind(query_exact.as_deref())
+        .bind(query_digits.as_deref())
+        .bind(query_text.as_deref())
+        .bind(source.as_deref())
         .fetch_all(db)
         .await
 }
@@ -2143,6 +2261,7 @@ fn lead_export_headers() -> Vec<&'static str> {
         "Contact State",
         "Lead Owner",
         "Follow-up Date",
+        "Lead Source",
         "Hot Lead State",
         "Usage Summary",
     ]
@@ -2214,6 +2333,22 @@ fn lead_export_priority_label(value: &str) -> String {
     }
 }
 
+fn lead_export_source_label(value: &str) -> String {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "website" => "Website".to_string(),
+        "referral" => "Referral".to_string(),
+        "campaign" => "Campaign".to_string(),
+        "direct" => "Direct".to_string(),
+        "internal_demo" => "Internal demo".to_string(),
+        _ => "Unknown".to_string(),
+    }
+}
+
 fn lead_export_csv(records: &[LeadExportRecord]) -> String {
     let mut output = vec![lead_export_headers().join(",")];
     for record in records {
@@ -2235,6 +2370,7 @@ fn lead_export_csv(records: &[LeadExportRecord]) -> String {
                         .map(|value| value.to_rfc3339())
                         .unwrap_or_default(),
                 ),
+                lead_export_csv_cell(&lead_export_source_label(&record.lead_source)),
                 lead_export_csv_cell(&lead_export_priority_label(&record.hot_lead_state)),
                 lead_export_csv_cell(&lead_export_usage_summary(record)),
             ]
@@ -2270,6 +2406,7 @@ fn lead_export_audit_filters(filters: &LeadListFilters, reason: &str) -> serde_j
     serde_json::json!({
         "status": normalize_optional_text(filters.status.as_deref()),
         "trial_status": normalize_optional_text(filters.trial_status.as_deref()),
+        "source": normalize_saber_admin_lead_source_filter(filters.source.as_deref()),
         "company_filter_present": filters.company.as_deref().is_some_and(|value| !value.trim().is_empty()),
         "owner_filter_present": filters.owner.as_deref().is_some_and(|value| !value.trim().is_empty()),
         "date_from": normalize_optional_text(filters.date_from.as_deref()),
@@ -2325,6 +2462,7 @@ fn lead_detail_response(
         },
         metadata: LeadDetailMetadata {
             source_route: metadata.source_route,
+            lead_source: metadata.lead_source,
             privacy_policy_version: metadata.privacy_policy_version,
             marketing_contact_consent: metadata.marketing_contact_consent,
             phone_contact_consent: metadata.phone_contact_consent,
@@ -2563,6 +2701,68 @@ fn normalize_optional_text(value: Option<&str>) -> Option<String> {
         .map(|value| value.chars().take(512).collect())
 }
 
+fn normalize_admin_lead_search_digits(value: &str) -> Option<String> {
+    let digits = value
+        .chars()
+        .filter(|character| character.is_ascii_digit())
+        .collect::<String>();
+    (!digits.is_empty()).then_some(digits)
+}
+
+fn normalize_admin_lead_search_text(value: &str) -> Option<String> {
+    let normalized = value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+fn normalize_saber_admin_lead_source_filter(value: Option<&str>) -> Option<String> {
+    let value = value?.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    match value.as_str() {
+        "website" | "referral" | "campaign" | "direct" | "internal_demo" | "unknown" => Some(value),
+        "internal demo" | "demo" | "internal" => Some("internal_demo".to_string()),
+        _ => None,
+    }
+}
+
+fn saber_admin_lead_source_from_route(source_route: &str) -> &'static str {
+    let source = source_route.trim().to_ascii_lowercase();
+    if source.is_empty() {
+        return "unknown";
+    }
+    if source.contains("referral") || source.contains("ref=") {
+        "referral"
+    } else if source.contains("utm_")
+        || source.contains("campaign")
+        || source.contains("gclid")
+        || source.contains("fbclid")
+        || source.contains("msclkid")
+    {
+        "campaign"
+    } else if source.contains("internal")
+        || source.contains("demo")
+        || source.contains("saber-admin")
+    {
+        "internal_demo"
+    } else if source == "direct" || source == "/direct" {
+        "direct"
+    } else if source.starts_with('/') || source.starts_with("http") {
+        "website"
+    } else {
+        "unknown"
+    }
+}
+
 fn normalize_contact_method(value: Option<&str>) -> Option<String> {
     let value = value?.trim().to_ascii_lowercase();
     matches!(
@@ -2785,6 +2985,7 @@ fn lead_follow_up_audit_filters(
 #[derive(Debug, FromRow)]
 struct LeadMetadataRow {
     source_route: String,
+    lead_source: String,
     privacy_policy_version: Option<String>,
     marketing_contact_consent: bool,
     phone_contact_consent: bool,
@@ -2890,7 +3091,16 @@ const LEAD_LIST_SQL: &str = r#"
             when leads.created_user_id is not null then 'Active Trial'
             when leads.lead_contact_state = 'contacted' then 'Warm'
             else 'New'
-        end as hot_lead_state
+        end as hot_lead_state,
+        case
+            when lower(coalesce(leads.source_route, '')) like '%referral%' or lower(coalesce(leads.source_route, '')) like '%ref=%' then 'referral'
+            when lower(coalesce(leads.source_route, '')) like '%utm_%' or lower(coalesce(leads.source_route, '')) like '%campaign%' or lower(coalesce(leads.source_route, '')) like '%gclid%' or lower(coalesce(leads.source_route, '')) like '%fbclid%' or lower(coalesce(leads.source_route, '')) like '%msclkid%' then 'campaign'
+            when lower(coalesce(leads.source_route, '')) like '%internal%' or lower(coalesce(leads.source_route, '')) like '%demo%' or lower(coalesce(leads.source_route, '')) like '%saber-admin%' then 'internal_demo'
+            when lower(coalesce(leads.source_route, '')) in ('direct', '/direct') then 'direct'
+            when coalesce(leads.source_route, '') = '' then 'unknown'
+            when lower(coalesce(leads.source_route, '')) like '/%' or lower(coalesce(leads.source_route, '')) like 'http%' then 'website'
+            else 'unknown'
+        end as lead_source
     from saber_admin_trial_leads leads
     left join users on users.id = leads.created_user_id
     where ($1::text is null or leads.trial_status = $1)
@@ -2937,12 +3147,39 @@ const LEAD_LIST_SQL: &str = r#"
           $8::text is null
           or lower(leads.display_name) like '%' || lower(trim($8)) || '%'
           or leads.normalized_email like '%' || lower(trim($8)) || '%'
-          or coalesce(leads.normalized_phone, '') like '%' || lower(trim($8)) || '%'
+          or coalesce(leads.normalized_phone, '') like '%' || coalesce($11::text, lower(trim($8))) || '%'
           or leads.normalized_company_name like '%' || lower(trim($8)) || '%'
+          or regexp_replace(leads.normalized_company_name, '[^a-z0-9]+', ' ', 'g') like '%' || $12::text || '%'
+          or regexp_replace(lower(leads.display_name), '[^a-z0-9]+', ' ', 'g') like '%' || $12::text || '%'
           or lower(coalesce(leads.role_title, '')) like '%' || lower(trim($8)) || '%'
           or lower(coalesce(leads.lead_owner, '')) like '%' || lower(trim($8)) || '%'
+          or lower(coalesce(leads.source_route, '')) like '%' || lower(trim($8)) || '%'
+          or regexp_replace(lower(coalesce(leads.source_route, '')), '[^a-z0-9]+', ' ', 'g') like '%' || $12::text || '%'
+          or lower(coalesce(leads.trial_status, '')) like '%' || lower(trim($8)) || '%'
+          or lower(coalesce(leads.lead_status, '')) like '%' || lower(trim($8)) || '%'
+          or lower(coalesce(leads.lead_contact_state, '')) like '%' || lower(trim($8)) || '%'
+      )
+      and (
+          $13::text is null
+          or case
+              when lower(coalesce(leads.source_route, '')) like '%referral%' or lower(coalesce(leads.source_route, '')) like '%ref=%' then 'referral'
+              when lower(coalesce(leads.source_route, '')) like '%utm_%' or lower(coalesce(leads.source_route, '')) like '%campaign%' or lower(coalesce(leads.source_route, '')) like '%gclid%' or lower(coalesce(leads.source_route, '')) like '%fbclid%' or lower(coalesce(leads.source_route, '')) like '%msclkid%' then 'campaign'
+              when lower(coalesce(leads.source_route, '')) like '%internal%' or lower(coalesce(leads.source_route, '')) like '%demo%' or lower(coalesce(leads.source_route, '')) like '%saber-admin%' then 'internal_demo'
+              when lower(coalesce(leads.source_route, '')) in ('direct', '/direct') then 'direct'
+              when coalesce(leads.source_route, '') = '' then 'unknown'
+              when lower(coalesce(leads.source_route, '')) like '/%' or lower(coalesce(leads.source_route, '')) like 'http%' then 'website'
+              else 'unknown'
+          end = $13::text
       )
     order by
+        case
+            when $8::text is not null and lower(leads.display_name) = lower(trim($8)) then 0
+            when $8::text is not null and leads.normalized_email = lower(trim($8)) then 1
+            when $11::text is not null and coalesce(leads.normalized_phone, '') = $11::text then 2
+            when $12::text is not null and regexp_replace(leads.normalized_company_name, '[^a-z0-9]+', ' ', 'g') = $12::text then 3
+            when $8::text is not null and lower(coalesce(leads.lead_owner, '')) = lower(trim($8)) then 4
+            else 9
+        end asc,
         case when $9::text = 'follow_up_asc' then leads.follow_up_at end asc nulls last,
         case when $9::text = 'follow_up_desc' then leads.follow_up_at end desc nulls last,
         case when $9::text = 'company_asc' then lower(leads.company_name) end asc,
@@ -3035,7 +3272,16 @@ const LEAD_DETAIL_SQL: &str = r#"
             when leads.created_user_id is not null then 'Active Trial'
             when leads.lead_contact_state = 'contacted' then 'Warm'
             else 'New'
-        end as hot_lead_state
+        end as hot_lead_state,
+        case
+            when lower(coalesce(leads.source_route, '')) like '%referral%' or lower(coalesce(leads.source_route, '')) like '%ref=%' then 'referral'
+            when lower(coalesce(leads.source_route, '')) like '%utm_%' or lower(coalesce(leads.source_route, '')) like '%campaign%' or lower(coalesce(leads.source_route, '')) like '%gclid%' or lower(coalesce(leads.source_route, '')) like '%fbclid%' or lower(coalesce(leads.source_route, '')) like '%msclkid%' then 'campaign'
+            when lower(coalesce(leads.source_route, '')) like '%internal%' or lower(coalesce(leads.source_route, '')) like '%demo%' or lower(coalesce(leads.source_route, '')) like '%saber-admin%' then 'internal_demo'
+            when lower(coalesce(leads.source_route, '')) in ('direct', '/direct') then 'direct'
+            when coalesce(leads.source_route, '') = '' then 'unknown'
+            when lower(coalesce(leads.source_route, '')) like '/%' or lower(coalesce(leads.source_route, '')) like 'http%' then 'website'
+            else 'unknown'
+        end as lead_source
     from saber_admin_trial_leads leads
     left join users on users.id = leads.created_user_id
     where leads.id = $1
@@ -3099,6 +3345,15 @@ const LEAD_EXPORT_SQL: &str = r#"
             when users.trial_expires_at > now() and leads.created_user_id is not null then 'Active Trial'
             else 'New'
         end as hot_lead_state,
+        case
+            when lower(coalesce(leads.source_route, '')) like '%referral%' or lower(coalesce(leads.source_route, '')) like '%ref=%' then 'referral'
+            when lower(coalesce(leads.source_route, '')) like '%utm_%' or lower(coalesce(leads.source_route, '')) like '%campaign%' or lower(coalesce(leads.source_route, '')) like '%gclid%' or lower(coalesce(leads.source_route, '')) like '%fbclid%' or lower(coalesce(leads.source_route, '')) like '%msclkid%' then 'campaign'
+            when lower(coalesce(leads.source_route, '')) like '%internal%' or lower(coalesce(leads.source_route, '')) like '%demo%' or lower(coalesce(leads.source_route, '')) like '%saber-admin%' then 'internal_demo'
+            when lower(coalesce(leads.source_route, '')) in ('direct', '/direct') then 'direct'
+            when coalesce(leads.source_route, '') = '' then 'unknown'
+            when lower(coalesce(leads.source_route, '')) like '/%' or lower(coalesce(leads.source_route, '')) like 'http%' then 'website'
+            else 'unknown'
+        end as lead_source,
         coalesce((
             select count(*)::bigint
             from loads
@@ -3183,6 +3438,34 @@ const LEAD_EXPORT_SQL: &str = r#"
               )
           )
       )
+      and (
+          $8::text is null
+          or lower(leads.display_name) like '%' || lower(trim($8)) || '%'
+          or leads.normalized_email like '%' || lower(trim($8)) || '%'
+          or coalesce(leads.normalized_phone, '') like '%' || coalesce($9::text, lower(trim($8))) || '%'
+          or leads.normalized_company_name like '%' || lower(trim($8)) || '%'
+          or regexp_replace(leads.normalized_company_name, '[^a-z0-9]+', ' ', 'g') like '%' || $10::text || '%'
+          or regexp_replace(lower(leads.display_name), '[^a-z0-9]+', ' ', 'g') like '%' || $10::text || '%'
+          or lower(coalesce(leads.role_title, '')) like '%' || lower(trim($8)) || '%'
+          or lower(coalesce(leads.lead_owner, '')) like '%' || lower(trim($8)) || '%'
+          or lower(coalesce(leads.source_route, '')) like '%' || lower(trim($8)) || '%'
+          or regexp_replace(lower(coalesce(leads.source_route, '')), '[^a-z0-9]+', ' ', 'g') like '%' || $10::text || '%'
+          or lower(coalesce(leads.trial_status, '')) like '%' || lower(trim($8)) || '%'
+          or lower(coalesce(leads.lead_status, '')) like '%' || lower(trim($8)) || '%'
+          or lower(coalesce(leads.lead_contact_state, '')) like '%' || lower(trim($8)) || '%'
+      )
+      and (
+          $11::text is null
+          or case
+              when lower(coalesce(leads.source_route, '')) like '%referral%' or lower(coalesce(leads.source_route, '')) like '%ref=%' then 'referral'
+              when lower(coalesce(leads.source_route, '')) like '%utm_%' or lower(coalesce(leads.source_route, '')) like '%campaign%' or lower(coalesce(leads.source_route, '')) like '%gclid%' or lower(coalesce(leads.source_route, '')) like '%fbclid%' or lower(coalesce(leads.source_route, '')) like '%msclkid%' then 'campaign'
+              when lower(coalesce(leads.source_route, '')) like '%internal%' or lower(coalesce(leads.source_route, '')) like '%demo%' or lower(coalesce(leads.source_route, '')) like '%saber-admin%' then 'internal_demo'
+              when lower(coalesce(leads.source_route, '')) in ('direct', '/direct') then 'direct'
+              when coalesce(leads.source_route, '') = '' then 'unknown'
+              when lower(coalesce(leads.source_route, '')) like '/%' or lower(coalesce(leads.source_route, '')) like 'http%' then 'website'
+              else 'unknown'
+          end = $11::text
+      )
     order by leads.created_at desc, leads.id
     limit $7
 "#;
@@ -3190,6 +3473,15 @@ const LEAD_EXPORT_SQL: &str = r#"
 const LEAD_METADATA_SQL: &str = r#"
     select
         source_route,
+        case
+            when lower(coalesce(source_route, '')) like '%referral%' or lower(coalesce(source_route, '')) like '%ref=%' then 'referral'
+            when lower(coalesce(source_route, '')) like '%utm_%' or lower(coalesce(source_route, '')) like '%campaign%' or lower(coalesce(source_route, '')) like '%gclid%' or lower(coalesce(source_route, '')) like '%fbclid%' or lower(coalesce(source_route, '')) like '%msclkid%' then 'campaign'
+            when lower(coalesce(source_route, '')) like '%internal%' or lower(coalesce(source_route, '')) like '%demo%' or lower(coalesce(source_route, '')) like '%saber-admin%' then 'internal_demo'
+            when lower(coalesce(source_route, '')) in ('direct', '/direct') then 'direct'
+            when coalesce(source_route, '') = '' then 'unknown'
+            when lower(coalesce(source_route, '')) like '/%' or lower(coalesce(source_route, '')) like 'http%' then 'website'
+            else 'unknown'
+        end as lead_source,
         privacy_policy_version,
         marketing_contact_consent,
         phone_contact_consent,
@@ -3679,6 +3971,18 @@ const SABER_ADMIN_LEAD_METRICS_SQL: &str = r#"
     left join users on users.id = leads.created_user_id
     where ($1::text is null or leads.created_at >= $1::timestamptz)
       and ($2::text is null or leads.created_at < $2::timestamptz)
+      and (
+          $3::text is null
+          or case
+              when lower(coalesce(leads.source_route, '')) like '%referral%' or lower(coalesce(leads.source_route, '')) like '%ref=%' then 'referral'
+              when lower(coalesce(leads.source_route, '')) like '%utm_%' or lower(coalesce(leads.source_route, '')) like '%campaign%' or lower(coalesce(leads.source_route, '')) like '%gclid%' or lower(coalesce(leads.source_route, '')) like '%fbclid%' or lower(coalesce(leads.source_route, '')) like '%msclkid%' then 'campaign'
+              when lower(coalesce(leads.source_route, '')) like '%internal%' or lower(coalesce(leads.source_route, '')) like '%demo%' or lower(coalesce(leads.source_route, '')) like '%saber-admin%' then 'internal_demo'
+              when lower(coalesce(leads.source_route, '')) in ('direct', '/direct') then 'direct'
+              when coalesce(leads.source_route, '') = '' then 'unknown'
+              when lower(coalesce(leads.source_route, '')) like '/%' or lower(coalesce(leads.source_route, '')) like 'http%' then 'website'
+              else 'unknown'
+          end = $3::text
+      )
 "#;
 
 const SABER_ADMIN_AUDIT_TRAIL_SQL: &str = r#"
@@ -3698,7 +4002,7 @@ const SABER_ADMIN_AUDIT_TRAIL_SQL: &str = r#"
     where audit.scope like 'saber_admin%'
       and ($1::text is null or audit.record_id = $1)
       and ($2::text is null or lower(coalesce(actor.email, '')) like '%' || lower(trim($2)) || '%')
-      and ($3::text is null or audit.route = $3)
+      and ($3::text is null or audit.route = $3 or audit.route like $3 || '/%')
       and ($4::text is null or audit.operation = $4)
       and ($5::text is null or audit.created_at >= $5::timestamptz)
       and ($6::text is null or audit.created_at < $6::timestamptz)
@@ -3860,6 +4164,153 @@ mod tests {
     }
 
     #[test]
+    fn saber_admin_lead_search_normalizes_queries_ranks_results_and_stays_admin_scoped() {
+        let sql = LEAD_LIST_SQL.to_ascii_lowercase();
+        let docs = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+
+        assert_eq!(
+            normalize_admin_lead_search_text("  XYZ,   Xpress--LTD  "),
+            Some("xyz xpress ltd".to_string())
+        );
+        assert_eq!(
+            normalize_admin_lead_search_text(" INFO@XYZXPRESSLTD.COM "),
+            Some("info xyzxpressltd com".to_string())
+        );
+        assert_eq!(
+            normalize_admin_lead_search_digits(" (555) 010-7788 "),
+            Some("5550107788".to_string())
+        );
+        assert_eq!(normalize_admin_lead_search_text("   "), None);
+        assert_eq!(normalize_admin_lead_search_digits("No digits"), None);
+
+        for required in [
+            "$8::text",
+            "$11::text",
+            "lower(leads.display_name)",
+            "leads.normalized_email",
+            "leads.normalized_phone",
+            "leads.normalized_company_name",
+            "lower(coalesce(leads.lead_owner, ''))",
+            "lower(coalesce(leads.source_route, ''))",
+            "lower(coalesce(leads.trial_status, ''))",
+            "lower(coalesce(leads.lead_status, ''))",
+            "lower(coalesce(leads.lead_contact_state, ''))",
+            "case",
+            "lower(leads.display_name) = lower(trim($8))",
+            "then 0",
+            "then 1",
+            "then 2",
+            "then 3",
+            "then 4",
+            "from saber_admin_trial_leads leads",
+        ] {
+            assert!(sql.contains(required), "lead search missing {required}");
+        }
+
+        assert!(!sql.contains("from users leads"));
+        assert!(!sql.contains("company_name = $"));
+        assert!(docs.contains("saber tech admin lead search contract"));
+        assert!(docs.contains("get /api/saber-admin/leads?q={query}"));
+        assert!(docs.contains("name, email, phone, company, owner, lead source, trial state, lead status, and contact state"));
+        assert!(docs.contains("company-safe and permission-safe"));
+    }
+
+    #[test]
+    fn saber_admin_lead_source_tracking_uses_safe_categories_across_reads_filters_and_exports() {
+        let docs = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+        let list_sql = LEAD_LIST_SQL.to_ascii_lowercase();
+        let detail_sql = LEAD_DETAIL_SQL.to_ascii_lowercase();
+        let export_sql = LEAD_EXPORT_SQL.to_ascii_lowercase();
+        let metrics_sql = SABER_ADMIN_LEAD_METRICS_SQL.to_ascii_lowercase();
+        let metadata_sql = LEAD_METADATA_SQL.to_ascii_lowercase();
+
+        assert_eq!(
+            normalize_saber_admin_lead_source_filter(Some("Internal Demo")).as_deref(),
+            Some("internal_demo")
+        );
+        assert_eq!(
+            normalize_saber_admin_lead_source_filter(Some("utm_campaign=private")),
+            None
+        );
+        assert_eq!(
+            saber_admin_lead_source_from_route("/signup?utm_campaign=spring"),
+            "campaign"
+        );
+        assert_eq!(
+            saber_admin_lead_source_from_route("/signup?ref=partner"),
+            "referral"
+        );
+        assert_eq!(saber_admin_lead_source_from_route("/direct"), "direct");
+        assert_eq!(
+            saber_admin_lead_source_from_route("/saber-admin/demo"),
+            "internal_demo"
+        );
+        assert_eq!(saber_admin_lead_source_from_route("/signup"), "website");
+        assert_eq!(saber_admin_lead_source_from_route(""), "unknown");
+
+        for sql in [&list_sql, &detail_sql, &export_sql, &metadata_sql] {
+            assert!(
+                sql.contains("lead_source"),
+                "source category missing from SQL"
+            );
+            assert!(sql.contains("like '%utm_%'"), "campaign detection missing");
+            assert!(sql.contains("like '%ref=%'"), "referral detection missing");
+        }
+        assert!(list_sql.contains("$13::text"));
+        assert!(export_sql.contains("$11::text"));
+        assert!(metrics_sql.contains("$3::text"));
+
+        let filtered_metrics = LeadMetricFilters {
+            date_from: Some("2026-06-01".to_string()),
+            date_to: Some("2026-06-08".to_string()),
+            source: Some("campaign".to_string()),
+        };
+        let date_suffix = lead_metric_date_suffix(&filtered_metrics);
+        assert!(date_suffix.contains("source=campaign"));
+
+        let record = LeadExportRecord {
+            display_name: "Lead User".to_string(),
+            submitted_email: "lead@example.com".to_string(),
+            submitted_phone: None,
+            company_name: "XYZ Xpress LTD".to_string(),
+            role_title: None,
+            signup_time: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
+            trial_status: "trial_created".to_string(),
+            lead_status: "new".to_string(),
+            lead_contact_state: "uncontacted".to_string(),
+            lead_owner: None,
+            follow_up_at: None,
+            lead_source: "campaign".to_string(),
+            hot_lead_state: "New".to_string(),
+            load_created_count: 0,
+            document_generated_count: 0,
+            search_use_count: 0,
+            invite_count: 0,
+        };
+        let csv = lead_export_csv(&[record]);
+        assert!(csv
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .contains("Lead Source"));
+        assert!(csv.contains(",Campaign,New,"));
+        for forbidden in ["utm_campaign", "gclid", "fbclid", "msclkid", "raw request"] {
+            assert!(!csv.to_ascii_lowercase().contains(forbidden));
+        }
+
+        for required in [
+            "saber tech admin lead source tracking contract",
+            "get /api/saber-admin/leads?source={source}",
+            "get /api/saber-admin/lead-metrics?source={source}",
+            "get /api/saber-admin/leads/export?source={source}",
+            "website, referral, campaign, direct, internal_demo, unknown",
+            "raw marketing tokens",
+        ] {
+            assert!(docs.contains(required), "apiroutes.md missing {required}");
+        }
+    }
+
+    #[test]
     fn saber_admin_lead_dashboard_record_exposes_sales_workflow_fields() {
         let sql = LEAD_LIST_SQL.to_ascii_lowercase();
         for required in [
@@ -3896,12 +4347,14 @@ mod tests {
             follow_up_at: None,
             converted_at: None,
             do_not_contact: false,
+            lead_source: "website".to_string(),
             hot_lead_state: "New".to_string(),
         };
         let detail = lead_detail_response(
             record,
             LeadMetadataRow {
                 source_route: "/signup".to_string(),
+                lead_source: "website".to_string(),
                 privacy_policy_version: Some("2026-06".to_string()),
                 marketing_contact_consent: true,
                 phone_contact_consent: false,
@@ -4719,6 +5172,7 @@ mod tests {
                 "Contact State",
                 "Lead Owner",
                 "Follow-up Date",
+                "Lead Source",
                 "Hot Lead State",
                 "Usage Summary",
             ]
@@ -4734,7 +5188,7 @@ mod tests {
         let empty_csv = lead_export_csv(&[]);
         assert_eq!(
             empty_csv.trim_end(),
-            "Name,Email,Phone,Company,Role,Signup Time,Trial Status,Lead Status,Contact State,Lead Owner,Follow-up Date,Hot Lead State,Usage Summary"
+            "Name,Email,Phone,Company,Role,Signup Time,Trial Status,Lead Status,Contact State,Lead Owner,Follow-up Date,Lead Source,Hot Lead State,Usage Summary"
         );
 
         let record = LeadExportRecord {
@@ -4749,6 +5203,7 @@ mod tests {
             lead_contact_state: "uncontacted".to_string(),
             lead_owner: Some("ops@saber.test".to_string()),
             follow_up_at: Some(Utc.with_ymd_and_hms(2026, 6, 8, 12, 0, 0).unwrap()),
+            lead_source: "campaign".to_string(),
             hot_lead_state: "Hot".to_string(),
             load_created_count: 1,
             document_generated_count: 2,
@@ -4759,7 +5214,7 @@ mod tests {
 
         assert!(csv.contains("'=lead@example.com"));
         assert!(csv.contains(",Follow-up due,Uncontacted,ops@saber.test,"));
-        assert!(csv.contains(",Hot,Loads 1; Documents 2; Searches 3; Invites 4"));
+        assert!(csv.contains(",Campaign,Hot,Loads 1; Documents 2; Searches 3; Invites 4"));
         assert!(csv.contains("Loads 1; Documents 2; Searches 3; Invites 4"));
         assert!(!csv.contains("password"));
         assert!(!csv.contains("token"));
@@ -4783,6 +5238,7 @@ mod tests {
                 lead_contact_state: "uncontacted".to_string(),
                 lead_owner: None,
                 follow_up_at: None,
+                lead_source: "website".to_string(),
                 hot_lead_state: "Active Trial".to_string(),
                 load_created_count: 0,
                 document_generated_count: 0,
@@ -4801,6 +5257,7 @@ mod tests {
                 lead_contact_state: "contacted".to_string(),
                 lead_owner: Some("exec@saber.test".to_string()),
                 follow_up_at: Some(Utc.with_ymd_and_hms(2026, 6, 10, 12, 0, 0).unwrap()),
+                lead_source: "referral".to_string(),
                 hot_lead_state: "Hot".to_string(),
                 load_created_count: 1,
                 document_generated_count: 0,
@@ -4819,6 +5276,7 @@ mod tests {
                 lead_contact_state: "uncontacted".to_string(),
                 lead_owner: None,
                 follow_up_at: None,
+                lead_source: "unknown".to_string(),
                 hot_lead_state: "New".to_string(),
                 load_created_count: 0,
                 document_generated_count: 0,
@@ -4831,7 +5289,7 @@ mod tests {
         assert!(csv.contains(",New,Uncontacted,"));
         assert!(csv.contains(",Follow-up due,Contacted,exec@saber.test,"));
         assert!(csv.contains(",Do not contact,Uncontacted,"));
-        assert!(csv.contains(",Hot,Loads 1; Documents 0; Searches 0; Invites 0"));
+        assert!(csv.contains(",Referral,Hot,Loads 1; Documents 0; Searches 0; Invites 0"));
         assert!(!csv.contains("do_not_contact"));
         assert!(!csv.contains("qualified"));
         assert!(!csv.contains("Active Trial"));
@@ -4877,6 +5335,7 @@ mod tests {
     fn saber_admin_privacy_metadata_surfaces_consent_suppression_and_retention() {
         let metadata = LeadMetadataRow {
             source_route: "/signup".to_string(),
+            lead_source: "website".to_string(),
             privacy_policy_version: Some("2026-06".to_string()),
             marketing_contact_consent: false,
             phone_contact_consent: true,
@@ -4904,6 +5363,7 @@ mod tests {
                 follow_up_at: None,
                 converted_at: None,
                 do_not_contact: true,
+                lead_source: "website".to_string(),
                 hot_lead_state: "New".to_string(),
             },
             metadata,
@@ -4982,6 +5442,7 @@ mod tests {
 
         for permission in [
             SABERTECH_ADMIN_ACCESS,
+            SABERTECH_AUDIT_READ,
             SABERTECH_LEADS_READ,
             SABERTECH_LEADS_UPDATE,
             SABERTECH_LEADS_EXPORT,
@@ -5012,6 +5473,13 @@ mod tests {
                 SABERTECH_LEADS_READ.to_string(),
             ],
         };
+        let audit_user = AuthUser {
+            permissions: vec![
+                SABERTECH_ADMIN_ACCESS.to_string(),
+                SABERTECH_AUDIT_READ.to_string(),
+            ],
+            ..read_user.clone()
+        };
         let export_user = AuthUser {
             permissions: vec![
                 SABERTECH_ADMIN_ACCESS.to_string(),
@@ -5035,6 +5503,14 @@ mod tests {
         };
 
         assert!(saber_admin_can(&read_user, SaberAdminPermission::LeadRead));
+        assert!(saber_admin_can(
+            &audit_user,
+            SaberAdminPermission::AuditRead
+        ));
+        assert!(!saber_admin_can(
+            &read_user,
+            SaberAdminPermission::AuditRead
+        ));
         assert!(!saber_admin_can(
             &legacy_admin_without_access,
             SaberAdminPermission::LeadRead
@@ -5179,6 +5655,7 @@ mod tests {
             LeadMetricFilters {
                 date_from: Some("2026-06-01".to_string()),
                 date_to: Some("2026-06-08".to_string()),
+                source: None,
             },
         );
         let rendered = serde_json::to_value(response).unwrap().to_string();
@@ -5215,7 +5692,7 @@ mod tests {
             .iter()
             .find(|policy| policy.route == "GET /api/saber-admin/audit")
             .expect("audit route policy");
-        assert_eq!(policy.permission, SABERTECH_LEADS_READ);
+        assert_eq!(policy.permission, SABERTECH_AUDIT_READ);
         assert!(!policy.csrf_required);
         assert!(!policy.idempotency_required);
         assert!(!policy.audited);
@@ -5226,7 +5703,7 @@ mod tests {
             "audit.scope like 'saber_admin%'",
             "$1::text is null or audit.record_id = $1",
             "$2::text is null or lower(coalesce(actor.email, '')) like '%' || lower(trim($2)) || '%'",
-            "$3::text is null or audit.route = $3",
+            "$3::text is null or audit.route = $3 or audit.route like $3 || '/%'",
             "$4::text is null or audit.operation = $4",
             "$5::text is null or audit.created_at >= $5::timestamptz",
             "$6::text is null or audit.created_at < $6::timestamptz",
@@ -5252,9 +5729,11 @@ mod tests {
             lead_id: Some("lead-1".to_string()),
             correlation_id: Some("corr-1".to_string()),
             occurred_at: Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap(),
-            reason: Some("Lead detail read".to_string()),
-            before_state: serde_json::json!({"state":"not_applicable"}),
-            after_state: serde_json::json!({"result":"returned"}),
+            reason: Some(
+                "Lead detail read database_url=postgres://restricted_customer".to_string(),
+            ),
+            before_state: serde_json::json!({"private_note":"keep internal"}),
+            after_state: serde_json::json!({"result":"returned", "credential":"hidden"}),
         };
         let response = saber_admin_audit_response(vec![record], filters, None);
         let rendered = serde_json::to_value(response).unwrap().to_string();
@@ -5262,11 +5741,14 @@ mod tests {
         assert!(rendered.contains("exec@saber.test"));
         assert!(rendered.contains("saber_admin_lead_read"));
         assert!(rendered.contains("corr-1"));
-        assert!(rendered.contains("not_applicable"));
+        assert!(rendered.contains("returned"));
+        assert!(rendered.contains("[redacted]"));
         assert!(!rendered.contains("password"));
         assert!(!rendered.contains("token"));
         assert!(!rendered.contains("cookie"));
         assert!(!rendered.contains("private_note"));
+        assert!(!rendered.contains("database_url"));
+        assert!(!rendered.contains("restricted_customer"));
     }
 
     #[test]

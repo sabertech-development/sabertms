@@ -397,4 +397,88 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn finance_and_admin_post_deploy_smoke_is_documented_repeatable_and_route_complete() {
+        let smoke = include_str!("../../docs/finance-admin-post-deploy-smoke.md");
+        let script = include_str!("../../scripts/finance-admin-post-deploy-smoke.ps1");
+        let routes = include_str!("../../apiroutes.md");
+        let smoke_lower = smoke.to_ascii_lowercase();
+        let routes_lower = routes.to_ascii_lowercase();
+
+        for required in [
+            "Finance and Admin Post-Deploy Smoke",
+            "FINANCE_ADMIN_SMOKE_BASE_URL",
+            "FINANCE_ADMIN_SMOKE_EMAIL",
+            "FINANCE_ADMIN_SMOKE_PASSWORD",
+            "environment-provided credentials only",
+            "allowed permission-gated 403",
+            "header-only",
+            "no demo data",
+            "no raw route/debug text",
+            "no blank page",
+            "console panic",
+            "failure triage",
+            "GET /api/auth/session",
+            "/rates",
+            "/reporting",
+            "/accounting",
+            "/factoring",
+            "/carrier-payments",
+            "/ifta",
+            "/fuel",
+            "/settings",
+            "/integrations",
+            "/compliance",
+            "/audit",
+            "/search-quality",
+        ] {
+            assert!(
+                smoke_lower.contains(&required.to_ascii_lowercase())
+                    || routes_lower.contains(&required.to_ascii_lowercase()),
+                "missing Finance/Admin post-deploy smoke coverage text {required}"
+            );
+        }
+
+        for required in [
+            "Finance/Admin post-deploy smoke contract passed.",
+            "docs/finance-admin-post-deploy-smoke.md",
+            "apiroutes.md",
+            "FINANCE_ADMIN_SMOKE_BASE_URL",
+            "FINANCE_ADMIN_SMOKE_EMAIL",
+            "FINANCE_ADMIN_SMOKE_PASSWORD",
+            "GET /api/auth/session",
+            "GET /api/finance/rates",
+            "GET /api/finance/reports",
+            "GET /api/finance/accounting",
+            "GET /api/finance/factoring",
+            "GET /api/finance/carrier-payments",
+            "GET /api/finance/ifta",
+            "GET /api/finance/fuel",
+            "GET /api/admin/settings",
+            "GET /api/admin/integrations",
+            "GET /api/admin/compliance",
+            "GET /api/admin/audit",
+            "GET /api/admin/search-quality",
+            "GET /api/finance/rates/export",
+            "GET /api/finance/accounting/export",
+            "GET /api/finance/factoring/export",
+            "GET /api/finance/carrier-payments/export",
+            "GET /api/finance/fuel/export",
+            "GET /api/admin/search-quality/export",
+            "POST /api/admin/audit/export",
+            "POST /api/admin/compliance/evidence/export",
+            "Invoke-WebRequest",
+            "WebRequestSession",
+            "ExpectedStatus @(200, 204, 403)",
+        ] {
+            assert!(
+                script.contains(required),
+                "missing Finance/Admin smoke script check {required}"
+            );
+        }
+
+        assert!(routes.contains("Finance/Admin post-deploy smoke coverage"));
+        assert!(routes.contains("scripts/finance-admin-post-deploy-smoke.ps1"));
+    }
 }
