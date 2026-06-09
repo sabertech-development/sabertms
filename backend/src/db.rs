@@ -449,6 +449,9 @@ mod tests {
         let permission_migration =
             include_str!("../migrations/0288_sabertech_admin_role_boundary.sql")
                 .to_ascii_lowercase();
+        let audit_permission_migration =
+            include_str!("../migrations/0316_sabertech_audit_read_permission.sql")
+                .to_ascii_lowercase();
         let route_docs = include_str!("../../apiroutes.md").to_ascii_lowercase();
 
         assert!(auth_migration.contains("'admin'"));
@@ -458,12 +461,14 @@ mod tests {
 
         assert!(permission_migration.contains("'sabertech_admin'"));
         assert!(permission_migration.contains("sabertech.admin.access"));
-        assert!(permission_migration.contains("sabertech.audit.read"));
         assert!(permission_migration.contains("sabertech.leads.read"));
         assert!(permission_migration.contains("where users.email = 'admin'"));
         assert!(permission_migration.contains("'saber tech internal'"));
         assert!(permission_migration.contains("disabled = true"));
         assert!(permission_migration.contains("roles.name = 'search_admin'"));
+        assert!(audit_permission_migration.contains("sabertech.audit.read"));
+        assert!(audit_permission_migration.contains("'sabertech_admin'"));
+        assert!(audit_permission_migration.contains("'search_admin'"));
 
         assert!(route_docs.contains("sabertech_admin_password"));
         assert!(route_docs.contains("seeded admin password"));

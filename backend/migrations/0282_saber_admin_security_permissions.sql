@@ -4,7 +4,6 @@ from roles
 join (
     values
         ('sabertech.admin.access'),
-        ('sabertech.audit.read'),
         ('sabertech.leads.read'),
         ('sabertech.leads.update'),
         ('sabertech.leads.export'),
