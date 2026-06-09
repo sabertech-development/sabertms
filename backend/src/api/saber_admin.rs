@@ -3524,34 +3524,34 @@ const LEAD_CONTACT_EVENTS_SQL: &str = r#"
 const LEAD_FOLLOW_UP_TASKS_SQL: &str = r#"
     select
         tasks.id,
-        title,
-        status,
-        coalesce(queue, 'sales_follow_up') as queue,
-        due_at,
-        coalesce(priority, 'normal') as priority,
+        tasks.title,
+        tasks.status,
+        coalesce(tasks.queue, 'sales_follow_up') as queue,
+        tasks.due_at,
+        coalesce(tasks.priority, 'normal') as priority,
         coalesce(nullif(users.email, ''), 'Unassigned') as owner,
         case
-            when status in ('completed', 'closed', 'done') then 'sent'
-            when due_at is null then 'disabled'
+            when tasks.status in ('completed', 'closed', 'done') then 'sent'
+            when tasks.due_at is null then 'disabled'
             else 'enabled'
         end as reminder_state,
         case
-            when status in ('completed', 'closed', 'done') then 'completed'
-            when due_at < now() then 'overdue'
-            when due_at <= now() + interval '24 hours' then 'due_soon'
-            when due_at is null then 'unscheduled'
+            when tasks.status in ('completed', 'closed', 'done') then 'completed'
+            when tasks.due_at < now() then 'overdue'
+            when tasks.due_at <= now() + interval '24 hours' then 'due_soon'
+            when tasks.due_at is null then 'unscheduled'
             else 'scheduled'
         end as due_state
     from tasks
     left join users on users.id = tasks.assigned_user_id
-    where entity_type = 'saber_admin_lead'
-      and source = 'saber_admin'
-      and source_record_ref = $1::text
-      and company_name = 'Saber Tech'
+    where tasks.entity_type = 'saber_admin_lead'
+      and tasks.source = 'saber_admin'
+      and tasks.source_record_ref = $1::text
+      and tasks.company_name = 'Saber Tech'
     order by
-        case when status not in ('completed', 'closed', 'done', 'cancelled', 'canceled') then 0 else 1 end,
-        due_at asc nulls last,
-        created_at desc
+        case when tasks.status not in ('completed', 'closed', 'done', 'cancelled', 'canceled') then 0 else 1 end,
+        tasks.due_at asc nulls last,
+        tasks.created_at desc
     limit 25
 "#;
 
@@ -5027,12 +5027,26 @@ mod tests {
             "event_type",
             "reason",
             "tasks",
-            "status",
-            "queue",
-            "due_at",
-            "company_name = 'Saber Tech'",
+            "tasks.status",
+            "tasks.queue",
+            "tasks.due_at",
+            "tasks.company_name = 'Saber Tech'",
         ] {
             assert!(haystack.contains(required), "missing {required}");
+        }
+        for ambiguous in [
+            " where entity_type ",
+            " and source = ",
+            " and source_record_ref ",
+            " and company_name ",
+            " when status ",
+            " when due_at ",
+            " order by\n        case when status ",
+        ] {
+            assert!(
+                !LEAD_FOLLOW_UP_TASKS_SQL.contains(ambiguous),
+                "unqualified task column can break selected-lead detail queries: {ambiguous}"
+            );
         }
         assert!(!haystack.contains("password"));
         assert!(!haystack.contains("private_notes"));
