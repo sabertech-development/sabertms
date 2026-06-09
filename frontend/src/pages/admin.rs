@@ -402,12 +402,15 @@ fn saber_admin_export_status_label(status: &str) -> &'static str {
         "new" => "New",
         "active_trials" => "Active trials",
         "expired_trials" => "Expired trials",
-        "converted_accounts" | "converted" => "Converted",
+        "converted_accounts" | "converted" | "won" => "Won",
+        "lost" | "not_a_fit" | "disqualified" => "Lost",
+        "demo_scheduled" => "Demo Scheduled",
+        "proposal_sent" => "Proposal Sent",
         "contacted" => "Contacted",
         "uncontacted" => "Uncontacted",
         "hot" => "Hot",
         "follow_up_due" => "Follow-up due",
-        "do_not_contact" | "suppressed" => "Do not contact",
+        "do_not_contact" | "suppressed" => "Do Not Contact",
         "failed_signups" => "Failed signup",
         "all" | "" => "All",
         _ => "Filtered",
@@ -596,18 +599,21 @@ fn admin_lead_status_label(
 ) -> String {
     let normalized = status.trim().to_ascii_lowercase().replace(['-', ' '], "_");
     if do_not_contact || matches!(normalized.as_str(), "do_not_contact" | "suppressed") {
-        "Do not contact".to_string()
-    } else if matches!(normalized.as_str(), "converted") {
-        "Converted".to_string()
+        "Do Not Contact".to_string()
+    } else if matches!(normalized.as_str(), "won" | "converted") {
+        "Won".to_string()
+    } else if matches!(normalized.as_str(), "lost" | "not_a_fit" | "disqualified") {
+        "Lost".to_string()
+    } else if normalized == "demo_scheduled" {
+        "Demo Scheduled".to_string()
+    } else if normalized == "proposal_sent" {
+        "Proposal Sent".to_string()
     } else if follow_up_at
         .map(str::trim)
         .is_some_and(|value| !value.is_empty())
     {
         "Follow-up due".to_string()
-    } else if matches!(
-        normalized.as_str(),
-        "contacted" | "qualified" | "demo_scheduled" | "proposal_sent"
-    ) {
+    } else if matches!(normalized.as_str(), "contacted" | "qualified") {
         "Contacted".to_string()
     } else {
         "New".to_string()
@@ -623,7 +629,7 @@ fn admin_lead_contact_label(value: &str) -> String {
     {
         "contacted" => "Contacted".to_string(),
         "uncontacted" => "Uncontacted".to_string(),
-        "do_not_contact" | "suppressed" => "Do not contact".to_string(),
+        "do_not_contact" | "suppressed" => "Do Not Contact".to_string(),
         "" => "-".to_string(),
         other => admin_plain_label(other),
     }
@@ -637,8 +643,9 @@ fn admin_lead_priority_label(value: &str) -> String {
         .as_str()
     {
         "hot" => "Hot".to_string(),
-        "converted" => "Converted".to_string(),
-        "do_not_contact" | "suppressed" => "Do not contact".to_string(),
+        "won" | "converted" => "Won".to_string(),
+        "lost" | "not_a_fit" | "disqualified" => "Lost".to_string(),
+        "do_not_contact" | "suppressed" => "Do Not Contact".to_string(),
         _ => "New".to_string(),
     }
 }
@@ -1049,10 +1056,12 @@ fn normalize_admin_lead_status(value: &str) -> Option<String> {
         .replace('-', "_")
         .replace(' ', "_");
     match value.as_str() {
-        "new" | "contacted" | "qualified" | "converted" => Some(value),
+        "new" => Some("new".to_string()),
+        "contacted" | "qualified" => Some("contacted".to_string()),
         "demo_scheduled" => Some("demo_scheduled".to_string()),
         "proposal_sent" => Some("proposal_sent".to_string()),
-        "not_a_fit" | "disqualified" => Some("not_a_fit".to_string()),
+        "won" | "converted" => Some("won".to_string()),
+        "lost" | "not_a_fit" | "disqualified" => Some("lost".to_string()),
         "do_not_contact" | "suppressed" => Some("do_not_contact".to_string()),
         _ => None,
     }
@@ -1077,10 +1086,10 @@ fn saber_admin_workflow_payload(
         internal_note: optional_payload_text(note),
         mark_contacted: matches!(
             status_value,
-            "contacted" | "qualified" | "demo_scheduled" | "proposal_sent" | "converted"
+            "contacted" | "demo_scheduled" | "proposal_sent" | "won" | "lost"
         )
         .then_some(true),
-        mark_converted: (status_value == "converted").then_some(true),
+        mark_converted: (status_value == "won").then_some(true),
         mark_do_not_contact: suppresses.then_some(true),
         clear_do_not_contact: None,
         suppression_reason: suppresses.then(|| optional_payload_text(reason)).flatten(),
@@ -1203,8 +1212,8 @@ fn saber_admin_lead_metric_unavailable_rows() -> Vec<SaberAdminPanel> {
         "Contacted",
         "Follow-up due",
         "Hot",
-        "Converted",
-        "Do not contact",
+        "Won",
+        "Do Not Contact",
         "Failed signups",
     ]
     .into_iter()
@@ -1643,12 +1652,15 @@ pub fn SaberAdminPage() -> impl IntoView {
                                             <option value="new">"New"</option>
                                             <option value="active_trials">"Active trials"</option>
                                             <option value="expired_trials">"Expired trials"</option>
-                                            <option value="converted_accounts">"Converted"</option>
+                                            <option value="won">"Won"</option>
+                                            <option value="lost">"Lost"</option>
+                                            <option value="demo_scheduled">"Demo Scheduled"</option>
+                                            <option value="proposal_sent">"Proposal Sent"</option>
                                             <option value="contacted">"Contacted"</option>
                                             <option value="uncontacted">"Uncontacted"</option>
                                             <option value="hot">"Hot"</option>
                                             <option value="follow_up_due">"Follow-up due"</option>
-                                            <option value="do_not_contact">"Do not contact"</option>
+                                            <option value="do_not_contact">"Do Not Contact"</option>
                                             <option value="all">"All"</option>
                                         </select>
                                         <select
@@ -2400,12 +2412,11 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                     >
                                                         <option value="new">"New"</option>
                                                         <option value="contacted">"Contacted"</option>
-                                                        <option value="qualified">"Qualified"</option>
-                                                        <option value="demo_scheduled">"Demo scheduled"</option>
-                                                        <option value="proposal_sent">"Proposal sent"</option>
-                                                        <option value="converted">"Converted"</option>
-                                                        <option value="not_a_fit">"Not a fit"</option>
-                                                        <option value="do_not_contact">"Do not contact"</option>
+                                                        <option value="demo_scheduled">"Demo Scheduled"</option>
+                                                        <option value="proposal_sent">"Proposal Sent"</option>
+                                                        <option value="won">"Won"</option>
+                                                        <option value="lost">"Lost"</option>
+                                                        <option value="do_not_contact">"Do Not Contact"</option>
                                                     </select>
                                                     <input
                                                         aria-label="Follow-up date"
@@ -2446,9 +2457,17 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                             type="button"
                                                             class="secondary-action"
                                                             prop:disabled=move || workflow_saving.get()
-                                                            on:click=move |_| workflow_status.set("converted".to_string())
+                                                            on:click=move |_| workflow_status.set("won".to_string())
                                                         >
-                                                            "Mark converted"
+                                                            "Mark won"
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="secondary-action"
+                                                            prop:disabled=move || workflow_saving.get()
+                                                            on:click=move |_| workflow_status.set("lost".to_string())
+                                                        >
+                                                            "Mark lost"
                                                         </button>
                                                         <button
                                                             type="button"
@@ -2456,7 +2475,7 @@ pub fn SaberAdminPage() -> impl IntoView {
                                                             prop:disabled=move || workflow_saving.get()
                                                             on:click=move |_| workflow_status.set("do_not_contact".to_string())
                                                         >
-                                                            "Do not contact"
+                                                            "Do Not Contact"
                                                         </button>
                                                         <button
                                                             type="button"
@@ -2805,8 +2824,8 @@ mod tests {
             "Contacted",
             "Follow-up due",
             "Hot",
-            "Converted",
-            "Do not contact",
+            "Won",
+            "Do Not Contact",
             "Failed signups",
         ] {
             assert!(labels.contains(&required.to_string()), "missing {required}");
@@ -2868,13 +2887,11 @@ mod tests {
             admin_lead_status_label("qualified", false, Some("2026-06-10T12:00:00Z")),
             "Follow-up due"
         );
-        assert_eq!(
-            admin_lead_status_label("converted", false, None),
-            "Converted"
-        );
+        assert_eq!(admin_lead_status_label("converted", false, None), "Won");
+        assert_eq!(admin_lead_status_label("lost", false, None), "Lost");
         assert_eq!(
             admin_lead_status_label("suppressed", true, None),
-            "Do not contact"
+            "Do Not Contact"
         );
         assert_eq!(admin_lead_priority_label("hot"), "Hot");
         assert_eq!(admin_lead_priority_label("active trial"), "New");
@@ -2884,8 +2901,8 @@ mod tests {
             "Hot",
             "Contacted",
             "Follow-up due",
-            "Converted",
-            "Do not contact",
+            "Won",
+            "Do Not Contact",
         ] {
             assert!(
                 saber_admin_lead_metric_unavailable_rows()
@@ -3222,7 +3239,7 @@ mod tests {
         );
 
         assert_eq!(payload.lead_owner.as_deref(), Some("ops@saber.test"));
-        assert_eq!(payload.lead_status.as_deref(), Some("converted"));
+        assert_eq!(payload.lead_status.as_deref(), Some("won"));
         assert_eq!(payload.follow_up_at.as_deref(), Some("2026-06-15"));
         assert_eq!(payload.reason.as_deref(), Some("Lead requested pricing"));
         assert_eq!(payload.mark_contacted, Some(true));
@@ -3247,7 +3264,8 @@ mod tests {
         for (raw, normalized) in [
             ("demo scheduled", "demo_scheduled"),
             ("proposal sent", "proposal_sent"),
-            ("not a fit", "not_a_fit"),
+            ("not a fit", "lost"),
+            ("lost", "lost"),
             ("do not contact", "do_not_contact"),
         ] {
             let payload =
@@ -3673,8 +3691,8 @@ mod tests {
             "Mark contacted",
             "Set follow-up",
             "Add note",
-            "Mark converted",
-            "Do not contact",
+            "Mark won",
+            "Do Not Contact",
             "Allow contact",
             "Assign owner",
             "Save lead",
@@ -3857,7 +3875,7 @@ mod tests {
             "Export Excel",
             "Save lead",
             "Mark contacted",
-            "Mark converted",
+            "Mark won",
             "Suppress",
         ] {
             assert!(

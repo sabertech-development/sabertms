@@ -9,7 +9,7 @@ The portal may be launched from the TMS sign-in experience or an authorized TMS 
 Keep the UI simple:
 
 - Top bar: Saber Tech Admin, current admin user, sign out.
-- Primary view: lead list with filters for New, Contacted, Follow-up due, Hot, Converted, Do not contact.
+- Primary view: lead list with filters for New, Contacted, Demo Scheduled, Proposal Sent, Won, Lost, Follow-up due, Hot, and Do Not Contact.
 - Right detail panel: contact information, company information, trial status, recent activity, notes, contact history, next follow-up.
 - Primary actions: Log contact, Add note, Set follow-up, Change status, Assign owner, Export.
 - Data policy: show only signup and outreach data needed for Saber Tech sales follow-up; do not expose TMS operational data unless it is summarized as trial usage.

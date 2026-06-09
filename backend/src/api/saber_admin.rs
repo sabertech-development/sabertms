@@ -672,9 +672,9 @@ fn saber_admin_system_health_response(
                 "/api/saber-admin/system-health",
             ),
             saber_admin_health_widget(
-                "Conversions",
+                "Won",
                 row.conversion_count,
-                "/api/saber-admin/leads?status=converted_accounts",
+                "/api/saber-admin/leads?status=won",
             ),
             SaberAdminHealthWidget {
                 label: "Deployment".to_string(),
@@ -740,13 +740,13 @@ fn saber_admin_lead_metrics_response(
             },
         ),
         (
-            "Converted",
+            "Won",
             row.conversions,
-            "converted_accounts",
+            "won",
             lead_metric_state(row.conversions),
         ),
         (
-            "Do not contact",
+            "Do Not Contact",
             row.do_not_contact_count,
             "do_not_contact",
             if row.do_not_contact_count > 0 {
@@ -1381,6 +1381,8 @@ async fn update_lead_workflow(
     let lead_status = normalize_lead_status(request.lead_status.as_deref()).unwrap_or_else(|| {
         if clear_suppression && before.do_not_contact {
             "contacted".to_string()
+        } else if request.mark_converted.unwrap_or(false) {
+            "won".to_string()
         } else {
             before.lead_status.clone()
         }
@@ -2257,7 +2259,7 @@ fn lead_export_headers() -> Vec<&'static str> {
         "Role",
         "Signup Time",
         "Trial Status",
-        "Lead Status",
+        "Pipeline Stage",
         "Contact State",
         "Lead Owner",
         "Follow-up Date",
@@ -2289,20 +2291,7 @@ fn lead_export_status_label(record: &LeadExportRecord) -> String {
         .trim()
         .to_ascii_lowercase()
         .replace(['-', ' '], "_");
-    if matches!(normalized.as_str(), "do_not_contact" | "suppressed") {
-        "Do not contact".to_string()
-    } else if normalized == "converted" {
-        "Converted".to_string()
-    } else if record.follow_up_at.is_some() {
-        "Follow-up due".to_string()
-    } else if matches!(
-        normalized.as_str(),
-        "contacted" | "qualified" | "demo_scheduled" | "proposal_sent"
-    ) {
-        "Contacted".to_string()
-    } else {
-        "New".to_string()
-    }
+    lead_pipeline_stage_label(&normalized).to_string()
 }
 
 fn lead_export_contact_label(value: &str) -> String {
@@ -2327,8 +2316,9 @@ fn lead_export_priority_label(value: &str) -> String {
         .as_str()
     {
         "hot" => "Hot".to_string(),
-        "converted" => "Converted".to_string(),
-        "do_not_contact" | "suppressed" => "Do not contact".to_string(),
+        "won" | "converted" => "Won".to_string(),
+        "lost" | "not_a_fit" | "disqualified" => "Lost".to_string(),
+        "do_not_contact" | "suppressed" => "Do Not Contact".to_string(),
         _ => "New".to_string(),
     }
 }
@@ -2478,7 +2468,11 @@ fn lead_detail_response(
 fn workflow_event_label(event_type: &str) -> &'static str {
     match event_type.trim() {
         "contacted" => "Contacted",
-        "converted" => "Converted",
+        "demo_scheduled" => "Demo scheduled",
+        "proposal_sent" => "Proposal sent",
+        "won" | "converted" => "Won",
+        "lost" | "not_a_fit" => "Lost",
+        "do_not_contact" => "Do not contact",
         "suppressed" => "Suppressed",
         "follow_up_task_created" => "Follow-up task",
         "lead_status_updated" => "Status updated",
@@ -2619,11 +2613,14 @@ fn validate_lead_workflow_request(request: &LeadWorkflowRequest) -> Result<(), &
         return Err("saber_admin_lead_workflow_reason_required");
     }
 
-    let suppresses = request.mark_do_not_contact.unwrap_or(false)
-        || normalize_lead_status(request.lead_status.as_deref()).as_deref()
-            == Some("do_not_contact");
-    if suppresses && request.create_follow_up_task.unwrap_or(false) {
-        return Err("saber_admin_lead_suppressed_follow_up_blocked");
+    let normalized_status = normalize_lead_status(request.lead_status.as_deref());
+    if request.create_follow_up_task.unwrap_or(false)
+        && (request.mark_do_not_contact.unwrap_or(false)
+            || normalized_status
+                .as_deref()
+                .is_some_and(lead_pipeline_stage_is_closed))
+    {
+        return Err("saber_admin_lead_closed_follow_up_blocked");
     }
 
     Ok(())
@@ -2848,13 +2845,35 @@ fn normalize_lead_status(value: Option<&str>) -> Option<String> {
         .replace('-', "_")
         .replace(' ', "_");
     match value.as_str() {
-        "new" | "contacted" | "qualified" | "converted" => Some(value),
+        "new" => Some("new".to_string()),
+        "contacted" | "qualified" => Some("contacted".to_string()),
         "demo_scheduled" => Some("demo_scheduled".to_string()),
         "proposal_sent" => Some("proposal_sent".to_string()),
-        "not_a_fit" | "disqualified" => Some("not_a_fit".to_string()),
+        "won" | "converted" => Some("won".to_string()),
+        "lost" | "not_a_fit" | "disqualified" => Some("lost".to_string()),
         "do_not_contact" | "suppressed" => Some("do_not_contact".to_string()),
         _ => None,
     }
+}
+
+fn lead_pipeline_stage_label(value: &str) -> &'static str {
+    match normalize_lead_status(Some(value)).as_deref() {
+        Some("new") => "New",
+        Some("contacted") => "Contacted",
+        Some("demo_scheduled") => "Demo Scheduled",
+        Some("proposal_sent") => "Proposal Sent",
+        Some("won") => "Won",
+        Some("lost") => "Lost",
+        Some("do_not_contact") => "Do Not Contact",
+        _ => "New",
+    }
+}
+
+fn lead_pipeline_stage_is_closed(value: &str) -> bool {
+    matches!(
+        normalize_lead_status(Some(value)).as_deref(),
+        Some("won" | "lost" | "do_not_contact")
+    )
 }
 
 fn lead_retention_classification(
@@ -2875,16 +2894,19 @@ fn lead_retention_classification(
 
 fn workflow_event_type(request: &LeadWorkflowRequest) -> &'static str {
     if request.mark_converted.unwrap_or(false)
-        || normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("converted")
+        || normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("won")
     {
-        "converted"
+        "won"
+    } else if normalize_lead_status(request.lead_status.as_deref()).as_deref()
+        == Some("demo_scheduled")
+    {
+        "demo_scheduled"
     } else if normalize_lead_status(request.lead_status.as_deref()).as_deref()
         == Some("proposal_sent")
     {
         "proposal_sent"
-    } else if normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("not_a_fit")
-    {
-        "not_a_fit"
+    } else if normalize_lead_status(request.lead_status.as_deref()).as_deref() == Some("lost") {
+        "lost"
     } else if request.mark_do_not_contact.unwrap_or(false)
         || normalize_lead_status(request.lead_status.as_deref()).as_deref()
             == Some("do_not_contact")
@@ -2920,6 +2942,10 @@ fn lead_workflow_audit_filters(
     serde_json::json!({
         "before": before,
         "after": after,
+        "previous_stage": lead_pipeline_stage_label(&before.lead_status),
+        "new_stage": lead_pipeline_stage_label(&after.lead_status),
+        "previous_stage_key": normalize_lead_status(Some(&before.lead_status)),
+        "new_stage_key": normalize_lead_status(Some(&after.lead_status)),
         "reason": normalize_optional_text(reason),
         "note_present": internal_note
             .map(str::trim)
@@ -3115,8 +3141,11 @@ const LEAD_LIST_SQL: &str = r#"
           or ($6::text = 'active_trials' and leads.created_user_id is not null)
           or ($6::text = 'expired_trials' and users.trial_expires_at < now())
           or ($6::text = 'converted_accounts' and leads.converted_at is not null)
-          or ($6::text = 'converted' and leads.converted_at is not null)
-          or ($6::text = 'contacted' and leads.lead_contact_state = 'contacted')
+          or ($6::text in ('won', 'converted') and (leads.lead_status in ('won', 'converted') or leads.converted_at is not null))
+          or ($6::text = 'lost' and leads.lead_status in ('lost', 'not_a_fit', 'disqualified'))
+          or ($6::text = 'demo_scheduled' and leads.lead_status = 'demo_scheduled')
+          or ($6::text = 'proposal_sent' and leads.lead_status = 'proposal_sent')
+          or ($6::text = 'contacted' and (leads.lead_contact_state = 'contacted' or leads.lead_status in ('contacted', 'qualified')))
           or ($6::text = 'uncontacted' and leads.lead_contact_state = 'uncontacted')
           or ($6::text = 'hot' and leads.converted_at is null and (
               exists (
@@ -3391,8 +3420,8 @@ const LEAD_EXPORT_SQL: &str = r#"
         ) as executive_title_signal
     from saber_admin_trial_leads leads
     left join users on users.id = leads.created_user_id
-    where coalesce(leads.do_not_contact, false) = false
-      and leads.lead_status <> 'suppressed'
+    where (coalesce(leads.do_not_contact, false) = false or $6::text = 'do_not_contact')
+      and (leads.lead_status <> 'suppressed' or $6::text = 'do_not_contact')
       and ($1::text is null or leads.trial_status = $1)
       and ($2::text is null or leads.normalized_company_name like '%' || lower(trim($2)) || '%')
       and ($3::text is null or lower(coalesce(leads.lead_owner, '')) like '%' || lower(trim($3)) || '%')
@@ -3405,7 +3434,11 @@ const LEAD_EXPORT_SQL: &str = r#"
           or ($6::text = 'active_trials' and leads.created_user_id is not null)
           or ($6::text = 'expired_trials' and users.trial_expires_at < now())
           or ($6::text = 'converted_accounts' and leads.converted_at is not null)
-          or ($6::text = 'contacted' and leads.lead_contact_state = 'contacted')
+          or ($6::text in ('won', 'converted') and (leads.lead_status in ('won', 'converted') or leads.converted_at is not null))
+          or ($6::text = 'lost' and leads.lead_status in ('lost', 'not_a_fit', 'disqualified'))
+          or ($6::text = 'demo_scheduled' and leads.lead_status = 'demo_scheduled')
+          or ($6::text = 'proposal_sent' and leads.lead_status = 'proposal_sent')
+          or ($6::text = 'contacted' and (leads.lead_contact_state = 'contacted' or leads.lead_status in ('contacted', 'qualified')))
           or ($6::text = 'uncontacted' and leads.lead_contact_state = 'uncontacted')
           or (
               $6::text = 'hot'
@@ -3653,18 +3686,18 @@ const LEAD_WORKFLOW_UPDATE_SQL: &str = r#"
         lead_contact_state = case
             when $5::bool then 'contacted'
             when $6::bool then 'contacted'
-            when $3::text in ('contacted', 'qualified', 'demo_scheduled', 'proposal_sent', 'converted') then 'contacted'
+            when $3::text in ('contacted', 'demo_scheduled', 'proposal_sent', 'won', 'lost') then 'contacted'
             when $7::bool then 'suppressed'
             when $10::bool then 'contacted'
             else lead_contact_state
         end,
         contacted_at = case
-            when $5::bool or $6::bool or $3::text in ('contacted', 'qualified', 'demo_scheduled', 'proposal_sent', 'converted') or $10::bool
+            when $5::bool or $6::bool or $3::text in ('contacted', 'demo_scheduled', 'proposal_sent', 'won', 'lost') or $10::bool
                 then coalesce(contacted_at, now())
             else contacted_at
         end,
         converted_at = case
-            when $6::bool or $3::text = 'converted' then coalesce(converted_at, now())
+            when $6::bool or $3::text = 'won' then coalesce(converted_at, now())
             else converted_at
         end,
         do_not_contact = case
@@ -3689,7 +3722,7 @@ const LEAD_WORKFLOW_UPDATE_SQL: &str = r#"
         end,
         retention_classification = case
             when $7::bool then 'suppressed_lead_retention'
-            when $6::bool or $3::text = 'converted' then 'converted_customer_retention'
+            when $6::bool or $3::text = 'won' then 'converted_customer_retention'
             when $10::bool then 'active_trial_lead_retention'
             when created_user_id is null then 'abandoned_trial_lead_retention'
             else retention_classification
@@ -4780,14 +4813,16 @@ mod tests {
         for (raw, normalized) in [
             ("new", "new"),
             ("contacted", "contacted"),
-            ("qualified", "qualified"),
+            ("qualified", "contacted"),
             ("demo scheduled", "demo_scheduled"),
             ("demo_scheduled", "demo_scheduled"),
             ("proposal sent", "proposal_sent"),
             ("proposal_sent", "proposal_sent"),
-            ("converted", "converted"),
-            ("not a fit", "not_a_fit"),
-            ("not_a_fit", "not_a_fit"),
+            ("won", "won"),
+            ("converted", "won"),
+            ("lost", "lost"),
+            ("not a fit", "lost"),
+            ("not_a_fit", "lost"),
             ("do not contact", "do_not_contact"),
             ("do_not_contact", "do_not_contact"),
         ] {
@@ -4828,7 +4863,7 @@ mod tests {
                 reason: Some("Demo booked".to_string()),
                 ..Default::default()
             }),
-            "lead_status_updated"
+            "demo_scheduled"
         );
         assert_eq!(
             workflow_event_type(&LeadWorkflowRequest {
@@ -4840,11 +4875,19 @@ mod tests {
         );
         assert_eq!(
             workflow_event_type(&LeadWorkflowRequest {
-                lead_status: Some("not_a_fit".to_string()),
-                reason: Some("Not a fit".to_string()),
+                lead_status: Some("lost".to_string()),
+                reason: Some("Lead declined".to_string()),
                 ..Default::default()
             }),
-            "not_a_fit"
+            "lost"
+        );
+        assert_eq!(
+            workflow_event_type(&LeadWorkflowRequest {
+                lead_status: Some("converted".to_string()),
+                reason: Some("Lead became a customer".to_string()),
+                ..Default::default()
+            }),
+            "won"
         );
         assert_eq!(
             workflow_event_type(&LeadWorkflowRequest {
@@ -4889,6 +4932,10 @@ mod tests {
         assert!(rendered.contains("owner_changed"));
         assert!(rendered.contains("status_changed"));
         assert!(rendered.contains("suppression_changed"));
+        assert!(rendered.contains("previous_stage"));
+        assert!(rendered.contains("Do Not Contact"));
+        assert!(rendered.contains("new_stage"));
+        assert!(rendered.contains("Proposal Sent"));
         assert!(rendered.contains("Lead opted back in and proposal was sent"));
         assert!(!rendered.contains("Private executive note"));
     }
@@ -5182,7 +5229,7 @@ mod tests {
                 "Role",
                 "Signup Time",
                 "Trial Status",
-                "Lead Status",
+                "Pipeline Stage",
                 "Contact State",
                 "Lead Owner",
                 "Follow-up Date",
@@ -5202,7 +5249,7 @@ mod tests {
         let empty_csv = lead_export_csv(&[]);
         assert_eq!(
             empty_csv.trim_end(),
-            "Name,Email,Phone,Company,Role,Signup Time,Trial Status,Lead Status,Contact State,Lead Owner,Follow-up Date,Lead Source,Hot Lead State,Usage Summary"
+            "Name,Email,Phone,Company,Role,Signup Time,Trial Status,Pipeline Stage,Contact State,Lead Owner,Follow-up Date,Lead Source,Hot Lead State,Usage Summary"
         );
 
         let record = LeadExportRecord {
@@ -5227,7 +5274,7 @@ mod tests {
         let csv = lead_export_csv(&[record]);
 
         assert!(csv.contains("'=lead@example.com"));
-        assert!(csv.contains(",Follow-up due,Uncontacted,ops@saber.test,"));
+        assert!(csv.contains(",New,Uncontacted,ops@saber.test,"));
         assert!(csv.contains(",Campaign,Hot,Loads 1; Documents 2; Searches 3; Invites 4"));
         assert!(csv.contains("Loads 1; Documents 2; Searches 3; Invites 4"));
         assert!(!csv.contains("password"));
@@ -5301,8 +5348,8 @@ mod tests {
         let csv = lead_export_csv(&records);
 
         assert!(csv.contains(",New,Uncontacted,"));
-        assert!(csv.contains(",Follow-up due,Contacted,exec@saber.test,"));
-        assert!(csv.contains(",Do not contact,Uncontacted,"));
+        assert!(csv.contains(",Contacted,Contacted,exec@saber.test,"));
+        assert!(csv.contains(",Do Not Contact,Uncontacted,"));
         assert!(csv.contains(",Referral,Hot,Loads 1; Documents 0; Searches 0; Invites 0"));
         assert!(!csv.contains("do_not_contact"));
         assert!(!csv.contains("qualified"));
@@ -5419,13 +5466,23 @@ mod tests {
         };
         assert_eq!(
             validate_lead_workflow_request(&suppressed_follow_up),
-            Err("saber_admin_lead_suppressed_follow_up_blocked")
+            Err("saber_admin_lead_closed_follow_up_blocked")
+        );
+        let won_follow_up = LeadWorkflowRequest {
+            lead_status: Some("won".to_string()),
+            create_follow_up_task: Some(true),
+            reason: Some("Lead became a customer".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_lead_workflow_request(&won_follow_up),
+            Err("saber_admin_lead_closed_follow_up_blocked")
         );
 
         assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("do_not_contact"));
         assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("suppression_reason"));
         assert!(LEAD_WORKFLOW_UPDATE_SQL.contains("suppressed_at"));
-        assert!(LEAD_EXPORT_SQL.contains("coalesce(leads.do_not_contact, false) = false"));
+        assert!(LEAD_EXPORT_SQL.contains("$6::text = 'do_not_contact'"));
         assert!(LEAD_FOLLOW_UP_TASK_SQL.contains("do_not_contact = false"));
     }
 
@@ -5680,8 +5737,8 @@ mod tests {
             "Contacted",
             "Follow-up due",
             "Hot",
-            "Converted",
-            "Do not contact",
+            "Won",
+            "Do Not Contact",
             "Failed signup",
             "/api/saber-admin/leads?status=follow_up_due",
             "date_from=2026-06-01",
