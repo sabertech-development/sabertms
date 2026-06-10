@@ -6077,7 +6077,7 @@ mod tests {
     #[test]
     fn ltl_execution_v1_routes_migration_and_docs_are_backed() {
         let source = include_str!("ltl_orders.rs");
-        let migration = include_str!("../../migrations/0288_ltl_execution_v1.sql");
+        let migration = include_str!("../../migrations/0322_ltl_execution_v1.sql");
         let route_docs = include_str!("../../../apiroutes.md");
 
         for required in [

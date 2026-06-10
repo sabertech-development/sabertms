@@ -5,7 +5,7 @@ $DocsPath = Join-Path $Root 'docs/assets-parts-inventory-linkage.md'
 $RoutesPath = Join-Path $Root 'apiroutes.md'
 $BackendPath = Join-Path $Root 'backend/src/api/assets.rs'
 $FrontendPath = Join-Path $Root 'frontend/src/pages/assets.rs'
-$MigrationPath = Join-Path $Root 'backend/migrations/0316_asset_parts_inventory_linkage.sql'
+$MigrationPath = Join-Path $Root 'backend/migrations/0317_asset_parts_inventory_linkage.sql'
 
 $Docs = if (Test-Path -LiteralPath $DocsPath) { Get-Content -Raw -LiteralPath $DocsPath } else { '' }
 $RouteDocs = Get-Content -Raw -LiteralPath $RoutesPath

@@ -37642,7 +37642,7 @@ mod tests {
         let parts_docs = include_str!("../../../docs/assets-parts-inventory-linkage.md");
         let parts_script =
             include_str!("../../../scripts/assets-parts-inventory-linkage-check.ps1");
-        let migration = include_str!("../../migrations/0316_asset_parts_inventory_linkage.sql");
+        let migration = include_str!("../../migrations/0317_asset_parts_inventory_linkage.sql");
 
         for expected in [
             "Asset parts inventory linkage is documented in `docs/assets-parts-inventory-linkage.md`",
@@ -37798,7 +37798,7 @@ mod tests {
         let route_docs = include_str!("../../../apiroutes.md");
         let vendor_docs = include_str!("../../../docs/assets-vendor-shop-linkage.md");
         let vendor_script = include_str!("../../../scripts/assets-vendor-shop-linkage-check.ps1");
-        let migration = include_str!("../../migrations/0317_asset_vendor_shop_linkage.sql");
+        let migration = include_str!("../../migrations/0318_asset_vendor_shop_linkage.sql");
 
         for expected in [
             "Asset vendor and shop management linkage is documented in `docs/assets-vendor-shop-linkage.md`",
@@ -37962,7 +37962,7 @@ mod tests {
         let route_docs = include_str!("../../../apiroutes.md");
         let warranty_docs = include_str!("../../../docs/assets-warranty-tracking.md");
         let warranty_script = include_str!("../../../scripts/assets-warranty-tracking-check.ps1");
-        let migration = include_str!("../../migrations/0318_asset_warranty_tracking.sql");
+        let migration = include_str!("../../migrations/0319_asset_warranty_tracking.sql");
 
         for expected in [
             "Asset warranty tracking is documented in `docs/assets-warranty-tracking.md`",
@@ -38115,7 +38115,7 @@ mod tests {
         let lease_docs = include_str!("../../../docs/assets-lease-lifecycle-workflow.md");
         let lease_script =
             include_str!("../../../scripts/assets-lease-lifecycle-workflow-check.ps1");
-        let migration = include_str!("../../migrations/0319_asset_lease_lifecycle_workflow.sql");
+        let migration = include_str!("../../migrations/0320_asset_lease_lifecycle_workflow.sql");
 
         for expected in [
             "Asset lease lifecycle workflow is documented in `docs/assets-lease-lifecycle-workflow.md`",
@@ -38267,7 +38267,7 @@ mod tests {
         let workflow_script =
             include_str!("../../../scripts/assets-lease-buyout-return-workflow-check.ps1");
         let migration =
-            include_str!("../../migrations/0320_asset_lease_buyout_return_workflow.sql");
+            include_str!("../../migrations/0321_asset_lease_buyout_return_workflow.sql");
 
         for expected in [
             "Asset lease buyout and return workflow is documented in `docs/assets-lease-buyout-return-workflow.md`",

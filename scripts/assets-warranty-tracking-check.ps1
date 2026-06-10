@@ -5,7 +5,7 @@ $DocsPath = Join-Path $Root 'docs/assets-warranty-tracking.md'
 $RoutesPath = Join-Path $Root 'apiroutes.md'
 $BackendPath = Join-Path $Root 'backend/src/api/assets.rs'
 $FrontendPath = Join-Path $Root 'frontend/src/pages/assets.rs'
-$MigrationPath = Join-Path $Root 'backend/migrations/0318_asset_warranty_tracking.sql'
+$MigrationPath = Join-Path $Root 'backend/migrations/0319_asset_warranty_tracking.sql'
 
 $Docs = if (Test-Path -LiteralPath $DocsPath) { Get-Content -Raw -LiteralPath $DocsPath } else { '' }
 $RouteDocs = Get-Content -Raw -LiteralPath $RoutesPath
