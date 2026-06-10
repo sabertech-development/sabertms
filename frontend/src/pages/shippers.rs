@@ -4,6 +4,7 @@ use leptos_router::{use_navigate, use_query_map};
 use serde::{Deserialize, Deserializer};
 use wasm_bindgen_futures::spawn_local;
 
+const SHIPPER_API_CONTRACT_VERSION: &str = "shippers.v1";
 const SHIPPER_LIST_ROUTE: &str = "/api/shippers?limit=25";
 const SHIPPER_SESSION_ROUTE: &str = "/api/auth/session";
 const TABS: &[&str] = &["Directory", "Onboarding", "Review"];
@@ -91,6 +92,28 @@ struct ShipperRouteDocumentationEntry {
     stable_errors: &'static str,
     audit_requirement: &'static str,
     dependencies: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperReleasePhasePolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    scope_rule: &'static str,
+    batch_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperReleasePhase {
+    phase_key: &'static str,
+    phase_label: &'static str,
+    scope_type: &'static str,
+    required_features: &'static str,
+    blocker_criteria: &'static str,
+    task_numbers: &'static str,
+    review_gate: &'static str,
+    route_impact: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +239,385 @@ struct ShipperPurgeWorkflowStep {
     audit_operation: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperLegalHoldWorkflowStep {
+    step_key: &'static str,
+    required_permission: &'static str,
+    required_evidence: &'static str,
+    blocked_actions: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperApiVersionContract {
+    contract_key: &'static str,
+    route_family: &'static str,
+    contract_version: &'static str,
+    supported_fields: &'static str,
+    deprecated_fields: &'static str,
+    backward_compatibility: &'static str,
+    stable_error: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperSandboxRecordPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    marker_fields: &'static str,
+    production_blocked_actions: &'static str,
+    default_view_behavior: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperCustomerSpecificOverridePolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    matching_rule: &'static str,
+    load_conflict_surface: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperCarrierSpecificRestrictionPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    assignment_evaluation: &'static str,
+    loads_surface: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperFacilitySafetyRequirementPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    driver_visibility: &'static str,
+    pickup_instruction_linkage: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperFacilitySecurityRequirementPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    sensitive_visibility: &'static str,
+    pickup_instruction_linkage: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperPickupAppointmentSchedulingIntegrationPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    workflow_linkage: &'static str,
+    failure_visibility: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperEdiApiTenderIntakeMappingPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    mapped_fields: &'static str,
+    detection_rule: &'static str,
+    review_routing: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperApiSubscriptionPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    event_coverage: &'static str,
+    secret_handling: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperWebhookDeliveryPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    task_linkage: &'static str,
+    payload_visibility: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperMigrationRiskClassificationPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    risk_inputs: &'static str,
+    classification_rule: &'static str,
+    verification_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct ShipperCustomerSpecificOverride {
+    #[serde(default)]
+    customer_id: String,
+    #[serde(default)]
+    customer_name: Option<String>,
+    #[serde(default)]
+    pickup_rules: Option<String>,
+    #[serde(default)]
+    access_rules: Option<String>,
+    #[serde(default)]
+    document_requirements: Option<String>,
+    #[serde(default)]
+    load_defaults: Option<String>,
+    #[serde(default)]
+    notification_preferences: Option<String>,
+    #[serde(default)]
+    appointment_behavior: Option<String>,
+    #[serde(default)]
+    conflict_state: Option<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    conflict_messages: Vec<String>,
+    #[serde(default)]
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct ShipperCarrierSpecificRestriction {
+    #[serde(default)]
+    carrier_id: String,
+    #[serde(default)]
+    carrier_name: Option<String>,
+    #[serde(default)]
+    pickup_restrictions: Option<String>,
+    #[serde(default)]
+    access_limits: Option<String>,
+    #[serde(default)]
+    blocked_carrier: bool,
+    #[serde(default)]
+    preferred_carrier: bool,
+    #[serde(default)]
+    appointment_handling_rules: Option<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    assignment_blockers: Vec<String>,
+    #[serde(default)]
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct ShipperFacilitySafetyRequirement {
+    #[serde(default)]
+    ppe_requirements: Option<String>,
+    #[serde(default)]
+    safety_training_requirements: Option<String>,
+    #[serde(default)]
+    check_in_safety_rules: Option<String>,
+    #[serde(default)]
+    dock_safety_notes: Option<String>,
+    #[serde(default)]
+    incident_escalation: Option<String>,
+    #[serde(default)]
+    driver_facing_safety_requirements: Option<String>,
+    #[serde(default)]
+    pickup_instruction_link: Option<String>,
+    #[serde(default)]
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct ShipperFacilitySecurityRequirement {
+    #[serde(default)]
+    guard_shack_process: Option<String>,
+    #[serde(default)]
+    gate_code_reference: Option<String>,
+    #[serde(default)]
+    badge_requirement: Option<String>,
+    #[serde(default)]
+    seal_requirement: Option<String>,
+    #[serde(default)]
+    escort_requirement: Option<String>,
+    #[serde(default)]
+    restricted_entrance: Option<String>,
+    #[serde(default)]
+    security_contact: Option<String>,
+    #[serde(default)]
+    pickup_instruction_link: Option<String>,
+    #[serde(default)]
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct ShipperPickupAppointmentSchedulingIntegration {
+    #[serde(default)]
+    scheduling_provider: Option<String>,
+    #[serde(default)]
+    portal_url: Option<String>,
+    #[serde(default)]
+    credentials_reference: Option<String>,
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    supported_appointment_types: Vec<String>,
+    #[serde(default)]
+    last_sync_state: Option<String>,
+    #[serde(default)]
+    new_load_link: Option<String>,
+    #[serde(default)]
+    loads_link: Option<String>,
+    #[serde(default)]
+    tracking_link: Option<String>,
+    #[serde(default)]
+    last_failure_state: Option<String>,
+    #[serde(default)]
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct ShipperEdiApiTenderIntakeMapping {
+    #[serde(default)]
+    inbound_shipper_name: Option<String>,
+    #[serde(default)]
+    inbound_shipper_code: Option<String>,
+    #[serde(default)]
+    mapped_shipper_id: Option<String>,
+    #[serde(default)]
+    mapped_pickup_location_id: Option<String>,
+    #[serde(default)]
+    mapping_state: Option<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    conflict_reasons: Vec<String>,
+    #[serde(default)]
+    review_route: Option<String>,
+    #[serde(default)]
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct ShipperApiSubscription {
+    #[serde(default)]
+    subscription_key: String,
+    #[serde(default)]
+    endpoint: Option<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    event_types: Vec<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    last_delivery_state: Option<String>,
+    #[serde(default)]
+    secret_reference: Option<String>,
+    #[serde(default)]
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct ShipperWebhookDelivery {
+    #[serde(default)]
+    delivery_key: String,
+    #[serde(default)]
+    attempt_number: u32,
+    #[serde(default)]
+    delivery_status: Option<String>,
+    #[serde(default)]
+    response_code: Option<u16>,
+    #[serde(default)]
+    retry_count: Option<u32>,
+    #[serde(default)]
+    failure_reason: Option<String>,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    payload_hash: Option<String>,
+    #[serde(default)]
+    payload_redacted: bool,
+    #[serde(default)]
+    suppression_state: Option<String>,
+    #[serde(default)]
+    next_retry_at: Option<String>,
+    #[serde(default)]
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct ShipperMigrationRiskClassification {
+    #[serde(default)]
+    migration_key: String,
+    #[serde(default)]
+    risk_level: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    destructive_changes: Vec<String>,
+    #[serde(default)]
+    backfill_required: bool,
+    #[serde(default)]
+    tenant_isolation_risk: bool,
+    #[serde(default)]
+    data_loss_risk: bool,
+    #[serde(default)]
+    rollback_or_forward_fix_path: Option<String>,
+    #[serde(default)]
+    extra_verification_required: bool,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    route_impact: Vec<String>,
+    #[serde(default)]
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct ShipperSandboxSummary {
+    #[serde(default)]
+    sandbox_record: bool,
+    #[serde(default)]
+    test_record: bool,
+    sandbox_reason: Option<String>,
+    sandbox_owner: Option<String>,
+    sandbox_created_at: Option<String>,
+    sandbox_created_by: Option<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    production_blocked_actions: Vec<String>,
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct ShipperLegalHoldSummary {
+    legal_hold_state: String,
+    hold_reason: Option<String>,
+    hold_owner: Option<String>,
+    effective_at: Option<String>,
+    release_approval: Option<String>,
+    release_reason: Option<String>,
+    released_at: Option<String>,
+    #[serde(default)]
+    blocked_actions: Vec<String>,
+    audit_state: Option<String>,
+}
+
 const SHIPPER_ROUTE_DOCUMENTATION_CONTRACT_NOTE: &str = "request fields, response fields, permissions, stable errors, audit requirements, and route dependencies; missing route documentation remains a Shipper production blocker; docs/shippers-route-documentation.md; scripts/shippers-route-documentation-check.ps1";
 const SHIPPER_ACCEPTANCE_CRITERIA_CONTRACT_NOTE: &str = "docs/shippers-acceptance-criteria.md; scripts/shippers-acceptance-criteria-check.ps1; review before production release; measurable evidence; linked tests; redacted_fields; shipper_export; shipper_import; Shippers acceptance criteria contract passed.";
 const SHIPPER_LIFECYCLE_STATE_MACHINE_CONTRACT_NOTE: &str = "allowed transitions; blocked transitions; stable_error; side_effects; operational eligibility; docs/shippers-lifecycle-state-machine.md; scripts/shippers-lifecycle-state-machine-check.ps1; Shippers lifecycle state machine contract passed.";
@@ -227,6 +629,19 @@ const SHIPPER_SEED_REFERENCE_DATA_POLICY_CONTRACT_NOTE: &str = "Define allowed s
 const SHIPPER_ROLE_MATRIX_CONTRACT_NOTE: &str = "Define roles for dispatcher, customer operations, carrier operations, warehouse operations, compliance, admin, and read-only users; Map each role to shipper permissions; Document restricted fields by role; Add permission matrix tests; docs/shippers-role-matrix.md; scripts/shippers-role-matrix-check.ps1; shipper_role_matrix_permission_denied; Shippers role matrix contract passed.";
 const SHIPPER_DATA_RETENTION_POLICY_CONTRACT_NOTE: &str = "Define retention periods for profile, contacts, pickup locations, pickup rules, access rules, commodity rules, document requirements, load defaults, performance, notes, and audit; Respect legal hold overrides; Document purge eligibility; Add tests for retention classification; docs/shippers-data-retention-policy.md; scripts/shippers-data-retention-policy-check.ps1; shipper_data_retention_legal_hold_active; shipper_data_retention_purge_blocked; shipper_data_retention_policy_required; Shippers data retention policy contract passed.";
 const SHIPPER_PURGE_WORKFLOW_CONTRACT_NOTE: &str = "Require admin permission and retention eligibility; Preview affected records before purge; Block purge when legal hold or active operational references exist; Audit purge decisions; shipper_data_retention_policies; docs/shippers-purge-workflow.md; scripts/shippers-purge-workflow-check.ps1; shipper_purge_permission_denied; shipper_purge_retention_not_eligible; shipper_purge_preview_required; shipper_purge_legal_hold_active; shipper_purge_active_reference_exists; shipper_purge_confirmation_required; shipper_purge_audit_failed; shipper_purge_decision; Shippers purge workflow contract passed.";
+const SHIPPER_LEGAL_HOLD_CONTRACT_NOTE: &str = "Support legal hold state, reason, owner, effective date, and release approval; Block purge and destructive edits while legal hold is active; Surface legal hold in the inspector; Audit legal hold changes; docs/shippers-legal-hold.md; scripts/shippers-legal-hold-check.ps1; shipper_legal_hold_query_failed; shipper_legal_hold_reason_required; shipper_legal_hold_owner_required; shipper_legal_hold_active; shipper_legal_hold_release_approval_required; shipper_legal_hold_audit_failed; shipper_legal_hold_placed; shipper_legal_hold_released; shipper_legal_hold_blocked_action; shipper_legal_hold_update; Shippers legal hold contract passed.";
+const SHIPPER_API_VERSIONING_CONTRACT_NOTE: &str = "Version shipper API response contracts; Document supported and deprecated fields; Preserve backward compatibility for active integrations; Add contract tests for versioned responses; docs/shippers-api-versioning.md; scripts/shippers-api-versioning-check.ps1; shipper_contract_version_missing; shipper_contract_version_unsupported; Shippers API versioning contract passed.";
+const SHIPPER_SANDBOX_RECORD_POLICY_CONTRACT_NOTE: &str = "Mark sandbox and test shipper records explicitly; Prevent sandbox shippers from production loads, exports, pickup automations, EDI/API mappings, and customer notifications; Hide sandbox records from default production views; Audit sandbox record creation and use; ShipperSandboxRecordPolicy; ShipperSandboxSummary; shipper_sandbox_record_policies; shipper_is_sandbox_record; shipper_default_production_view_allows_row; shipper_sandbox_rows; sandbox_record; test_record; sandbox_reason; sandbox_owner; sandbox_created_at; sandbox_created_by; production_blocked_actions; stable_error; audit_operation; shipper_sandbox_reason_required; shipper_sandbox_record_blocked; shipper_sandbox_default_excludes_record; shipper_sandbox_audit_failed; shipper_sandbox_record_policy_update; docs/shippers-sandbox-record-policy.md; scripts/shippers-sandbox-record-policy-check.ps1; Shippers sandbox record policy contract passed.";
+const SHIPPER_CUSTOMER_SPECIFIC_OVERRIDES_CONTRACT_NOTE: &str = "Store customer-specific pickup rules, access rules, document requirements, load defaults, notification preferences, and appointment behavior; Apply overrides only for matching customer and shipper combinations; Surface conflicts before load creation; Audit customer-specific override changes; ShipperCustomerSpecificOverridePolicy; ShipperCustomerSpecificOverride; shipper_customer_specific_override_policies; shipper_customer_override_matches; shipper_customer_override_conflicts; shipper_customer_specific_override_rows; customer_id; customer_name; pickup_rules; access_rules; document_requirements; load_defaults; notification_preferences; appointment_behavior; conflict_state; conflict_messages; audit_state; stable_error; audit_operation; shipper_customer_override_conflict; shipper_customer_override_customer_mismatch; shipper_customer_override_load_conflict; shipper_customer_override_audit_failed; shipper_customer_override_update; docs/shippers-customer-specific-overrides.md; scripts/shippers-customer-overrides-check.ps1; Shippers customer-specific overrides contract passed.";
+const SHIPPER_CARRIER_SPECIFIC_RESTRICTIONS_CONTRACT_NOTE: &str = "Store carrier-specific pickup restrictions, access limits, blocked carriers, preferred carriers, and appointment handling rules; Evaluate restrictions during carrier assignment; Surface blockers in Loads and New Load; Audit carrier-specific restriction changes; ShipperCarrierSpecificRestrictionPolicy; ShipperCarrierSpecificRestriction; shipper_carrier_specific_restriction_policies; shipper_carrier_restrictions_block_assignment; shipper_carrier_specific_restriction_rows; carrier_id; carrier_name; pickup_restrictions; access_limits; blocked_carrier; preferred_carrier; appointment_handling_rules; assignment_blockers; audit_state; shipper_carrier_restriction_blocked; shipper_carrier_restriction_preferred_context_missing; shipper_carrier_restriction_assignment_blocked; shipper_carrier_restriction_audit_failed; shipper_carrier_restriction_update; docs/shippers-carrier-specific-restrictions.md; scripts/shippers-carrier-restrictions-check.ps1; Shippers carrier-specific restrictions contract passed.";
+const SHIPPER_FACILITY_SAFETY_REQUIREMENTS_CONTRACT_NOTE: &str = "Store PPE requirements, safety training requirements, check-in safety rules, dock safety notes, and incident escalation; Show driver-facing safety requirements where permissioned; Link safety requirements to pickup instructions; Audit safety requirement changes; ShipperFacilitySafetyRequirementPolicy; ShipperFacilitySafetyRequirement; shipper_facility_safety_requirement_policies; shipper_facility_safety_rows; shipper_facility_safety_driver_value; ppe_requirements; safety_training_requirements; check_in_safety_rules; dock_safety_notes; incident_escalation; driver_facing_safety_requirements; pickup_instruction_link; audit_state; shipper_facility_safety_update; shipper_facility_safety_permission_denied; shipper_facility_safety_pickup_instruction_link_missing; shipper_facility_safety_incident_escalation_required; shipper_facility_safety_audit_failed; docs/shippers-facility-safety-requirements.md; scripts/shippers-facility-safety-check.ps1; Shippers facility safety requirements contract passed.";
+const SHIPPER_FACILITY_SECURITY_REQUIREMENTS_CONTRACT_NOTE: &str = "Store guard shack process, gate code reference, badge requirement, seal requirement, escort requirement, restricted entrance, and security contact; Permission-gate sensitive security fields; Link security requirements to pickup instructions; Audit security requirement changes; ShipperFacilitySecurityRequirementPolicy; ShipperFacilitySecurityRequirement; shipper_facility_security_requirement_policies; shipper_facility_security_rows; shipper_facility_security_sensitive_value; guard_shack_process; gate_code_reference; badge_requirement; seal_requirement; escort_requirement; restricted_entrance; security_contact; pickup_instruction_link; audit_state; shipper_facility_security_update; shipper_facility_security_permission_denied; shipper_facility_security_pickup_instruction_link_missing; shipper_facility_security_access_required; shipper_facility_security_audit_failed; docs/shippers-facility-security-requirements.md; scripts/shippers-facility-security-check.ps1; Shippers facility security requirements contract passed.";
+const SHIPPER_PICKUP_APPOINTMENT_SCHEDULING_INTEGRATION_CONTRACT_NOTE: &str = "Store scheduling provider, portal URL, credentials reference, enabled state, supported appointment types, and last sync state; Link scheduling integration to New Load, Loads, and Tracking; Surface scheduling failures without exposing credentials; Audit integration changes; ShipperPickupAppointmentSchedulingIntegrationPolicy; ShipperPickupAppointmentSchedulingIntegration; shipper_pickup_appointment_scheduling_integration_policies; shipper_pickup_appointment_scheduling_rows; shipper_pickup_appointment_scheduling_credential_value; scheduling_provider; portal_url; credentials_reference; enabled; supported_appointment_types; last_sync_state; new_load_link; loads_link; tracking_link; last_failure_state; audit_state; shipper_pickup_appointment_scheduling_update; shipper_pickup_appointment_scheduling_credentials_redacted; shipper_pickup_appointment_scheduling_link_missing; shipper_pickup_appointment_scheduling_failure; shipper_pickup_appointment_scheduling_audit_failed; docs/shippers-pickup-appointment-scheduling-integration.md; scripts/shippers-pickup-appointment-scheduling-check.ps1; Shippers pickup appointment scheduling integration contract passed.";
+const SHIPPER_EDI_API_TENDER_INTAKE_MAPPING_CONTRACT_NOTE: &str = "Map inbound tender shipper fields to known shipper records and pickup locations; Detect unknown, ambiguous, or conflicting shipper mappings; Route mapping failures to EDI / Tenders review; Audit mapping decisions; ShipperEdiApiTenderIntakeMappingPolicy; ShipperEdiApiTenderIntakeMapping; shipper_edi_api_tender_intake_mapping_policies; shipper_edi_api_tender_intake_mapping_rows; shipper_edi_api_tender_intake_mapping_requires_review; inbound_shipper_name; inbound_shipper_code; mapped_shipper_id; mapped_pickup_location_id; mapping_state; conflict_reasons; review_route; audit_state; shipper_tender_intake_mapping_unknown_shipper; shipper_tender_intake_mapping_ambiguous_shipper; shipper_tender_intake_mapping_conflict; shipper_tender_intake_mapping_review_required; shipper_tender_intake_mapping_audit_failed; docs/shippers-edi-api-tender-intake-mapping.md; scripts/shippers-edi-api-tender-intake-mapping-check.ps1; Shippers EDI/API tender intake mapping contract passed.";
+const SHIPPER_API_SUBSCRIPTIONS_CONTRACT_NOTE: &str = "Support shipper event subscriptions for profile changes, pickup rule changes, access rule changes, document requirement changes, load defaults, pickup events, and data quality issues; Store endpoint, event types, status, owner, and last delivery state; Redact subscription secrets; Audit subscription changes; ShipperApiSubscriptionPolicy; ShipperApiSubscription; shipper_api_subscription_policies; shipper_api_subscription_rows; shipper_api_subscription_secret_display; subscription_key; endpoint; event_types; status; owner; last_delivery_state; secret_reference; audit_state; shipper_api_subscription_update; shipper_api_subscription_event_type_invalid; shipper_api_subscription_secret_forbidden; shipper_api_subscription_delivery_state_invalid; shipper_api_subscription_audit_failed; docs/shippers-api-subscriptions.md; scripts/shippers-api-subscriptions-check.ps1; Shippers API subscriptions contract passed.";
+const SHIPPER_WEBHOOK_DELIVERY_HISTORY_CONTRACT_NOTE: &str = "Track webhook delivery attempts, status, response code, retry count, and failure reason; Link failed deliveries to Tasks; Redact payloads unless permissioned; Add retry and suppression controls; ShipperWebhookDeliveryPolicy; ShipperWebhookDelivery; shipper_webhook_delivery_policies; shipper_webhook_delivery_rows; shipper_webhook_delivery_payload_display; shipper_webhook_delivery_retry_eligible; delivery_key; attempt_number; delivery_status; response_code; retry_count; failure_reason; task_id; payload_hash; payload_redacted; suppression_state; next_retry_at; audit_state; shipper_webhook_deliveries_query_failed; shipper_webhook_delivery_task_link_missing; shipper_webhook_delivery_payload_forbidden; shipper_webhook_delivery_retry_failed; shipper_webhook_delivery_suppression_failed; shipper_webhook_delivery_audit_failed; docs/shippers-webhook-delivery-history.md; scripts/shippers-webhook-delivery-history-check.ps1; Shippers webhook delivery history contract passed.";
+const SHIPPER_MIGRATION_RISK_CLASSIFICATION_CONTRACT_NOTE: &str = "Classify shipper migrations as low, medium, or high risk; Identify destructive changes, backfills, tenant isolation risk, data-loss risk, and rollback or forward-fix path; Require extra verification for high-risk migrations; Document route impact; ShipperMigrationRiskClassificationPolicy; ShipperMigrationRiskClassification; shipper_migration_risk_classification_policies; shipper_migration_risk_classification_rows; shipper_migration_high_risk_requires_extra_verification; migration_key; risk_level; destructive_changes; backfill_required; tenant_isolation_risk; data_loss_risk; rollback_or_forward_fix_path; extra_verification_required; route_impact; audit_state; shipper_migration_risk_level_invalid; shipper_migration_destructive_change_review_required; shipper_migration_backfill_tenant_data_loss_review_required; shipper_migration_high_risk_verification_required; shipper_migration_route_impact_missing; docs/shippers-migration-risk-classification.md; scripts/shippers-migration-risk-classification-check.ps1; Shippers migration risk classification contract passed.";
+const SHIPPER_RELEASE_PHASING_CONTRACT_NOTE: &str = "Define v1 required scope, v1 blockers, later hardening, and deferred scope; Identify which shipper features must ship before production; Link release phases to task numbers; Review release phase before implementation batches; ShipperReleasePhasePolicy; ShipperReleasePhase; shipper_release_phase_policies; shipper_release_phases; shipper_release_phase_rows; shipper_release_phase_blocks_production; phase_key; phase_label; scope_type; required_features; blocker_criteria; task_numbers; review_gate; route_impact; shipper_release_phase_missing; shipper_release_phase_blocker_unresolved; shipper_release_phase_hardening_misclassified; shipper_release_phase_deferred_scope_unapproved; shipper_release_phase_task_link_missing; shipper_release_phase_batch_review_missing; shipper_release_phase_route_impact_missing; docs/shippers-release-phasing.md; scripts/shippers-release-phasing-check.ps1; Shippers release phasing contract passed.";
 
 fn shipper_route_documentation_entries() -> Vec<ShipperRouteDocumentationEntry> {
     [
@@ -1410,6 +1825,782 @@ fn shipper_purge_workflow_steps() -> &'static [ShipperPurgeWorkflowStep] {
     ]
 }
 
+fn shipper_legal_hold_workflow_steps() -> &'static [ShipperLegalHoldWorkflowStep] {
+    &[
+        ShipperLegalHoldWorkflowStep {
+            step_key: "legal_hold_read_state",
+            required_permission: "shippers.read",
+            required_evidence: "current legal_hold_state, hold_reason, hold_owner, effective_at, release_approval, release_reason, released_at, blocked_actions, and audit_state",
+            blocked_actions: "read-only; no destructive Shipper mutation is performed",
+            stable_error: "shipper_legal_hold_query_failed",
+            audit_operation: "shipper_legal_hold_read",
+        },
+        ShipperLegalHoldWorkflowStep {
+            step_key: "legal_hold_place",
+            required_permission: "shippers.admin",
+            required_evidence: "legal_hold_state=active, hold_reason, hold_owner, effective_at, CSRF token, idempotency key, and correlation id",
+            blocked_actions: "place hold is rejected when reason, owner, effective date, or company-scoped permission is missing",
+            stable_error: "shipper_legal_hold_reason_required",
+            audit_operation: "shipper_legal_hold_placed",
+        },
+        ShipperLegalHoldWorkflowStep {
+            step_key: "legal_hold_active_blockers",
+            required_permission: "route owner",
+            required_evidence: "active legal hold state and blocked_actions list evaluated before purge, merge, archive, block restore, destructive profile edits, pickup location deletion, pickup rule deletion, access rule deletion, commodity rule deletion, document requirement deletion, document deletion, contact deletion, and load default deletion",
+            blocked_actions: "purge, merge, archive, block restore, destructive profile edits, pickup location deletion, pickup rule deletion, access rule deletion, commodity rule deletion, document requirement deletion, document deletion, contact deletion, and load default deletion",
+            stable_error: "shipper_legal_hold_active",
+            audit_operation: "shipper_legal_hold_blocked_action",
+        },
+        ShipperLegalHoldWorkflowStep {
+            step_key: "legal_hold_release_approval",
+            required_permission: "shippers.admin",
+            required_evidence: "release_approval, release_reason, released_by, released_at, CSRF token, idempotency key, and correlation id",
+            blocked_actions: "release is rejected until legal approval and release reason are present",
+            stable_error: "shipper_legal_hold_release_approval_required",
+            audit_operation: "shipper_legal_hold_released",
+        },
+        ShipperLegalHoldWorkflowStep {
+            step_key: "legal_hold_audit",
+            required_permission: "shippers.admin",
+            required_evidence: "before and after state, actor, route, operation, idempotency key, correlation id, and stable blocked error",
+            blocked_actions: "legal hold mutation is rejected if the audit event cannot be written",
+            stable_error: "shipper_legal_hold_audit_failed",
+            audit_operation: "shipper_legal_hold_update",
+        },
+    ]
+}
+
+fn shipper_api_version_contracts() -> &'static [ShipperApiVersionContract] {
+    &[
+        ShipperApiVersionContract {
+            contract_key: "shipper_list_response_v1",
+            route_family: "GET /api/shippers",
+            contract_version: SHIPPER_API_CONTRACT_VERSION,
+            supported_fields: "contract_version, shippers, limit, cursor, next_cursor, sort, filters, and additive Shipper row fields",
+            deprecated_fields: "none; legacy payloads may omit contract_version and contract metadata while shippers.v1 remains active",
+            backward_compatibility: "missing contract_version defaults to shippers.v1; unknown additive fields are ignored by supported clients",
+            stable_error: "shipper_contract_version_unsupported",
+        },
+        ShipperApiVersionContract {
+            contract_key: "shipper_detail_response_v1",
+            route_family: "GET /api/shippers/:id",
+            contract_version: SHIPPER_API_CONTRACT_VERSION,
+            supported_fields: "contract_version, shipper profile fields, contacts, locations, pickup rules, access rules, commodity rules, document requirements, load defaults, pickup history, performance, risk summary, legal hold, and audit summary",
+            deprecated_fields: "top-level profile fields are not preferred; nested shipper remains the canonical Shipper detail envelope",
+            backward_compatibility: "legacy detail payloads without contract_version continue to hydrate through the nested shipper envelope and default optional sections",
+            stable_error: "shipper_contract_version_unsupported",
+        },
+        ShipperApiVersionContract {
+            contract_key: "shipper_export_response_v1",
+            route_family: "GET /api/shippers/export",
+            contract_version: SHIPPER_API_CONTRACT_VERSION,
+            supported_fields: "x-sabertms-contract-version, export column allowlist, filters, selected ids, redaction state, and generated timestamp",
+            deprecated_fields: "unversioned export metadata is deprecated but accepted while shippers.v1 is the only active Shipper contract",
+            backward_compatibility: "CSV exports keep existing columns additive-only, preserve active integrations, and surface shippers.v1 through response metadata",
+            stable_error: "shipper_contract_version_missing",
+        },
+        ShipperApiVersionContract {
+            contract_key: "shipper_section_response_v1",
+            route_family: "Shipper section GET routes",
+            contract_version: SHIPPER_API_CONTRACT_VERSION,
+            supported_fields: "contract_version plus contacts, locations, geofences, check-ins, load history, open loads, performance, detention analytics, missed pickups, risk flags, data quality, block, review, archive, duplicate candidates, tasks, pickup rules, appointment rules, access rules, restricted instructions, commodity rules, packaging rules, document requirements, documents, load defaults, required references, legal hold, and audit fields",
+            deprecated_fields: "none; omitted optional section arrays default to empty collections",
+            backward_compatibility: "older section clients may omit optional arrays and contract_version metadata; frontend defaults preserve empty sections",
+            stable_error: "shipper_contract_version_unsupported",
+        },
+        ShipperApiVersionContract {
+            contract_key: "shipper_mutation_response_v1",
+            route_family: "Shipper POST, PATCH, PUT, restore, review, archive, duplicate review, merge, and task routes",
+            contract_version: SHIPPER_API_CONTRACT_VERSION,
+            supported_fields: "contract_version, shipper id, mutation state, updated_at, stable error, correlation id, idempotency key, and route-owned audit operation",
+            deprecated_fields: "unversioned mutation success envelopes are deprecated for new integrations",
+            backward_compatibility: "active integrations may keep reading existing top-level mutation fields while ignoring contract_version",
+            stable_error: "shipper_contract_version_missing",
+        },
+        ShipperApiVersionContract {
+            contract_key: "shipper_legacy_compatibility_v1",
+            route_family: "all Shipper API routes",
+            contract_version: SHIPPER_API_CONTRACT_VERSION,
+            supported_fields: "contract_version is additive and never removes existing v1 fields without a new documented Shipper contract",
+            deprecated_fields: "removed fields are not allowed inside shippers.v1; deprecated fields must remain readable until a new contract version ships",
+            backward_compatibility: "missing contract_version is treated as shippers.v1 for active integrations",
+            stable_error: "shipper_contract_version_unsupported",
+        },
+    ]
+}
+
+fn shipper_sandbox_record_policies() -> &'static [ShipperSandboxRecordPolicy] {
+    &[
+        ShipperSandboxRecordPolicy {
+            control_key: "shipper_sandbox_mark_record",
+            route_family: "POST /api/shippers and PATCH /api/shippers/:id",
+            marker_fields: "sandbox_record, test_record, sandbox_reason, sandbox_owner, sandbox_created_at, sandbox_created_by",
+            production_blocked_actions: "record marking requires company scope, reason, actor, CSRF token, idempotency key, and correlation id",
+            default_view_behavior: "sandbox and test shipper records must show explicit inspector markers when opened from non-default views",
+            stable_error: "shipper_sandbox_reason_required",
+            audit_operation: "shipper_sandbox_record_policy_update",
+        },
+        ShipperSandboxRecordPolicy {
+            control_key: "shipper_sandbox_default_production_view",
+            route_family: "GET /api/shippers",
+            marker_fields: "sandbox_record and test_record",
+            production_blocked_actions: "default production list, dashboard, export preview, pickup automation, EDI/API mapping, and notification recipient views exclude sandbox shippers",
+            default_view_behavior: "shipper_default_production_view_allows_row returns false when sandbox_record or test_record is true",
+            stable_error: "shipper_sandbox_default_excludes_record",
+            audit_operation: "shipper_sandbox_default_view_filtered",
+        },
+        ShipperSandboxRecordPolicy {
+            control_key: "shipper_sandbox_production_load_block",
+            route_family: "load creation, tender intake, dispatch, open loads, and load history shipper reads",
+            marker_fields: "sandbox_record, test_record, production_blocked_actions",
+            production_blocked_actions: "prevent sandbox shippers from production loads, load creation, dispatch, tender intake, and STLoads handoff",
+            default_view_behavior: "production load workflows hide sandbox shippers unless an explicit sandbox context is active",
+            stable_error: "shipper_sandbox_record_blocked",
+            audit_operation: "shipper_sandbox_production_load_blocked",
+        },
+        ShipperSandboxRecordPolicy {
+            control_key: "shipper_sandbox_export_block",
+            route_family: "GET /api/shippers/export",
+            marker_fields: "sandbox_record, test_record, sandbox_reason",
+            production_blocked_actions: "prevent sandbox shippers from production exports unless an explicit sandbox export scope is requested and audited",
+            default_view_behavior: "default production exports exclude sandbox and test shipper rows",
+            stable_error: "shipper_sandbox_record_blocked",
+            audit_operation: "shipper_sandbox_export_blocked",
+        },
+        ShipperSandboxRecordPolicy {
+            control_key: "shipper_sandbox_pickup_automation_block",
+            route_family: "pickup rules, appointment rules, check-ins, geofences, missed pickups, and pickup automation workflows",
+            marker_fields: "sandbox_record, test_record, pickup rules, appointment rules, geofence state, and check-in state",
+            production_blocked_actions: "prevent sandbox shippers from pickup automations, scheduling automation, check-in automation, geofence automation, missed-pickup escalation, and warehouse notifications",
+            default_view_behavior: "pickup automation queues exclude sandbox shippers by default",
+            stable_error: "shipper_sandbox_record_blocked",
+            audit_operation: "shipper_sandbox_pickup_automation_blocked",
+        },
+        ShipperSandboxRecordPolicy {
+            control_key: "shipper_sandbox_edi_api_mapping_block",
+            route_family: "POST /api/shippers/import, POST /api/shippers/import/validate, and EDI/API tender intake mapping",
+            marker_fields: "sandbox_record, test_record, sandbox_reason, external mapping state, and production_blocked_actions",
+            production_blocked_actions: "prevent sandbox shippers from production EDI tender mapping, API tender intake, import promotion, and customer-facing mapping resolution",
+            default_view_behavior: "EDI/API mapping review excludes sandbox shippers unless the import context is explicitly marked sandbox",
+            stable_error: "shipper_sandbox_record_blocked",
+            audit_operation: "shipper_sandbox_edi_api_mapping_blocked",
+        },
+        ShipperSandboxRecordPolicy {
+            control_key: "shipper_sandbox_customer_notification_block",
+            route_family: "customer notification workflows",
+            marker_fields: "sandbox_record, test_record, communication history, notification recipients, and customer links",
+            production_blocked_actions: "prevent sandbox shippers from customer-facing pickup, status, exception, document, tracking, and service notifications",
+            default_view_behavior: "customer notification recipient selection excludes sandbox shippers by default",
+            stable_error: "shipper_sandbox_record_blocked",
+            audit_operation: "shipper_sandbox_customer_notification_blocked",
+        },
+        ShipperSandboxRecordPolicy {
+            control_key: "shipper_sandbox_audit",
+            route_family: "all Shipper sandbox policy reads and writes",
+            marker_fields: "sandbox_record, test_record, sandbox_reason, sandbox_owner, sandbox_created_at, sandbox_created_by, production_blocked_actions",
+            production_blocked_actions: "write audit evidence before allowing sandbox marker changes or blocked production-use decisions to complete",
+            default_view_behavior: "audit rows remain company-scoped and visible in the shipper inspector audit context",
+            stable_error: "shipper_sandbox_audit_failed",
+            audit_operation: "shipper_sandbox_record_policy_update",
+        },
+    ]
+}
+
+fn shipper_customer_specific_override_policies() -> &'static [ShipperCustomerSpecificOverridePolicy]
+{
+    &[
+        ShipperCustomerSpecificOverridePolicy {
+            control_key: "shipper_customer_override_store",
+            route_family: "GET /api/shippers/:id, PATCH /api/shippers/:id, pickup rules, access rules, document requirements, load defaults, notification preferences, and appointment behavior reads",
+            stored_fields: "customer_id, customer_name, pickup_rules, access_rules, document_requirements, load_defaults, notification_preferences, appointment_behavior, conflict_state, conflict_messages, and audit_state",
+            matching_rule: "override records are scoped to one shipper and one customer and never apply when customer_id does not match the load customer",
+            load_conflict_surface: "Loads and New Load receive customer-specific override context before load creation commits",
+            stable_error: "shipper_customer_override_conflict",
+            audit_operation: "shipper_customer_override_update",
+        },
+        ShipperCustomerSpecificOverridePolicy {
+            control_key: "shipper_customer_override_matching",
+            route_family: "load creation, tender intake, customer assignment, and shipper detail reads",
+            stored_fields: "shipper_id, customer_id, pickup_rules, access_rules, document_requirements, load_defaults, notification_preferences, appointment_behavior",
+            matching_rule: "shipper_customer_override_matches requires the override customer_id to equal the load customer id before applying any rule override",
+            load_conflict_surface: "non-matching customer overrides are ignored instead of leaking rules across customers",
+            stable_error: "shipper_customer_override_customer_mismatch",
+            audit_operation: "shipper_customer_override_match_evaluated",
+        },
+        ShipperCustomerSpecificOverridePolicy {
+            control_key: "shipper_customer_override_load_creation_conflict",
+            route_family: "Loads load creation and existing load shipper edits",
+            stored_fields: "customer_id, conflict_state, conflict_messages, pickup_rules, access_rules, document_requirements, load_defaults",
+            matching_rule: "only matching customer and shipper override rows can produce load creation blockers",
+            load_conflict_surface: "load creation shows customer-specific pickup rule, access rule, document, load default, appointment, and notification conflicts before save",
+            stable_error: "shipper_customer_override_load_conflict",
+            audit_operation: "shipper_customer_override_load_conflict",
+        },
+        ShipperCustomerSpecificOverridePolicy {
+            control_key: "shipper_customer_override_new_load_conflict",
+            route_family: "New Load quote, tender, schedule, document, and save workflows",
+            stored_fields: "customer_id, conflict_state, conflict_messages, appointment_behavior, notification_preferences",
+            matching_rule: "New Load evaluates matching customer-specific shipper overrides before quote, tender, schedule, save, or notification setup",
+            load_conflict_surface: "New Load displays blocker and warning copy with the customer name, overridden rule area, and audit state",
+            stable_error: "shipper_customer_override_load_conflict",
+            audit_operation: "shipper_customer_override_new_load_conflict",
+        },
+        ShipperCustomerSpecificOverridePolicy {
+            control_key: "shipper_customer_override_audit",
+            route_family: "all customer-specific shipper override reads, writes, evaluations, and blocked load attempts",
+            stored_fields: "customer_id, shipper_id, before state, after state, actor, route, reason, idempotency key, correlation id, conflict_state, and conflict_messages",
+            matching_rule: "override reads and decisions must preserve company scope and matching customer evidence",
+            load_conflict_surface: "load blocker decisions link back to route-owned audit evidence for supervisor review",
+            stable_error: "shipper_customer_override_audit_failed",
+            audit_operation: "shipper_customer_override_audit",
+        },
+    ]
+}
+
+fn shipper_carrier_specific_restriction_policies(
+) -> &'static [ShipperCarrierSpecificRestrictionPolicy] {
+    &[
+        ShipperCarrierSpecificRestrictionPolicy {
+            control_key: "shipper_carrier_restriction_store",
+            route_family: "GET /api/shippers/:id, PATCH /api/shippers/:id, carrier assignment reads, pickup rules, access rules, and appointment rule reads",
+            stored_fields: "carrier_id, carrier_name, pickup_restrictions, access_limits, blocked_carrier, preferred_carrier, appointment_handling_rules, assignment_blockers, and audit_state",
+            assignment_evaluation: "carrier-specific shipper restrictions are scoped to one shipper and carrier before assignment eligibility is accepted",
+            loads_surface: "Loads and New Load receive carrier-specific restriction details with stable shipper and carrier identifiers",
+            stable_error: "shipper_carrier_restriction_blocked",
+            audit_operation: "shipper_carrier_restriction_update",
+        },
+        ShipperCarrierSpecificRestrictionPolicy {
+            control_key: "shipper_carrier_restriction_assignment_evaluation",
+            route_family: "carrier assignment, tender acceptance, dispatch, lane matching, and capacity search",
+            stored_fields: "carrier_id, blocked_carrier, preferred_carrier, pickup_restrictions, access_limits, appointment_handling_rules, assignment_blockers",
+            assignment_evaluation: "blocked carrier rows deny assignment; preferred carrier rows provide context without bypassing access, appointment, sandbox, or legal hold blockers",
+            loads_surface: "assignment evaluation returns actionable blocker or preferred-carrier copy instead of silently hiding the carrier",
+            stable_error: "shipper_carrier_restriction_assignment_blocked",
+            audit_operation: "shipper_carrier_restriction_assignment_evaluated",
+        },
+        ShipperCarrierSpecificRestrictionPolicy {
+            control_key: "shipper_carrier_restriction_loads_blocker",
+            route_family: "Loads carrier assignment and existing load carrier edits",
+            stored_fields: "carrier_id, pickup_restrictions, access_limits, blocked_carrier, assignment_blockers",
+            assignment_evaluation: "Loads cannot assign a blocked carrier to the shipper until carrier-specific blockers are cleared",
+            loads_surface: "Loads shows blocker source, carrier name, pickup restrictions, access limits, appointment handling rules, and audit state",
+            stable_error: "shipper_carrier_restriction_assignment_blocked",
+            audit_operation: "shipper_carrier_restriction_load_blocked",
+        },
+        ShipperCarrierSpecificRestrictionPolicy {
+            control_key: "shipper_carrier_restriction_new_load_blocker",
+            route_family: "New Load carrier search, quote, tender, schedule, and save workflows",
+            stored_fields: "carrier_id, preferred_carrier, blocked_carrier, appointment_handling_rules, assignment_blockers",
+            assignment_evaluation: "New Load evaluates carrier-specific shipper restrictions before quote, tender, schedule, save, or dispatch actions can use the carrier",
+            loads_surface: "New Load shows blocked carrier and preferred carrier context before carrier selection is committed",
+            stable_error: "shipper_carrier_restriction_preferred_context_missing",
+            audit_operation: "shipper_carrier_restriction_new_load_blocked",
+        },
+        ShipperCarrierSpecificRestrictionPolicy {
+            control_key: "shipper_carrier_restriction_audit",
+            route_family: "all carrier-specific shipper restriction reads, writes, evaluations, and blocked assignment attempts",
+            stored_fields: "carrier_id, shipper_id, before state, after state, actor, route, reason, idempotency key, correlation id, and assignment_blockers",
+            assignment_evaluation: "assignment restriction decisions must write audit evidence before a block, warning, or preferred-carrier context is final",
+            loads_surface: "Loads and New Load blocker decisions link to route-owned audit evidence for supervisor review",
+            stable_error: "shipper_carrier_restriction_audit_failed",
+            audit_operation: "shipper_carrier_restriction_audit",
+        },
+    ]
+}
+
+fn shipper_facility_safety_requirement_policies(
+) -> &'static [ShipperFacilitySafetyRequirementPolicy] {
+    &[
+        ShipperFacilitySafetyRequirementPolicy {
+            control_key: "shipper_facility_safety_store",
+            route_family: "GET /api/shippers/:id, PATCH /api/shippers/:id, pickup location, check-in, pickup rule, and restricted instruction reads",
+            stored_fields: "ppe_requirements, safety_training_requirements, check_in_safety_rules, dock_safety_notes, incident_escalation, driver_facing_safety_requirements, pickup_instruction_link, and audit_state",
+            driver_visibility: "driver-facing safety fields remain restricted unless the actor has shippers.safety, shippers.instructions, shippers.restricted, shippers.admin, or search.admin",
+            pickup_instruction_linkage: "safety requirements must link back to pickup instructions so dispatcher and driver-facing workflows share the same source of truth",
+            stable_error: "shipper_facility_safety_update",
+            audit_operation: "shipper_facility_safety_update",
+        },
+        ShipperFacilitySafetyRequirementPolicy {
+            control_key: "shipper_facility_safety_driver_facing_permission",
+            route_family: "GET /api/shippers/:id and driver-facing pickup instruction reads",
+            stored_fields: "driver_facing_safety_requirements and permission redaction state",
+            driver_visibility: "shipper_facility_safety_driver_value returns Restricted when permission is missing",
+            pickup_instruction_linkage: "driver-facing copy is derived from linked safety and pickup instruction evidence",
+            stable_error: "shipper_facility_safety_permission_denied",
+            audit_operation: "shipper_facility_safety_driver_viewed",
+        },
+        ShipperFacilitySafetyRequirementPolicy {
+            control_key: "shipper_facility_safety_pickup_instruction_link",
+            route_family: "GET /api/shippers/:id/pickup-rules, PUT /api/shippers/:id/pickup-rules, GET /api/shippers/:id/restricted-instructions, and PUT /api/shippers/:id/restricted-instructions",
+            stored_fields: "pickup_instruction_link, pickup_instructions, driver_facing_instructions, ppe_requirements, and check_in_safety_rules",
+            driver_visibility: "linked safety content can be shown only through permissioned pickup instruction surfaces",
+            pickup_instruction_linkage: "missing pickup instruction linkage blocks production readiness for facility safety requirements",
+            stable_error: "shipper_facility_safety_pickup_instruction_link_missing",
+            audit_operation: "shipper_facility_safety_pickup_instruction_linked",
+        },
+        ShipperFacilitySafetyRequirementPolicy {
+            control_key: "shipper_facility_safety_incident_escalation",
+            route_family: "check-in safety, missed pickup, detention, risk flag, and task workflows",
+            stored_fields: "incident_escalation, dock_safety_notes, check_in_safety_rules, and safety_training_requirements",
+            driver_visibility: "incident escalation copy is permission-gated when it contains internal contacts or escalation notes",
+            pickup_instruction_linkage: "incident escalation references pickup instructions and task routing for safety events",
+            stable_error: "shipper_facility_safety_incident_escalation_required",
+            audit_operation: "shipper_facility_safety_incident_escalated",
+        },
+        ShipperFacilitySafetyRequirementPolicy {
+            control_key: "shipper_facility_safety_audit",
+            route_family: "all facility safety requirement reads, writes, permission decisions, linkage decisions, and incident escalation decisions",
+            stored_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, pickup_instruction_link, and audit_state",
+            driver_visibility: "permissioned and redacted safety views are audit-safe and do not leak restricted driver-facing values",
+            pickup_instruction_linkage: "audit evidence preserves the linked pickup instruction state for safety changes",
+            stable_error: "shipper_facility_safety_audit_failed",
+            audit_operation: "shipper_facility_safety_audit",
+        },
+    ]
+}
+
+fn shipper_facility_security_requirement_policies(
+) -> &'static [ShipperFacilitySecurityRequirementPolicy] {
+    &[
+        ShipperFacilitySecurityRequirementPolicy {
+            control_key: "shipper_facility_security_store",
+            route_family: "GET /api/shippers/:id, PATCH /api/shippers/:id, pickup location, access rule, pickup rule, and restricted instruction reads",
+            stored_fields: "guard_shack_process, gate_code_reference, badge_requirement, seal_requirement, escort_requirement, restricted_entrance, security_contact, pickup_instruction_link, and audit_state",
+            sensitive_visibility: "gate code references and security contacts remain restricted unless the actor has shippers.security, shippers.restricted, shippers.admin, or search.admin",
+            pickup_instruction_linkage: "security requirements must link back to pickup instructions so gate and guard-shack instructions use the same source of truth",
+            stable_error: "shipper_facility_security_update",
+            audit_operation: "shipper_facility_security_update",
+        },
+        ShipperFacilitySecurityRequirementPolicy {
+            control_key: "shipper_facility_security_sensitive_permission",
+            route_family: "GET /api/shippers/:id, pickup instruction reads, access rule reads, and restricted instruction reads",
+            stored_fields: "gate_code_reference, security_contact, and permission redaction state",
+            sensitive_visibility: "shipper_facility_security_sensitive_value returns Restricted when permission is missing",
+            pickup_instruction_linkage: "sensitive security fields are referenced by pickup instructions but never exposed through unpermissioned rows",
+            stable_error: "shipper_facility_security_permission_denied",
+            audit_operation: "shipper_facility_security_sensitive_viewed",
+        },
+        ShipperFacilitySecurityRequirementPolicy {
+            control_key: "shipper_facility_security_pickup_instruction_link",
+            route_family: "GET /api/shippers/:id/pickup-rules, PUT /api/shippers/:id/pickup-rules, GET /api/shippers/:id/restricted-instructions, and PUT /api/shippers/:id/restricted-instructions",
+            stored_fields: "pickup_instruction_link, guard_shack_process, restricted_entrance, badge_requirement, seal_requirement, and escort_requirement",
+            sensitive_visibility: "linked security content remains permission-gated when it includes restricted entrance, gate code, or security contact data",
+            pickup_instruction_linkage: "missing pickup instruction linkage blocks production readiness for facility security requirements",
+            stable_error: "shipper_facility_security_pickup_instruction_link_missing",
+            audit_operation: "shipper_facility_security_pickup_instruction_linked",
+        },
+        ShipperFacilitySecurityRequirementPolicy {
+            control_key: "shipper_facility_security_access_enforcement",
+            route_family: "access rule, geofence, check-in, pickup location, and restricted instruction workflows",
+            stored_fields: "restricted_entrance, badge_requirement, seal_requirement, escort_requirement, guard_shack_process, and gate_code_reference",
+            sensitive_visibility: "access enforcement decisions never expose gate codes or security contacts in unpermissioned workflows",
+            pickup_instruction_linkage: "access enforcement references pickup instructions and restricted instruction routes before dispatch or check-in use",
+            stable_error: "shipper_facility_security_access_required",
+            audit_operation: "shipper_facility_security_access_enforced",
+        },
+        ShipperFacilitySecurityRequirementPolicy {
+            control_key: "shipper_facility_security_audit",
+            route_family: "all facility security requirement reads, writes, permission decisions, pickup instruction linkage decisions, and access enforcement decisions",
+            stored_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, pickup_instruction_link, and audit_state",
+            sensitive_visibility: "permissioned and redacted security views are audit-safe and do not leak gate codes or restricted security contacts",
+            pickup_instruction_linkage: "audit evidence preserves the linked pickup instruction state for security changes",
+            stable_error: "shipper_facility_security_audit_failed",
+            audit_operation: "shipper_facility_security_audit",
+        },
+    ]
+}
+
+fn shipper_pickup_appointment_scheduling_integration_policies(
+) -> &'static [ShipperPickupAppointmentSchedulingIntegrationPolicy] {
+    &[
+        ShipperPickupAppointmentSchedulingIntegrationPolicy {
+            control_key: "shipper_pickup_appointment_scheduling_store",
+            route_family: "GET /api/shippers/:id, PATCH /api/shippers/:id, GET /api/shippers/:id/appointment-rules, and PUT /api/shippers/:id/appointment-rules",
+            stored_fields: "scheduling_provider, portal_url, credentials_reference, enabled, supported_appointment_types, last_sync_state, last_failure_state, workflow links, and audit_state",
+            workflow_linkage: "provider configuration links appointment setup to the shipper detail, appointment rules, New Load, Loads, and Tracking workflows",
+            failure_visibility: "operator-facing failures show provider, sync state, and failure reason without exposing credentials_reference values",
+            stable_error: "shipper_pickup_appointment_scheduling_update",
+            audit_operation: "shipper_pickup_appointment_scheduling_update",
+        },
+        ShipperPickupAppointmentSchedulingIntegrationPolicy {
+            control_key: "shipper_pickup_appointment_scheduling_workflow_link",
+            route_family: "New Load, Loads, Tracking, pickup rules, appointment rules, and open load reads",
+            stored_fields: "new_load_link, loads_link, tracking_link, supported_appointment_types, enabled, and last_sync_state",
+            workflow_linkage: "New Load, Loads, and Tracking must show the same scheduling integration state before appointment creation, dispatch, or tracking actions",
+            failure_visibility: "workflow-linked failures show route and sync state while credentials remain redacted",
+            stable_error: "shipper_pickup_appointment_scheduling_link_missing",
+            audit_operation: "shipper_pickup_appointment_scheduling_workflow_linked",
+        },
+        ShipperPickupAppointmentSchedulingIntegrationPolicy {
+            control_key: "shipper_pickup_appointment_scheduling_failure_surface",
+            route_family: "GET /api/shippers/:id, GET /api/shippers/:id/open-loads, GET /api/shippers/:id/missed-pickups, GET /api/shippers/:id/tasks, and Tracking reads",
+            stored_fields: "last_failure_state, last_sync_state, scheduling_provider, enabled, and supported_appointment_types",
+            workflow_linkage: "scheduling failures are visible in shipper detail, New Load, Loads, Tracking, missed pickup, and task contexts",
+            failure_visibility: "failures must never include raw portal credentials, token values, usernames, passwords, API keys, or credential references",
+            stable_error: "shipper_pickup_appointment_scheduling_failure",
+            audit_operation: "shipper_pickup_appointment_scheduling_failure_surfaced",
+        },
+        ShipperPickupAppointmentSchedulingIntegrationPolicy {
+            control_key: "shipper_pickup_appointment_scheduling_credentials_redaction",
+            route_family: "all shipper scheduling integration reads, exports, imports, workflow links, and audit views",
+            stored_fields: "credentials_reference and redaction state",
+            workflow_linkage: "workflow rows can confirm a credential reference exists but cannot display credential material",
+            failure_visibility: "shipper_pickup_appointment_scheduling_credential_value returns Credential reference stored instead of the reference value",
+            stable_error: "shipper_pickup_appointment_scheduling_credentials_redacted",
+            audit_operation: "shipper_pickup_appointment_scheduling_credentials_redacted",
+        },
+        ShipperPickupAppointmentSchedulingIntegrationPolicy {
+            control_key: "shipper_pickup_appointment_scheduling_audit",
+            route_family: "all pickup appointment scheduling integration reads, writes, workflow link decisions, redaction decisions, and failure surfaces",
+            stored_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, last_sync_state, last_failure_state, and audit_state",
+            workflow_linkage: "audit evidence records New Load, Loads, and Tracking linkage state for integration changes",
+            failure_visibility: "audit entries preserve failure classifications without leaking credentials_reference values",
+            stable_error: "shipper_pickup_appointment_scheduling_audit_failed",
+            audit_operation: "shipper_pickup_appointment_scheduling_audit",
+        },
+    ]
+}
+
+fn shipper_edi_api_tender_intake_mapping_policies(
+) -> &'static [ShipperEdiApiTenderIntakeMappingPolicy] {
+    &[
+        ShipperEdiApiTenderIntakeMappingPolicy {
+            control_key: "shipper_tender_intake_mapping_field_match",
+            route_family: "EDI/API tender intake, GET /api/loadboard/loads/tenders, POST /api/loadboard/loads/tenders/inbound, GET /api/shippers, and GET /api/shippers/:id",
+            mapped_fields: "inbound_shipper_name, inbound_shipper_code, mapped_shipper_id, mapped_pickup_location_id, mapping_state, conflict_reasons, review_route, and audit_state",
+            detection_rule: "incoming tender shipper names, codes, aliases, and reference fields map only to same-company known Shipper records",
+            review_routing: "unknown or missing shipper matches route to EDI / Tenders review before New Load creation or tender acceptance",
+            stable_error: "shipper_tender_intake_mapping_unknown_shipper",
+            audit_operation: "shipper_tender_intake_mapping_field_matched",
+        },
+        ShipperEdiApiTenderIntakeMappingPolicy {
+            control_key: "shipper_tender_intake_mapping_pickup_location_match",
+            route_family: "EDI/API tender intake, pickup location reads, New Load source selection, and tender acceptance",
+            mapped_fields: "inbound pickup facility, address, external pickup location code, mapped_pickup_location_id, and mapped_shipper_id",
+            detection_rule: "pickup location mapping must resolve to an active same-company pickup location for the mapped shipper",
+            review_routing: "unknown pickup location mappings route to EDI / Tenders review with the mapped shipper context preserved",
+            stable_error: "shipper_tender_intake_mapping_review_required",
+            audit_operation: "shipper_tender_intake_mapping_pickup_location_matched",
+        },
+        ShipperEdiApiTenderIntakeMappingPolicy {
+            control_key: "shipper_tender_intake_mapping_conflict_detection",
+            route_family: "EDI/API tender intake validation, duplicate review, customer tender review, and New Load source validation",
+            mapped_fields: "mapping_state, conflict_reasons, inbound_shipper_name, inbound_shipper_code, mapped_shipper_id, and mapped_pickup_location_id",
+            detection_rule: "unknown, ambiguous, conflicting, sandbox, blocked, cross-company, and inactive shipper mapping states block automatic acceptance",
+            review_routing: "ambiguous and conflicting mappings route to EDI / Tenders review with conflict reasons visible",
+            stable_error: "shipper_tender_intake_mapping_conflict",
+            audit_operation: "shipper_tender_intake_mapping_conflict_detected",
+        },
+        ShipperEdiApiTenderIntakeMappingPolicy {
+            control_key: "shipper_tender_intake_mapping_review_route",
+            route_family: "browser /edi, GET /api/loadboard/loads/tenders, GET /api/shippers/:id/tasks, and New Load tender source workflows",
+            mapped_fields: "review_route, mapping_state, conflict_reasons, inbound tender id, mapped shipper id, and mapped pickup location id",
+            detection_rule: "review routes are required when mapping_state is unknown, ambiguous, conflicting, or review_required",
+            review_routing: "EDI / Tenders review receives operator-safe mapping failures before load creation, tender acceptance, or STLoads handoff",
+            stable_error: "shipper_tender_intake_mapping_ambiguous_shipper",
+            audit_operation: "shipper_tender_intake_mapping_review_routed",
+        },
+        ShipperEdiApiTenderIntakeMappingPolicy {
+            control_key: "shipper_tender_intake_mapping_audit",
+            route_family: "all EDI/API tender intake shipper mapping reads, writes, automated decisions, manual review decisions, and failure routes",
+            mapped_fields: "before state, after state, inbound fields, resolved ids, conflict reasons, review route, actor, route, reason, idempotency key, correlation id, and audit_state",
+            detection_rule: "mapping decisions must preserve enough audit evidence to explain matched, unknown, ambiguous, and conflicting outcomes",
+            review_routing: "audit evidence links EDI / Tenders review decisions back to the inbound tender and mapped Shipper records",
+            stable_error: "shipper_tender_intake_mapping_audit_failed",
+            audit_operation: "shipper_tender_intake_mapping_audit",
+        },
+    ]
+}
+
+fn shipper_api_subscription_policies() -> &'static [ShipperApiSubscriptionPolicy] {
+    &[
+        ShipperApiSubscriptionPolicy {
+            control_key: "shipper_api_subscription_event_coverage",
+            route_family: "shipper profile, pickup rules, access rules, document requirements, load defaults, pickup events, and data quality event producers",
+            stored_fields: "subscription_key, endpoint, event_types, status, owner, last_delivery_state, secret_reference, and audit_state",
+            event_coverage: "profile_change, pickup_rule_change, access_rule_change, document_requirement_change, load_default_change, pickup_event, and data_quality_issue",
+            secret_handling: "subscription secrets are redacted before rows, exports, audit summaries, delivery state, or failure surfaces can display them",
+            stable_error: "shipper_api_subscription_event_type_invalid",
+            audit_operation: "shipper_api_subscription_event_matched",
+        },
+        ShipperApiSubscriptionPolicy {
+            control_key: "shipper_api_subscription_store",
+            route_family: "GET /api/shippers/:id, PATCH /api/shippers/:id, import validation, export, tasks, and detail hydration",
+            stored_fields: "endpoint, event_types, status, owner, last_delivery_state, subscription_key, and audit_state",
+            event_coverage: "stored subscriptions identify which shipper event families can emit to the configured endpoint",
+            secret_handling: "stored endpoint configuration never requires raw secret display in browser rows",
+            stable_error: "shipper_api_subscription_update",
+            audit_operation: "shipper_api_subscription_update",
+        },
+        ShipperApiSubscriptionPolicy {
+            control_key: "shipper_api_subscription_secret_redaction",
+            route_family: "all shipper API subscription reads, writes, exports, imports, audit views, and delivery-state surfaces",
+            stored_fields: "secret_reference and redaction state",
+            event_coverage: "all event families share the same secret redaction contract",
+            secret_handling: "shipper_api_subscription_secret_display returns Secret reference stored or No secret reference and never returns tokens, bearer values, API keys, credentials, webhook secrets, or shared secrets",
+            stable_error: "shipper_api_subscription_secret_forbidden",
+            audit_operation: "shipper_api_subscription_secret_redacted",
+        },
+        ShipperApiSubscriptionPolicy {
+            control_key: "shipper_api_subscription_delivery_state",
+            route_family: "delivery history summaries, task routing, data quality issue review, and shipper detail hydration",
+            stored_fields: "last_delivery_state, status, owner, event_types, endpoint, and audit_state",
+            event_coverage: "delivery state records the newest result for each event subscription without replaying webhooks from browser reads",
+            secret_handling: "delivery failures can show endpoint and state but not subscription secrets",
+            stable_error: "shipper_api_subscription_delivery_state_invalid",
+            audit_operation: "shipper_api_subscription_delivery_state_recorded",
+        },
+        ShipperApiSubscriptionPolicy {
+            control_key: "shipper_api_subscription_audit",
+            route_family: "all shipper API subscription reads, writes, redaction decisions, event matching decisions, and delivery state changes",
+            stored_fields: "before state, after state, endpoint, event_types, status, owner, last_delivery_state, actor, route, reason, idempotency key, correlation id, and audit_state",
+            event_coverage: "audit evidence records event family coverage for subscription configuration changes",
+            secret_handling: "audit entries must not expose secret_reference values or raw secret material",
+            stable_error: "shipper_api_subscription_audit_failed",
+            audit_operation: "shipper_api_subscription_audit",
+        },
+    ]
+}
+
+fn shipper_webhook_delivery_policies() -> &'static [ShipperWebhookDeliveryPolicy] {
+    &[
+        ShipperWebhookDeliveryPolicy {
+            control_key: "shipper_webhook_delivery_history_store",
+            route_family: "shipper API subscription delivery history, GET /api/shippers/:id, GET /api/shippers/:id/tasks, and data quality issue review",
+            stored_fields: "delivery_key, attempt_number, delivery_status, response_code, retry_count, failure_reason, task_id, payload_hash, payload_redacted, suppression_state, next_retry_at, and audit_state",
+            task_linkage: "failed deliveries preserve task_id and delivery state for operator follow-up",
+            payload_visibility: "payloads are redacted unless the actor has shippers.webhooks.payload, shippers.admin, or search.admin",
+            stable_error: "shipper_webhook_deliveries_query_failed",
+            audit_operation: "shipper_webhook_delivery_history_read",
+        },
+        ShipperWebhookDeliveryPolicy {
+            control_key: "shipper_webhook_delivery_task_link",
+            route_family: "GET /api/shippers/:id/tasks, POST /api/shippers/:id/tasks, task review, delivery failure review, and data quality issue review",
+            stored_fields: "task_id, delivery_status, response_code, retry_count, failure_reason, payload_hash, and audit_state",
+            task_linkage: "failed, retrying, queued, and suppressed deliveries can link to Tasks without exposing payload bodies",
+            payload_visibility: "task rows show payload hash or redacted state only",
+            stable_error: "shipper_webhook_delivery_task_link_missing",
+            audit_operation: "shipper_webhook_delivery_task_linked",
+        },
+        ShipperWebhookDeliveryPolicy {
+            control_key: "shipper_webhook_delivery_payload_redaction",
+            route_family: "all shipper webhook delivery reads, exports, task links, retry controls, suppression controls, and audit views",
+            stored_fields: "payload_hash, payload_redacted, delivery_key, and permission state",
+            task_linkage: "payload redaction does not block task linkage because task rows use safe delivery metadata",
+            payload_visibility: "shipper_webhook_delivery_payload_display returns shipper_webhook_delivery_payload_redacted unless permission allows payload hash evidence",
+            stable_error: "shipper_webhook_delivery_payload_forbidden",
+            audit_operation: "shipper_webhook_delivery_payload_redacted",
+        },
+        ShipperWebhookDeliveryPolicy {
+            control_key: "shipper_webhook_delivery_retry_control",
+            route_family: "retry action planning, delivery failure review, task follow-up, and suppression review",
+            stored_fields: "delivery_status, retry_count, failure_reason, suppression_state, next_retry_at, task_id, and audit_state",
+            task_linkage: "retry controls preserve task linkage and retry state so operators do not create duplicate follow-up work",
+            payload_visibility: "retry and suppression controls never require raw payload visibility",
+            stable_error: "shipper_webhook_delivery_retry_failed",
+            audit_operation: "shipper_webhook_delivery_retry",
+        },
+        ShipperWebhookDeliveryPolicy {
+            control_key: "shipper_webhook_delivery_audit",
+            route_family: "all shipper webhook delivery reads, task links, payload redaction decisions, retry actions, suppression actions, and delivery status changes",
+            stored_fields: "before state, after state, delivery_key, task_id, response_code, retry_count, failure_reason, suppression_state, actor, route, reason, idempotency key, correlation id, and audit_state",
+            task_linkage: "audit evidence records task linkage for failed deliveries and retry/suppression actions",
+            payload_visibility: "audit entries preserve payload hash/redaction state without raw payload leakage",
+            stable_error: "shipper_webhook_delivery_audit_failed",
+            audit_operation: "shipper_webhook_delivery_audit",
+        },
+    ]
+}
+
+fn shipper_migration_risk_classification_policies(
+) -> &'static [ShipperMigrationRiskClassificationPolicy] {
+    &[
+        ShipperMigrationRiskClassificationPolicy {
+            control_key: "shipper_migration_risk_low_medium_high_classification",
+            route_family: "all shipper migrations that affect list, detail, import, export, pickup rules, access rules, documents, load defaults, contacts, tasks, and audit hydration",
+            risk_inputs: "migration_key, risk_level, destructive_changes, backfill_required, tenant_isolation_risk, data_loss_risk, rollback_or_forward_fix_path, extra_verification_required, route_impact, and audit_state",
+            classification_rule: "risk_level must be low, medium, or high and must reflect destructive changes, backfills, tenant isolation risk, data-loss risk, and rollback or forward-fix path",
+            verification_rule: "low risk requires no destructive or tenant-impacting changes, medium risk requires review evidence, and high risk requires extra verification before release",
+            stable_error: "shipper_migration_risk_level_invalid",
+            audit_operation: "shipper_migration_risk_classified",
+        },
+        ShipperMigrationRiskClassificationPolicy {
+            control_key: "shipper_migration_risk_destructive_change_detection",
+            route_family: "schema migrations touching shipper profile, locations, contacts, pickup rules, access rules, commodity rules, document requirements, load defaults, performance, risk, and audit tables",
+            risk_inputs: "destructive_changes, rollback_or_forward_fix_path, route_impact, migration_key, and audit_state",
+            classification_rule: "destructive SQL, dropped columns, rewritten enums, data truncation, nullable-to-required changes, and index changes that can block writes must be listed",
+            verification_rule: "destructive changes require reviewed rollback or forward-fix evidence and cannot be hidden in low-risk migrations",
+            stable_error: "shipper_migration_destructive_change_review_required",
+            audit_operation: "shipper_migration_destructive_change_reviewed",
+        },
+        ShipperMigrationRiskClassificationPolicy {
+            control_key: "shipper_migration_risk_backfill_tenant_data_loss_detection",
+            route_family: "backfills and tenant-scoped updates that affect shipper search, detail hydration, linked customers, locations, contacts, pickup automation, EDI/API mapping, and audit",
+            risk_inputs: "backfill_required, tenant_isolation_risk, data_loss_risk, rollback_or_forward_fix_path, route_impact, and audit_state",
+            classification_rule: "backfills, tenant isolation risk, cross-company updates, and data-loss risk require explicit medium or high risk classification",
+            verification_rule: "tenant isolation proof, row-count reconciliation, data-loss review, and rollback or forward-fix path are required before production readiness",
+            stable_error: "shipper_migration_backfill_tenant_data_loss_review_required",
+            audit_operation: "shipper_migration_backfill_tenant_data_loss_reviewed",
+        },
+        ShipperMigrationRiskClassificationPolicy {
+            control_key: "shipper_migration_risk_high_risk_verification",
+            route_family: "high-risk shipper migrations and migrations that touch production release blockers, permissions, redaction, audit, external mappings, or destructive schema changes",
+            risk_inputs: "risk_level, destructive_changes, backfill_required, tenant_isolation_risk, data_loss_risk, extra_verification_required, and audit_state",
+            classification_rule: "high risk is required when destructive changes, backfills, tenant isolation risk, data-loss risk, or missing rollback evidence can affect production shipper routes",
+            verification_rule: "high-risk migrations require restored-copy rehearsal, tenant isolation proof, route smoke, row-count reconciliation, owner signoff, and backup or restore-point evidence",
+            stable_error: "shipper_migration_high_risk_verification_required",
+            audit_operation: "shipper_migration_high_risk_verified",
+        },
+        ShipperMigrationRiskClassificationPolicy {
+            control_key: "shipper_migration_risk_route_impact",
+            route_family: "browser route /shippers plus every documented Shipper API route in apiroutes.md",
+            risk_inputs: "route_impact, migration_key, risk_level, rollback_or_forward_fix_path, and audit_state",
+            classification_rule: "route impact must list affected Shipper browser and API routes or record an explicit no-route-impact decision",
+            verification_rule: "route impact is reviewed before migration release and preserved in docs, script checks, frontend rows, and apiroutes.md",
+            stable_error: "shipper_migration_route_impact_missing",
+            audit_operation: "shipper_migration_route_impact_documented",
+        },
+    ]
+}
+
+fn shipper_release_phase_policies() -> &'static [ShipperReleasePhasePolicy] {
+    &[
+        ShipperReleasePhasePolicy {
+            control_key: "shipper_release_phase_v1_required_scope",
+            route_family: "Shippers list, detail, create and edit, linked customers, pickup locations, contacts, pickup rules, access rules, commodity rules, document requirements, load defaults, import, export, tasks, activity, audit, API subscriptions, webhook delivery history, and EDI/API tender intake mapping",
+            scope_rule: "Define v1 required scope and identify which shipper features must ship before production.",
+            batch_rule: "Implementation batches cannot exclude v1 required Shipper list, detail, mutation, permission, audit, route documentation, and QA evidence.",
+            stable_error: "shipper_release_phase_missing",
+            audit_operation: "shipper_release_phase_v1_required_reviewed",
+        },
+        ShipperReleasePhasePolicy {
+            control_key: "shipper_release_phase_v1_blockers",
+            route_family: "all Shipper browser and API routes plus auth, CSRF, idempotency, tenant isolation, redaction, migration, rollback, monitoring, and smoke checks",
+            scope_rule: "Define v1 blockers that stop production release until resolved.",
+            batch_rule: "Batches cannot proceed when failed tests, missing route documentation, broken auth, permission bypass, unsafe migration, missing rollback path, demo data, or missing production signoff remains open.",
+            stable_error: "shipper_release_phase_blocker_unresolved",
+            audit_operation: "shipper_release_phase_blocker_reviewed",
+        },
+        ShipperReleasePhasePolicy {
+            control_key: "shipper_release_phase_later_hardening",
+            route_family: "noncritical Shipper analytics, personalization, integration dashboards, fixture refresh automation, and extended browser or workflow expansion",
+            scope_rule: "Define later hardening that can ship after v1 without hiding unresolved production blockers.",
+            batch_rule: "Later hardening must not weaken auth, tenant isolation, permissions, redaction, audit, migration safety, rollback readiness, route docs, or production smoke checks.",
+            stable_error: "shipper_release_phase_hardening_misclassified",
+            audit_operation: "shipper_release_phase_hardening_reviewed",
+        },
+        ShipperReleasePhasePolicy {
+            control_key: "shipper_release_phase_deferred_scope",
+            route_family: "deferred Shipper enhancements, optional provider expansion, future dedicated webhook APIs, advanced dashboards, and enterprise-only automation",
+            scope_rule: "Define deferred scope that is explicitly accepted and revisited before batches skip the work.",
+            batch_rule: "Deferred scope cannot hide safety, auth, tenant isolation, redaction, audit, migration, rollback, EDI/API mapping, pickup rule, access rule, or STLoads boundary work.",
+            stable_error: "shipper_release_phase_deferred_scope_unapproved",
+            audit_operation: "shipper_release_phase_deferred_scope_reviewed",
+        },
+        ShipperReleasePhasePolicy {
+            control_key: "shipper_release_phase_task_links",
+            route_family: "shippers.md task numbers, release blockers, route documentation, manual QA, production signoff, data dictionary, observability, rollback, privacy, role acceptance, training, fixtures, stale data, ownership, and final production-ready definition",
+            scope_rule: "Link release phases to task numbers so production batches stay sequenced after shippers.md renumbering.",
+            batch_rule: "Task links must be reviewed after each task removal and before a new implementation batch starts.",
+            stable_error: "shipper_release_phase_task_link_missing",
+            audit_operation: "shipper_release_phase_task_linked",
+        },
+        ShipperReleasePhasePolicy {
+            control_key: "shipper_release_phase_batch_review",
+            route_family: "all Shipper implementation batches and production readiness reviews",
+            scope_rule: "Review release phase before implementation batches.",
+            batch_rule: "Batch review records accepted scope, unresolved blockers, hardening, deferred items, route impact, owner signoff, and accepted risk.",
+            stable_error: "shipper_release_phase_batch_review_missing",
+            audit_operation: "shipper_release_phase_batch_reviewed",
+        },
+        ShipperReleasePhasePolicy {
+            control_key: "shipper_release_phase_route_impact",
+            route_family: "browser route /shippers plus every documented Shipper API route in apiroutes.md",
+            scope_rule: "Document route impact for every release phase.",
+            batch_rule: "Route impact includes browser routes, API routes, permissions, audit, redaction, monitoring, rollback, smoke checks, and explicit no-impact decisions.",
+            stable_error: "shipper_release_phase_route_impact_missing",
+            audit_operation: "shipper_release_phase_route_impact_documented",
+        },
+    ]
+}
+
+fn shipper_release_phases() -> &'static [ShipperReleasePhase] {
+    &[
+        ShipperReleasePhase {
+            phase_key: "shipper-v1-required",
+            phase_label: "Shippers v1 required",
+            scope_type: "v1 required",
+            required_features: "shipper list, shipper detail, create and edit, linked customers, pickup locations, contacts, pickup rules, appointment rules, access rules, restricted instructions, commodity rules, packaging rules, document requirements, documents, load defaults, required reference rules, import, export, block and restore, archive and restore, duplicate review, merge, tasks, check-ins, load history, open loads, performance, detention analytics, missed pickups, risk flags, data quality, sandbox policy, customer overrides, carrier restrictions, facility safety and security, appointment scheduling, EDI/API tender intake mapping, API subscriptions, webhook delivery history, migration risk classification, route documentation, contract tests, permissions, audit, monitoring, manual QA, rollback readiness, privacy review, production signoff, and final production-ready definition",
+            blocker_criteria: "missing v1 required feature, missing route docs, missing permission coverage, missing audit evidence, missing redaction, failed tests, missing smoke checks, missing rollback readiness, missing production signoff, or unresolved high-risk migration",
+            task_numbers: "Task 1 release phasing; Task 2 owner labels; Task 3 risk labels; Task 4 dependency labels; Task 5 production signoff checklist; Task 6 manual QA script; Task 7 data dictionary; Task 8 observability dashboard; Task 9 rollback validation; Task 10 privacy and security review; Task 11 role acceptance criteria; Task 16 final production-ready definition",
+            review_gate: "review before every Shipper implementation batch and before production readiness signoff",
+            route_impact: "covers /shippers and all 59 Shipper API routes listed in apiroutes.md",
+        },
+        ShipperReleasePhase {
+            phase_key: "shipper-v1-blockers",
+            phase_label: "Shippers v1 blockers",
+            scope_type: "v1 blocker",
+            required_features: "authentication, company scope, permissions, CSRF, idempotency, tenant isolation, restricted field redaction, route documentation, contract tests, migration safety, rollback path, monitoring owner, smoke checks, manual QA, production signoff, no demo data, pickup rule behavior, access rule behavior, document requirements, load defaults, EDI/API mapping, API subscriptions, webhook delivery history, and STLoads boundary review",
+            blocker_criteria: "failed tests, missing route documentation, broken auth, missing company scope, permission bypass, weak CSRF, missing idempotency, cross-company exposure, unsafe migration, missing rollback path, restricted instruction leakage, credential leakage, broken pickup or access rules, duplicate merge corruption, missing audit evidence, failed smoke checks, missing monitoring owner, missing production signoff, placeholder data, or any workflow that mutates STLoads records outside an explicitly documented route",
+            task_numbers: "Task 1 release phasing; Task 3 risk labels; Task 4 dependency labels; Task 5 production signoff checklist; Task 6 manual QA script; Task 8 observability dashboard; Task 9 rollback validation; Task 10 privacy and security review; Task 16 final production-ready definition",
+            review_gate: "block production release until every blocker has evidence and owner signoff",
+            route_impact: "blocks release for any impacted /shippers route or Shipper API route without passing contract, auth, tenant, permission, audit, monitoring, and rollback evidence",
+        },
+        ShipperReleasePhase {
+            phase_key: "shipper-later-hardening",
+            phase_label: "Shippers later hardening",
+            scope_type: "later hardening",
+            required_features: "advanced shipper analytics, richer integration dashboards, expanded browser matrix, automation tuning, stale data automation, fixture refresh automation, advanced notification personalization, extended training assets, and noncritical support tooling",
+            blocker_criteria: "later hardening is blocked only when it hides a v1 blocker or weakens auth, tenant isolation, permissions, redaction, audit, migration safety, rollback readiness, route docs, monitoring, smoke checks, pickup rules, EDI/API mapping, or STLoads boundary controls",
+            task_numbers: "Task 8 observability dashboard; Task 12 training and support notes; Task 13 test fixture strategy; Task 14 stale data review cycle; Task 15 data ownership labels",
+            review_gate: "review after v1 blockers are resolved and before the hardening batch starts",
+            route_impact: "may extend /shippers support surfaces without adding undocumented backend routes",
+        },
+        ShipperReleasePhase {
+            phase_key: "shipper-deferred",
+            phase_label: "Shippers deferred scope",
+            scope_type: "deferred",
+            required_features: "optional provider expansion, future dedicated webhook APIs, enterprise-only automation, advanced analytics, and noncritical personalization that is not needed for first production release",
+            blocker_criteria: "deferred scope cannot include unresolved v1 blockers, missing safety controls, missing auth controls, tenant isolation risk, redaction gaps, audit gaps, migration gaps, rollback gaps, pickup rule gaps, access rule gaps, EDI/API mapping gaps, or STLoads boundary gaps",
+            task_numbers: "Task 12 training and support notes; Task 13 test fixture strategy; Task 14 stale data review cycle; Task 17 consolidation follow-up as applicable",
+            review_gate: "explicit acceptance and revisit note required before implementation batches skip deferred work",
+            route_impact: "no required first-release route impact; deferred route work must be added to apiroutes.md before implementation",
+        },
+    ]
+}
+
+fn shipper_release_phase_blocks_production(phase: &ShipperReleasePhase) -> bool {
+    phase.scope_type == "v1 blocker"
+        || (phase.scope_type == "v1 required" && !phase.blocker_criteria.trim().is_empty())
+}
+
+fn shipper_release_phase_rows(phases: &[ShipperReleasePhase]) -> Vec<(String, String)> {
+    if phases.is_empty() {
+        return vec![(
+            "Release Phasing".to_string(),
+            "No shipper release phases".to_string(),
+        )];
+    }
+
+    phases
+        .iter()
+        .map(|phase| {
+            (
+                phase.phase_key.to_string(),
+                shipper_compact_parts([
+                    Some(phase.phase_label.to_string()),
+                    Some(phase.scope_type.to_string()),
+                    Some(phase.required_features.to_string()),
+                    Some(phase.blocker_criteria.to_string()),
+                    Some(phase.task_numbers.to_string()),
+                    Some(phase.review_gate.to_string()),
+                    Some(phase.route_impact.to_string()),
+                ]),
+            )
+        })
+        .collect()
+}
+
 fn shipper_release_blockers() -> &'static [ShipperReleaseBlocker] {
     &[
         ShipperReleaseBlocker {
@@ -1500,8 +2691,14 @@ where
     Option::<Vec<T>>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
+fn shipper_default_contract_version() -> String {
+    SHIPPER_API_CONTRACT_VERSION.to_string()
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 struct ShipperListResponse {
+    #[serde(default = "shipper_default_contract_version")]
+    contract_version: String,
     #[serde(default, deserialize_with = "empty_vec_on_null")]
     shippers: Vec<ShipperRow>,
 }
@@ -1567,11 +2764,29 @@ struct ShipperRow {
     internal_notes: Option<String>,
     #[serde(default)]
     audit_summary: Option<String>,
+    #[serde(default)]
+    sandbox_record: bool,
+    #[serde(default)]
+    test_record: bool,
+    #[serde(default)]
+    sandbox_reason: Option<String>,
+    #[serde(default)]
+    sandbox_owner: Option<String>,
+    #[serde(default)]
+    sandbox_created_at: Option<String>,
+    #[serde(default)]
+    sandbox_created_by: Option<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    production_blocked_actions: Vec<String>,
+    #[serde(default)]
+    sandbox_audit_state: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[allow(dead_code)]
 struct ShipperDetailResponse {
+    #[serde(default = "shipper_default_contract_version")]
+    contract_version: String,
     shipper: ShipperRow,
     #[serde(default, deserialize_with = "empty_vec_on_null")]
     contacts: Vec<ShipperContactRecord>,
@@ -1595,6 +2810,28 @@ struct ShipperDetailResponse {
     risk_summary: ShipperRiskFlagsResponse,
     #[serde(default, deserialize_with = "empty_vec_on_null")]
     audit_summary: Vec<ShipperAuditSummaryRecord>,
+    #[serde(default)]
+    legal_hold: Option<ShipperLegalHoldSummary>,
+    #[serde(default)]
+    sandbox: Option<ShipperSandboxSummary>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    customer_overrides: Vec<ShipperCustomerSpecificOverride>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    carrier_restrictions: Vec<ShipperCarrierSpecificRestriction>,
+    #[serde(default)]
+    facility_safety: Option<ShipperFacilitySafetyRequirement>,
+    #[serde(default)]
+    facility_security: Option<ShipperFacilitySecurityRequirement>,
+    #[serde(default)]
+    pickup_appointment_scheduling: Option<ShipperPickupAppointmentSchedulingIntegration>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    edi_api_tender_intake_mappings: Vec<ShipperEdiApiTenderIntakeMapping>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    api_subscriptions: Vec<ShipperApiSubscription>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    webhook_deliveries: Vec<ShipperWebhookDelivery>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    migration_risk_classifications: Vec<ShipperMigrationRiskClassification>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -2737,11 +3974,20 @@ fn shipper_filtered_sorted_rows(
 ) -> Vec<ShipperRow> {
     let mut rows: Vec<ShipperRow> = shippers
         .iter()
+        .filter(|shipper| shipper_default_production_view_allows_row(shipper))
         .filter(|shipper| shipper_matches_filters(shipper, filters))
         .cloned()
         .collect();
     shipper_sort_rows(&mut rows, &filters.sort);
     rows
+}
+
+fn shipper_is_sandbox_record(sandbox_record: bool, test_record: bool) -> bool {
+    sandbox_record || test_record
+}
+
+fn shipper_default_production_view_allows_row(row: &ShipperRow) -> bool {
+    !shipper_is_sandbox_record(row.sandbox_record, row.test_record)
 }
 
 fn shipper_sort_rows(rows: &mut [ShipperRow], sort: &str) {
@@ -3160,6 +4406,377 @@ fn shipper_profile_rows(shipper: &ShipperRow, permissions: &[String]) -> Vec<(St
     ]
 }
 
+fn shipper_sandbox_rows(
+    profile: &ShipperRow,
+    summary: Option<&ShipperSandboxSummary>,
+) -> Vec<(String, String)> {
+    let fallback;
+    let summary = if let Some(summary) = summary {
+        summary
+    } else {
+        fallback = ShipperSandboxSummary {
+            sandbox_record: profile.sandbox_record,
+            test_record: profile.test_record,
+            sandbox_reason: profile.sandbox_reason.clone(),
+            sandbox_owner: profile.sandbox_owner.clone(),
+            sandbox_created_at: profile.sandbox_created_at.clone(),
+            sandbox_created_by: profile.sandbox_created_by.clone(),
+            production_blocked_actions: profile.production_blocked_actions.clone(),
+            audit_state: profile.sandbox_audit_state.clone(),
+        };
+        &fallback
+    };
+
+    if !shipper_is_sandbox_record(summary.sandbox_record, summary.test_record) {
+        return vec![("Sandbox".to_string(), "Production record".to_string())];
+    }
+
+    let blocked_actions = if summary.production_blocked_actions.is_empty() {
+        "Production loads, exports, pickup automations, EDI/API mappings, and customer notifications"
+            .to_string()
+    } else {
+        summary
+            .production_blocked_actions
+            .iter()
+            .take(8)
+            .map(|action| shipper_label(action))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    vec![
+        (
+            "Record type".to_string(),
+            if summary.test_record {
+                "Test shipper".to_string()
+            } else {
+                "Sandbox shipper".to_string()
+            },
+        ),
+        (
+            "Reason".to_string(),
+            optional_value(summary.sandbox_reason.clone()),
+        ),
+        (
+            "Owner".to_string(),
+            optional_value(summary.sandbox_owner.clone()),
+        ),
+        (
+            "Created".to_string(),
+            summary
+                .sandbox_created_at
+                .as_deref()
+                .map(compact_date)
+                .unwrap_or_else(|| "-".to_string()),
+        ),
+        (
+            "Created by".to_string(),
+            optional_value(summary.sandbox_created_by.clone()),
+        ),
+        ("Blocked actions".to_string(), blocked_actions),
+        (
+            "Audit".to_string(),
+            optional_value(summary.audit_state.clone()),
+        ),
+    ]
+}
+
+fn shipper_customer_override_matches(
+    override_record: &ShipperCustomerSpecificOverride,
+    customer_id: &str,
+) -> bool {
+    !customer_id.trim().is_empty()
+        && override_record
+            .customer_id
+            .eq_ignore_ascii_case(customer_id.trim())
+}
+
+fn shipper_customer_override_conflicts(
+    overrides: &[ShipperCustomerSpecificOverride],
+    customer_id: &str,
+) -> bool {
+    overrides.iter().any(|override_record| {
+        shipper_customer_override_matches(override_record, customer_id)
+            && (matches!(
+                normalized_shipper_value(override_record.conflict_state.as_deref().unwrap_or(""))
+                    .as_str(),
+                "blocked" | "conflict" | "warning" | "approval_required"
+            ) || !override_record.conflict_messages.is_empty())
+    })
+}
+
+fn shipper_customer_specific_override_rows(
+    overrides: &[ShipperCustomerSpecificOverride],
+) -> Vec<(String, String)> {
+    if overrides.is_empty() {
+        return vec![(
+            "Customer Overrides".to_string(),
+            "No customer-specific overrides".to_string(),
+        )];
+    }
+
+    overrides
+        .iter()
+        .take(6)
+        .map(|override_record| {
+            let conflicts = if override_record.conflict_messages.is_empty() {
+                override_record
+                    .conflict_state
+                    .clone()
+                    .map(|state| shipper_label(&state))
+                    .unwrap_or_else(|| "No load creation conflicts".to_string())
+            } else {
+                override_record
+                    .conflict_messages
+                    .iter()
+                    .take(4)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+
+            (
+                override_record
+                    .customer_name
+                    .clone()
+                    .unwrap_or_else(|| override_record.customer_id.clone()),
+                shipper_compact_parts([
+                    override_record.pickup_rules.clone(),
+                    override_record.access_rules.clone(),
+                    override_record.document_requirements.clone(),
+                    override_record.load_defaults.clone(),
+                    override_record.notification_preferences.clone(),
+                    override_record
+                        .appointment_behavior
+                        .as_deref()
+                        .map(|value| shipper_label(&normalized_shipper_value(value))),
+                    Some(conflicts),
+                    override_record.audit_state.clone(),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn shipper_carrier_restrictions_block_assignment(
+    restrictions: &[ShipperCarrierSpecificRestriction],
+    carrier_id: &str,
+) -> bool {
+    restrictions.iter().any(|restriction| {
+        restriction
+            .carrier_id
+            .eq_ignore_ascii_case(carrier_id.trim())
+            && (restriction.blocked_carrier || !restriction.assignment_blockers.is_empty())
+    })
+}
+
+fn shipper_carrier_specific_restriction_rows(
+    restrictions: &[ShipperCarrierSpecificRestriction],
+) -> Vec<(String, String)> {
+    if restrictions.is_empty() {
+        return vec![(
+            "Carrier Restrictions".to_string(),
+            "No carrier-specific restrictions".to_string(),
+        )];
+    }
+
+    restrictions
+        .iter()
+        .take(6)
+        .map(|restriction| {
+            let blockers = if restriction.assignment_blockers.is_empty() {
+                if restriction.blocked_carrier {
+                    "Blocked Carrier".to_string()
+                } else {
+                    "No assignment blockers".to_string()
+                }
+            } else {
+                restriction
+                    .assignment_blockers
+                    .iter()
+                    .take(4)
+                    .map(|blocker| shipper_label(&normalized_shipper_value(blocker)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+
+            (
+                restriction
+                    .carrier_name
+                    .clone()
+                    .unwrap_or_else(|| restriction.carrier_id.clone()),
+                shipper_compact_parts([
+                    restriction.pickup_restrictions.clone(),
+                    restriction.access_limits.clone(),
+                    Some(if restriction.blocked_carrier {
+                        "Blocked Carrier".to_string()
+                    } else if restriction.preferred_carrier {
+                        "Preferred Carrier".to_string()
+                    } else {
+                        "Carrier allowed".to_string()
+                    }),
+                    restriction.appointment_handling_rules.clone(),
+                    Some(blockers),
+                    restriction.audit_state.clone(),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn shipper_can_view_safety_requirements(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "shippers.safety"
+                | "shippers.instructions"
+                | "shippers.restricted"
+                | "shippers.admin"
+                | "search.admin"
+        )
+    })
+}
+
+fn shipper_facility_safety_driver_value(
+    safety: Option<&ShipperFacilitySafetyRequirement>,
+    permissions: &[String],
+) -> String {
+    if !shipper_can_view_safety_requirements(permissions) {
+        return "Restricted".to_string();
+    }
+
+    safety
+        .and_then(|safety| safety.driver_facing_safety_requirements.clone())
+        .map(|value| optional_value(Some(value)))
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn shipper_facility_safety_rows(
+    safety: Option<&ShipperFacilitySafetyRequirement>,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    let Some(safety) = safety else {
+        return vec![(
+            "Facility Safety".to_string(),
+            "No facility safety requirements".to_string(),
+        )];
+    };
+
+    vec![
+        (
+            "PPE".to_string(),
+            optional_value(safety.ppe_requirements.clone()),
+        ),
+        (
+            "Training".to_string(),
+            optional_value(safety.safety_training_requirements.clone()),
+        ),
+        (
+            "Check-in safety".to_string(),
+            optional_value(safety.check_in_safety_rules.clone()),
+        ),
+        (
+            "Dock safety".to_string(),
+            optional_value(safety.dock_safety_notes.clone()),
+        ),
+        (
+            "Incident escalation".to_string(),
+            optional_value(safety.incident_escalation.clone()),
+        ),
+        (
+            "Driver-facing".to_string(),
+            shipper_facility_safety_driver_value(Some(safety), permissions),
+        ),
+        (
+            "Pickup link".to_string(),
+            optional_value(safety.pickup_instruction_link.clone()),
+        ),
+        (
+            "Audit".to_string(),
+            optional_value(safety.audit_state.clone()),
+        ),
+    ]
+}
+
+fn shipper_can_view_security_requirements(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "shippers.security" | "shippers.restricted" | "shippers.admin" | "search.admin"
+        )
+    })
+}
+
+fn shipper_facility_security_sensitive_value(
+    value: Option<&str>,
+    permissions: &[String],
+) -> String {
+    if !shipper_can_view_security_requirements(permissions) {
+        return "Restricted".to_string();
+    }
+
+    value
+        .map(|value| optional_value(Some(value.to_string())))
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn shipper_facility_security_rows(
+    security: Option<&ShipperFacilitySecurityRequirement>,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    let Some(security) = security else {
+        return vec![(
+            "Facility Security".to_string(),
+            "No facility security requirements".to_string(),
+        )];
+    };
+
+    vec![
+        (
+            "Guard shack".to_string(),
+            optional_value(security.guard_shack_process.clone()),
+        ),
+        (
+            "Gate code".to_string(),
+            shipper_facility_security_sensitive_value(
+                security.gate_code_reference.as_deref(),
+                permissions,
+            ),
+        ),
+        (
+            "Badge".to_string(),
+            optional_value(security.badge_requirement.clone()),
+        ),
+        (
+            "Seal".to_string(),
+            optional_value(security.seal_requirement.clone()),
+        ),
+        (
+            "Escort".to_string(),
+            optional_value(security.escort_requirement.clone()),
+        ),
+        (
+            "Restricted entrance".to_string(),
+            optional_value(security.restricted_entrance.clone()),
+        ),
+        (
+            "Security contact".to_string(),
+            shipper_facility_security_sensitive_value(
+                security.security_contact.as_deref(),
+                permissions,
+            ),
+        ),
+        (
+            "Pickup link".to_string(),
+            optional_value(security.pickup_instruction_link.clone()),
+        ),
+        (
+            "Audit".to_string(),
+            optional_value(security.audit_state.clone()),
+        ),
+    ]
+}
+
 fn shipper_inspector_sections(
     detail: Option<&ShipperDetailResponse>,
     shipper: &ShipperRow,
@@ -3174,22 +4791,37 @@ fn shipper_inspector_sections(
             ),
         },
         ShipperInspectorSection {
+            title: "Sandbox".to_string(),
+            rows: shipper_sandbox_rows(shipper, detail.and_then(|detail| detail.sandbox.as_ref())),
+        },
+        ShipperInspectorSection {
             title: "Customers".to_string(),
-            rows: vec![
-                (
-                    "Linked customers".to_string(),
-                    optional_value(
-                        shipper
-                            .linked_customers
-                            .clone()
-                            .or(shipper.linked_customer.clone()),
+            rows: {
+                let mut rows = vec![
+                    (
+                        "Linked customers".to_string(),
+                        optional_value(
+                            shipper
+                                .linked_customers
+                                .clone()
+                                .or(shipper.linked_customer.clone()),
+                        ),
                     ),
-                ),
-                (
-                    "Rule profiles".to_string(),
-                    optional_value(shipper.linked_customer_rule_profiles.clone()),
-                ),
-            ],
+                    (
+                        "Rule profiles".to_string(),
+                        optional_value(shipper.linked_customer_rule_profiles.clone()),
+                    ),
+                ];
+                if let Some(detail) = detail {
+                    rows.extend(shipper_customer_specific_override_rows(
+                        &detail.customer_overrides,
+                    ));
+                    rows.extend(shipper_carrier_specific_restriction_rows(
+                        &detail.carrier_restrictions,
+                    ));
+                }
+                rows
+            },
         },
         ShipperInspectorSection {
             title: "Pickup Locations".to_string(),
@@ -3202,6 +4834,20 @@ fn shipper_inspector_sections(
         ShipperInspectorSection {
             title: "Pickup Rules".to_string(),
             rows: shipper_pickup_rule_section_rows(detail),
+        },
+        ShipperInspectorSection {
+            title: "Safety".to_string(),
+            rows: shipper_facility_safety_rows(
+                detail.and_then(|detail| detail.facility_safety.as_ref()),
+                permissions,
+            ),
+        },
+        ShipperInspectorSection {
+            title: "Security".to_string(),
+            rows: shipper_facility_security_rows(
+                detail.and_then(|detail| detail.facility_security.as_ref()),
+                permissions,
+            ),
         },
         ShipperInspectorSection {
             title: "Appointments".to_string(),
@@ -3378,7 +5024,7 @@ fn shipper_appointment_section_rows(
         .and_then(|detail| detail.pickup_rules.as_ref())
         .map(|rules| rules.appointment_required)
         .or(shipper.appointment_required);
-    vec![
+    let mut rows = vec![
         (
             "Required".to_string(),
             match required {
@@ -3391,6 +5037,94 @@ fn shipper_appointment_section_rows(
         (
             "Status".to_string(),
             optional_value(shipper.pickup_hours_status.clone()),
+        ),
+    ];
+
+    rows.extend(shipper_pickup_appointment_scheduling_rows(
+        detail.and_then(|detail| detail.pickup_appointment_scheduling.as_ref()),
+    ));
+    rows
+}
+
+fn shipper_pickup_appointment_scheduling_credential_value(value: Option<&str>) -> String {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(_) => "Credential reference stored".to_string(),
+        None => "-".to_string(),
+    }
+}
+
+fn shipper_pickup_appointment_scheduling_rows(
+    integration: Option<&ShipperPickupAppointmentSchedulingIntegration>,
+) -> Vec<(String, String)> {
+    let Some(integration) = integration else {
+        return vec![(
+            "Scheduling integration".to_string(),
+            "No pickup appointment scheduling integration".to_string(),
+        )];
+    };
+
+    let appointment_types = if integration.supported_appointment_types.is_empty() {
+        "-".to_string()
+    } else {
+        integration.supported_appointment_types.join(", ")
+    };
+    let workflow_links = [
+        integration
+            .new_load_link
+            .as_ref()
+            .map(|link| format!("New Load: {link}")),
+        integration
+            .loads_link
+            .as_ref()
+            .map(|link| format!("Loads: {link}")),
+        integration
+            .tracking_link
+            .as_ref()
+            .map(|link| format!("Tracking: {link}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+
+    vec![
+        (
+            "Provider".to_string(),
+            optional_value(integration.scheduling_provider.clone()),
+        ),
+        (
+            "Portal".to_string(),
+            optional_value(integration.portal_url.clone()),
+        ),
+        (
+            "Credentials".to_string(),
+            shipper_pickup_appointment_scheduling_credential_value(
+                integration.credentials_reference.as_deref(),
+            ),
+        ),
+        (
+            "Enabled".to_string(),
+            if integration.enabled { "Yes" } else { "No" }.to_string(),
+        ),
+        ("Types".to_string(), appointment_types),
+        (
+            "Last sync".to_string(),
+            optional_value(integration.last_sync_state.clone()),
+        ),
+        (
+            "Workflows".to_string(),
+            if workflow_links.is_empty() {
+                "-".to_string()
+            } else {
+                workflow_links.join(" | ")
+            },
+        ),
+        (
+            "Last failure".to_string(),
+            optional_value(integration.last_failure_state.clone()),
+        ),
+        (
+            "Audit".to_string(),
+            optional_value(integration.audit_state.clone()),
         ),
     ]
 }
@@ -3593,7 +5327,7 @@ fn shipper_performance_section_rows(
 fn shipper_activity_section_rows(detail: Option<&ShipperDetailResponse>) -> Vec<(String, String)> {
     detail
         .map(|detail| {
-            detail
+            let mut rows = detail
                 .audit_summary
                 .first()
                 .map(|audit| {
@@ -3605,9 +5339,314 @@ fn shipper_activity_section_rows(detail: Option<&ShipperDetailResponse>) -> Vec<
                         ),
                     ]
                 })
-                .unwrap_or_else(|| vec![("Activity".to_string(), "No recent activity".to_string())])
+                .unwrap_or_else(|| {
+                    vec![("Activity".to_string(), "No recent activity".to_string())]
+                });
+            rows.extend(shipper_edi_api_tender_intake_mapping_rows(
+                detail.edi_api_tender_intake_mappings.first(),
+            ));
+            rows.extend(shipper_api_subscription_rows(&detail.api_subscriptions));
+            rows.extend(shipper_webhook_delivery_rows(
+                &detail.webhook_deliveries,
+                &[],
+            ));
+            rows.extend(shipper_migration_risk_classification_rows(
+                &detail.migration_risk_classifications,
+            ));
+            rows
         })
         .unwrap_or_else(|| vec![("Activity".to_string(), "Pending detail".to_string())])
+}
+
+fn shipper_migration_high_risk_requires_extra_verification(
+    risk: &ShipperMigrationRiskClassification,
+) -> bool {
+    risk.risk_level.eq_ignore_ascii_case("high")
+        || !risk.destructive_changes.is_empty()
+        || risk.backfill_required
+        || risk.tenant_isolation_risk
+        || risk.data_loss_risk
+}
+
+fn shipper_migration_risk_classification_rows(
+    risks: &[ShipperMigrationRiskClassification],
+) -> Vec<(String, String)> {
+    if risks.is_empty() {
+        return vec![(
+            "Migration Risk".to_string(),
+            "No shipper migration risk classifications".to_string(),
+        )];
+    }
+
+    risks
+        .iter()
+        .map(|risk| {
+            let flags = [
+                (!risk.destructive_changes.is_empty()).then(|| "destructive".to_string()),
+                risk.backfill_required.then(|| "backfill".to_string()),
+                risk.tenant_isolation_risk.then(|| "tenant".to_string()),
+                risk.data_loss_risk.then(|| "data-loss".to_string()),
+                risk.extra_verification_required
+                    .then(|| "extra verification".to_string()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", ");
+
+            (
+                risk.migration_key.clone(),
+                shipper_compact_parts([
+                    Some(risk.risk_level.clone()),
+                    (!flags.is_empty()).then_some(flags),
+                    (!risk.destructive_changes.is_empty())
+                        .then(|| risk.destructive_changes.join(", ")),
+                    risk.rollback_or_forward_fix_path.clone(),
+                    (!risk.route_impact.is_empty()).then(|| risk.route_impact.join(", ")),
+                    risk.audit_state.clone(),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn shipper_can_view_webhook_payloads(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "shippers.webhooks.payload" | "shippers.admin" | "search.admin"
+        )
+    })
+}
+
+fn shipper_webhook_delivery_payload_display(
+    delivery: &ShipperWebhookDelivery,
+    permissions: &[String],
+) -> String {
+    if !shipper_can_view_webhook_payloads(permissions) {
+        return "shipper_webhook_delivery_payload_redacted".to_string();
+    }
+
+    optional_value(delivery.payload_hash.clone())
+}
+
+fn shipper_webhook_delivery_retry_eligible(delivery: &ShipperWebhookDelivery) -> bool {
+    let status = delivery
+        .delivery_status
+        .as_deref()
+        .map(|status| status.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let suppressed = delivery
+        .suppression_state
+        .as_deref()
+        .map(|state| !state.trim().is_empty() && state.trim() != "none")
+        .unwrap_or(false);
+
+    !suppressed && matches!(status.as_str(), "failed" | "queued" | "retrying")
+}
+
+fn shipper_webhook_delivery_rows(
+    deliveries: &[ShipperWebhookDelivery],
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    if deliveries.is_empty() {
+        return vec![(
+            "Webhook Deliveries".to_string(),
+            "No shipper webhook deliveries".to_string(),
+        )];
+    }
+
+    deliveries
+        .iter()
+        .map(|delivery| {
+            (
+                delivery.delivery_key.clone(),
+                shipper_compact_parts([
+                    Some(format!("attempt {}", delivery.attempt_number)),
+                    delivery.delivery_status.clone(),
+                    delivery.response_code.map(|code| code.to_string()),
+                    delivery.retry_count.map(|count| format!("retry {count}")),
+                    delivery.failure_reason.clone(),
+                    delivery.task_id.clone(),
+                    Some(shipper_webhook_delivery_payload_display(
+                        delivery,
+                        permissions,
+                    )),
+                    delivery.suppression_state.clone(),
+                    delivery.next_retry_at.clone(),
+                    delivery.audit_state.clone(),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn shipper_api_subscription_secret_display(value: Option<&str>) -> String {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(_) => "Secret reference stored".to_string(),
+        None => "No secret reference".to_string(),
+    }
+}
+
+fn shipper_api_subscription_rows(
+    subscriptions: &[ShipperApiSubscription],
+) -> Vec<(String, String)> {
+    if subscriptions.is_empty() {
+        return vec![(
+            "API Subscriptions".to_string(),
+            "No shipper API subscriptions".to_string(),
+        )];
+    }
+
+    subscriptions
+        .iter()
+        .map(|subscription| {
+            let events = if subscription.event_types.is_empty() {
+                "No event types".to_string()
+            } else {
+                subscription.event_types.join(", ")
+            };
+            (
+                subscription.subscription_key.clone(),
+                shipper_compact_parts([
+                    subscription.endpoint.clone(),
+                    Some(events),
+                    subscription.status.clone(),
+                    subscription.owner.clone(),
+                    subscription.last_delivery_state.clone(),
+                    Some(shipper_api_subscription_secret_display(
+                        subscription.secret_reference.as_deref(),
+                    )),
+                    subscription.audit_state.clone(),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn shipper_edi_api_tender_intake_mapping_requires_review(
+    mapping: &ShipperEdiApiTenderIntakeMapping,
+) -> bool {
+    mapping
+        .mapping_state
+        .as_deref()
+        .map(|state| {
+            matches!(
+                state.trim().to_ascii_lowercase().as_str(),
+                "unknown" | "ambiguous" | "conflicting" | "conflict" | "review_required"
+            )
+        })
+        .unwrap_or(false)
+        || !mapping.conflict_reasons.is_empty()
+}
+
+fn shipper_edi_api_tender_intake_mapping_rows(
+    mapping: Option<&ShipperEdiApiTenderIntakeMapping>,
+) -> Vec<(String, String)> {
+    let Some(mapping) = mapping else {
+        return vec![(
+            "EDI/API mapping".to_string(),
+            "No tender intake shipper mapping issues".to_string(),
+        )];
+    };
+
+    let inbound = shipper_compact_parts([
+        mapping.inbound_shipper_name.clone(),
+        mapping.inbound_shipper_code.clone(),
+    ]);
+    let resolved = shipper_compact_parts([
+        mapping
+            .mapped_shipper_id
+            .as_ref()
+            .map(|id| format!("Shipper {id}")),
+        mapping
+            .mapped_pickup_location_id
+            .as_ref()
+            .map(|id| format!("Pickup location {id}")),
+    ]);
+    let conflicts = if mapping.conflict_reasons.is_empty() {
+        "-".to_string()
+    } else {
+        mapping.conflict_reasons.join(", ")
+    };
+
+    vec![
+        ("Inbound shipper".to_string(), inbound),
+        ("Resolved records".to_string(), resolved),
+        (
+            "Mapping state".to_string(),
+            optional_value(mapping.mapping_state.clone()),
+        ),
+        ("Conflicts".to_string(), conflicts),
+        (
+            "Review".to_string(),
+            optional_value(mapping.review_route.clone()),
+        ),
+        (
+            "Requires review".to_string(),
+            yes_no(shipper_edi_api_tender_intake_mapping_requires_review(
+                mapping,
+            )),
+        ),
+        (
+            "Audit".to_string(),
+            optional_value(mapping.audit_state.clone()),
+        ),
+    ]
+}
+
+fn shipper_legal_hold_rows(summary: Option<&ShipperLegalHoldSummary>) -> Vec<(String, String)> {
+    let Some(summary) = summary else {
+        return vec![("Legal Hold".to_string(), "No legal hold".to_string())];
+    };
+
+    let blocked_actions = if summary.blocked_actions.is_empty() {
+        "No blocked actions".to_string()
+    } else {
+        summary
+            .blocked_actions
+            .iter()
+            .take(8)
+            .map(|action| shipper_label(action))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    vec![
+        (
+            "State".to_string(),
+            shipper_label(&summary.legal_hold_state),
+        ),
+        (
+            "Reason".to_string(),
+            optional_value(summary.hold_reason.clone()),
+        ),
+        (
+            "Owner".to_string(),
+            optional_value(summary.hold_owner.clone()),
+        ),
+        (
+            "Effective".to_string(),
+            summary
+                .effective_at
+                .as_deref()
+                .map(compact_date)
+                .unwrap_or_else(|| "-".to_string()),
+        ),
+        (
+            "Release approval".to_string(),
+            optional_value(summary.release_approval.clone()),
+        ),
+        (
+            "Release reason".to_string(),
+            optional_value(summary.release_reason.clone()),
+        ),
+        ("Blocked actions".to_string(), blocked_actions),
+        (
+            "Audit".to_string(),
+            optional_value(summary.audit_state.clone()),
+        ),
+    ]
 }
 
 fn shipper_audit_section_rows(
@@ -3799,6 +5838,50 @@ fn optional_or(value: Option<String>, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+fn shipper_compact_parts<const N: usize>(parts: [Option<String>; N]) -> String {
+    let values = parts
+        .into_iter()
+        .filter_map(|part| {
+            part.map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+        .collect::<Vec<_>>();
+
+    if values.is_empty() {
+        "-".to_string()
+    } else {
+        values.join(" | ")
+    }
+}
+
+fn normalized_shipper_value(value: &str) -> String {
+    value.trim().to_ascii_lowercase().replace([' ', '-'], "_")
+}
+
+fn compact_date(value: &str) -> String {
+    value
+        .split_once('.')
+        .map(|(prefix, _)| prefix)
+        .unwrap_or(value)
+        .replace('T', " ")
+        .replace('Z', "")
+}
+
+fn shipper_label(value: &str) -> String {
+    value
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn shipper_selected_url(id: &str) -> String {
     format!("/shippers?selected_id={}", shipper_url_component(id))
 }
@@ -3877,6 +5960,14 @@ mod tests {
             driver_facing_instructions: None,
             internal_notes: None,
             audit_summary: None,
+            sandbox_record: false,
+            test_record: false,
+            sandbox_reason: None,
+            sandbox_owner: None,
+            sandbox_created_at: None,
+            sandbox_created_by: None,
+            production_blocked_actions: Vec::new(),
+            sandbox_audit_state: None,
         };
 
         let cells = shipper_directory_cells(&shipper);
@@ -3943,6 +6034,14 @@ mod tests {
             driver_facing_instructions: None,
             internal_notes: None,
             audit_summary: None,
+            sandbox_record: false,
+            test_record: false,
+            sandbox_reason: None,
+            sandbox_owner: None,
+            sandbox_created_at: None,
+            sandbox_created_by: None,
+            production_blocked_actions: Vec::new(),
+            sandbox_audit_state: None,
         };
 
         let filters = shipper_filters_from_query(
@@ -4086,6 +6185,14 @@ mod tests {
                 driver_facing_instructions: None,
                 internal_notes: None,
                 audit_summary: None,
+                sandbox_record: false,
+                test_record: false,
+                sandbox_reason: None,
+                sandbox_owner: None,
+                sandbox_created_at: None,
+                sandbox_created_by: None,
+                production_blocked_actions: Vec::new(),
+                sandbox_audit_state: None,
             },
             ShipperRow {
                 id: "1".to_string(),
@@ -4119,6 +6226,14 @@ mod tests {
                 driver_facing_instructions: None,
                 internal_notes: None,
                 audit_summary: None,
+                sandbox_record: false,
+                test_record: false,
+                sandbox_reason: None,
+                sandbox_owner: None,
+                sandbox_created_at: None,
+                sandbox_created_by: None,
+                production_blocked_actions: Vec::new(),
+                sandbox_audit_state: None,
             },
         ];
 
@@ -6170,6 +8285,2373 @@ mod tests {
     }
 
     #[test]
+    fn shipper_legal_hold_contract_tracks_state_blocks_destructive_actions_and_audits() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(repo_root.join("docs/shippers-legal-hold.md"))
+            .expect("read shippers legal hold docs");
+        let script =
+            std::fs::read_to_string(repo_root.join("scripts/shippers-legal-hold-check.ps1"))
+                .expect("read shippers legal hold script");
+        let steps = shipper_legal_hold_workflow_steps();
+
+        for required in [
+            "legal_hold_read_state",
+            "legal_hold_place",
+            "legal_hold_active_blockers",
+            "legal_hold_release_approval",
+            "legal_hold_audit",
+        ] {
+            assert!(
+                steps.iter().any(|step| step.step_key == required),
+                "missing Shipper legal hold workflow step {required}"
+            );
+            assert!(docs.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(source.contains(required));
+        }
+
+        for route in [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ] {
+            assert!(
+                docs.contains(route),
+                "missing Shipper legal hold docs route {route}"
+            );
+            assert!(
+                route_docs.contains(route),
+                "missing apiroutes Shipper legal hold route {route}"
+            );
+        }
+
+        for required in [
+            "ShipperLegalHoldWorkflowStep",
+            "ShipperLegalHoldSummary",
+            "shipper_legal_hold_workflow_steps",
+            "shipper_legal_hold_rows",
+            "legal_hold_state",
+            "hold_reason",
+            "hold_owner",
+            "effective_at",
+            "release_approval",
+            "release_reason",
+            "released_at",
+            "blocked_actions",
+            "stable_error",
+            "audit_operation",
+            "Support legal hold state, reason, owner, effective date, and release approval",
+            "Block purge and destructive edits while legal hold is active",
+            "Surface legal hold in the inspector",
+            "Audit legal hold changes",
+            "shipper_legal_hold_query_failed",
+            "shipper_legal_hold_reason_required",
+            "shipper_legal_hold_owner_required",
+            "shipper_legal_hold_active",
+            "shipper_legal_hold_release_approval_required",
+            "shipper_legal_hold_audit_failed",
+            "shipper_legal_hold_placed",
+            "shipper_legal_hold_released",
+            "shipper_legal_hold_blocked_action",
+            "shipper_legal_hold_update",
+            "docs/shippers-legal-hold.md",
+            "scripts/shippers-legal-hold-check.ps1",
+            "Shippers legal hold contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper legal hold contract {required}"
+            );
+        }
+
+        for step in steps {
+            assert!(!step.required_permission.trim().is_empty());
+            assert!(!step.required_evidence.trim().is_empty());
+            assert!(!step.blocked_actions.trim().is_empty());
+            assert!(step.stable_error.starts_with("shipper_legal_hold_"));
+            assert!(step.audit_operation.starts_with("shipper_legal_hold_"));
+        }
+
+        let summary = ShipperLegalHoldSummary {
+            legal_hold_state: "active".to_string(),
+            hold_reason: Some("Litigation hold".to_string()),
+            hold_owner: Some("legal@saber.test".to_string()),
+            effective_at: Some("2026-06-10T12:00:00Z".to_string()),
+            release_approval: Some("Pending legal approval".to_string()),
+            release_reason: None,
+            released_at: None,
+            blocked_actions: vec![
+                "purge".to_string(),
+                "merge".to_string(),
+                "destructive_edit".to_string(),
+            ],
+            audit_state: Some("shipper_legal_hold_placed".to_string()),
+        };
+        let rows = shipper_legal_hold_rows(Some(&summary));
+
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "State" && value == "Active"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Reason" && value == "Litigation hold"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Owner" && value == "legal@saber.test"));
+        assert!(rows.iter().any(|(key, value)| key == "Blocked actions"
+            && value.contains("Purge")
+            && value.contains("Merge")
+            && value.contains("Destructive Edit")));
+        assert_eq!(
+            shipper_legal_hold_rows(None)[0],
+            ("Legal Hold".to_string(), "No legal hold".to_string())
+        );
+    }
+
+    #[test]
+    fn shipper_api_versioning_contract_preserves_v1_and_legacy_payloads() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(repo_root.join("docs/shippers-api-versioning.md"))
+            .expect("read shippers API versioning docs");
+        let script =
+            std::fs::read_to_string(repo_root.join("scripts/shippers-api-versioning-check.ps1"))
+                .expect("read shippers API versioning script");
+        let contracts = shipper_api_version_contracts();
+
+        for required in [
+            "shipper_list_response_v1",
+            "shipper_detail_response_v1",
+            "shipper_export_response_v1",
+            "shipper_section_response_v1",
+            "shipper_mutation_response_v1",
+            "shipper_legacy_compatibility_v1",
+        ] {
+            assert!(
+                contracts
+                    .iter()
+                    .any(|contract| contract.contract_key == required),
+                "missing Shipper API version contract {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+        }
+
+        for route in [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ] {
+            assert!(
+                docs.contains(route),
+                "missing Shipper API versioning docs route {route}"
+            );
+            assert!(
+                route_docs.contains(route),
+                "missing apiroutes Shipper API versioning route {route}"
+            );
+        }
+
+        for required in [
+            "SHIPPER_API_CONTRACT_VERSION",
+            "shippers.v1",
+            "ShipperApiVersionContract",
+            "shipper_api_version_contracts",
+            "shipper_default_contract_version",
+            "contract_version",
+            "supported_fields",
+            "deprecated_fields",
+            "backward_compatibility",
+            "stable_error",
+            "Version shipper API response contracts",
+            "Document supported and deprecated fields",
+            "Preserve backward compatibility for active integrations",
+            "Add contract tests for versioned responses",
+            "shipper_contract_version_missing",
+            "shipper_contract_version_unsupported",
+            "docs/shippers-api-versioning.md",
+            "scripts/shippers-api-versioning-check.ps1",
+            "Shippers API versioning contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper API versioning contract {required}"
+            );
+        }
+
+        for contract in contracts {
+            assert_eq!(contract.contract_version, SHIPPER_API_CONTRACT_VERSION);
+            assert!(!contract.route_family.trim().is_empty());
+            assert!(!contract.supported_fields.trim().is_empty());
+            assert!(!contract.deprecated_fields.trim().is_empty());
+            assert!(
+                contract.backward_compatibility.contains("contract_version")
+                    || contract
+                        .backward_compatibility
+                        .contains("active integrations")
+            );
+            assert!(contract
+                .stable_error
+                .starts_with("shipper_contract_version_"));
+        }
+
+        let explicit: ShipperListResponse = serde_json::from_value(serde_json::json!({
+            "contract_version": "shippers.v1",
+            "shippers": [],
+            "limit": 25
+        }))
+        .expect("explicit shippers.v1 list response should deserialize");
+        assert_eq!(explicit.contract_version, SHIPPER_API_CONTRACT_VERSION);
+
+        let legacy_list: ShipperListResponse = serde_json::from_value(serde_json::json!({
+            "shippers": []
+        }))
+        .expect("legacy shipper list response should deserialize");
+        assert_eq!(legacy_list.contract_version, SHIPPER_API_CONTRACT_VERSION);
+
+        let legacy_detail: ShipperDetailResponse = serde_json::from_value(serde_json::json!({
+            "shipper": {
+                "id": "shipper-legacy",
+                "name": "Legacy Shipper",
+                "status": "active"
+            }
+        }))
+        .expect("legacy shipper detail response should deserialize");
+        assert_eq!(legacy_detail.contract_version, SHIPPER_API_CONTRACT_VERSION);
+        assert_eq!(legacy_detail.shipper.id, "shipper-legacy");
+    }
+
+    #[test]
+    fn shipper_sandbox_record_policy_contract_marks_blocks_hides_and_audits() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs =
+            std::fs::read_to_string(repo_root.join("docs/shippers-sandbox-record-policy.md"))
+                .expect("read shippers sandbox record policy docs");
+        let script = std::fs::read_to_string(
+            repo_root.join("scripts/shippers-sandbox-record-policy-check.ps1"),
+        )
+        .expect("read shippers sandbox record policy script");
+        let policies = shipper_sandbox_record_policies();
+
+        for required in [
+            "shipper_sandbox_mark_record",
+            "shipper_sandbox_default_production_view",
+            "shipper_sandbox_production_load_block",
+            "shipper_sandbox_export_block",
+            "shipper_sandbox_pickup_automation_block",
+            "shipper_sandbox_edi_api_mapping_block",
+            "shipper_sandbox_customer_notification_block",
+            "shipper_sandbox_audit",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing Shipper sandbox policy control {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+        }
+
+        for route in [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ] {
+            assert!(
+                docs.contains(route),
+                "missing Shipper sandbox docs route {route}"
+            );
+            assert!(
+                route_docs.contains(route),
+                "missing apiroutes Shipper sandbox route {route}"
+            );
+        }
+
+        for required in [
+            "ShipperSandboxRecordPolicy",
+            "ShipperSandboxSummary",
+            "shipper_sandbox_record_policies",
+            "shipper_is_sandbox_record",
+            "shipper_default_production_view_allows_row",
+            "shipper_sandbox_rows",
+            "sandbox_record",
+            "test_record",
+            "sandbox_reason",
+            "sandbox_owner",
+            "sandbox_created_at",
+            "sandbox_created_by",
+            "production_blocked_actions",
+            "stable_error",
+            "audit_operation",
+            "Mark sandbox and test shipper records explicitly",
+            "Prevent sandbox shippers from production loads, exports, pickup automations, EDI/API mappings, and customer notifications",
+            "Hide sandbox records from default production views",
+            "Audit sandbox record creation and use",
+            "shipper_sandbox_reason_required",
+            "shipper_sandbox_record_blocked",
+            "shipper_sandbox_default_excludes_record",
+            "shipper_sandbox_audit_failed",
+            "shipper_sandbox_record_policy_update",
+            "docs/shippers-sandbox-record-policy.md",
+            "scripts/shippers-sandbox-record-policy-check.ps1",
+            "Shippers sandbox record policy contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper sandbox contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.marker_fields.contains("sandbox_record"));
+            assert!(!policy.production_blocked_actions.trim().is_empty());
+            assert!(!policy.default_view_behavior.trim().is_empty());
+            assert!(policy.stable_error.starts_with("shipper_sandbox_"));
+            assert!(policy.audit_operation.starts_with("shipper_sandbox_"));
+        }
+
+        let production_row = ShipperRow {
+            id: "shipper-production".to_string(),
+            name: "Production Shipper".to_string(),
+            status: "active".to_string(),
+            ..Default::default()
+        };
+        let sandbox_row = ShipperRow {
+            id: "shipper-sandbox".to_string(),
+            name: "Sandbox Shipper".to_string(),
+            status: "active".to_string(),
+            sandbox_record: true,
+            sandbox_reason: Some("Integration certification".to_string()),
+            production_blocked_actions: vec!["production_loads".to_string()],
+            ..Default::default()
+        };
+
+        assert!(shipper_default_production_view_allows_row(&production_row));
+        assert!(!shipper_default_production_view_allows_row(&sandbox_row));
+        assert_eq!(
+            shipper_filtered_sorted_rows(
+                &[production_row.clone(), sandbox_row.clone()],
+                &ShipperFilters::default()
+            )
+            .len(),
+            1
+        );
+
+        let summary = ShipperSandboxSummary {
+            sandbox_record: true,
+            test_record: false,
+            sandbox_reason: Some("Integration certification".to_string()),
+            sandbox_owner: Some("shipper-ops@saber.test".to_string()),
+            sandbox_created_at: Some("2026-06-10T12:00:00Z".to_string()),
+            sandbox_created_by: Some("ops-admin@saber.test".to_string()),
+            production_blocked_actions: vec![
+                "production_loads".to_string(),
+                "exports".to_string(),
+                "pickup_automations".to_string(),
+            ],
+            audit_state: Some("shipper_sandbox_record_policy_update".to_string()),
+        };
+        let rows = shipper_sandbox_rows(&sandbox_row, Some(&summary));
+
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Record type" && value == "Sandbox shipper"));
+        assert!(rows.iter().any(|(key, value)| key == "Blocked actions"
+            && value.contains("Production Loads")
+            && value.contains("Pickup Automations")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Audit" && value == "shipper_sandbox_record_policy_update"));
+    }
+
+    #[test]
+    fn shipper_customer_specific_overrides_contract_stores_matches_surfaces_and_audits() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs =
+            std::fs::read_to_string(repo_root.join("docs/shippers-customer-specific-overrides.md"))
+                .expect("read shippers customer override docs");
+        let script = std::fs::read_to_string(
+            repo_root.join("scripts/shippers-customer-overrides-check.ps1"),
+        )
+        .expect("read shippers customer override script");
+        let policies = shipper_customer_specific_override_policies();
+
+        for required in [
+            "shipper_customer_override_store",
+            "shipper_customer_override_matching",
+            "shipper_customer_override_load_creation_conflict",
+            "shipper_customer_override_new_load_conflict",
+            "shipper_customer_override_audit",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing Shipper customer override control {required}"
+            );
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper customer override control docs {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(
+                route_docs.contains(route) && docs.contains(route) && script.contains(route),
+                "missing Shipper customer override route {route}"
+            );
+        }
+
+        for required in [
+            "ShipperCustomerSpecificOverridePolicy",
+            "ShipperCustomerSpecificOverride",
+            "shipper_customer_specific_override_policies",
+            "shipper_customer_override_matches",
+            "shipper_customer_override_conflicts",
+            "shipper_customer_specific_override_rows",
+            "customer_id",
+            "customer_name",
+            "pickup_rules",
+            "access_rules",
+            "document_requirements",
+            "load_defaults",
+            "notification_preferences",
+            "appointment_behavior",
+            "conflict_state",
+            "conflict_messages",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "Store customer-specific pickup rules, access rules, document requirements, load defaults, notification preferences, and appointment behavior",
+            "Apply overrides only for matching customer and shipper combinations",
+            "Surface conflicts before load creation",
+            "Audit customer-specific override changes",
+            "shipper_customer_override_conflict",
+            "shipper_customer_override_customer_mismatch",
+            "shipper_customer_override_load_conflict",
+            "shipper_customer_override_audit_failed",
+            "shipper_customer_override_update",
+            "docs/shippers-customer-specific-overrides.md",
+            "scripts/shippers-customer-overrides-check.ps1",
+            "Shippers customer-specific overrides contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper customer override contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.stored_fields.contains("customer_id"));
+            assert!(!policy.matching_rule.trim().is_empty());
+            assert!(!policy.load_conflict_surface.trim().is_empty());
+            assert!(policy
+                .stable_error
+                .starts_with("shipper_customer_override_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("shipper_customer_override_"));
+        }
+
+        let matching_override = ShipperCustomerSpecificOverride {
+            customer_id: "customer-1".to_string(),
+            customer_name: Some("Acme".to_string()),
+            pickup_rules: Some("Use west dock after 14:00".to_string()),
+            access_rules: Some("Driver must have site badge".to_string()),
+            document_requirements: Some("BOL and temperature sheet".to_string()),
+            load_defaults: Some("reefer, 53 ft".to_string()),
+            notification_preferences: Some("Email pickup exception contacts".to_string()),
+            appointment_behavior: Some("Appointment required".to_string()),
+            conflict_state: Some("blocked".to_string()),
+            conflict_messages: vec!["appointment missing".to_string()],
+            audit_state: Some("shipper_customer_override_update".to_string()),
+        };
+        let non_matching_override = ShipperCustomerSpecificOverride {
+            customer_id: "customer-2".to_string(),
+            customer_name: Some("Bravo".to_string()),
+            ..Default::default()
+        };
+        let overrides = vec![matching_override.clone(), non_matching_override];
+
+        assert!(shipper_customer_override_matches(
+            &matching_override,
+            "customer-1"
+        ));
+        assert!(!shipper_customer_override_matches(
+            &matching_override,
+            "customer-2"
+        ));
+        assert!(shipper_customer_override_conflicts(
+            &overrides,
+            "customer-1"
+        ));
+        assert!(!shipper_customer_override_conflicts(
+            &overrides,
+            "customer-2"
+        ));
+
+        let rows = shipper_customer_specific_override_rows(&overrides);
+        assert!(rows.iter().any(|(key, value)| key == "Acme"
+            && value.contains("Use west dock")
+            && value.contains("Appointment Required")
+            && value.contains("appointment missing")
+            && value.contains("shipper_customer_override_update")));
+        assert_eq!(
+            shipper_customer_specific_override_rows(&[])[0],
+            (
+                "Customer Overrides".to_string(),
+                "No customer-specific overrides".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn shipper_carrier_specific_restrictions_contract_stores_blocks_surfaces_and_audits() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(
+            repo_root.join("docs/shippers-carrier-specific-restrictions.md"),
+        )
+        .expect("read shippers carrier restriction docs");
+        let script = std::fs::read_to_string(
+            repo_root.join("scripts/shippers-carrier-restrictions-check.ps1"),
+        )
+        .expect("read shippers carrier restriction script");
+        let policies = shipper_carrier_specific_restriction_policies();
+
+        for required in [
+            "shipper_carrier_restriction_store",
+            "shipper_carrier_restriction_assignment_evaluation",
+            "shipper_carrier_restriction_loads_blocker",
+            "shipper_carrier_restriction_new_load_blocker",
+            "shipper_carrier_restriction_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper carrier restriction control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperCarrierSpecificRestrictionPolicy",
+            "ShipperCarrierSpecificRestriction",
+            "shipper_carrier_specific_restriction_policies",
+            "shipper_carrier_restrictions_block_assignment",
+            "shipper_carrier_specific_restriction_rows",
+            "carrier_id",
+            "carrier_name",
+            "pickup_restrictions",
+            "access_limits",
+            "blocked_carrier",
+            "preferred_carrier",
+            "appointment_handling_rules",
+            "assignment_blockers",
+            "audit_state",
+            "Store carrier-specific pickup restrictions, access limits, blocked carriers, preferred carriers, and appointment handling rules",
+            "Evaluate restrictions during carrier assignment",
+            "Surface blockers in Loads and New Load",
+            "Audit carrier-specific restriction changes",
+            "shipper_carrier_restriction_blocked",
+            "shipper_carrier_restriction_preferred_context_missing",
+            "shipper_carrier_restriction_assignment_blocked",
+            "shipper_carrier_restriction_audit_failed",
+            "shipper_carrier_restriction_update",
+            "docs/shippers-carrier-specific-restrictions.md",
+            "scripts/shippers-carrier-restrictions-check.ps1",
+            "Shippers carrier-specific restrictions contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper carrier restriction contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(policy.stored_fields.contains("carrier_id"));
+            assert!(!policy.assignment_evaluation.trim().is_empty());
+            assert!(!policy.loads_surface.trim().is_empty());
+            assert!(policy
+                .stable_error
+                .starts_with("shipper_carrier_restriction_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("shipper_carrier_restriction_"));
+        }
+
+        let restrictions = vec![ShipperCarrierSpecificRestriction {
+            carrier_id: "carrier-1".to_string(),
+            carrier_name: Some("Red River Transport".to_string()),
+            pickup_restrictions: Some("No live loads after 15:00".to_string()),
+            access_limits: Some("North gate only".to_string()),
+            blocked_carrier: true,
+            preferred_carrier: false,
+            appointment_handling_rules: Some("Appointment required".to_string()),
+            assignment_blockers: vec!["blocked_carrier".to_string()],
+            audit_state: Some("shipper_carrier_restriction_update".to_string()),
+        }];
+
+        assert!(shipper_carrier_restrictions_block_assignment(
+            &restrictions,
+            "carrier-1"
+        ));
+        assert!(!shipper_carrier_restrictions_block_assignment(
+            &restrictions,
+            "carrier-2"
+        ));
+        let rows = shipper_carrier_specific_restriction_rows(&restrictions);
+        assert!(rows.iter().any(|(key, value)| key == "Red River Transport"
+            && value.contains("No live loads")
+            && value.contains("Blocked Carrier")
+            && value.contains("shipper_carrier_restriction_update")));
+        assert_eq!(
+            shipper_carrier_specific_restriction_rows(&[])[0],
+            (
+                "Carrier Restrictions".to_string(),
+                "No carrier-specific restrictions".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn shipper_facility_safety_requirements_contract_stores_surfaces_links_and_audits() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(
+            repo_root.join("docs/shippers-facility-safety-requirements.md"),
+        )
+        .expect("read shippers facility safety docs");
+        let script =
+            std::fs::read_to_string(repo_root.join("scripts/shippers-facility-safety-check.ps1"))
+                .expect("read shippers facility safety script");
+        let policies = shipper_facility_safety_requirement_policies();
+
+        for required in [
+            "shipper_facility_safety_store",
+            "shipper_facility_safety_driver_facing_permission",
+            "shipper_facility_safety_pickup_instruction_link",
+            "shipper_facility_safety_incident_escalation",
+            "shipper_facility_safety_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper facility safety control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperFacilitySafetyRequirementPolicy",
+            "ShipperFacilitySafetyRequirement",
+            "shipper_facility_safety_requirement_policies",
+            "shipper_facility_safety_rows",
+            "shipper_facility_safety_driver_value",
+            "ppe_requirements",
+            "safety_training_requirements",
+            "check_in_safety_rules",
+            "dock_safety_notes",
+            "incident_escalation",
+            "driver_facing_safety_requirements",
+            "pickup_instruction_link",
+            "audit_state",
+            "Store PPE requirements, safety training requirements, check-in safety rules, dock safety notes, and incident escalation",
+            "Show driver-facing safety requirements where permissioned",
+            "Link safety requirements to pickup instructions",
+            "Audit safety requirement changes",
+            "shipper_facility_safety_update",
+            "shipper_facility_safety_permission_denied",
+            "shipper_facility_safety_pickup_instruction_link_missing",
+            "shipper_facility_safety_incident_escalation_required",
+            "shipper_facility_safety_audit_failed",
+            "docs/shippers-facility-safety-requirements.md",
+            "scripts/shippers-facility-safety-check.ps1",
+            "Shippers facility safety requirements contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper facility safety contract {required}"
+            );
+        }
+
+        let safety = ShipperFacilitySafetyRequirement {
+            ppe_requirements: Some("Vest, hard hat, eye protection".to_string()),
+            safety_training_requirements: Some("Site orientation required".to_string()),
+            check_in_safety_rules: Some("Remain in cab until dock assignment".to_string()),
+            dock_safety_notes: Some("Chock wheels before opening doors".to_string()),
+            incident_escalation: Some("Call safety desk immediately".to_string()),
+            driver_facing_safety_requirements: Some("Wear vest and hard hat".to_string()),
+            pickup_instruction_link: Some("pickup_instructions.safety".to_string()),
+            audit_state: Some("shipper_facility_safety_update".to_string()),
+        };
+
+        assert_eq!(
+            shipper_facility_safety_driver_value(Some(&safety), &[]),
+            "Restricted"
+        );
+        assert_eq!(
+            shipper_facility_safety_driver_value(Some(&safety), &["shippers.safety".to_string()]),
+            "Wear vest and hard hat"
+        );
+        let rows = shipper_facility_safety_rows(Some(&safety), &["shippers.safety".to_string()]);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "PPE" && value.contains("Vest")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Pickup link" && value == "pickup_instructions.safety"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Audit" && value == "shipper_facility_safety_update"));
+    }
+
+    #[test]
+    fn shipper_facility_security_requirements_contract_stores_gates_links_and_audits() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(
+            repo_root.join("docs/shippers-facility-security-requirements.md"),
+        )
+        .expect("read shippers facility security docs");
+        let script =
+            std::fs::read_to_string(repo_root.join("scripts/shippers-facility-security-check.ps1"))
+                .expect("read shippers facility security script");
+        let policies = shipper_facility_security_requirement_policies();
+
+        for required in [
+            "shipper_facility_security_store",
+            "shipper_facility_security_sensitive_permission",
+            "shipper_facility_security_pickup_instruction_link",
+            "shipper_facility_security_access_enforcement",
+            "shipper_facility_security_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper facility security control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperFacilitySecurityRequirementPolicy",
+            "ShipperFacilitySecurityRequirement",
+            "shipper_facility_security_requirement_policies",
+            "shipper_facility_security_rows",
+            "shipper_facility_security_sensitive_value",
+            "guard_shack_process",
+            "gate_code_reference",
+            "badge_requirement",
+            "seal_requirement",
+            "escort_requirement",
+            "restricted_entrance",
+            "security_contact",
+            "pickup_instruction_link",
+            "audit_state",
+            "Store guard shack process, gate code reference, badge requirement, seal requirement, escort requirement, restricted entrance, and security contact",
+            "Permission-gate sensitive security fields",
+            "Link security requirements to pickup instructions",
+            "Audit security requirement changes",
+            "shipper_facility_security_update",
+            "shipper_facility_security_permission_denied",
+            "shipper_facility_security_pickup_instruction_link_missing",
+            "shipper_facility_security_access_required",
+            "shipper_facility_security_audit_failed",
+            "docs/shippers-facility-security-requirements.md",
+            "scripts/shippers-facility-security-check.ps1",
+            "Shippers facility security requirements contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper facility security contract {required}"
+            );
+        }
+
+        let security = ShipperFacilitySecurityRequirement {
+            guard_shack_process: Some("Stop at guard shack before entering yard".to_string()),
+            gate_code_reference: Some("vault:shipper/security/gate-code".to_string()),
+            badge_requirement: Some("Temporary badge required".to_string()),
+            seal_requirement: Some("Seal check before dock release".to_string()),
+            escort_requirement: Some("Escort required past north gate".to_string()),
+            restricted_entrance: Some("Use north entrance only".to_string()),
+            security_contact: Some("security-desk@saber.test".to_string()),
+            pickup_instruction_link: Some("pickup_instructions.security".to_string()),
+            audit_state: Some("shipper_facility_security_update".to_string()),
+        };
+
+        assert_eq!(
+            shipper_facility_security_sensitive_value(security.gate_code_reference.as_deref(), &[]),
+            "Restricted"
+        );
+        assert_eq!(
+            shipper_facility_security_sensitive_value(
+                security.gate_code_reference.as_deref(),
+                &["shippers.security".to_string()]
+            ),
+            "vault:shipper/security/gate-code"
+        );
+        let rows =
+            shipper_facility_security_rows(Some(&security), &["shippers.security".to_string()]);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Guard shack" && value.contains("Stop at guard shack")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Gate code" && value == "vault:shipper/security/gate-code"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Pickup link" && value == "pickup_instructions.security"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Audit" && value == "shipper_facility_security_update"));
+    }
+
+    #[test]
+    fn shipper_pickup_appointment_scheduling_integration_contract_links_failures_and_audits() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(
+            repo_root.join("docs/shippers-pickup-appointment-scheduling-integration.md"),
+        )
+        .expect("read shippers pickup appointment scheduling docs");
+        let script = std::fs::read_to_string(
+            repo_root.join("scripts/shippers-pickup-appointment-scheduling-check.ps1"),
+        )
+        .expect("read shippers pickup appointment scheduling script");
+        let policies = shipper_pickup_appointment_scheduling_integration_policies();
+
+        for required in [
+            "shipper_pickup_appointment_scheduling_store",
+            "shipper_pickup_appointment_scheduling_workflow_link",
+            "shipper_pickup_appointment_scheduling_failure_surface",
+            "shipper_pickup_appointment_scheduling_credentials_redaction",
+            "shipper_pickup_appointment_scheduling_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper pickup appointment scheduling control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperPickupAppointmentSchedulingIntegrationPolicy",
+            "ShipperPickupAppointmentSchedulingIntegration",
+            "shipper_pickup_appointment_scheduling_integration_policies",
+            "shipper_pickup_appointment_scheduling_rows",
+            "shipper_pickup_appointment_scheduling_credential_value",
+            "scheduling_provider",
+            "portal_url",
+            "credentials_reference",
+            "enabled",
+            "supported_appointment_types",
+            "last_sync_state",
+            "new_load_link",
+            "loads_link",
+            "tracking_link",
+            "last_failure_state",
+            "audit_state",
+            "Store scheduling provider, portal URL, credentials reference, enabled state, supported appointment types, and last sync state",
+            "Link scheduling integration to New Load, Loads, and Tracking",
+            "Surface scheduling failures without exposing credentials",
+            "Audit integration changes",
+            "shipper_pickup_appointment_scheduling_update",
+            "shipper_pickup_appointment_scheduling_credentials_redacted",
+            "shipper_pickup_appointment_scheduling_link_missing",
+            "shipper_pickup_appointment_scheduling_failure",
+            "shipper_pickup_appointment_scheduling_audit_failed",
+            "docs/shippers-pickup-appointment-scheduling-integration.md",
+            "scripts/shippers-pickup-appointment-scheduling-check.ps1",
+            "Shippers pickup appointment scheduling integration contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper pickup appointment scheduling contract {required}"
+            );
+        }
+
+        let integration = ShipperPickupAppointmentSchedulingIntegration {
+            scheduling_provider: Some("Dock Scheduler Pro".to_string()),
+            portal_url: Some("https://scheduler.example.test/shipper/acme".to_string()),
+            credentials_reference: Some("vault:shipper/scheduling/acme".to_string()),
+            enabled: true,
+            supported_appointment_types: vec!["pickup".to_string(), "drop".to_string()],
+            last_sync_state: Some("synced_at_2026-06-10T12:00:00Z".to_string()),
+            new_load_link: Some("/loads/new?shipper_id=shipper-1".to_string()),
+            loads_link: Some("/loads?shipper_id=shipper-1".to_string()),
+            tracking_link: Some("/tracking?shipper_id=shipper-1".to_string()),
+            last_failure_state: Some("portal_timeout_without_credentials".to_string()),
+            audit_state: Some("shipper_pickup_appointment_scheduling_update".to_string()),
+        };
+
+        assert_eq!(
+            shipper_pickup_appointment_scheduling_credential_value(
+                integration.credentials_reference.as_deref()
+            ),
+            "Credential reference stored"
+        );
+        let rows = shipper_pickup_appointment_scheduling_rows(Some(&integration));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Provider" && value == "Dock Scheduler Pro"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Credentials" && value == "Credential reference stored"));
+        assert!(rows.iter().any(|(key, value)| key == "Workflows"
+            && value.contains("New Load")
+            && value.contains("Loads")
+            && value.contains("Tracking")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Last failure"
+                && value == "portal_timeout_without_credentials"));
+        assert!(rows.iter().any(|(key, value)| key == "Audit"
+            && value == "shipper_pickup_appointment_scheduling_update"));
+    }
+
+    #[test]
+    fn shipper_edi_api_tender_intake_mapping_contract_routes_failures_and_audits() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(
+            repo_root.join("docs/shippers-edi-api-tender-intake-mapping.md"),
+        )
+        .expect("read shippers EDI API tender intake mapping docs");
+        let script = std::fs::read_to_string(
+            repo_root.join("scripts/shippers-edi-api-tender-intake-mapping-check.ps1"),
+        )
+        .expect("read shippers EDI API tender intake mapping script");
+        let policies = shipper_edi_api_tender_intake_mapping_policies();
+
+        for required in [
+            "shipper_tender_intake_mapping_field_match",
+            "shipper_tender_intake_mapping_pickup_location_match",
+            "shipper_tender_intake_mapping_conflict_detection",
+            "shipper_tender_intake_mapping_review_route",
+            "shipper_tender_intake_mapping_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper EDI/API tender intake mapping control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperEdiApiTenderIntakeMappingPolicy",
+            "ShipperEdiApiTenderIntakeMapping",
+            "shipper_edi_api_tender_intake_mapping_policies",
+            "shipper_edi_api_tender_intake_mapping_rows",
+            "shipper_edi_api_tender_intake_mapping_requires_review",
+            "inbound_shipper_name",
+            "inbound_shipper_code",
+            "mapped_shipper_id",
+            "mapped_pickup_location_id",
+            "mapping_state",
+            "conflict_reasons",
+            "review_route",
+            "audit_state",
+            "Map inbound tender shipper fields to known shipper records and pickup locations",
+            "Detect unknown, ambiguous, or conflicting shipper mappings",
+            "Route mapping failures to EDI / Tenders review",
+            "Audit mapping decisions",
+            "shipper_tender_intake_mapping_unknown_shipper",
+            "shipper_tender_intake_mapping_ambiguous_shipper",
+            "shipper_tender_intake_mapping_conflict",
+            "shipper_tender_intake_mapping_review_required",
+            "shipper_tender_intake_mapping_audit_failed",
+            "docs/shippers-edi-api-tender-intake-mapping.md",
+            "scripts/shippers-edi-api-tender-intake-mapping-check.ps1",
+            "Shippers EDI/API tender intake mapping contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper EDI/API tender intake mapping contract {required}"
+            );
+        }
+
+        let mapping = ShipperEdiApiTenderIntakeMapping {
+            inbound_shipper_name: Some("ACME DALLAS DC".to_string()),
+            inbound_shipper_code: Some("ACME-DAL".to_string()),
+            mapped_shipper_id: Some("shipper-1".to_string()),
+            mapped_pickup_location_id: Some("pickup-location-1".to_string()),
+            mapping_state: Some("conflicting".to_string()),
+            conflict_reasons: vec!["pickup_location_mismatch".to_string()],
+            review_route: Some("/edi?review=shipper-mapping&tender_id=tender-1".to_string()),
+            audit_state: Some("shipper_tender_intake_mapping_conflict".to_string()),
+        };
+
+        assert!(shipper_edi_api_tender_intake_mapping_requires_review(
+            &mapping
+        ));
+        let rows = shipper_edi_api_tender_intake_mapping_rows(Some(&mapping));
+        assert!(rows.iter().any(|(key, value)| key == "Inbound shipper"
+            && value.contains("ACME DALLAS DC")
+            && value.contains("ACME-DAL")));
+        assert!(rows.iter().any(|(key, value)| key == "Resolved records"
+            && value.contains("shipper-1")
+            && value.contains("pickup-location-1")));
+        assert!(rows.iter().any(|(key, value)| key == "Review"
+            && value == "/edi?review=shipper-mapping&tender_id=tender-1"));
+        assert!(rows.iter().any(
+            |(key, value)| key == "Audit" && value == "shipper_tender_intake_mapping_conflict"
+        ));
+    }
+
+    #[test]
+    fn shipper_api_subscriptions_contract_events_redacts_delivery_and_audits() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(repo_root.join("docs/shippers-api-subscriptions.md"))
+            .expect("read shippers API subscriptions docs");
+        let script =
+            std::fs::read_to_string(repo_root.join("scripts/shippers-api-subscriptions-check.ps1"))
+                .expect("read shippers API subscriptions script");
+        let policies = shipper_api_subscription_policies();
+
+        for required in [
+            "shipper_api_subscription_event_coverage",
+            "shipper_api_subscription_store",
+            "shipper_api_subscription_secret_redaction",
+            "shipper_api_subscription_delivery_state",
+            "shipper_api_subscription_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper API subscription control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperApiSubscriptionPolicy",
+            "ShipperApiSubscription",
+            "shipper_api_subscription_policies",
+            "shipper_api_subscription_rows",
+            "shipper_api_subscription_secret_display",
+            "subscription_key",
+            "endpoint",
+            "event_types",
+            "status",
+            "owner",
+            "last_delivery_state",
+            "secret_reference",
+            "audit_state",
+            "Support shipper event subscriptions for profile changes, pickup rule changes, access rule changes, document requirement changes, load defaults, pickup events, and data quality issues",
+            "Store endpoint, event types, status, owner, and last delivery state",
+            "Redact subscription secrets",
+            "Audit subscription changes",
+            "shipper_api_subscription_update",
+            "shipper_api_subscription_event_type_invalid",
+            "shipper_api_subscription_secret_forbidden",
+            "shipper_api_subscription_delivery_state_invalid",
+            "shipper_api_subscription_audit_failed",
+            "docs/shippers-api-subscriptions.md",
+            "scripts/shippers-api-subscriptions-check.ps1",
+            "Shippers API subscriptions contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper API subscription contract {required}"
+            );
+        }
+
+        let subscription = ShipperApiSubscription {
+            subscription_key: "profile-webhook".to_string(),
+            endpoint: Some("https://hooks.example.test/shippers".to_string()),
+            event_types: vec![
+                "profile_change".to_string(),
+                "pickup_rule_change".to_string(),
+                "access_rule_change".to_string(),
+                "document_requirement_change".to_string(),
+                "load_default_change".to_string(),
+                "pickup_event".to_string(),
+                "data_quality_issue".to_string(),
+            ],
+            status: Some("active".to_string()),
+            owner: Some("integrations@saber.test".to_string()),
+            last_delivery_state: Some("delivered_2026-06-10T12:00:00Z".to_string()),
+            secret_reference: Some("vault:shipper/subscriptions/profile-webhook".to_string()),
+            audit_state: Some("shipper_api_subscription_update".to_string()),
+        };
+
+        assert_eq!(
+            shipper_api_subscription_secret_display(subscription.secret_reference.as_deref()),
+            "Secret reference stored"
+        );
+        let rows = shipper_api_subscription_rows(&[subscription]);
+        assert!(rows.iter().any(|(key, value)| key == "profile-webhook"
+            && value.contains("profile_change")
+            && value.contains("data_quality_issue")
+            && value.contains("Secret reference stored")
+            && value.contains("shipper_api_subscription_update")));
+        assert_eq!(
+            shipper_api_subscription_rows(&[])[0],
+            (
+                "API Subscriptions".to_string(),
+                "No shipper API subscriptions".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn shipper_webhook_delivery_history_contract_tracks_redacts_retries_and_audits() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs =
+            std::fs::read_to_string(repo_root.join("docs/shippers-webhook-delivery-history.md"))
+                .expect("read shippers webhook delivery history docs");
+        let script = std::fs::read_to_string(
+            repo_root.join("scripts/shippers-webhook-delivery-history-check.ps1"),
+        )
+        .expect("read shippers webhook delivery history script");
+        let policies = shipper_webhook_delivery_policies();
+
+        for required in [
+            "shipper_webhook_delivery_history_store",
+            "shipper_webhook_delivery_task_link",
+            "shipper_webhook_delivery_payload_redaction",
+            "shipper_webhook_delivery_retry_control",
+            "shipper_webhook_delivery_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper webhook delivery control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperWebhookDeliveryPolicy",
+            "ShipperWebhookDelivery",
+            "shipper_webhook_delivery_policies",
+            "shipper_webhook_delivery_rows",
+            "shipper_webhook_delivery_payload_display",
+            "shipper_webhook_delivery_retry_eligible",
+            "delivery_key",
+            "attempt_number",
+            "delivery_status",
+            "response_code",
+            "retry_count",
+            "failure_reason",
+            "task_id",
+            "payload_hash",
+            "payload_redacted",
+            "suppression_state",
+            "next_retry_at",
+            "audit_state",
+            "Track webhook delivery attempts, status, response code, retry count, and failure reason",
+            "Link failed deliveries to Tasks",
+            "Redact payloads unless permissioned",
+            "Add retry and suppression controls",
+            "shipper_webhook_deliveries_query_failed",
+            "shipper_webhook_delivery_task_link_missing",
+            "shipper_webhook_delivery_payload_forbidden",
+            "shipper_webhook_delivery_retry_failed",
+            "shipper_webhook_delivery_suppression_failed",
+            "shipper_webhook_delivery_audit_failed",
+            "docs/shippers-webhook-delivery-history.md",
+            "scripts/shippers-webhook-delivery-history-check.ps1",
+            "Shippers webhook delivery history contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper webhook delivery contract {required}"
+            );
+        }
+
+        let delivery = ShipperWebhookDelivery {
+            delivery_key: "delivery-1".to_string(),
+            attempt_number: 3,
+            delivery_status: Some("failed".to_string()),
+            response_code: Some(500),
+            retry_count: Some(2),
+            failure_reason: Some("endpoint_timeout".to_string()),
+            task_id: Some("task-1".to_string()),
+            payload_hash: Some("sha256:payload".to_string()),
+            payload_redacted: true,
+            suppression_state: None,
+            next_retry_at: Some("2026-06-10T12:30:00Z".to_string()),
+            audit_state: Some("shipper_webhook_delivery_history_read".to_string()),
+        };
+
+        assert_eq!(
+            shipper_webhook_delivery_payload_display(&delivery, &[]),
+            "shipper_webhook_delivery_payload_redacted"
+        );
+        assert_eq!(
+            shipper_webhook_delivery_payload_display(
+                &delivery,
+                &["shippers.webhooks.payload".to_string()]
+            ),
+            "sha256:payload"
+        );
+        assert!(shipper_webhook_delivery_retry_eligible(&delivery));
+        let rows = shipper_webhook_delivery_rows(&[delivery], &[]);
+        assert!(rows.iter().any(|(key, value)| key == "delivery-1"
+            && value.contains("failed")
+            && value.contains("500")
+            && value.contains("task-1")
+            && value.contains("shipper_webhook_delivery_payload_redacted")
+            && value.contains("shipper_webhook_delivery_history_read")));
+        assert_eq!(
+            shipper_webhook_delivery_rows(&[], &[])[0],
+            (
+                "Webhook Deliveries".to_string(),
+                "No shipper webhook deliveries".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn shipper_migration_risk_classification_contract_scores_verifies_and_documents_routes() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(
+            repo_root.join("docs/shippers-migration-risk-classification.md"),
+        )
+        .expect("read shippers migration risk classification docs");
+        let script = std::fs::read_to_string(
+            repo_root.join("scripts/shippers-migration-risk-classification-check.ps1"),
+        )
+        .expect("read shippers migration risk classification script");
+        let policies = shipper_migration_risk_classification_policies();
+
+        for required in [
+            "shipper_migration_risk_low_medium_high_classification",
+            "shipper_migration_risk_destructive_change_detection",
+            "shipper_migration_risk_backfill_tenant_data_loss_detection",
+            "shipper_migration_risk_high_risk_verification",
+            "shipper_migration_risk_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper migration risk control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperMigrationRiskClassificationPolicy",
+            "ShipperMigrationRiskClassification",
+            "shipper_migration_risk_classification_policies",
+            "shipper_migration_risk_classification_rows",
+            "shipper_migration_high_risk_requires_extra_verification",
+            "migration_key",
+            "risk_level",
+            "destructive_changes",
+            "backfill_required",
+            "tenant_isolation_risk",
+            "data_loss_risk",
+            "rollback_or_forward_fix_path",
+            "extra_verification_required",
+            "route_impact",
+            "audit_state",
+            "Classify shipper migrations as low, medium, or high risk",
+            "Identify destructive changes, backfills, tenant isolation risk, data-loss risk, and rollback or forward-fix path",
+            "Require extra verification for high-risk migrations",
+            "Document route impact",
+            "shipper_migration_risk_level_invalid",
+            "shipper_migration_destructive_change_review_required",
+            "shipper_migration_backfill_tenant_data_loss_review_required",
+            "shipper_migration_high_risk_verification_required",
+            "shipper_migration_route_impact_missing",
+            "docs/shippers-migration-risk-classification.md",
+            "scripts/shippers-migration-risk-classification-check.ps1",
+            "Shippers migration risk classification contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper migration risk contract {required}"
+            );
+        }
+
+        let risk = ShipperMigrationRiskClassification {
+            migration_key: "0312_shipper_backfill".to_string(),
+            risk_level: "high".to_string(),
+            destructive_changes: vec!["drops legacy nullable column".to_string()],
+            backfill_required: true,
+            tenant_isolation_risk: true,
+            data_loss_risk: true,
+            rollback_or_forward_fix_path: Some(
+                "forward-fix with validated restore script".to_string(),
+            ),
+            extra_verification_required: true,
+            route_impact: vec![
+                "GET /api/shippers".to_string(),
+                "PATCH /api/shippers/:id".to_string(),
+            ],
+            audit_state: Some("shipper_migration_high_risk_verification_required".to_string()),
+        };
+
+        assert!(shipper_migration_high_risk_requires_extra_verification(
+            &risk
+        ));
+        let rows = shipper_migration_risk_classification_rows(&[risk]);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "0312_shipper_backfill"
+                && value.contains("high")
+                && value.contains("destructive")
+                && value.contains("backfill")
+                && value.contains("tenant")
+                && value.contains("data-loss")
+                && value.contains("PATCH /api/shippers/:id")
+                && value.contains("shipper_migration_high_risk_verification_required")));
+        assert_eq!(
+            shipper_migration_risk_classification_rows(&[])[0],
+            (
+                "Migration Risk".to_string(),
+                "No shipper migration risk classifications".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn shipper_release_phasing_contract_defines_v1_blockers_hardening_deferred_and_task_links() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(repo_root.join("docs/shippers-release-phasing.md"))
+            .expect("read shippers release phasing docs");
+        let script =
+            std::fs::read_to_string(repo_root.join("scripts/shippers-release-phasing-check.ps1"))
+                .expect("read shippers release phasing script");
+        let policies = shipper_release_phase_policies();
+        let phases = shipper_release_phases();
+
+        for required in [
+            "shipper_release_phase_v1_required_scope",
+            "shipper_release_phase_v1_blockers",
+            "shipper_release_phase_later_hardening",
+            "shipper_release_phase_deferred_scope",
+            "shipper_release_phase_task_links",
+            "shipper_release_phase_batch_review",
+            "shipper_release_phase_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper release phasing control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperReleasePhasePolicy",
+            "ShipperReleasePhase",
+            "shipper_release_phase_policies",
+            "shipper_release_phases",
+            "shipper_release_phase_rows",
+            "shipper_release_phase_blocks_production",
+            "phase_key",
+            "phase_label",
+            "scope_type",
+            "required_features",
+            "blocker_criteria",
+            "task_numbers",
+            "review_gate",
+            "route_impact",
+            "Define v1 required scope, v1 blockers, later hardening, and deferred scope",
+            "Identify which shipper features must ship before production",
+            "Link release phases to task numbers",
+            "Review release phase before implementation batches",
+            "shipper_release_phase_missing",
+            "shipper_release_phase_blocker_unresolved",
+            "shipper_release_phase_hardening_misclassified",
+            "shipper_release_phase_deferred_scope_unapproved",
+            "shipper_release_phase_task_link_missing",
+            "shipper_release_phase_batch_review_missing",
+            "shipper_release_phase_route_impact_missing",
+            "docs/shippers-release-phasing.md",
+            "scripts/shippers-release-phasing-check.ps1",
+            "Shippers release phasing contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper release phasing contract {required}"
+            );
+        }
+
+        assert!(phases.iter().any(|phase| phase.scope_type == "v1 required"
+            && phase.required_features.contains("shipper list")
+            && phase.required_features.contains("pickup locations")
+            && phase.required_features.contains("webhook delivery history")));
+        let v1_blocker = phases
+            .iter()
+            .find(|phase| phase.scope_type == "v1 blocker")
+            .expect("v1 blocker phase");
+        let deferred = phases
+            .iter()
+            .find(|phase| phase.scope_type == "deferred")
+            .expect("deferred phase");
+        assert!(shipper_release_phase_blocks_production(v1_blocker));
+        assert!(!shipper_release_phase_blocks_production(deferred));
+
+        let rows = shipper_release_phase_rows(phases);
+        assert!(rows.iter().any(|(key, value)| key == "shipper-v1-required"
+            && value.contains("v1 required")
+            && value.contains("shipper list")
+            && value.contains("Task 1")));
+        assert!(rows.iter().any(|(key, value)| key == "shipper-v1-blockers"
+            && value.contains("failed tests")
+            && value.contains("missing route documentation")
+            && value.contains("production signoff")));
+        assert_eq!(
+            shipper_release_phase_rows(&[])[0],
+            (
+                "Release Phasing".to_string(),
+                "No shipper release phases".to_string()
+            )
+        );
+    }
+
+    #[test]
     fn shipper_profile_rows_gate_restricted_fields_and_include_profile() {
         let shipper = ShipperRow {
             id: "shipper-1".to_string(),
@@ -6203,6 +10685,14 @@ mod tests {
             driver_facing_instructions: Some("Check in at guard shack".to_string()),
             internal_notes: Some("Sensitive contract note".to_string()),
             audit_summary: Some("Updated by ops".to_string()),
+            sandbox_record: false,
+            test_record: false,
+            sandbox_reason: None,
+            sandbox_owner: None,
+            sandbox_created_at: None,
+            sandbox_created_by: None,
+            production_blocked_actions: Vec::new(),
+            sandbox_audit_state: None,
         };
 
         let restricted = shipper_profile_rows(&shipper, &[]);
@@ -6264,6 +10754,14 @@ mod tests {
             driver_facing_instructions: None,
             internal_notes: None,
             audit_summary: Some("Updated".to_string()),
+            sandbox_record: false,
+            test_record: false,
+            sandbox_reason: None,
+            sandbox_owner: None,
+            sandbox_created_at: None,
+            sandbox_created_by: None,
+            production_blocked_actions: Vec::new(),
+            sandbox_audit_state: None,
         };
 
         let sections = shipper_inspector_sections(None, &shipper, &[]);
@@ -6275,10 +10773,13 @@ mod tests {
             titles,
             vec![
                 "Profile",
+                "Sandbox",
                 "Customers",
                 "Pickup Locations",
                 "Contacts",
                 "Pickup Rules",
+                "Safety",
+                "Security",
                 "Appointments",
                 "Access",
                 "Commodities",
@@ -6311,7 +10812,7 @@ mod tests {
         for required in [
             "Shipper inspector sections use",
             "GET /api/shippers/:id",
-            "Profile, Customers, Pickup Locations, Contacts, Pickup Rules, Appointments, Access, Commodities, Documents, Load Defaults, Pickup History, Performance, Tasks, Activity, and Audit",
+            "Profile, Sandbox, Customers, Pickup Locations, Contacts, Pickup Rules, Safety, Security, Appointments, Access, Commodities, Documents, Load Defaults, Pickup History, Performance, Tasks, Activity, and Audit",
             "preserves selected_id",
         ] {
             assert!(
@@ -6355,6 +10856,14 @@ mod tests {
             driver_facing_instructions: None,
             internal_notes: None,
             audit_summary: None,
+            sandbox_record: false,
+            test_record: false,
+            sandbox_reason: None,
+            sandbox_owner: None,
+            sandbox_created_at: None,
+            sandbox_created_by: None,
+            production_blocked_actions: Vec::new(),
+            sandbox_audit_state: None,
         };
         let links = shipper_profile_links(&shipper);
 

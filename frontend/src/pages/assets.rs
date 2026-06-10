@@ -105,6 +105,11 @@ const ASSET_INSPECTOR_SECTIONS: &[&str] = &[
     "Reefer Calibration",
     "Tire Components",
     "Brake Components",
+    "Parts Inventory",
+    "Vendor Shops",
+    "Warranties",
+    "Lease Lifecycle",
+    "Lease Buyout Return",
     "Assignments",
     "Maintenance",
     "Compliance",
@@ -261,6 +266,16 @@ struct AssetDetailResponse {
     tire_components: Vec<AssetTireComponentView>,
     #[serde(default, deserialize_with = "empty_vec_on_null")]
     brake_components: Vec<AssetBrakeComponentView>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    parts_inventory: Vec<AssetPartsInventoryLinkView>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    vendor_shops: Vec<AssetVendorShopLinkView>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    warranties: Vec<AssetWarrantyView>,
+    #[serde(default)]
+    lease_lifecycle: Option<AssetLeaseLifecycleView>,
+    #[serde(default)]
+    lease_buyout_return: Option<AssetLeaseBuyoutReturnView>,
     #[serde(default, deserialize_with = "empty_vec_on_null")]
     assignments: Vec<AssetAssignmentRow>,
     #[serde(default)]
@@ -1381,6 +1396,259 @@ struct AssetBrakeComponentView {
     maintenance_hold_required: bool,
     #[serde(default)]
     maintenance_hold_applied: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetPartsInventoryLinkView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    maintenance_issue_id: String,
+    #[serde(default)]
+    maintenance_issue_route: String,
+    #[serde(default)]
+    repair_order_id: String,
+    #[serde(default)]
+    repair_order_route: String,
+    #[serde(default)]
+    inventory_part_id: String,
+    #[serde(default)]
+    inventory_part_route: String,
+    #[serde(default)]
+    part_number: String,
+    #[serde(default)]
+    part_description: String,
+    #[serde(default)]
+    requested_quantity: i32,
+    #[serde(default)]
+    allocated_quantity: i32,
+    #[serde(default)]
+    used_quantity: i32,
+    #[serde(default)]
+    returned_quantity: i32,
+    #[serde(default)]
+    unavailable_quantity: i32,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    status_label: String,
+    #[serde(default)]
+    parts_blocker: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetVendorShopLinkView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    maintenance_issue_id: String,
+    #[serde(default)]
+    maintenance_issue_route: String,
+    #[serde(default)]
+    repair_order_id: String,
+    #[serde(default)]
+    repair_order_route: String,
+    #[serde(default)]
+    vendor_id: String,
+    #[serde(default)]
+    vendor_route: String,
+    #[serde(default)]
+    vendor_name: String,
+    #[serde(default)]
+    shop_location_id: Option<String>,
+    #[serde(default)]
+    shop_location_route: Option<String>,
+    #[serde(default)]
+    shop_location_name: String,
+    #[serde(default)]
+    contact_name: String,
+    #[serde(default)]
+    contact_phone: Option<String>,
+    #[serde(default)]
+    contact_email: Option<String>,
+    #[serde(default)]
+    terminal: Option<String>,
+    #[serde(default)]
+    asset_type: Option<String>,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    status_label: String,
+    #[serde(default)]
+    estimate_amount: Option<f64>,
+    #[serde(default)]
+    invoice_number: Option<String>,
+    #[serde(default)]
+    performance_score: f64,
+    #[serde(default)]
+    preferred: bool,
+    #[serde(default)]
+    preference_label: String,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetWarrantyView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    maintenance_issue_id: Option<String>,
+    #[serde(default)]
+    maintenance_issue_route: Option<String>,
+    #[serde(default)]
+    warranty_provider: String,
+    #[serde(default)]
+    coverage_type: String,
+    #[serde(default)]
+    start_date: String,
+    #[serde(default)]
+    expiration_date: String,
+    #[serde(default)]
+    mileage_limit: Option<i32>,
+    #[serde(default)]
+    hour_limit: Option<i32>,
+    #[serde(default)]
+    claim_number: Option<String>,
+    #[serde(default)]
+    claim_status: String,
+    #[serde(default)]
+    status_label: String,
+    #[serde(default)]
+    warranty_document_id: String,
+    #[serde(default)]
+    warranty_document_route: String,
+    #[serde(default)]
+    eligibility_status: String,
+    #[serde(default)]
+    eligibility_label: String,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetLeaseLifecycleView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    lease_start: String,
+    #[serde(default)]
+    lease_end: String,
+    #[serde(default)]
+    lessor: String,
+    #[serde(default)]
+    return_requirements: String,
+    #[serde(default)]
+    mileage_limit: Option<i32>,
+    #[serde(default)]
+    hour_limit: Option<i32>,
+    #[serde(default)]
+    buyout_option: bool,
+    #[serde(default)]
+    buyout_amount: Option<f64>,
+    #[serde(default)]
+    renewal_state: String,
+    #[serde(default)]
+    return_state: String,
+    #[serde(default)]
+    renewal_task_id: Option<String>,
+    #[serde(default)]
+    renewal_task_route: Option<String>,
+    #[serde(default)]
+    return_task_id: Option<String>,
+    #[serde(default)]
+    return_task_route: Option<String>,
+    #[serde(default)]
+    lifecycle_status: String,
+    #[serde(default)]
+    status_label: String,
+    #[serde(default)]
+    expiring_lease: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetLeaseBuyoutReturnView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    workflow_state: String,
+    #[serde(default)]
+    status_label: String,
+    #[serde(default)]
+    buyout_review: bool,
+    #[serde(default)]
+    return_inspection_completed: bool,
+    #[serde(default)]
+    return_document_id: String,
+    #[serde(default)]
+    return_document_route: String,
+    #[serde(default)]
+    decision_document_id: String,
+    #[serde(default)]
+    decision_document_route: String,
+    #[serde(default)]
+    final_mileage: i32,
+    #[serde(default)]
+    damage_review: String,
+    #[serde(default)]
+    approval_state: String,
+    #[serde(default)]
+    approved_by: Option<String>,
+    #[serde(default)]
+    approved_at: Option<String>,
+    #[serde(default)]
+    dispatch_blocked: bool,
     #[serde(default)]
     notes: Option<String>,
     #[serde(default)]
@@ -3430,6 +3698,21 @@ fn asset_inspector_sections(
                 "Brake Components" => detail
                     .map(asset_brake_component_detail_rows)
                     .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Parts Inventory" => detail
+                    .map(asset_parts_inventory_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Vendor Shops" => detail
+                    .map(asset_vendor_shop_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Warranties" => detail
+                    .map(asset_warranty_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Lease Lifecycle" => detail
+                    .map(asset_lease_lifecycle_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Lease Buyout Return" => detail
+                    .map(asset_lease_buyout_return_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
                 "Assignments" => detail
                     .map(asset_assignment_summary_rows)
                     .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
@@ -4351,6 +4634,348 @@ fn asset_brake_component_status_label(status: &str) -> String {
         "defect" => "Defect".to_string(),
         "overdue" => "Inspection overdue".to_string(),
         "critical" => "Maintenance hold".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_parts_inventory_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    if detail.parts_inventory.is_empty() {
+        return vec![("Parts Inventory".to_string(), "Not configured".to_string())];
+    }
+    let blocker_count = detail
+        .parts_inventory
+        .iter()
+        .filter(|part| part.parts_blocker)
+        .count();
+    let mut rows = vec![
+        (
+            "Parts Inventory".to_string(),
+            format!("{} linked", detail.parts_inventory.len()),
+        ),
+        ("Parts blocker".to_string(), blocker_count.to_string()),
+    ];
+    rows.extend(detail.parts_inventory.iter().map(|part| {
+        let mut value = vec![
+            format!("Repair order {}", part.repair_order_id),
+            format!("Requested {}", part.requested_quantity),
+            format!("Allocated {}", part.allocated_quantity),
+            format!("Used {}", part.used_quantity),
+            format!("Returned {}", part.returned_quantity),
+            format!("Unavailable {}", part.unavailable_quantity),
+            asset_parts_inventory_status_label(&part.status),
+            format!("Maintenance issue {}", part.maintenance_issue_route),
+            format!("Inventory {}", part.inventory_part_route),
+        ];
+        if part.parts_blocker {
+            value.push("Parts blocker".to_string());
+        }
+        (part.part_number.clone(), value.join(" / "))
+    }));
+    rows
+}
+
+fn asset_parts_inventory_status_label(status: &str) -> String {
+    match status {
+        "requested" => "Requested".to_string(),
+        "allocated" => "Allocated".to_string(),
+        "used" => "Used".to_string(),
+        "returned" => "Returned".to_string(),
+        "unavailable" => "Parts blocker".to_string(),
+        "cancelled" => "Cancelled".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_vendor_shop_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    if detail.vendor_shops.is_empty() {
+        return vec![("Vendor Shops".to_string(), "Not configured".to_string())];
+    }
+    let preferred_count = detail
+        .vendor_shops
+        .iter()
+        .filter(|vendor| vendor.preferred)
+        .count();
+    let mut rows = vec![
+        (
+            "Vendor Shops".to_string(),
+            format!("{} linked", detail.vendor_shops.len()),
+        ),
+        ("Preferred vendor".to_string(), preferred_count.to_string()),
+    ];
+    rows.extend(detail.vendor_shops.iter().map(|vendor| {
+        let mut value = vec![
+            format!("Repair order {}", vendor.repair_order_id),
+            format!("Shop {}", vendor.shop_location_name),
+            format!("Contact {}", vendor.contact_name),
+            asset_vendor_shop_status_label(&vendor.status),
+            format!("Performance {:.1}", vendor.performance_score),
+            format!("Maintenance issue {}", vendor.maintenance_issue_route),
+            format!("Repair vendor {}", vendor.vendor_route),
+        ];
+        if let Some(terminal) = vendor.terminal.clone() {
+            value.push(format!("Terminal {terminal}"));
+        }
+        if let Some(asset_type) = vendor.asset_type.clone() {
+            value.push(format!("Asset type {asset_type}"));
+        }
+        if let Some(estimate) = vendor.estimate_amount {
+            value.push(format!("Estimate {:.2}", estimate));
+        }
+        if let Some(invoice) = vendor.invoice_number.clone() {
+            value.push(format!("Invoice {invoice}"));
+        }
+        if vendor.preferred {
+            value.push(asset_vendor_shop_preference_label(
+                true,
+                vendor.terminal.as_deref(),
+                vendor.asset_type.as_deref(),
+            ));
+        }
+        (vendor.vendor_name.clone(), value.join(" / "))
+    }));
+    rows
+}
+
+fn asset_vendor_shop_status_label(status: &str) -> String {
+    match status {
+        "preferred" => "Preferred vendor".to_string(),
+        "active" => "Active".to_string(),
+        "estimating" => "Estimating".to_string(),
+        "assigned" => "Assigned".to_string(),
+        "invoiced" => "Invoiced".to_string(),
+        "inactive" => "Inactive".to_string(),
+        "blocked" => "Blocked".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_vendor_shop_preference_label(
+    preferred: bool,
+    terminal: Option<&str>,
+    asset_type: Option<&str>,
+) -> String {
+    if !preferred {
+        return "Standard vendor".to_string();
+    }
+    match (terminal, asset_type) {
+        (Some(terminal), Some(asset_type)) => {
+            format!("Preferred vendor for {terminal} {asset_type}")
+        }
+        (Some(terminal), None) => format!("Preferred vendor for {terminal}"),
+        (None, Some(asset_type)) => format!("Preferred vendor for {asset_type}"),
+        (None, None) => "Preferred vendor".to_string(),
+    }
+}
+
+fn asset_warranty_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    if detail.warranties.is_empty() {
+        return vec![("Warranties".to_string(), "Not configured".to_string())];
+    }
+    let eligible_count = detail
+        .warranties
+        .iter()
+        .filter(|warranty| warranty.eligibility_status == "eligible")
+        .count();
+    let mut rows = vec![
+        (
+            "Warranties".to_string(),
+            format!("{} tracked", detail.warranties.len()),
+        ),
+        (
+            "Warranty eligibility".to_string(),
+            eligible_count.to_string(),
+        ),
+    ];
+    rows.extend(detail.warranties.iter().map(|warranty| {
+        let mut value = vec![
+            format!("Coverage {}", warranty.coverage_type),
+            format!("Start {}", warranty.start_date),
+            format!("Expiration {}", warranty.expiration_date),
+            asset_warranty_status_label(&warranty.claim_status),
+            asset_warranty_eligibility_label(&warranty.eligibility_status),
+            format!(
+                "Warranty document {} / {}",
+                warranty.warranty_document_id, warranty.warranty_document_route
+            ),
+        ];
+        if let Some(mileage_limit) = warranty.mileage_limit {
+            value.push(format!("Mileage limit {mileage_limit}"));
+        }
+        if let Some(hour_limit) = warranty.hour_limit {
+            value.push(format!("Hour limit {hour_limit}"));
+        }
+        if let Some(claim_number) = warranty.claim_number.clone() {
+            value.push(format!("Claim {claim_number}"));
+        }
+        if let Some(route) = warranty.maintenance_issue_route.clone() {
+            value.push(format!("Maintenance issue {route}"));
+        }
+        (warranty.warranty_provider.clone(), value.join(" / "))
+    }));
+    rows
+}
+
+fn asset_warranty_status_label(status: &str) -> String {
+    match status {
+        "not_filed" => "Not filed".to_string(),
+        "draft" => "Draft".to_string(),
+        "submitted" => "Submitted".to_string(),
+        "approved" => "Approved".to_string(),
+        "denied" => "Denied".to_string(),
+        "paid" => "Paid".to_string(),
+        "closed" => "Closed".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_warranty_eligibility_label(status: &str) -> String {
+    match status {
+        "eligible" => "Warranty eligibility".to_string(),
+        "review_required" => "Review required".to_string(),
+        "expired" => "Expired".to_string(),
+        "limit_exceeded" => "Limit exceeded".to_string(),
+        "not_covered" => "Not covered".to_string(),
+        "unknown" => "Unknown".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_lease_lifecycle_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(lease) = detail.lease_lifecycle.as_ref() else {
+        return vec![("Lease Lifecycle".to_string(), "Not configured".to_string())];
+    };
+    let mut rows = vec![
+        (
+            "Lease Lifecycle".to_string(),
+            asset_lease_lifecycle_status_label(&lease.lifecycle_status),
+        ),
+        ("Lessor".to_string(), lease.lessor.clone()),
+        ("Lease start".to_string(), lease.lease_start.clone()),
+        ("Lease end".to_string(), lease.lease_end.clone()),
+        (
+            "Return requirements".to_string(),
+            lease.return_requirements.clone(),
+        ),
+        (
+            "Renewal state".to_string(),
+            asset_reefer_state_label(&lease.renewal_state),
+        ),
+        (
+            "Return state".to_string(),
+            asset_reefer_state_label(&lease.return_state),
+        ),
+    ];
+    if lease.expiring_lease {
+        rows.push(("Expiring lease".to_string(), "Yes".to_string()));
+    }
+    if let Some(mileage_limit) = lease.mileage_limit {
+        rows.push(("Mileage limit".to_string(), mileage_limit.to_string()));
+    }
+    if let Some(hour_limit) = lease.hour_limit {
+        rows.push(("Hour limit".to_string(), hour_limit.to_string()));
+    }
+    if lease.buyout_option {
+        rows.push((
+            "Buyout option".to_string(),
+            lease
+                .buyout_amount
+                .map(|amount| format!("Available {:.2}", amount))
+                .unwrap_or_else(|| "Available".to_string()),
+        ));
+    }
+    if let Some(route) = lease.renewal_task_route.clone() {
+        rows.push(("Renewal task".to_string(), route));
+    }
+    if let Some(route) = lease.return_task_route.clone() {
+        rows.push(("Return task".to_string(), route));
+    }
+    rows
+}
+
+fn asset_lease_lifecycle_status_label(status: &str) -> String {
+    match status {
+        "active" => "Active".to_string(),
+        "expiring" => "Expiring lease".to_string(),
+        "expired" => "Expired".to_string(),
+        "renewed" => "Renewed".to_string(),
+        "returned" => "Returned".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_lease_buyout_return_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(workflow) = detail.lease_buyout_return.as_ref() else {
+        return vec![(
+            "Lease Buyout Return".to_string(),
+            "Not configured".to_string(),
+        )];
+    };
+    let mut rows = vec![
+        (
+            "Lease Buyout Return".to_string(),
+            asset_lease_buyout_return_status_label(&workflow.workflow_state),
+        ),
+        (
+            "Buyout review".to_string(),
+            asset_bool_cell(Some(workflow.buyout_review), "Yes", "No"),
+        ),
+        (
+            "Return inspection".to_string(),
+            if workflow.return_inspection_completed {
+                "Completed".to_string()
+            } else {
+                "Pending".to_string()
+            },
+        ),
+        (
+            "Dispatch blocked".to_string(),
+            asset_bool_cell(Some(workflow.dispatch_blocked), "Yes", "No"),
+        ),
+        (
+            "Final mileage".to_string(),
+            workflow.final_mileage.to_string(),
+        ),
+        (
+            "Damage review".to_string(),
+            asset_reefer_state_label(&workflow.damage_review),
+        ),
+        (
+            "Approval".to_string(),
+            asset_reefer_state_label(&workflow.approval_state),
+        ),
+        (
+            "Return document".to_string(),
+            format!(
+                "{} / {}",
+                workflow.return_document_id, workflow.return_document_route
+            ),
+        ),
+        (
+            "Decision document".to_string(),
+            format!(
+                "{} / {}",
+                workflow.decision_document_id, workflow.decision_document_route
+            ),
+        ),
+    ];
+    if let Some(approved_by) = workflow.approved_by.clone() {
+        rows.push(("Approved by".to_string(), approved_by));
+    }
+    if let Some(approved_at) = workflow.approved_at.clone() {
+        rows.push(("Approved at".to_string(), approved_at));
+    }
+    rows
+}
+
+fn asset_lease_buyout_return_status_label(status: &str) -> String {
+    match status {
+        "draft" => "Draft".to_string(),
+        "buyout_review" => "Buyout review".to_string(),
+        "return_inspection" => "Return inspection".to_string(),
+        "pending_approval" => "Pending approval".to_string(),
+        "buyout_completed" => "Buyout completed".to_string(),
+        "return_completed" => "Return completed".to_string(),
+        "cancelled" => "Cancelled".to_string(),
         other => asset_reefer_state_label(other),
     }
 }
@@ -6140,6 +6765,120 @@ mod tests {
             maintenance_hold_applied: true,
             ..Default::default()
         }];
+        detail.parts_inventory = vec![AssetPartsInventoryLinkView {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            maintenance_issue_id: "maint-100".to_string(),
+            maintenance_issue_route: "/assets/asset-100/maintenance?issue_id=maint-100".to_string(),
+            repair_order_id: "RO-100".to_string(),
+            repair_order_route: "/assets/asset-100/maintenance?repair_order_id=RO-100".to_string(),
+            inventory_part_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+            inventory_part_route: "/inventory/parts/550e8400-e29b-41d4-a716-446655440000"
+                .to_string(),
+            part_number: "BRK-PAD-22".to_string(),
+            part_description: "Brake pad kit".to_string(),
+            requested_quantity: 2,
+            allocated_quantity: 1,
+            used_quantity: 1,
+            returned_quantity: 0,
+            unavailable_quantity: 1,
+            status: "unavailable".to_string(),
+            status_label: "Parts blocker".to_string(),
+            parts_blocker: true,
+            ..Default::default()
+        }];
+        detail.vendor_shops = vec![AssetVendorShopLinkView {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            maintenance_issue_id: "maint-101".to_string(),
+            maintenance_issue_route: "/assets/asset-100/maintenance?issue_id=maint-101".to_string(),
+            repair_order_id: "RO-200".to_string(),
+            repair_order_route: "/assets/asset-100/maintenance?repair_order_id=RO-200".to_string(),
+            vendor_id: "550e8400-e29b-41d4-a716-446655440002".to_string(),
+            vendor_route: "/vendors/550e8400-e29b-41d4-a716-446655440002".to_string(),
+            vendor_name: "Dallas Fleet Shop".to_string(),
+            shop_location_id: Some("550e8400-e29b-41d4-a716-446655440003".to_string()),
+            shop_location_route: Some(
+                "/locations/550e8400-e29b-41d4-a716-446655440003".to_string(),
+            ),
+            shop_location_name: "Dallas Terminal Shop".to_string(),
+            contact_name: "Casey Rivera".to_string(),
+            contact_phone: Some("214-555-0199".to_string()),
+            contact_email: Some("service@example.com".to_string()),
+            terminal: Some("Dallas".to_string()),
+            asset_type: Some("tractor".to_string()),
+            status: "preferred".to_string(),
+            status_label: "Preferred vendor".to_string(),
+            estimate_amount: Some(1250.0),
+            invoice_number: Some("INV-7788".to_string()),
+            performance_score: 96.5,
+            preferred: true,
+            preference_label: "Preferred vendor for Dallas tractor".to_string(),
+            ..Default::default()
+        }];
+        detail.warranties = vec![AssetWarrantyView {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            maintenance_issue_id: Some("maint-102".to_string()),
+            maintenance_issue_route: Some(
+                "/assets/asset-100/maintenance?issue_id=maint-102".to_string(),
+            ),
+            warranty_provider: "Cummins Warranty".to_string(),
+            coverage_type: "engine".to_string(),
+            start_date: "2026-01-01".to_string(),
+            expiration_date: "2027-01-01".to_string(),
+            mileage_limit: Some(100000),
+            hour_limit: Some(3000),
+            claim_number: Some("CLM-900".to_string()),
+            claim_status: "submitted".to_string(),
+            status_label: "Submitted".to_string(),
+            warranty_document_id: "550e8400-e29b-41d4-a716-446655440004".to_string(),
+            warranty_document_route: "/assets/asset-100/documents".to_string(),
+            eligibility_status: "eligible".to_string(),
+            eligibility_label: "Warranty eligibility".to_string(),
+            ..Default::default()
+        }];
+        detail.lease_lifecycle = Some(AssetLeaseLifecycleView {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            lease_start: "2026-01-01".to_string(),
+            lease_end: "2026-07-15".to_string(),
+            lessor: "LeaseCo".to_string(),
+            return_requirements: "Return washed with current inspection".to_string(),
+            mileage_limit: Some(120000),
+            hour_limit: Some(4000),
+            buyout_option: true,
+            buyout_amount: Some(45000.0),
+            renewal_state: "review".to_string(),
+            return_state: "scheduled".to_string(),
+            renewal_task_id: Some("task-renew".to_string()),
+            renewal_task_route: Some("/tasks?task_id=task-renew".to_string()),
+            return_task_id: Some("task-return".to_string()),
+            return_task_route: Some("/tasks?task_id=task-return".to_string()),
+            lifecycle_status: "expiring".to_string(),
+            status_label: "Expiring lease".to_string(),
+            expiring_lease: true,
+            ..Default::default()
+        });
+        detail.lease_buyout_return = Some(AssetLeaseBuyoutReturnView {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            workflow_state: "return_completed".to_string(),
+            status_label: "Return completed".to_string(),
+            buyout_review: true,
+            return_inspection_completed: true,
+            return_document_id: "550e8400-e29b-41d4-a716-446655440005".to_string(),
+            return_document_route: "/assets/asset-100/documents".to_string(),
+            decision_document_id: "550e8400-e29b-41d4-a716-446655440006".to_string(),
+            decision_document_route: "/assets/asset-100/documents".to_string(),
+            final_mileage: 125000,
+            damage_review: "minor".to_string(),
+            approval_state: "approved".to_string(),
+            approved_by: Some("lease.manager@example.com".to_string()),
+            approved_at: Some("2026-06-08T15:30:00Z".to_string()),
+            dispatch_blocked: true,
+            ..Default::default()
+        });
         detail.documents.push(AssetDocumentRecord {
             document_label: "Registration".to_string(),
             status: "ready".to_string(),
@@ -6339,6 +7078,106 @@ mod tests {
                 && value.contains("Maintenance hold applied")
                 && value.contains("Repair date 2026-06-02")
         }));
+        let parts_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Parts Inventory")
+            .unwrap()
+            .1;
+        assert!(parts_rows.contains(&("Parts Inventory".to_string(), "1 linked".to_string())));
+        assert_eq!(
+            asset_parts_inventory_status_label("unavailable"),
+            "Parts blocker".to_string()
+        );
+        assert!(parts_rows.iter().any(|(label, value)| {
+            label == "BRK-PAD-22"
+                && value.contains("Repair order RO-100")
+                && value.contains("Unavailable 1")
+                && value.contains("Parts blocker")
+                && value.contains("/assets/asset-100/maintenance?issue_id=maint-100")
+        }));
+        let vendor_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Vendor Shops")
+            .unwrap()
+            .1;
+        assert!(vendor_rows.contains(&("Vendor Shops".to_string(), "1 linked".to_string())));
+        assert_eq!(
+            asset_vendor_shop_status_label("preferred"),
+            "Preferred vendor".to_string()
+        );
+        assert_eq!(
+            asset_vendor_shop_preference_label(true, Some("Dallas"), Some("tractor")),
+            "Preferred vendor for Dallas tractor".to_string()
+        );
+        assert!(vendor_rows.iter().any(|(label, value)| {
+            label == "Dallas Fleet Shop"
+                && value.contains("Repair order RO-200")
+                && value.contains("Shop Dallas Terminal Shop")
+                && value.contains("Estimate 1250.00")
+                && value.contains("Invoice INV-7788")
+                && value.contains("Performance 96.5")
+                && value.contains("Repair vendor /vendors/550e8400-e29b-41d4-a716-446655440002")
+        }));
+        let warranty_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Warranties")
+            .unwrap()
+            .1;
+        assert!(warranty_rows.contains(&("Warranties".to_string(), "1 tracked".to_string())));
+        assert_eq!(
+            asset_warranty_status_label("submitted"),
+            "Submitted".to_string()
+        );
+        assert_eq!(
+            asset_warranty_eligibility_label("eligible"),
+            "Warranty eligibility".to_string()
+        );
+        assert!(warranty_rows.iter().any(|(label, value)| {
+            label == "Cummins Warranty"
+                && value.contains("Coverage engine")
+                && value.contains("Mileage limit 100000")
+                && value.contains("Hour limit 3000")
+                && value.contains("Claim CLM-900")
+                && value.contains("Warranty document 550e8400-e29b-41d4-a716-446655440004")
+                && value.contains("/assets/asset-100/maintenance?issue_id=maint-102")
+        }));
+        let lease_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Lease Lifecycle")
+            .unwrap()
+            .1;
+        assert!(lease_rows.contains(&("Lease Lifecycle".to_string(), "Expiring lease".to_string())));
+        assert_eq!(
+            asset_lease_lifecycle_status_label("expiring"),
+            "Expiring lease".to_string()
+        );
+        assert!(lease_rows.contains(&("Expiring lease".to_string(), "Yes".to_string())));
+        assert!(lease_rows.contains(&(
+            "Renewal task".to_string(),
+            "/tasks?task_id=task-renew".to_string()
+        )));
+        assert!(lease_rows.contains(&(
+            "Return task".to_string(),
+            "/tasks?task_id=task-return".to_string()
+        )));
+        let buyout_return_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Lease Buyout Return")
+            .unwrap()
+            .1;
+        assert!(buyout_return_rows.contains(&(
+            "Lease Buyout Return".to_string(),
+            "Return completed".to_string()
+        )));
+        assert_eq!(
+            asset_lease_buyout_return_status_label("return_completed"),
+            "Return completed".to_string()
+        );
+        assert!(buyout_return_rows.contains(&("Buyout review".to_string(), "Yes".to_string())));
+        assert!(buyout_return_rows
+            .contains(&("Return inspection".to_string(), "Completed".to_string())));
+        assert!(buyout_return_rows.contains(&("Dispatch blocked".to_string(), "Yes".to_string())));
+        assert!(buyout_return_rows.contains(&("Final mileage".to_string(), "125000".to_string())));
         assert!(sections
             .iter()
             .find(|(section, _)| *section == "Assignments")

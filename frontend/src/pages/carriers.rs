@@ -4429,7 +4429,9 @@ fn carrier_webhook_delivery_payload_display(
     delivery: &CarrierWebhookDelivery,
     permissions: &[String],
 ) -> String {
-    if delivery.payload_redacted && !carrier_has_permission(permissions, "carriers.webhooks.payload") {
+    if delivery.payload_redacted
+        && !carrier_has_permission(permissions, "carriers.webhooks.payload")
+    {
         "carrier_webhook_delivery_payload_redacted".to_string()
     } else if let Some(hash) = delivery
         .payload_hash

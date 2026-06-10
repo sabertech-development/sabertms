@@ -1,0 +1,27 @@
+# Shippers Migration Risk Classification
+
+Task requirement: Classify shipper migrations as low, medium, or high risk. Identify destructive changes, backfills, tenant isolation risk, data-loss risk, and rollback or forward-fix path. Require extra verification for high-risk migrations. Document route impact.
+
+## Contract
+
+The frontend contract is mirrored by `ShipperMigrationRiskClassificationPolicy`, `ShipperMigrationRiskClassification`, `shipper_migration_risk_classification_policies`, `shipper_migration_risk_classification_rows`, and `shipper_migration_high_risk_requires_extra_verification`. This document is `docs/shippers-migration-risk-classification.md` and its local checker is `scripts/shippers-migration-risk-classification-check.ps1`.
+
+| Control | Stable error | Production requirement |
+| --- | --- | --- |
+| `shipper_migration_risk_low_medium_high_classification` | `shipper_migration_risk_level_invalid` | `risk_level` must be low, medium, or high for every `migration_key`. |
+| `shipper_migration_risk_destructive_change_detection` | `shipper_migration_destructive_change_review_required` | `destructive_changes` must list destructive SQL, dropped columns, enum rewrites, data truncation, and write-blocking index work. |
+| `shipper_migration_risk_backfill_tenant_data_loss_detection` | `shipper_migration_backfill_tenant_data_loss_review_required` | `backfill_required`, `tenant_isolation_risk`, and `data_loss_risk` require reconciliation and tenant isolation evidence. |
+| `shipper_migration_risk_high_risk_verification` | `shipper_migration_high_risk_verification_required` | High-risk migrations require `extra_verification_required`, restored-copy rehearsal, route smoke, row-count reconciliation, owner signoff, and backup or restore-point evidence. |
+| `shipper_migration_risk_route_impact` | `shipper_migration_route_impact_missing` | `route_impact` must list affected Shipper browser and API routes or record a no-route-impact decision. |
+
+Required fields are `migration_key`, `risk_level`, `destructive_changes`, `backfill_required`, `tenant_isolation_risk`, `data_loss_risk`, `rollback_or_forward_fix_path`, `extra_verification_required`, `route_impact`, and `audit_state`.
+
+Audit operations include `shipper_migration_risk_classified`, `shipper_migration_destructive_change_reviewed`, `shipper_migration_backfill_tenant_data_loss_reviewed`, `shipper_migration_high_risk_verified`, and `shipper_migration_route_impact_documented`.
+
+## Route Coverage
+
+API route coverage includes `GET /api/shippers`, `POST /api/shippers`, `GET /api/shippers/export`, `POST /api/shippers/import`, `POST /api/shippers/import/validate`, `GET /api/shippers/:id`, `PATCH /api/shippers/:id`, `GET /api/shippers/:id/locations`, `POST /api/shippers/:id/locations`, `PATCH /api/shippers/:id/locations/:location_id`, `GET /api/shippers/:id/geofences`, `PUT /api/shippers/:id/geofences`, `GET /api/shippers/:id/check-ins`, `POST /api/shippers/:id/check-ins`, `PATCH /api/shippers/:id/check-ins/:check_in_id`, `GET /api/shippers/:id/load-history`, `GET /api/shippers/:id/open-loads`, `GET /api/shippers/:id/performance`, `GET /api/shippers/:id/detention-analytics`, `GET /api/shippers/:id/missed-pickups`, `GET /api/shippers/:id/risk-flags`, `GET /api/shippers/:id/data-quality`, `GET /api/shippers/:id/block`, `POST /api/shippers/:id/block`, `POST /api/shippers/:id/block/restore`, `GET /api/shippers/:id/needs-review`, `POST /api/shippers/:id/needs-review`, `POST /api/shippers/:id/needs-review/complete`, `GET /api/shippers/:id/archive`, `POST /api/shippers/:id/archive`, `POST /api/shippers/:id/archive/restore`, `GET /api/shippers/:id/duplicate-candidates`, `POST /api/shippers/:id/duplicate-review`, `POST /api/shippers/:id/merge`, `GET /api/shippers/:id/tasks`, `POST /api/shippers/:id/tasks`, `GET /api/shippers/:id/pickup-rules`, `PUT /api/shippers/:id/pickup-rules`, `GET /api/shippers/:id/appointment-rules`, `PUT /api/shippers/:id/appointment-rules`, `GET /api/shippers/:id/access-rules`, `PUT /api/shippers/:id/access-rules`, `GET /api/shippers/:id/restricted-instructions`, `PUT /api/shippers/:id/restricted-instructions`, `GET /api/shippers/:id/commodity-rules`, `PUT /api/shippers/:id/commodity-rules`, `GET /api/shippers/:id/packaging-rules`, `PUT /api/shippers/:id/packaging-rules`, `GET /api/shippers/:id/document-requirements`, `PUT /api/shippers/:id/document-requirements`, `GET /api/shippers/:id/documents`, `PUT /api/shippers/:id/documents`, `GET /api/shippers/:id/load-defaults`, `PUT /api/shippers/:id/load-defaults`, `GET /api/shippers/:id/required-reference-rules`, `PUT /api/shippers/:id/required-reference-rules`, `GET /api/shippers/:id/contacts`, `POST /api/shippers/:id/contacts`, and `PATCH /api/shippers/:id/contacts/:contact_id`.
+
+This migration risk classification pass adds no backend route, browser route, API route, migration, IBM deployment route, STLoads mutation route, build step, commit, or git push.
+
+Local gate output is `Shippers migration risk classification contract passed.`

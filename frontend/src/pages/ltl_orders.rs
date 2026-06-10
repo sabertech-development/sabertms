@@ -2,6 +2,11 @@ use leptos::*;
 use leptos_router::use_query_map;
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_arch = "wasm32")]
+use gloo_net::http::Request;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_futures::spawn_local;
+
 const LTL_ORDER_INTAKE_BROWSER_ROUTE: &str = "/ltl-orders/new";
 const LTL_ORDER_INTAKE_CREATE_ROUTE: &str = "/api/ltl/orders";
 const LTL_ORDER_RATING_ROUTE: &str = "/api/ltl/orders/rates";
@@ -391,6 +396,52 @@ struct LtlOrderSearchFilters {
     exception: Option<String>,
     billing_state: Option<String>,
     sort: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlOrderApiListResponse {
+    rows: Vec<LtlOrderApiRow>,
+    limit: i64,
+    next_cursor: Option<String>,
+    sort: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlOrderApiRow {
+    id: String,
+    order_number: String,
+    load_number: Option<String>,
+    customer_name: String,
+    shipper_name: String,
+    consignee_name: String,
+    carrier_name: Option<String>,
+    pro_number: Option<String>,
+    bol_number: Option<String>,
+    po_number: Option<String>,
+    origin_name: String,
+    origin_city: Option<String>,
+    origin_state: Option<String>,
+    destination_name: String,
+    destination_city: Option<String>,
+    destination_state: Option<String>,
+    pickup_at: Option<String>,
+    delivery_eta_at: Option<String>,
+    status: String,
+    exception_state: String,
+    billing_state: String,
+    total_pieces: i32,
+    total_weight_lbs: String,
+    total_pallets: i32,
+    freight_summary: Option<String>,
+    updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlOrderCreateApiResponse {
+    id: String,
+    order_number: String,
+    status: String,
+    audit_state: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -3090,6 +3141,158 @@ fn ltl_order_search_route(filters: &LtlOrderSearchFilters) -> String {
     } else {
         format!("{}?{query}", ltl_order_list_route())
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_ltl_order_list(
+    filters: LtlOrderSearchFilters,
+) -> Result<LtlOrderApiListResponse, String> {
+    let route = ltl_order_search_route(&filters);
+    let response = Request::get(&route)
+        .send()
+        .await
+        .map_err(|_| "Could not load LTL orders.".to_string())?;
+    if !response.ok() {
+        return Err("Could not load LTL orders.".to_string());
+    }
+    response
+        .json::<LtlOrderApiListResponse>()
+        .await
+        .map_err(|_| "Could not read LTL orders.".to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn fetch_ltl_order_list(
+    _filters: LtlOrderSearchFilters,
+) -> Result<LtlOrderApiListResponse, String> {
+    Ok(LtlOrderApiListResponse::default())
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn submit_ltl_order_intake(
+    draft: LtlOrderIntakeDraft,
+) -> Result<LtlOrderCreateApiResponse, String> {
+    let payload = ltl_order_intake_api_payload(&draft)?;
+    let idempotency_key = ltl_order_intake_idempotency_key(&draft);
+    let response = Request::post(ltl_order_intake_create_route())
+        .header("content-type", "application/json")
+        .header("x-sabertms-csrf", "ltl-orders.v1")
+        .header("idempotency-key", &idempotency_key)
+        .body(payload.to_string())
+        .map_err(|_| "Could not prepare LTL order.".to_string())?
+        .send()
+        .await
+        .map_err(|_| "Could not create LTL order.".to_string())?;
+    if !response.ok() {
+        return Err(
+            "LTL order was not created. Check required fields and permissions.".to_string(),
+        );
+    }
+    response
+        .json::<LtlOrderCreateApiResponse>()
+        .await
+        .map_err(|_| "LTL order was created, but the response could not be read.".to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn submit_ltl_order_intake(
+    _draft: LtlOrderIntakeDraft,
+) -> Result<LtlOrderCreateApiResponse, String> {
+    Err("Browser session required.".to_string())
+}
+
+fn ltl_order_intake_idempotency_key(draft: &LtlOrderIntakeDraft) -> String {
+    format!(
+        "ltl-create:{}:{}:{}",
+        ltl_idempotency_token(&draft.customer),
+        ltl_idempotency_token(&draft.references),
+        ltl_idempotency_token(&draft.pickup_date)
+    )
+}
+
+fn ltl_idempotency_token(value: &str) -> String {
+    let token: String = value
+        .trim()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        .take(32)
+        .collect();
+    if token.is_empty() {
+        "new".to_string()
+    } else {
+        token
+    }
+}
+
+fn ltl_order_intake_api_payload(draft: &LtlOrderIntakeDraft) -> Result<serde_json::Value, String> {
+    let required = ltl_order_intake_required_errors(draft);
+    let freight_errors = ltl_order_intake_freight_errors(draft);
+    if !required.is_empty() || !freight_errors.is_empty() {
+        return Err("Complete required LTL order fields before creating the order.".to_string());
+    }
+    let freight_lines = if draft.freight_lines.is_empty() {
+        vec![serde_json::json!({
+            "pieces": draft.pieces.parse::<i32>().unwrap_or(0),
+            "package_type": "pallet",
+            "weight_lbs": draft.weight.parse::<f64>().unwrap_or(0.0),
+            "length_in": null,
+            "width_in": null,
+            "height_in": null,
+            "nmfc": "manual",
+            "freight_class": draft.freight_class,
+            "commodity": draft.commodity,
+            "stackable": false,
+            "hazardous": false,
+            "temperature_controlled": false
+        })]
+    } else {
+        draft
+            .freight_lines
+            .iter()
+            .map(|line| {
+                serde_json::json!({
+                    "pieces": line.pieces.parse::<i32>().unwrap_or(0),
+                    "package_type": line.package_type,
+                    "weight_lbs": line.weight.parse::<f64>().unwrap_or(0.0),
+                    "length_in": line.length.parse::<f64>().ok(),
+                    "width_in": line.width.parse::<f64>().ok(),
+                    "height_in": line.height.parse::<f64>().ok(),
+                    "nmfc": line.nmfc,
+                    "freight_class": line.freight_class,
+                    "commodity": line.commodity,
+                    "stackable": line.stackable,
+                    "hazardous": line.hazardous,
+                    "temperature_controlled": line.temperature
+                })
+            })
+            .collect()
+    };
+    let references = draft
+        .references
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| serde_json::json!({"reference_type": "customer", "value": value}))
+        .collect::<Vec<_>>();
+    let accessorials = draft
+        .accessorial_codes
+        .iter()
+        .map(|code| serde_json::json!({"code": code, "label": code}))
+        .collect::<Vec<_>>();
+    Ok(serde_json::json!({
+        "customer": {"name": draft.customer},
+        "shipper": {"name": draft.shipper},
+        "consignee": {"name": draft.consignee},
+        "pickup_date": draft.pickup_date,
+        "delivery_date": draft.delivery_date,
+        "origin": {"name": draft.shipper, "city": null, "state": null, "postal_code": null},
+        "destination": {"name": draft.consignee, "city": null, "state": null, "postal_code": null},
+        "freight_lines": freight_lines,
+        "accessorials": accessorials,
+        "references": references,
+        "billing_terms": draft.billing_terms,
+        "special_instructions": draft.special_instructions
+    }))
 }
 
 fn ltl_order_browser_filter_href(filters: &LtlOrderSearchFilters) -> String {
@@ -14960,6 +15163,11 @@ pub fn LtlOrdersPage() -> impl IntoView {
             sort: query.get("sort").cloned(),
         }
     });
+    let selected_order = create_rw_signal(None::<LtlOrderApiRow>);
+    let orders_resource = create_resource(
+        move || current_filters.get(),
+        |filters| async move { fetch_ltl_order_list(filters).await },
+    );
 
     view! {
         <section class="feature-page ltl-orders-page">
@@ -14985,9 +15193,16 @@ pub fn LtlOrdersPage() -> impl IntoView {
                         </div>
                         <div class="ltl-orders-command-summary" aria-label="LTL order summary">
                             <span>"Orders"</span>
-                            <strong>"0"</strong>
+                            <strong>{move || orders_resource.get().and_then(Result::ok).map(|response| response.rows.len()).unwrap_or(0).to_string()}</strong>
                             <span>"Open exceptions"</span>
-                            <strong>"0"</strong>
+                            <strong>{move || {
+                                orders_resource
+                                    .get()
+                                    .and_then(Result::ok)
+                                    .map(|response| response.rows.into_iter().filter(|row| row.exception_state != "clear").count())
+                                    .unwrap_or(0)
+                                    .to_string()
+                            }}</strong>
                         </div>
                     </div>
 
@@ -15071,20 +15286,95 @@ pub fn LtlOrdersPage() -> impl IntoView {
                                 </tr>
                             </thead>
                             <tbody>
-                                <tr>
-                                    <td colspan=LTL_ORDER_COLUMNS.len().to_string() class="empty-row ltl-orders-empty-row">
-                                        "No LTL orders match this view."
-                                    </td>
-                                </tr>
+                                {move || match orders_resource.get() {
+                                    None => view! {
+                                        <tr>
+                                            <td colspan=LTL_ORDER_COLUMNS.len().to_string() class="empty-row ltl-orders-empty-row">
+                                                "Loading LTL orders"
+                                            </td>
+                                        </tr>
+                                    }.into_view(),
+                                    Some(Err(message)) => view! {
+                                        <tr>
+                                            <td colspan=LTL_ORDER_COLUMNS.len().to_string() class="empty-row ltl-orders-empty-row">
+                                                {message}
+                                            </td>
+                                        </tr>
+                                    }.into_view(),
+                                    Some(Ok(response)) if response.rows.is_empty() => view! {
+                                        <tr>
+                                            <td colspan=LTL_ORDER_COLUMNS.len().to_string() class="empty-row ltl-orders-empty-row">
+                                                "No LTL orders match this view."
+                                            </td>
+                                        </tr>
+                                    }.into_view(),
+                                    Some(Ok(response)) => response.rows.into_iter().map(|order| {
+                                        let selected = selected_order;
+                                        let order_for_click = order.clone();
+                                        let active_order_id = order.id.clone();
+                                        view! {
+                                            <tr class:active=move || selected.get().as_ref().map(|row| row.id.as_str()) == Some(active_order_id.as_str())>
+                                                <td><button type="button" class="link-button" on:click=move |_| selected.set(Some(order_for_click.clone()))>{order.order_number.clone()}</button></td>
+                                                <td>{order.status.clone()}</td>
+                                                <td>{order.customer_name.clone()}</td>
+                                                <td>{order.shipper_name.clone()}</td>
+                                                <td>{order.consignee_name.clone()}</td>
+                                                <td>{order.pickup_at.clone().unwrap_or_else(|| "-".to_string())}</td>
+                                                <td>{order.delivery_eta_at.clone().unwrap_or_else(|| "-".to_string())}</td>
+                                                <td>{order.carrier_name.clone().unwrap_or_else(|| "-".to_string())}</td>
+                                                <td>{order.pro_number.clone().unwrap_or_else(|| "-".to_string())}</td>
+                                                <td>{order.billing_state.clone()}</td>
+                                            </tr>
+                                        }
+                                    }).collect_view().into_view(),
+                                }}
                             </tbody>
                         </table>
                     </div>
                 </section>
 
                 <aside class="inspector ltl-orders-inspector" aria-label="LTL order inspector">
-                    <p class="eyebrow">"Inspector"</p>
-                    <h2>"No selection"</h2>
-                    <p>"Select an LTL order to review shipment details, documents, tracking, claims, and billing readiness."</p>
+                    {move || match selected_order.get() {
+                        Some(order) => {
+                            let manual_quote_status = order.status.clone();
+                            let carrier_select_status = order.status.clone();
+                            let create_tender_carrier = order.carrier_name.clone();
+                            view! {
+                                <div>
+                                    <p class="eyebrow">"Inspector"</p>
+                                    <h2>{order.order_number.clone()}</h2>
+                                    <dl class="inspector-grid">
+                                        <dt>"Customer"</dt><dd>{order.customer_name.clone()}</dd>
+                                        <dt>"Lane"</dt><dd>{format!("{} to {}", order.origin_name, order.destination_name)}</dd>
+                                        <dt>"Status"</dt><dd>{order.status.clone()}</dd>
+                                        <dt>"Billing"</dt><dd>{order.billing_state.clone()}</dd>
+                                        <dt>"Freight"</dt><dd>{order.freight_summary.clone().unwrap_or_else(|| format!("{} pieces, {} lbs", order.total_pieces, order.total_weight_lbs))}</dd>
+                                        <dt>"Carrier"</dt><dd>{order.carrier_name.clone().unwrap_or_else(|| "Not selected".to_string())}</dd>
+                                    </dl>
+                                    <div class="ltl-inspector-sections" aria-label="LTL execution sections">
+                                        {["Summary", "Freight", "Rates", "Carrier / Tender", "Pickup", "Tracking", "Documents", "Billing", "Exceptions", "Claims", "Audit"]
+                                            .into_iter()
+                                            .map(|section| view! { <span>{section}</span> })
+                                            .collect_view()}
+                                    </div>
+                                    <div class="ltl-inspector-actions">
+                                        <button type="button" disabled=move || manual_quote_status != "draft">"Add manual quote"</button>
+                                        <button type="button" disabled=move || !matches!(carrier_select_status.as_str(), "rated" | "carrier_selected")>"Select carrier"</button>
+                                        <button type="button" disabled=move || create_tender_carrier.is_none()>"Create tender"</button>
+                                        <button type="button">"Review audit"</button>
+                                    </div>
+                                    <p class="ltl-orders-section-note">"Actions are enabled only when the backend prerequisite state is present."</p>
+                                </div>
+                            }.into_view()
+                        },
+                        None => view! {
+                            <div>
+                                <p class="eyebrow">"Inspector"</p>
+                                <h2>"No selection"</h2>
+                                <p>"Select an LTL order to review shipment details, documents, tracking, claims, and billing readiness."</p>
+                            </div>
+                        }.into_view(),
+                    }}
                 </aside>
             </section>
         </section>
@@ -15098,6 +15388,7 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
     let validation_errors = create_rw_signal(Vec::<&'static str>::new());
     let freight_validation_errors = create_rw_signal(Vec::<LtlFreightLineError>::new());
     let save_state = create_rw_signal(ltl_order_intake_draft_state_label(&draft.get_untracked()));
+    let submit_state = create_rw_signal("Ready".to_string());
 
     create_effect(move |_| {
         let current = draft.get();
@@ -15119,10 +15410,11 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                 <div class="grid-header">
                     <div>
                         <h2>"Order Intake"</h2>
-                        <p class="ltl-orders-route-note">{move || format!("Create route: {}", ltl_order_intake_create_route())}</p>
+                        <p class="ltl-orders-route-note">"Create a tenant-scoped LTL order in Saber TMS."</p>
                     </div>
                     <div class="grid-tools">
                         <span class="ltl-intake-save-state">{move || save_state.get()}</span>
+                        <span class="ltl-intake-save-state">{move || submit_state.get()}</span>
                         <button
                             type="button"
                             on:click=move |_| {
@@ -15132,6 +15424,37 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                             }
                         >
                             "Validate"
+                        </button>
+                        <button
+                            type="button"
+                            on:click=move |_| {
+                                let current = draft.get_untracked();
+                                let required = ltl_order_intake_required_errors(&current);
+                                let freight = ltl_order_intake_freight_errors(&current);
+                                validation_errors.set(required.clone());
+                                freight_validation_errors.set(freight.clone());
+                                if !required.is_empty() || !freight.is_empty() {
+                                    submit_state.set("Complete required fields before creating.".to_string());
+                                    return;
+                                }
+                                submit_state.set("Creating LTL order".to_string());
+                                #[cfg(target_arch = "wasm32")]
+                                {
+                                    let submit_state = submit_state;
+                                    spawn_local(async move {
+                                        match submit_ltl_order_intake(current).await {
+                                            Ok(response) => submit_state.set(format!("Created {}", response.order_number)),
+                                            Err(message) => submit_state.set(message),
+                                        }
+                                    });
+                                }
+                                #[cfg(not(target_arch = "wasm32"))]
+                                {
+                                    submit_state.set("Browser session required.".to_string());
+                                }
+                            }
+                        >
+                            "Create Order"
                         </button>
                     </div>
                 </div>
@@ -15317,7 +15640,7 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                     <div class="ltl-rating-header">
                         <div>
                             <h3>"Rating"</h3>
-                            <span>{move || format!("Route: {}", ltl_order_rating_route())}</span>
+                            <span>"Prepare manual quotes or rating evidence after the order is created."</span>
                         </div>
                         <button
                             type="button"
@@ -23489,17 +23812,17 @@ mod tests {
         assert!(route_docs.contains("LTL Orders v1 preservation contract"));
         assert!(route_docs.contains("/ltl-orders"));
         assert!(route_docs.contains("/ltl-orders/new"));
-        assert!(route_docs.contains("planned GET /api/ltl/orders"));
-        assert!(route_docs.contains("planned POST /api/ltl/orders"));
-        assert!(route_docs.contains("planned PATCH /api/ltl/orders/:order_id"));
-        assert!(route_docs.contains("planned POST /api/ltl/orders/:order_id/lifecycle-transitions"));
+        assert!(route_docs.contains("GET /api/ltl/orders"));
+        assert!(route_docs.contains("POST /api/ltl/orders"));
+        assert!(route_docs.contains("PATCH /api/ltl/orders/:order_id"));
+        assert!(route_docs.contains("POST /api/ltl/orders/:order_id/lifecycle-transitions"));
         assert!(route_docs.contains("planned POST /api/ltl/orders/rates"));
-        assert!(route_docs.contains("planned POST /api/ltl/orders/:order_id/carrier-selection"));
-        assert!(route_docs.contains("planned POST /api/ltl/orders/:order_id/pickup-schedule"));
-        assert!(route_docs.contains("planned POST /api/ltl/orders/:order_id/tenders"));
-        assert!(route_docs.contains("planned GET /api/ltl/orders/:order_id/documents"));
-        assert!(route_docs.contains("planned GET /api/ltl/orders/:order_id/tracking-events"));
-        assert!(route_docs.contains("planned GET /api/ltl/orders/:order_id/billing-readiness"));
+        assert!(route_docs.contains("POST /api/ltl/orders/:order_id/carrier-selection"));
+        assert!(route_docs.contains("GET/POST /api/ltl/orders/:order_id/appointments"));
+        assert!(route_docs.contains("POST /api/ltl/orders/:order_id/tenders"));
+        assert!(route_docs.contains("GET /api/ltl/orders/:order_id/documents"));
+        assert!(route_docs.contains("GET /api/ltl/orders/:order_id/tracking-events"));
+        assert!(route_docs.contains("GET /api/ltl/orders/:order_id/billing-readiness"));
         assert!(
             route_docs.contains("planned GET/POST /api/ltl/orders/:order_id/carrier-invoice-audit")
         );
@@ -23507,7 +23830,7 @@ mod tests {
         assert!(route_docs.contains("planned GET/POST /api/ltl/orders/:order_id/osd-details"));
         assert!(route_docs.contains("planned GET/POST /api/ltl/orders/:order_id/claims"));
         assert!(route_docs.contains("planned GET /api/ltl/orders/export"));
-        assert!(route_docs.contains("planned GET /api/ltl/orders/:order_id/audit"));
+        assert!(route_docs.contains("GET /api/ltl/orders/:order_id/audit"));
         assert!(route_docs.contains("planned GET/PUT /api/ltl/orders/saved-views"));
         assert!(route_docs.contains("planned POST /api/ltl/orders/bulk"));
 

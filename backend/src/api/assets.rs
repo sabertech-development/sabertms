@@ -55,6 +55,11 @@ const ASSET_AUDIT_MUTATION_ROUTES: &[&str] = &[
     "PUT /api/assets/:id/reefer-calibration",
     "PUT /api/assets/:id/tire-components",
     "PUT /api/assets/:id/brake-components",
+    "PUT /api/assets/:id/parts-inventory",
+    "PUT /api/assets/:id/vendor-shops",
+    "PUT /api/assets/:id/warranties",
+    "PUT /api/assets/:id/lease-lifecycle",
+    "PUT /api/assets/:id/lease-buyout-return",
     "POST /api/assets/:id/duplicate-review",
     "POST /api/assets/:id/assignments",
     "PATCH /api/assets/:id/assignments/:assignment_id",
@@ -241,6 +246,11 @@ pub fn asset_routes(state: AppState) -> Router<AppState> {
     // Route contract: .route("/:id/reefer-calibration", get(get_asset_reefer_calibration).put(update_asset_reefer_calibration))
     // Route contract: .route("/:id/tire-components", get(get_asset_tire_components).put(update_asset_tire_components))
     // Route contract: .route("/:id/brake-components", get(get_asset_brake_components).put(update_asset_brake_components))
+    // Route contract: .route("/:id/parts-inventory", get(get_asset_parts_inventory).put(update_asset_parts_inventory))
+    // Route contract: .route("/:id/vendor-shops", get(get_asset_vendor_shops).put(update_asset_vendor_shops))
+    // Route contract: .route("/:id/warranties", get(get_asset_warranties).put(update_asset_warranties))
+    // Route contract: .route("/:id/lease-lifecycle", get(get_asset_lease_lifecycle).put(update_asset_lease_lifecycle))
+    // Route contract: .route("/:id/lease-buyout-return", get(get_asset_lease_buyout_return).put(update_asset_lease_buyout_return))
     // Route contract: .route("/:id/assignments", get(list_asset_assignments).post(create_asset_assignment))
     // Route contract: .route("/:id/assignments/:assignment_id", patch(unassign_asset_assignment))
     // Route contract: .route("/:id/duplicate-candidates", get(get_asset_duplicate_candidates))
@@ -326,6 +336,26 @@ pub fn asset_routes(state: AppState) -> Router<AppState> {
         .route(
             "/:id/brake-components",
             get(get_asset_brake_components).put(update_asset_brake_components),
+        )
+        .route(
+            "/:id/parts-inventory",
+            get(get_asset_parts_inventory).put(update_asset_parts_inventory),
+        )
+        .route(
+            "/:id/vendor-shops",
+            get(get_asset_vendor_shops).put(update_asset_vendor_shops),
+        )
+        .route(
+            "/:id/warranties",
+            get(get_asset_warranties).put(update_asset_warranties),
+        )
+        .route(
+            "/:id/lease-lifecycle",
+            get(get_asset_lease_lifecycle).put(update_asset_lease_lifecycle),
+        )
+        .route(
+            "/:id/lease-buyout-return",
+            get(get_asset_lease_buyout_return).put(update_asset_lease_buyout_return),
         )
         .route(
             "/:id/maintenance",
@@ -2067,6 +2097,41 @@ fn asset_acceptance_criteria() -> &'static [AssetAcceptanceCriterion] {
             production_review: "Operations owner, maintenance owner, safety owner, compliance owner, and security owner review brake component tracking evidence before production release",
         },
         AssetAcceptanceCriterion {
+            area: "parts inventory linkage",
+            done_criteria: "Parts inventory linkage connects maintenance issues and repair orders to inventory parts, tracks requested, allocated, used, returned, and unavailable quantities, surfaces parts blockers, and audits parts usage without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/parts-inventory, PUT /api/assets/:id/parts-inventory, Parts Inventory inspector state, Repair order route, Parts blocker state, and asset_parts_inventory_updated audit evidence",
+            linked_tests: "asset_parts_inventory_linkage_contract_covers_maintenance_repair_order_quantities_blockers_and_audit; scripts/assets-parts-inventory-linkage-check.ps1",
+            production_review: "Operations owner, maintenance owner, inventory owner, finance owner, and security owner review parts inventory linkage evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "vendor and shop management linkage",
+            done_criteria: "Vendor and shop management linkage connects maintenance records to repair vendors and shops, tracks vendor contact, location, status, estimate, invoice, performance, preferred terminal or asset-type scope, and audits assignment changes without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/vendor-shops, PUT /api/assets/:id/vendor-shops, Vendor Shops inspector state, Repair vendor route, Preferred vendor state, and asset_vendor_shop_updated audit evidence",
+            linked_tests: "asset_vendor_shop_linkage_contract_covers_repairs_contacts_preferences_routes_and_audit; scripts/assets-vendor-shop-linkage-check.ps1",
+            production_review: "Operations owner, maintenance owner, vendor management owner, finance owner, and security owner review vendor and shop linkage evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "warranty tracking",
+            done_criteria: "Warranty tracking captures provider, coverage type, start date, expiration date, mileage or hour limits, claim number, claim status, maintenance eligibility, warranty documents, and audited warranty changes without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/warranties, PUT /api/assets/:id/warranties, Warranties inspector state, Warranty eligibility state, Warranty document route, and asset_warranty_updated audit evidence",
+            linked_tests: "asset_warranty_tracking_contract_covers_coverage_limits_claims_documents_eligibility_and_audit; scripts/assets-warranty-tracking-check.ps1",
+            production_review: "Operations owner, maintenance owner, warranty owner, finance owner, and security owner review warranty tracking evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "lease lifecycle workflow",
+            done_criteria: "Lease lifecycle workflow tracks lease start, lease end, lessor, return requirements, mileage limits, buyout option, renewal state, return state, expiring leases, renewal or return task routing, and audited lifecycle changes without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/lease-lifecycle, PUT /api/assets/:id/lease-lifecycle, Lease Lifecycle inspector state, Expiring lease state, Renewal task route, Return task route, and asset_lease_lifecycle_updated audit evidence",
+            linked_tests: "asset_lease_lifecycle_workflow_contract_covers_terms_expiration_tasks_and_audit; scripts/assets-lease-lifecycle-workflow-check.ps1",
+            production_review: "Operations owner, leasing owner, maintenance owner, finance owner, and security owner review lease lifecycle evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "lease buyout and return workflow",
+            done_criteria: "Lease buyout and return workflow supports buyout review, return inspection, return documents, final mileage, damage review, approval before completion, document-linked decisions, dispatch prevention after completed return, and audited lifecycle changes without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/lease-buyout-return, PUT /api/assets/:id/lease-buyout-return, Lease Buyout Return inspector state, Buyout review state, Return inspection state, Dispatch blocked state, return document route, decision document route, and asset_lease_buyout_return_updated audit evidence",
+            linked_tests: "asset_lease_buyout_return_workflow_contract_covers_approval_documents_dispatch_block_and_audit; scripts/assets-lease-buyout-return-workflow-check.ps1",
+            production_review: "Operations owner, leasing owner, maintenance owner, finance owner, and security owner review lease buyout and return workflow evidence before production release",
+        },
+        AssetAcceptanceCriterion {
             area: "assignment",
             done_criteria: "Assignment create/end workflows block held, retired, out-of-service, setup-incomplete, incompatible, duplicate-active, and cross-company Asset assignments unless a documented override allows it",
             measurable_evidence: "GET /api/assets/:id/assignments, POST /api/assets/:id/assignments, PATCH /api/assets/:id/assignments/:assignment_id, assignment validation state, blocker list, stable error code, idempotency key, and audit evidence",
@@ -2578,6 +2643,13 @@ fn asset_idempotency_route(method: &Method, path: &str) -> Option<&'static str> 
         (&Method::POST, [_, "location-history"]) => Some("POST /api/assets/:id/location-history"),
         (&Method::PUT, [_, "costs"]) => Some("PUT /api/assets/:id/costs"),
         (&Method::PUT, [_, "compliance"]) => Some("PUT /api/assets/:id/compliance"),
+        (&Method::PUT, [_, "parts-inventory"]) => Some("PUT /api/assets/:id/parts-inventory"),
+        (&Method::PUT, [_, "vendor-shops"]) => Some("PUT /api/assets/:id/vendor-shops"),
+        (&Method::PUT, [_, "warranties"]) => Some("PUT /api/assets/:id/warranties"),
+        (&Method::PUT, [_, "lease-lifecycle"]) => Some("PUT /api/assets/:id/lease-lifecycle"),
+        (&Method::PUT, [_, "lease-buyout-return"]) => {
+            Some("PUT /api/assets/:id/lease-buyout-return")
+        }
         _ => None,
     }
 }
@@ -3397,6 +3469,11 @@ pub struct AssetDetailResponse {
     pub reefer_calibration: Option<AssetReeferCalibrationView>,
     pub tire_components: Vec<AssetTireComponentView>,
     pub brake_components: Vec<AssetBrakeComponentView>,
+    pub parts_inventory: Vec<AssetPartsInventoryLinkView>,
+    pub vendor_shops: Vec<AssetVendorShopLinkView>,
+    pub warranties: Vec<AssetWarrantyView>,
+    pub lease_lifecycle: Option<AssetLeaseLifecycleView>,
+    pub lease_buyout_return: Option<AssetLeaseBuyoutReturnView>,
     pub assignments: Vec<AssetAssignmentRecord>,
     pub maintenance: Option<AssetMaintenanceSummaryRecord>,
     pub compliance: Option<AssetComplianceSummaryRecord>,
@@ -5041,6 +5118,550 @@ struct NormalizedAssetBrakeComponentUpdate {
 #[derive(Clone, Debug, PartialEq)]
 struct NormalizedAssetBrakeComponentsUpdate {
     brakes: Vec<NormalizedAssetBrakeComponentUpdate>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetPartsInventoryLinkRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub maintenance_issue_id: Uuid,
+    pub repair_order_id: String,
+    pub inventory_part_id: Uuid,
+    pub part_number: String,
+    pub part_description: String,
+    pub requested_quantity: i32,
+    pub allocated_quantity: i32,
+    pub used_quantity: i32,
+    pub returned_quantity: i32,
+    pub unavailable_quantity: i32,
+    pub status: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetPartsInventoryLinkView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub maintenance_issue_id: Uuid,
+    pub maintenance_issue_route: String,
+    pub repair_order_id: String,
+    pub repair_order_route: String,
+    pub inventory_part_id: Uuid,
+    pub inventory_part_route: String,
+    pub part_number: String,
+    pub part_description: String,
+    pub requested_quantity: i32,
+    pub allocated_quantity: i32,
+    pub used_quantity: i32,
+    pub returned_quantity: i32,
+    pub unavailable_quantity: i32,
+    pub status: String,
+    pub status_label: String,
+    pub parts_blocker: bool,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetPartsInventoryResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub parts: Vec<AssetPartsInventoryLinkView>,
+    pub blocker_count: usize,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetPartsInventoryMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub parts: Vec<AssetPartsInventoryLinkView>,
+    pub blocker_count: usize,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetPartsInventoryUpdateRequest {
+    pub parts: Vec<AssetPartsInventoryInput>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetPartsInventoryInput {
+    pub maintenance_issue_id: Option<String>,
+    pub repair_order_id: Option<String>,
+    pub inventory_part_id: Option<String>,
+    pub part_number: Option<String>,
+    pub part_description: Option<String>,
+    pub requested_quantity: Option<i32>,
+    pub allocated_quantity: Option<i32>,
+    pub used_quantity: Option<i32>,
+    pub returned_quantity: Option<i32>,
+    pub unavailable_quantity: Option<i32>,
+    pub status: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetPartsInventoryLink {
+    maintenance_issue_id: Uuid,
+    repair_order_id: String,
+    inventory_part_id: Uuid,
+    part_number: String,
+    part_description: String,
+    requested_quantity: i32,
+    allocated_quantity: i32,
+    used_quantity: i32,
+    returned_quantity: i32,
+    unavailable_quantity: i32,
+    status: String,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetPartsInventoryUpdate {
+    parts: Vec<NormalizedAssetPartsInventoryLink>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetVendorShopLinkRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub maintenance_issue_id: Uuid,
+    pub repair_order_id: String,
+    pub vendor_id: Uuid,
+    pub vendor_name: String,
+    pub shop_location_id: Option<Uuid>,
+    pub shop_location_name: String,
+    pub contact_name: String,
+    pub contact_phone: Option<String>,
+    pub contact_email: Option<String>,
+    pub terminal: Option<String>,
+    pub asset_type: Option<String>,
+    pub status: String,
+    pub estimate_amount: Option<f64>,
+    pub invoice_number: Option<String>,
+    pub performance_score: f64,
+    pub preferred: bool,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetVendorShopLinkView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub maintenance_issue_id: Uuid,
+    pub maintenance_issue_route: String,
+    pub repair_order_id: String,
+    pub repair_order_route: String,
+    pub vendor_id: Uuid,
+    pub vendor_route: String,
+    pub vendor_name: String,
+    pub shop_location_id: Option<Uuid>,
+    pub shop_location_route: Option<String>,
+    pub shop_location_name: String,
+    pub contact_name: String,
+    pub contact_phone: Option<String>,
+    pub contact_email: Option<String>,
+    pub terminal: Option<String>,
+    pub asset_type: Option<String>,
+    pub status: String,
+    pub status_label: String,
+    pub estimate_amount: Option<f64>,
+    pub invoice_number: Option<String>,
+    pub performance_score: f64,
+    pub preferred: bool,
+    pub preference_label: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetVendorShopResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub vendors: Vec<AssetVendorShopLinkView>,
+    pub preferred_count: usize,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetVendorShopMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub vendors: Vec<AssetVendorShopLinkView>,
+    pub preferred_count: usize,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetVendorShopUpdateRequest {
+    pub vendors: Vec<AssetVendorShopInput>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetVendorShopInput {
+    pub maintenance_issue_id: Option<String>,
+    pub repair_order_id: Option<String>,
+    pub vendor_id: Option<String>,
+    pub vendor_name: Option<String>,
+    pub shop_location_id: Option<String>,
+    pub shop_location_name: Option<String>,
+    pub contact_name: Option<String>,
+    pub contact_phone: Option<String>,
+    pub contact_email: Option<String>,
+    pub terminal: Option<String>,
+    pub asset_type: Option<String>,
+    pub status: Option<String>,
+    pub estimate_amount: Option<f64>,
+    pub invoice_number: Option<String>,
+    pub performance_score: Option<f64>,
+    pub preferred: Option<bool>,
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetVendorShopLink {
+    maintenance_issue_id: Uuid,
+    repair_order_id: String,
+    vendor_id: Uuid,
+    vendor_name: String,
+    shop_location_id: Option<Uuid>,
+    shop_location_name: String,
+    contact_name: String,
+    contact_phone: Option<String>,
+    contact_email: Option<String>,
+    terminal: Option<String>,
+    asset_type: Option<String>,
+    status: String,
+    estimate_amount: Option<f64>,
+    invoice_number: Option<String>,
+    performance_score: f64,
+    preferred: bool,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetVendorShopUpdate {
+    vendors: Vec<NormalizedAssetVendorShopLink>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetWarrantyRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub maintenance_issue_id: Option<Uuid>,
+    pub warranty_provider: String,
+    pub coverage_type: String,
+    pub start_date: String,
+    pub expiration_date: String,
+    pub mileage_limit: Option<i32>,
+    pub hour_limit: Option<i32>,
+    pub claim_number: Option<String>,
+    pub claim_status: String,
+    pub warranty_document_id: Uuid,
+    pub eligibility_status: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetWarrantyView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub maintenance_issue_id: Option<Uuid>,
+    pub maintenance_issue_route: Option<String>,
+    pub warranty_provider: String,
+    pub coverage_type: String,
+    pub start_date: String,
+    pub expiration_date: String,
+    pub mileage_limit: Option<i32>,
+    pub hour_limit: Option<i32>,
+    pub claim_number: Option<String>,
+    pub claim_status: String,
+    pub status_label: String,
+    pub warranty_document_id: Uuid,
+    pub warranty_document_route: String,
+    pub eligibility_status: String,
+    pub eligibility_label: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetWarrantyResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub warranties: Vec<AssetWarrantyView>,
+    pub eligible_count: usize,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetWarrantyMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub warranties: Vec<AssetWarrantyView>,
+    pub eligible_count: usize,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetWarrantyUpdateRequest {
+    pub warranties: Vec<AssetWarrantyInput>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetWarrantyInput {
+    pub maintenance_issue_id: Option<String>,
+    pub warranty_provider: Option<String>,
+    pub coverage_type: Option<String>,
+    pub start_date: Option<String>,
+    pub expiration_date: Option<String>,
+    pub mileage_limit: Option<i32>,
+    pub hour_limit: Option<i32>,
+    pub claim_number: Option<String>,
+    pub claim_status: Option<String>,
+    pub warranty_document_id: Option<String>,
+    pub eligibility_status: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetWarranty {
+    maintenance_issue_id: Option<Uuid>,
+    warranty_provider: String,
+    coverage_type: String,
+    start_date: String,
+    expiration_date: String,
+    mileage_limit: Option<i32>,
+    hour_limit: Option<i32>,
+    claim_number: Option<String>,
+    claim_status: String,
+    warranty_document_id: Uuid,
+    eligibility_status: String,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetWarrantyUpdate {
+    warranties: Vec<NormalizedAssetWarranty>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetLeaseLifecycleRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub lease_start: String,
+    pub lease_end: String,
+    pub lessor: String,
+    pub return_requirements: String,
+    pub mileage_limit: Option<i32>,
+    pub hour_limit: Option<i32>,
+    pub buyout_option: bool,
+    pub buyout_amount: Option<f64>,
+    pub renewal_state: String,
+    pub return_state: String,
+    pub renewal_task_id: Option<String>,
+    pub return_task_id: Option<String>,
+    pub lifecycle_status: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetLeaseLifecycleView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub lease_start: String,
+    pub lease_end: String,
+    pub lessor: String,
+    pub return_requirements: String,
+    pub mileage_limit: Option<i32>,
+    pub hour_limit: Option<i32>,
+    pub buyout_option: bool,
+    pub buyout_amount: Option<f64>,
+    pub renewal_state: String,
+    pub return_state: String,
+    pub renewal_task_id: Option<String>,
+    pub renewal_task_route: Option<String>,
+    pub return_task_id: Option<String>,
+    pub return_task_route: Option<String>,
+    pub lifecycle_status: String,
+    pub status_label: String,
+    pub expiring_lease: bool,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetLeaseLifecycleResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub lease_lifecycle: Option<AssetLeaseLifecycleView>,
+    pub expiring_lease: bool,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetLeaseLifecycleMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub lease_lifecycle: AssetLeaseLifecycleView,
+    pub expiring_lease: bool,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetLeaseLifecycleUpdateRequest {
+    pub lease_start: Option<String>,
+    pub lease_end: Option<String>,
+    pub lessor: Option<String>,
+    pub return_requirements: Option<String>,
+    pub mileage_limit: Option<i32>,
+    pub hour_limit: Option<i32>,
+    pub buyout_option: Option<bool>,
+    pub buyout_amount: Option<f64>,
+    pub renewal_state: Option<String>,
+    pub return_state: Option<String>,
+    pub renewal_task_id: Option<String>,
+    pub return_task_id: Option<String>,
+    pub notes: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetLeaseLifecycleUpdate {
+    lease_start: String,
+    lease_end: String,
+    lessor: String,
+    return_requirements: String,
+    mileage_limit: Option<i32>,
+    hour_limit: Option<i32>,
+    buyout_option: bool,
+    buyout_amount: Option<f64>,
+    renewal_state: String,
+    return_state: String,
+    renewal_task_id: Option<String>,
+    return_task_id: Option<String>,
+    lifecycle_status: String,
+    notes: Option<String>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetLeaseBuyoutReturnRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub workflow_state: String,
+    pub buyout_review: bool,
+    pub return_inspection_completed: bool,
+    pub return_document_id: Uuid,
+    pub decision_document_id: Uuid,
+    pub final_mileage: i32,
+    pub damage_review: String,
+    pub approval_state: String,
+    pub approved_by: Option<String>,
+    pub approved_at: Option<String>,
+    pub dispatch_blocked: bool,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetLeaseBuyoutReturnView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub workflow_state: String,
+    pub status_label: String,
+    pub buyout_review: bool,
+    pub return_inspection_completed: bool,
+    pub return_document_id: Uuid,
+    pub return_document_route: String,
+    pub decision_document_id: Uuid,
+    pub decision_document_route: String,
+    pub final_mileage: i32,
+    pub damage_review: String,
+    pub approval_state: String,
+    pub approved_by: Option<String>,
+    pub approved_at: Option<String>,
+    pub dispatch_blocked: bool,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetLeaseBuyoutReturnResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub lease_buyout_return: Option<AssetLeaseBuyoutReturnView>,
+    pub dispatch_blocked: bool,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetLeaseBuyoutReturnMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub lease_buyout_return: AssetLeaseBuyoutReturnView,
+    pub dispatch_blocked: bool,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetLeaseBuyoutReturnUpdateRequest {
+    pub workflow_state: Option<String>,
+    pub buyout_review: Option<bool>,
+    pub return_inspection_completed: Option<bool>,
+    pub return_document_id: Option<Uuid>,
+    pub decision_document_id: Option<Uuid>,
+    pub final_mileage: Option<i32>,
+    pub damage_review: Option<String>,
+    pub approval_state: Option<String>,
+    pub approved_by: Option<String>,
+    pub approved_at: Option<String>,
+    pub dispatch_blocked: Option<bool>,
+    pub notes: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetLeaseBuyoutReturnUpdate {
+    workflow_state: String,
+    buyout_review: bool,
+    return_inspection_completed: bool,
+    return_document_id: Uuid,
+    decision_document_id: Uuid,
+    final_mileage: i32,
+    damage_review: String,
+    approval_state: String,
+    approved_by: Option<String>,
+    approved_at: Option<String>,
+    dispatch_blocked: bool,
+    notes: Option<String>,
     reason: String,
 }
 
@@ -12516,6 +13137,901 @@ fn asset_brake_component_audit_snapshot(brake: &AssetBrakeComponentRecord) -> se
     })
 }
 
+async fn fetch_asset_parts_inventory(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetPartsInventoryLinkRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetPartsInventoryLinkRecord>(
+        r#"
+        select apil.id,
+               apil.asset_id,
+               a.unit_number,
+               apil.maintenance_issue_id,
+               apil.repair_order_id,
+               apil.inventory_part_id,
+               apil.part_number,
+               apil.part_description,
+               apil.requested_quantity,
+               apil.allocated_quantity,
+               apil.used_quantity,
+               apil.returned_quantity,
+               apil.unavailable_quantity,
+               apil.status,
+               apil.notes,
+               apil.updated_by,
+               apil.updated_at::text as updated_at
+        from asset_parts_inventory_links apil
+        join assets a on a.company_name = apil.company_name and a.id = apil.asset_id
+        where apil.company_name = $1 and apil.asset_id = $2
+        order by apil.repair_order_id, apil.part_number
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn replace_asset_parts_inventory(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    update: &NormalizedAssetPartsInventoryUpdate,
+    user: &AuthUser,
+) -> Result<Vec<AssetPartsInventoryLinkRecord>, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        delete from asset_parts_inventory_links
+        where company_name = $1 and asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .execute(tx.as_mut())
+    .await?;
+    for part in &update.parts {
+        sqlx::query(
+            r#"
+            insert into asset_parts_inventory_links (
+                id, company_name, asset_id, maintenance_issue_id, repair_order_id,
+                inventory_part_id, part_number, part_description, requested_quantity,
+                allocated_quantity, used_quantity, returned_quantity, unavailable_quantity,
+                status, notes, updated_by
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(asset_id)
+        .bind(part.maintenance_issue_id)
+        .bind(&part.repair_order_id)
+        .bind(part.inventory_part_id)
+        .bind(&part.part_number)
+        .bind(&part.part_description)
+        .bind(part.requested_quantity)
+        .bind(part.allocated_quantity)
+        .bind(part.used_quantity)
+        .bind(part.returned_quantity)
+        .bind(part.unavailable_quantity)
+        .bind(&part.status)
+        .bind(part.notes.as_deref())
+        .bind(user.email.as_str())
+        .execute(tx.as_mut())
+        .await?;
+    }
+    tx.commit().await?;
+    fetch_asset_parts_inventory(db, company_name, asset_id).await
+}
+
+fn asset_parts_inventory_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: &[AssetPartsInventoryLinkRecord],
+    after: &[AssetPartsInventoryLinkRecord],
+    request: &NormalizedAssetPartsInventoryUpdate,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let asset_id = after
+        .first()
+        .map(|part| part.asset_id)
+        .or_else(|| Uuid::parse_str(&after_asset.id).ok())
+        .unwrap_or_default();
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.iter().map(asset_parts_inventory_audit_snapshot).collect::<Vec<_>>(),
+            "after": after.iter().map(asset_parts_inventory_audit_snapshot).collect::<Vec<_>>(),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": [
+                "asset_parts_inventory_links",
+                "maintenance_issue_id",
+                "repair_order_id",
+                "inventory_part_id",
+                "requested_quantity",
+                "allocated_quantity",
+                "used_quantity",
+                "returned_quantity",
+                "unavailable_quantity",
+                "status"
+            ],
+            "reason": request.reason,
+            "maintenance_issue_routes": after.iter().map(|part| format!("/assets/{}/maintenance?issue_id={}", part.asset_id, part.maintenance_issue_id)).collect::<Vec<_>>(),
+            "repair_order_routes": after.iter().map(|part| format!("/assets/{}/maintenance?repair_order_id={}", part.asset_id, part.repair_order_id)).collect::<Vec<_>>(),
+            "parts_blocker_count": after.iter().filter(|part| asset_parts_inventory_has_blocker(&part.status, part.unavailable_quantity)).count(),
+        }),
+        after.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/parts-inventory")
+    .with_operation("asset_parts_inventory_updated")
+    .with_record(Some("asset"), Some(&asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_parts_inventory_audit_snapshot(part: &AssetPartsInventoryLinkRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": part.id,
+        "asset_id": part.asset_id,
+        "unit_number": part.unit_number,
+        "maintenance_issue_id": part.maintenance_issue_id,
+        "maintenance_issue_route": format!("/assets/{}/maintenance?issue_id={}", part.asset_id, part.maintenance_issue_id),
+        "repair_order_id": part.repair_order_id,
+        "repair_order_route": format!("/assets/{}/maintenance?repair_order_id={}", part.asset_id, part.repair_order_id),
+        "inventory_part_id": part.inventory_part_id,
+        "inventory_part_route": format!("/inventory/parts/{}", part.inventory_part_id),
+        "part_number": part.part_number,
+        "part_description": part.part_description,
+        "requested_quantity": part.requested_quantity,
+        "allocated_quantity": part.allocated_quantity,
+        "used_quantity": part.used_quantity,
+        "returned_quantity": part.returned_quantity,
+        "unavailable_quantity": part.unavailable_quantity,
+        "status": part.status,
+        "status_label": asset_parts_inventory_status_label(&part.status),
+        "parts_blocker": asset_parts_inventory_has_blocker(&part.status, part.unavailable_quantity),
+        "notes": part.notes,
+        "updated_by": part.updated_by,
+        "updated_at": part.updated_at,
+    })
+}
+
+async fn fetch_asset_vendor_shops(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetVendorShopLinkRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetVendorShopLinkRecord>(
+        r#"
+        select avsl.id,
+               avsl.asset_id,
+               a.unit_number,
+               avsl.maintenance_issue_id,
+               avsl.repair_order_id,
+               avsl.vendor_id,
+               avsl.vendor_name,
+               avsl.shop_location_id,
+               avsl.shop_location_name,
+               avsl.contact_name,
+               avsl.contact_phone,
+               avsl.contact_email,
+               avsl.terminal,
+               avsl.asset_type,
+               avsl.status,
+               avsl.estimate_amount,
+               avsl.invoice_number,
+               avsl.performance_score,
+               avsl.preferred,
+               avsl.notes,
+               avsl.updated_by,
+               avsl.updated_at::text as updated_at
+        from asset_vendor_shop_links avsl
+        join assets a on a.company_name = avsl.company_name and a.id = avsl.asset_id
+        where avsl.company_name = $1 and avsl.asset_id = $2
+        order by avsl.preferred desc, avsl.terminal nulls last, avsl.vendor_name
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn replace_asset_vendor_shops(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    update: &NormalizedAssetVendorShopUpdate,
+    user: &AuthUser,
+) -> Result<Vec<AssetVendorShopLinkRecord>, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        delete from asset_vendor_shop_links
+        where company_name = $1 and asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .execute(tx.as_mut())
+    .await?;
+    for vendor in &update.vendors {
+        sqlx::query(
+            r#"
+            insert into asset_vendor_shop_links (
+                id, company_name, asset_id, maintenance_issue_id, repair_order_id,
+                vendor_id, vendor_name, shop_location_id, shop_location_name,
+                contact_name, contact_phone, contact_email, terminal, asset_type,
+                status, estimate_amount, invoice_number, performance_score,
+                preferred, notes, updated_by
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                    $15, $16, $17, $18, $19, $20, $21)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(asset_id)
+        .bind(vendor.maintenance_issue_id)
+        .bind(&vendor.repair_order_id)
+        .bind(vendor.vendor_id)
+        .bind(&vendor.vendor_name)
+        .bind(vendor.shop_location_id)
+        .bind(&vendor.shop_location_name)
+        .bind(&vendor.contact_name)
+        .bind(vendor.contact_phone.as_deref())
+        .bind(vendor.contact_email.as_deref())
+        .bind(vendor.terminal.as_deref())
+        .bind(vendor.asset_type.as_deref())
+        .bind(&vendor.status)
+        .bind(vendor.estimate_amount)
+        .bind(vendor.invoice_number.as_deref())
+        .bind(vendor.performance_score)
+        .bind(vendor.preferred)
+        .bind(vendor.notes.as_deref())
+        .bind(user.email.as_str())
+        .execute(tx.as_mut())
+        .await?;
+    }
+    tx.commit().await?;
+    fetch_asset_vendor_shops(db, company_name, asset_id).await
+}
+
+fn asset_vendor_shop_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: &[AssetVendorShopLinkRecord],
+    after: &[AssetVendorShopLinkRecord],
+    request: &NormalizedAssetVendorShopUpdate,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let asset_id = after
+        .first()
+        .map(|vendor| vendor.asset_id)
+        .or_else(|| Uuid::parse_str(&after_asset.id).ok())
+        .unwrap_or_default();
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.iter().map(asset_vendor_shop_audit_snapshot).collect::<Vec<_>>(),
+            "after": after.iter().map(asset_vendor_shop_audit_snapshot).collect::<Vec<_>>(),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": [
+                "asset_vendor_shop_links",
+                "maintenance_issue_id",
+                "repair_order_id",
+                "vendor_id",
+                "vendor_name",
+                "shop_location_id",
+                "shop_location_name",
+                "contact_name",
+                "contact_phone",
+                "contact_email",
+                "terminal",
+                "asset_type",
+                "status",
+                "estimate_amount",
+                "invoice_number",
+                "performance_score",
+                "preferred"
+            ],
+            "reason": request.reason,
+            "maintenance_issue_routes": after.iter().map(|vendor| format!("/assets/{}/maintenance?issue_id={}", vendor.asset_id, vendor.maintenance_issue_id)).collect::<Vec<_>>(),
+            "repair_order_routes": after.iter().map(|vendor| format!("/assets/{}/maintenance?repair_order_id={}", vendor.asset_id, vendor.repair_order_id)).collect::<Vec<_>>(),
+            "vendor_routes": after.iter().map(|vendor| format!("/vendors/{}", vendor.vendor_id)).collect::<Vec<_>>(),
+            "preferred_vendor_count": after.iter().filter(|vendor| vendor.preferred).count(),
+        }),
+        after.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/vendor-shops")
+    .with_operation("asset_vendor_shop_updated")
+    .with_record(Some("asset"), Some(&asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_vendor_shop_audit_snapshot(vendor: &AssetVendorShopLinkRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": vendor.id,
+        "asset_id": vendor.asset_id,
+        "unit_number": vendor.unit_number,
+        "maintenance_issue_id": vendor.maintenance_issue_id,
+        "maintenance_issue_route": format!("/assets/{}/maintenance?issue_id={}", vendor.asset_id, vendor.maintenance_issue_id),
+        "repair_order_id": vendor.repair_order_id,
+        "repair_order_route": format!("/assets/{}/maintenance?repair_order_id={}", vendor.asset_id, vendor.repair_order_id),
+        "vendor_id": vendor.vendor_id,
+        "vendor_route": format!("/vendors/{}", vendor.vendor_id),
+        "vendor_name": vendor.vendor_name,
+        "shop_location_id": vendor.shop_location_id,
+        "shop_location_route": vendor.shop_location_id.map(|id| format!("/locations/{}", id)),
+        "shop_location_name": vendor.shop_location_name,
+        "contact_name": vendor.contact_name,
+        "contact_phone": vendor.contact_phone,
+        "contact_email_present": vendor.contact_email.is_some(),
+        "terminal": vendor.terminal,
+        "asset_type": vendor.asset_type,
+        "status": vendor.status,
+        "status_label": asset_vendor_shop_status_label(&vendor.status),
+        "estimate_amount": vendor.estimate_amount,
+        "invoice_number": vendor.invoice_number,
+        "performance_score": vendor.performance_score,
+        "preferred": vendor.preferred,
+        "preference_label": asset_vendor_shop_preference_label(vendor.preferred, vendor.terminal.as_deref(), vendor.asset_type.as_deref()),
+        "notes": vendor.notes,
+        "updated_by": vendor.updated_by,
+        "updated_at": vendor.updated_at,
+    })
+}
+
+async fn fetch_asset_warranties(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetWarrantyRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetWarrantyRecord>(
+        r#"
+        select awl.id,
+               awl.asset_id,
+               a.unit_number,
+               awl.maintenance_issue_id,
+               awl.warranty_provider,
+               awl.coverage_type,
+               awl.start_date::text as start_date,
+               awl.expiration_date::text as expiration_date,
+               awl.mileage_limit,
+               awl.hour_limit,
+               awl.claim_number,
+               awl.claim_status,
+               awl.warranty_document_id,
+               awl.eligibility_status,
+               awl.notes,
+               awl.updated_by,
+               awl.updated_at::text as updated_at
+        from asset_warranty_links awl
+        join assets a on a.company_name = awl.company_name and a.id = awl.asset_id
+        where awl.company_name = $1 and awl.asset_id = $2
+        order by awl.expiration_date, awl.warranty_provider
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn replace_asset_warranties(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    update: &NormalizedAssetWarrantyUpdate,
+    user: &AuthUser,
+) -> Result<Vec<AssetWarrantyRecord>, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        delete from asset_warranty_links
+        where company_name = $1 and asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .execute(tx.as_mut())
+    .await?;
+    for warranty in &update.warranties {
+        sqlx::query(
+            r#"
+            insert into asset_warranty_links (
+                id, company_name, asset_id, maintenance_issue_id, warranty_provider,
+                coverage_type, start_date, expiration_date, mileage_limit, hour_limit,
+                claim_number, claim_status, warranty_document_id, eligibility_status,
+                notes, updated_by
+            )
+            values ($1, $2, $3, $4, $5, $6, $7::date, $8::date, $9, $10, $11, $12, $13, $14, $15, $16)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(asset_id)
+        .bind(warranty.maintenance_issue_id)
+        .bind(&warranty.warranty_provider)
+        .bind(&warranty.coverage_type)
+        .bind(&warranty.start_date)
+        .bind(&warranty.expiration_date)
+        .bind(warranty.mileage_limit)
+        .bind(warranty.hour_limit)
+        .bind(warranty.claim_number.as_deref())
+        .bind(&warranty.claim_status)
+        .bind(warranty.warranty_document_id)
+        .bind(&warranty.eligibility_status)
+        .bind(warranty.notes.as_deref())
+        .bind(user.email.as_str())
+        .execute(tx.as_mut())
+        .await?;
+    }
+    tx.commit().await?;
+    fetch_asset_warranties(db, company_name, asset_id).await
+}
+
+fn asset_warranty_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: &[AssetWarrantyRecord],
+    after: &[AssetWarrantyRecord],
+    request: &NormalizedAssetWarrantyUpdate,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let asset_id = after
+        .first()
+        .map(|warranty| warranty.asset_id)
+        .or_else(|| Uuid::parse_str(&after_asset.id).ok())
+        .unwrap_or_default();
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.iter().map(asset_warranty_audit_snapshot).collect::<Vec<_>>(),
+            "after": after.iter().map(asset_warranty_audit_snapshot).collect::<Vec<_>>(),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": [
+                "asset_warranty_links",
+                "maintenance_issue_id",
+                "warranty_provider",
+                "coverage_type",
+                "start_date",
+                "expiration_date",
+                "mileage_limit",
+                "hour_limit",
+                "claim_number",
+                "claim_status",
+                "warranty_document_id",
+                "eligibility_status"
+            ],
+            "reason": request.reason,
+            "maintenance_issue_routes": after.iter().filter_map(|warranty| warranty.maintenance_issue_id.map(|issue_id| format!("/assets/{}/maintenance?issue_id={}", warranty.asset_id, issue_id))).collect::<Vec<_>>(),
+            "warranty_document_routes": after.iter().map(|warranty| format!("/assets/{}/documents", warranty.asset_id)).collect::<Vec<_>>(),
+            "eligible_count": after.iter().filter(|warranty| warranty.eligibility_status == "eligible").count(),
+        }),
+        after.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/warranties")
+    .with_operation("asset_warranty_updated")
+    .with_record(Some("asset"), Some(&asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_warranty_audit_snapshot(warranty: &AssetWarrantyRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": warranty.id,
+        "asset_id": warranty.asset_id,
+        "unit_number": warranty.unit_number,
+        "maintenance_issue_id": warranty.maintenance_issue_id,
+        "maintenance_issue_route": warranty.maintenance_issue_id.map(|issue_id| format!("/assets/{}/maintenance?issue_id={}", warranty.asset_id, issue_id)),
+        "warranty_provider": warranty.warranty_provider,
+        "coverage_type": warranty.coverage_type,
+        "start_date": warranty.start_date,
+        "expiration_date": warranty.expiration_date,
+        "mileage_limit": warranty.mileage_limit,
+        "hour_limit": warranty.hour_limit,
+        "claim_number": warranty.claim_number,
+        "claim_status": warranty.claim_status,
+        "status_label": asset_warranty_status_label(&warranty.claim_status),
+        "warranty_document_id": warranty.warranty_document_id,
+        "warranty_document_route": format!("/assets/{}/documents", warranty.asset_id),
+        "eligibility_status": warranty.eligibility_status,
+        "eligibility_label": asset_warranty_eligibility_label(&warranty.eligibility_status),
+        "notes": warranty.notes,
+        "updated_by": warranty.updated_by,
+        "updated_at": warranty.updated_at,
+    })
+}
+
+async fn fetch_asset_lease_lifecycle(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetLeaseLifecycleRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetLeaseLifecycleRecord>(
+        r#"
+        select allc.id,
+               allc.asset_id,
+               a.unit_number,
+               allc.lease_start::text as lease_start,
+               allc.lease_end::text as lease_end,
+               allc.lessor,
+               allc.return_requirements,
+               allc.mileage_limit,
+               allc.hour_limit,
+               allc.buyout_option,
+               allc.buyout_amount,
+               allc.renewal_state,
+               allc.return_state,
+               allc.renewal_task_id,
+               allc.return_task_id,
+               allc.lifecycle_status,
+               allc.notes,
+               allc.updated_by,
+               allc.updated_at::text as updated_at
+        from asset_lease_lifecycle_states allc
+        join assets a on a.company_name = allc.company_name and a.id = allc.asset_id
+        where allc.company_name = $1 and allc.asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_lease_lifecycle(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    update: &NormalizedAssetLeaseLifecycleUpdate,
+    user: &AuthUser,
+) -> Result<AssetLeaseLifecycleRecord, sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into asset_lease_lifecycle_states (
+            id, company_name, asset_id, lease_start, lease_end, lessor,
+            return_requirements, mileage_limit, hour_limit, buyout_option,
+            buyout_amount, renewal_state, return_state, renewal_task_id,
+            return_task_id, lifecycle_status, notes, updated_by
+        )
+        values ($1, $2, $3, $4::date, $5::date, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+        on conflict (company_name, asset_id) do update set
+            lease_start = excluded.lease_start,
+            lease_end = excluded.lease_end,
+            lessor = excluded.lessor,
+            return_requirements = excluded.return_requirements,
+            mileage_limit = excluded.mileage_limit,
+            hour_limit = excluded.hour_limit,
+            buyout_option = excluded.buyout_option,
+            buyout_amount = excluded.buyout_amount,
+            renewal_state = excluded.renewal_state,
+            return_state = excluded.return_state,
+            renewal_task_id = excluded.renewal_task_id,
+            return_task_id = excluded.return_task_id,
+            lifecycle_status = excluded.lifecycle_status,
+            notes = excluded.notes,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&update.lease_start)
+    .bind(&update.lease_end)
+    .bind(&update.lessor)
+    .bind(&update.return_requirements)
+    .bind(update.mileage_limit)
+    .bind(update.hour_limit)
+    .bind(update.buyout_option)
+    .bind(update.buyout_amount)
+    .bind(&update.renewal_state)
+    .bind(&update.return_state)
+    .bind(update.renewal_task_id.as_deref())
+    .bind(update.return_task_id.as_deref())
+    .bind(&update.lifecycle_status)
+    .bind(update.notes.as_deref())
+    .bind(user.email.as_str())
+    .execute(db)
+    .await?;
+    fetch_asset_lease_lifecycle(db, company_name, asset_id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)
+}
+
+fn asset_lease_lifecycle_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetLeaseLifecycleRecord>,
+    after: &AssetLeaseLifecycleRecord,
+    request: &NormalizedAssetLeaseLifecycleUpdate,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_lease_lifecycle_audit_snapshot),
+            "after": asset_lease_lifecycle_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": [
+                "asset_lease_lifecycle_states",
+                "lease_start",
+                "lease_end",
+                "lessor",
+                "return_requirements",
+                "mileage_limit",
+                "hour_limit",
+                "buyout_option",
+                "buyout_amount",
+                "renewal_state",
+                "return_state",
+                "renewal_task_id",
+                "return_task_id",
+                "lifecycle_status"
+            ],
+            "reason": request.reason,
+            "expiring_lease": asset_lease_lifecycle_is_expiring(&after.lease_end),
+            "renewal_task_route": asset_lease_lifecycle_task_route(after.renewal_task_id.as_deref()),
+            "return_task_route": asset_lease_lifecycle_task_route(after.return_task_id.as_deref()),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/lease-lifecycle")
+    .with_operation("asset_lease_lifecycle_updated")
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_lease_lifecycle_audit_snapshot(lease: &AssetLeaseLifecycleRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": lease.id,
+        "asset_id": lease.asset_id,
+        "unit_number": lease.unit_number,
+        "lease_start": lease.lease_start,
+        "lease_end": lease.lease_end,
+        "lessor": lease.lessor,
+        "return_requirements": lease.return_requirements,
+        "mileage_limit": lease.mileage_limit,
+        "hour_limit": lease.hour_limit,
+        "buyout_option": lease.buyout_option,
+        "buyout_amount": lease.buyout_amount,
+        "renewal_state": lease.renewal_state,
+        "return_state": lease.return_state,
+        "renewal_task_id": lease.renewal_task_id,
+        "renewal_task_route": asset_lease_lifecycle_task_route(lease.renewal_task_id.as_deref()),
+        "return_task_id": lease.return_task_id,
+        "return_task_route": asset_lease_lifecycle_task_route(lease.return_task_id.as_deref()),
+        "lifecycle_status": lease.lifecycle_status,
+        "status_label": asset_lease_lifecycle_status_label(&lease.lifecycle_status),
+        "expiring_lease": asset_lease_lifecycle_is_expiring(&lease.lease_end),
+        "notes": lease.notes,
+        "updated_by": lease.updated_by,
+        "updated_at": lease.updated_at,
+    })
+}
+
+async fn fetch_asset_lease_buyout_return(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetLeaseBuyoutReturnRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetLeaseBuyoutReturnRecord>(
+        r#"
+        select albr.id,
+               albr.asset_id,
+               a.unit_number,
+               albr.workflow_state,
+               albr.buyout_review,
+               albr.return_inspection_completed,
+               albr.return_document_id,
+               albr.decision_document_id,
+               albr.final_mileage,
+               albr.damage_review,
+               albr.approval_state,
+               albr.approved_by,
+               albr.approved_at::text as approved_at,
+               albr.dispatch_blocked,
+               albr.notes,
+               albr.updated_by,
+               albr.updated_at::text as updated_at
+        from asset_lease_buyout_return_workflows albr
+        join assets a on a.company_name = albr.company_name and a.id = albr.asset_id
+        where albr.company_name = $1 and albr.asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_lease_buyout_return(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    update: &NormalizedAssetLeaseBuyoutReturnUpdate,
+    user: &AuthUser,
+) -> Result<AssetLeaseBuyoutReturnRecord, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        insert into asset_lease_buyout_return_workflows (
+            id, company_name, asset_id, workflow_state, buyout_review,
+            return_inspection_completed, return_document_id, decision_document_id,
+            final_mileage, damage_review, approval_state, approved_by,
+            approved_at, dispatch_blocked, notes, updated_by
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::timestamptz, $14, $15, $16)
+        on conflict (company_name, asset_id) do update set
+            workflow_state = excluded.workflow_state,
+            buyout_review = excluded.buyout_review,
+            return_inspection_completed = excluded.return_inspection_completed,
+            return_document_id = excluded.return_document_id,
+            decision_document_id = excluded.decision_document_id,
+            final_mileage = excluded.final_mileage,
+            damage_review = excluded.damage_review,
+            approval_state = excluded.approval_state,
+            approved_by = excluded.approved_by,
+            approved_at = excluded.approved_at,
+            dispatch_blocked = excluded.dispatch_blocked,
+            notes = excluded.notes,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&update.workflow_state)
+    .bind(update.buyout_review)
+    .bind(update.return_inspection_completed)
+    .bind(update.return_document_id)
+    .bind(update.decision_document_id)
+    .bind(update.final_mileage)
+    .bind(&update.damage_review)
+    .bind(&update.approval_state)
+    .bind(update.approved_by.as_deref())
+    .bind(update.approved_at.as_deref())
+    .bind(update.dispatch_blocked)
+    .bind(update.notes.as_deref())
+    .bind(user.email.as_str())
+    .execute(&mut *tx)
+    .await?;
+
+    if asset_lease_buyout_return_requires_dispatch_block(&update.workflow_state) {
+        sqlx::query(
+            r#"
+            update assets
+            set dispatch_blocked = true,
+                dispatch_hold = true,
+                available_now = false,
+                status = case when status = 'retired' then status else 'out_of_service' end,
+                updated_at = now()
+            where company_name = $1 and id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(asset_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    fetch_asset_lease_buyout_return(db, company_name, asset_id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)
+}
+
+fn asset_lease_buyout_return_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetLeaseBuyoutReturnRecord>,
+    after: &AssetLeaseBuyoutReturnRecord,
+    request: &NormalizedAssetLeaseBuyoutReturnUpdate,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_lease_buyout_return_audit_snapshot),
+            "after": asset_lease_buyout_return_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": [
+                "asset_lease_buyout_return_workflows",
+                "workflow_state",
+                "buyout_review",
+                "return_inspection_completed",
+                "return_document_id",
+                "decision_document_id",
+                "final_mileage",
+                "damage_review",
+                "approval_state",
+                "approved_by",
+                "approved_at",
+                "dispatch_blocked"
+            ],
+            "reason": request.reason,
+            "return_document_route": asset_lease_buyout_return_document_route(after.asset_id),
+            "decision_document_route": asset_lease_buyout_return_document_route(after.asset_id),
+            "dispatch_blocked": after.dispatch_blocked,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/lease-buyout-return")
+    .with_operation("asset_lease_buyout_return_updated")
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_lease_buyout_return_audit_snapshot(
+    workflow: &AssetLeaseBuyoutReturnRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": workflow.id,
+        "asset_id": workflow.asset_id,
+        "unit_number": workflow.unit_number,
+        "workflow_state": workflow.workflow_state,
+        "status_label": asset_lease_buyout_return_status_label(&workflow.workflow_state),
+        "buyout_review": workflow.buyout_review,
+        "return_inspection_completed": workflow.return_inspection_completed,
+        "return_document_id": workflow.return_document_id,
+        "return_document_route": asset_lease_buyout_return_document_route(workflow.asset_id),
+        "decision_document_id": workflow.decision_document_id,
+        "decision_document_route": asset_lease_buyout_return_document_route(workflow.asset_id),
+        "final_mileage": workflow.final_mileage,
+        "damage_review": workflow.damage_review,
+        "approval_state": workflow.approval_state,
+        "approved_by": workflow.approved_by,
+        "approved_at": workflow.approved_at,
+        "dispatch_blocked": workflow.dispatch_blocked,
+        "notes": workflow.notes,
+        "updated_by": workflow.updated_by,
+        "updated_at": workflow.updated_at,
+    })
+}
+
 async fn get_asset_tire_components(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -12841,6 +14357,844 @@ async fn update_asset_brake_components(
             .into_iter()
             .map(asset_brake_component_view)
             .collect(),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_parts_inventory(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/parts-inventory
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_parts_inventory(db, company_name, id).await {
+        Ok(parts) => {
+            let views = parts
+                .into_iter()
+                .map(asset_parts_inventory_link_view)
+                .collect::<Vec<_>>();
+            let blocker_count = views.iter().filter(|part| part.parts_blocker).count();
+            Json(AssetPartsInventoryResponse {
+                asset_id: id,
+                unit_number: asset.unit_number,
+                parts: views,
+                blocker_count,
+            })
+            .into_response()
+        }
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_parts_inventory_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_parts_inventory(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetPartsInventoryUpdateRequest>,
+) -> Response {
+    // PUT /api/assets/:id/parts-inventory
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_parts_inventory(db, company_name, id).await {
+        Ok(parts) => parts,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_parts_inventory_query_failed",
+            )
+        }
+    };
+    let normalized = match validate_asset_parts_inventory_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let updated =
+        match replace_asset_parts_inventory(db, company_name, id, &normalized, &user).await {
+            Ok(parts) => parts,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_parts_inventory_update_failed",
+                )
+            }
+        };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_parts_inventory_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            &before,
+            &updated,
+            &normalized,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_parts_inventory_audit_failed",
+        );
+    }
+    let views = updated
+        .into_iter()
+        .map(asset_parts_inventory_link_view)
+        .collect::<Vec<_>>();
+    let blocker_count = views.iter().filter(|part| part.parts_blocker).count();
+    Json(AssetPartsInventoryMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        parts: views,
+        blocker_count,
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_vendor_shops(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/vendor-shops
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_vendor_shops(db, company_name, id).await {
+        Ok(vendors) => {
+            let views = vendors
+                .into_iter()
+                .map(asset_vendor_shop_link_view)
+                .collect::<Vec<_>>();
+            let preferred_count = views.iter().filter(|vendor| vendor.preferred).count();
+            Json(AssetVendorShopResponse {
+                asset_id: id,
+                unit_number: asset.unit_number,
+                vendors: views,
+                preferred_count,
+            })
+            .into_response()
+        }
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_vendor_shop_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_vendor_shops(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetVendorShopUpdateRequest>,
+) -> Response {
+    // PUT /api/assets/:id/vendor-shops
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_vendor_shops(db, company_name, id).await {
+        Ok(vendors) => vendors,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_vendor_shop_query_failed",
+            )
+        }
+    };
+    let normalized = match validate_asset_vendor_shop_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let updated = match replace_asset_vendor_shops(db, company_name, id, &normalized, &user).await {
+        Ok(vendors) => vendors,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_vendor_shop_update_failed",
+            )
+        }
+    };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_vendor_shop_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            &before,
+            &updated,
+            &normalized,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_vendor_shop_audit_failed",
+        );
+    }
+    let views = updated
+        .into_iter()
+        .map(asset_vendor_shop_link_view)
+        .collect::<Vec<_>>();
+    let preferred_count = views.iter().filter(|vendor| vendor.preferred).count();
+    Json(AssetVendorShopMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        vendors: views,
+        preferred_count,
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_warranties(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/warranties
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_warranties(db, company_name, id).await {
+        Ok(warranties) => {
+            let views = warranties
+                .into_iter()
+                .map(asset_warranty_view)
+                .collect::<Vec<_>>();
+            let eligible_count = views
+                .iter()
+                .filter(|warranty| warranty.eligibility_status == "eligible")
+                .count();
+            Json(AssetWarrantyResponse {
+                asset_id: id,
+                unit_number: asset.unit_number,
+                warranties: views,
+                eligible_count,
+            })
+            .into_response()
+        }
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_warranty_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_warranties(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetWarrantyUpdateRequest>,
+) -> Response {
+    // PUT /api/assets/:id/warranties
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_warranties(db, company_name, id).await {
+        Ok(warranties) => warranties,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_warranty_query_failed",
+            )
+        }
+    };
+    let normalized = match validate_asset_warranty_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let updated = match replace_asset_warranties(db, company_name, id, &normalized, &user).await {
+        Ok(warranties) => warranties,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_warranty_update_failed",
+            )
+        }
+    };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_warranty_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            &before,
+            &updated,
+            &normalized,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_warranty_audit_failed",
+        );
+    }
+    let views = updated
+        .into_iter()
+        .map(asset_warranty_view)
+        .collect::<Vec<_>>();
+    let eligible_count = views
+        .iter()
+        .filter(|warranty| warranty.eligibility_status == "eligible")
+        .count();
+    Json(AssetWarrantyMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        warranties: views,
+        eligible_count,
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_lease_lifecycle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/lease-lifecycle
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_lease_lifecycle(db, company_name, id).await {
+        Ok(lease) => {
+            let lease_lifecycle = lease.map(asset_lease_lifecycle_view);
+            let expiring_lease = lease_lifecycle
+                .as_ref()
+                .map(|lease| lease.expiring_lease)
+                .unwrap_or(false);
+            Json(AssetLeaseLifecycleResponse {
+                asset_id: id,
+                unit_number: asset.unit_number,
+                lease_lifecycle,
+                expiring_lease,
+            })
+            .into_response()
+        }
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_lease_lifecycle_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_lease_lifecycle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetLeaseLifecycleUpdateRequest>,
+) -> Response {
+    // PUT /api/assets/:id/lease-lifecycle
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_lease_lifecycle(db, company_name, id).await {
+        Ok(lease) => lease,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lease_lifecycle_query_failed",
+            )
+        }
+    };
+    let normalized = match validate_asset_lease_lifecycle_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let updated = match upsert_asset_lease_lifecycle(db, company_name, id, &normalized, &user).await
+    {
+        Ok(lease) => lease,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lease_lifecycle_update_failed",
+            )
+        }
+    };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_lease_lifecycle_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &updated,
+            &normalized,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_lease_lifecycle_audit_failed",
+        );
+    }
+    let lease_lifecycle = asset_lease_lifecycle_view(updated);
+    let expiring_lease = lease_lifecycle.expiring_lease;
+    Json(AssetLeaseLifecycleMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        lease_lifecycle,
+        expiring_lease,
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_lease_buyout_return(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/lease-buyout-return
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_lease_buyout_return(db, company_name, id).await {
+        Ok(workflow) => {
+            let lease_buyout_return = workflow.map(asset_lease_buyout_return_view);
+            let dispatch_blocked = lease_buyout_return
+                .as_ref()
+                .map(|workflow| workflow.dispatch_blocked)
+                .unwrap_or(false);
+            Json(AssetLeaseBuyoutReturnResponse {
+                asset_id: id,
+                unit_number: asset.unit_number,
+                lease_buyout_return,
+                dispatch_blocked,
+            })
+            .into_response()
+        }
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_lease_buyout_return_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_lease_buyout_return(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetLeaseBuyoutReturnUpdateRequest>,
+) -> Response {
+    // PUT /api/assets/:id/lease-buyout-return
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_lease_buyout_return(db, company_name, id).await {
+        Ok(workflow) => workflow,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lease_buyout_return_query_failed",
+            )
+        }
+    };
+    let normalized = match validate_asset_lease_buyout_return_update_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let updated =
+        match upsert_asset_lease_buyout_return(db, company_name, id, &normalized, &user).await {
+            Ok(workflow) => workflow,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_lease_buyout_return_update_failed",
+                )
+            }
+        };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_lease_buyout_return_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &updated,
+            &normalized,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_lease_buyout_return_audit_failed",
+        );
+    }
+    let lease_buyout_return = asset_lease_buyout_return_view(updated);
+    let dispatch_blocked = lease_buyout_return.dispatch_blocked;
+    Json(AssetLeaseBuyoutReturnMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        lease_buyout_return,
+        dispatch_blocked,
         asset: after_asset,
     })
     .into_response()
@@ -17171,6 +19525,835 @@ fn asset_brake_component_status_label(status: &str) -> String {
     }
 }
 
+fn asset_parts_inventory_link_view(
+    record: AssetPartsInventoryLinkRecord,
+) -> AssetPartsInventoryLinkView {
+    let parts_blocker =
+        asset_parts_inventory_has_blocker(&record.status, record.unavailable_quantity);
+    AssetPartsInventoryLinkView {
+        maintenance_issue_route: format!(
+            "/assets/{}/maintenance?issue_id={}",
+            record.asset_id, record.maintenance_issue_id
+        ),
+        repair_order_route: format!(
+            "/assets/{}/maintenance?repair_order_id={}",
+            record.asset_id, record.repair_order_id
+        ),
+        inventory_part_route: format!("/inventory/parts/{}", record.inventory_part_id),
+        status_label: asset_parts_inventory_status_label(&record.status),
+        parts_blocker,
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        maintenance_issue_id: record.maintenance_issue_id,
+        repair_order_id: record.repair_order_id,
+        inventory_part_id: record.inventory_part_id,
+        part_number: record.part_number,
+        part_description: record.part_description,
+        requested_quantity: record.requested_quantity,
+        allocated_quantity: record.allocated_quantity,
+        used_quantity: record.used_quantity,
+        returned_quantity: record.returned_quantity,
+        unavailable_quantity: record.unavailable_quantity,
+        status: record.status,
+        notes: record.notes,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_parts_inventory_update_request(
+    request: &AssetPartsInventoryUpdateRequest,
+) -> Result<NormalizedAssetPartsInventoryUpdate, &'static str> {
+    if request.parts.is_empty() {
+        return Err("asset_parts_inventory_required");
+    }
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_parts_inventory_reason_required")?;
+    let mut parts = Vec::with_capacity(request.parts.len());
+    for part in &request.parts {
+        let maintenance_issue_id = normalize_asset_text(part.maintenance_issue_id.as_deref())
+            .ok_or("asset_parts_inventory_maintenance_issue_required")
+            .and_then(|value| {
+                Uuid::parse_str(&value)
+                    .map_err(|_| "asset_parts_inventory_maintenance_issue_invalid")
+            })?;
+        let repair_order_id = normalize_asset_text(part.repair_order_id.as_deref())
+            .ok_or("asset_parts_inventory_repair_order_required")?
+            .chars()
+            .take(80)
+            .collect::<String>();
+        let inventory_part_id = normalize_asset_text(part.inventory_part_id.as_deref())
+            .ok_or("asset_parts_inventory_part_required")
+            .and_then(|value| {
+                Uuid::parse_str(&value).map_err(|_| "asset_parts_inventory_part_invalid")
+            })?;
+        let part_number = normalize_asset_text(part.part_number.as_deref())
+            .ok_or("asset_parts_inventory_part_number_required")?
+            .chars()
+            .take(80)
+            .collect::<String>();
+        let part_description = normalize_asset_text(part.part_description.as_deref())
+            .ok_or("asset_parts_inventory_part_description_required")?
+            .chars()
+            .take(160)
+            .collect::<String>();
+        let requested_quantity = asset_parts_inventory_quantity(part.requested_quantity)?;
+        let allocated_quantity = asset_parts_inventory_quantity(part.allocated_quantity)?;
+        let used_quantity = asset_parts_inventory_quantity(part.used_quantity)?;
+        let returned_quantity = asset_parts_inventory_quantity(part.returned_quantity)?;
+        let unavailable_quantity = asset_parts_inventory_quantity(part.unavailable_quantity)?;
+        let status = normalize_asset_parts_inventory_status(part.status.as_deref())?;
+        if used_quantity > allocated_quantity {
+            return Err("asset_parts_inventory_used_exceeds_allocated");
+        }
+        if returned_quantity > used_quantity {
+            return Err("asset_parts_inventory_returned_exceeds_used");
+        }
+        if allocated_quantity + unavailable_quantity > requested_quantity {
+            return Err("asset_parts_inventory_allocation_exceeds_requested");
+        }
+        parts.push(NormalizedAssetPartsInventoryLink {
+            maintenance_issue_id,
+            repair_order_id,
+            inventory_part_id,
+            part_number,
+            part_description,
+            requested_quantity,
+            allocated_quantity,
+            used_quantity,
+            returned_quantity,
+            unavailable_quantity,
+            status,
+            notes: normalize_asset_text(part.notes.as_deref())
+                .map(|value| value.chars().take(500).collect()),
+        });
+    }
+    Ok(NormalizedAssetPartsInventoryUpdate { parts, reason })
+}
+
+fn asset_parts_inventory_quantity(value: Option<i32>) -> Result<i32, &'static str> {
+    let value = value.unwrap_or_default();
+    if value < 0 {
+        Err("asset_parts_inventory_quantity_invalid")
+    } else {
+        Ok(value)
+    }
+}
+
+fn normalize_asset_parts_inventory_status(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "requested".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "requested" | "allocated" | "used" | "returned" | "unavailable" | "cancelled" => Ok(token),
+        _ => Err("asset_parts_inventory_status_invalid"),
+    }
+}
+
+fn asset_parts_inventory_has_blocker(status: &str, unavailable_quantity: i32) -> bool {
+    status == "unavailable" || unavailable_quantity > 0
+}
+
+fn asset_parts_inventory_status_label(status: &str) -> String {
+    match status {
+        "requested" => "Requested".to_string(),
+        "allocated" => "Allocated".to_string(),
+        "used" => "Used".to_string(),
+        "returned" => "Returned".to_string(),
+        "unavailable" => "Parts blocker".to_string(),
+        "cancelled" => "Cancelled".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_vendor_shop_link_view(record: AssetVendorShopLinkRecord) -> AssetVendorShopLinkView {
+    AssetVendorShopLinkView {
+        maintenance_issue_route: format!(
+            "/assets/{}/maintenance?issue_id={}",
+            record.asset_id, record.maintenance_issue_id
+        ),
+        repair_order_route: format!(
+            "/assets/{}/maintenance?repair_order_id={}",
+            record.asset_id, record.repair_order_id
+        ),
+        vendor_route: format!("/vendors/{}", record.vendor_id),
+        shop_location_route: record
+            .shop_location_id
+            .map(|id| format!("/locations/{}", id)),
+        status_label: asset_vendor_shop_status_label(&record.status),
+        preference_label: asset_vendor_shop_preference_label(
+            record.preferred,
+            record.terminal.as_deref(),
+            record.asset_type.as_deref(),
+        ),
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        maintenance_issue_id: record.maintenance_issue_id,
+        repair_order_id: record.repair_order_id,
+        vendor_id: record.vendor_id,
+        vendor_name: record.vendor_name,
+        shop_location_id: record.shop_location_id,
+        shop_location_name: record.shop_location_name,
+        contact_name: record.contact_name,
+        contact_phone: record.contact_phone,
+        contact_email: record.contact_email,
+        terminal: record.terminal,
+        asset_type: record.asset_type,
+        status: record.status,
+        estimate_amount: record.estimate_amount,
+        invoice_number: record.invoice_number,
+        performance_score: record.performance_score,
+        preferred: record.preferred,
+        notes: record.notes,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_vendor_shop_update_request(
+    request: &AssetVendorShopUpdateRequest,
+) -> Result<NormalizedAssetVendorShopUpdate, &'static str> {
+    if request.vendors.is_empty() {
+        return Err("asset_vendor_shop_required");
+    }
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_vendor_shop_reason_required")?;
+    let mut seen = std::collections::HashSet::new();
+    let mut vendors = Vec::with_capacity(request.vendors.len());
+    for vendor in &request.vendors {
+        let maintenance_issue_id = normalize_asset_text(vendor.maintenance_issue_id.as_deref())
+            .ok_or("asset_vendor_shop_maintenance_issue_required")
+            .and_then(|value| {
+                Uuid::parse_str(&value).map_err(|_| "asset_vendor_shop_maintenance_issue_invalid")
+            })?;
+        let repair_order_id = normalize_asset_text(vendor.repair_order_id.as_deref())
+            .ok_or("asset_vendor_shop_repair_order_required")?
+            .chars()
+            .take(80)
+            .collect::<String>();
+        let vendor_id = normalize_asset_text(vendor.vendor_id.as_deref())
+            .ok_or("asset_vendor_shop_vendor_required")
+            .and_then(|value| {
+                Uuid::parse_str(&value).map_err(|_| "asset_vendor_shop_vendor_invalid")
+            })?;
+        if !seen.insert((
+            maintenance_issue_id,
+            repair_order_id.to_ascii_lowercase(),
+            vendor_id,
+        )) {
+            return Err("asset_vendor_shop_duplicate");
+        }
+        let vendor_name = normalize_asset_text(vendor.vendor_name.as_deref())
+            .ok_or("asset_vendor_shop_vendor_name_required")?
+            .chars()
+            .take(160)
+            .collect::<String>();
+        let shop_location_id = match normalize_asset_text(vendor.shop_location_id.as_deref()) {
+            Some(value) => {
+                Some(Uuid::parse_str(&value).map_err(|_| "asset_vendor_shop_location_invalid")?)
+            }
+            None => None,
+        };
+        let shop_location_name = normalize_asset_text(vendor.shop_location_name.as_deref())
+            .ok_or("asset_vendor_shop_location_required")?
+            .chars()
+            .take(160)
+            .collect::<String>();
+        let contact_name = normalize_asset_text(vendor.contact_name.as_deref())
+            .ok_or("asset_vendor_shop_contact_required")?
+            .chars()
+            .take(120)
+            .collect::<String>();
+        let contact_phone = normalize_asset_text(vendor.contact_phone.as_deref())
+            .map(|value| value.chars().take(40).collect());
+        let contact_email = normalize_asset_text(vendor.contact_email.as_deref())
+            .map(|value| value.chars().take(160).collect());
+        let terminal = normalize_asset_text(vendor.terminal.as_deref())
+            .map(|value| value.chars().take(80).collect());
+        let asset_type = normalize_asset_text(vendor.asset_type.as_deref())
+            .map(|value| value.chars().take(60).collect());
+        let status = normalize_asset_vendor_shop_status(vendor.status.as_deref())?;
+        let estimate_amount = vendor.estimate_amount;
+        if estimate_amount
+            .map(|amount| !(0.0..=10_000_000.0).contains(&amount))
+            .unwrap_or(false)
+        {
+            return Err("asset_vendor_shop_estimate_invalid");
+        }
+        let invoice_number = normalize_asset_text(vendor.invoice_number.as_deref())
+            .map(|value| value.chars().take(80).collect());
+        let performance_score = vendor.performance_score.unwrap_or(0.0);
+        if !(0.0..=100.0).contains(&performance_score) {
+            return Err("asset_vendor_shop_performance_invalid");
+        }
+        let preferred = vendor.preferred.unwrap_or(false);
+        if preferred && terminal.is_none() && asset_type.is_none() {
+            return Err("asset_vendor_shop_preference_scope_required");
+        }
+        vendors.push(NormalizedAssetVendorShopLink {
+            maintenance_issue_id,
+            repair_order_id,
+            vendor_id,
+            vendor_name,
+            shop_location_id,
+            shop_location_name,
+            contact_name,
+            contact_phone,
+            contact_email,
+            terminal,
+            asset_type,
+            status,
+            estimate_amount,
+            invoice_number,
+            performance_score,
+            preferred,
+            notes: normalize_asset_text(vendor.notes.as_deref())
+                .map(|value| value.chars().take(500).collect()),
+        });
+    }
+    Ok(NormalizedAssetVendorShopUpdate { vendors, reason })
+}
+
+fn normalize_asset_vendor_shop_status(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "active".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "preferred" | "active" | "estimating" | "assigned" | "invoiced" | "inactive"
+        | "blocked" => Ok(token),
+        _ => Err("asset_vendor_shop_status_invalid"),
+    }
+}
+
+fn asset_vendor_shop_status_label(status: &str) -> String {
+    match status {
+        "preferred" => "Preferred vendor".to_string(),
+        "active" => "Active".to_string(),
+        "estimating" => "Estimating".to_string(),
+        "assigned" => "Assigned".to_string(),
+        "invoiced" => "Invoiced".to_string(),
+        "inactive" => "Inactive".to_string(),
+        "blocked" => "Blocked".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_vendor_shop_preference_label(
+    preferred: bool,
+    terminal: Option<&str>,
+    asset_type: Option<&str>,
+) -> String {
+    if !preferred {
+        return "Standard vendor".to_string();
+    }
+    match (terminal, asset_type) {
+        (Some(terminal), Some(asset_type)) => {
+            format!("Preferred vendor for {terminal} {asset_type}")
+        }
+        (Some(terminal), None) => format!("Preferred vendor for {terminal}"),
+        (None, Some(asset_type)) => format!("Preferred vendor for {asset_type}"),
+        (None, None) => "Preferred vendor".to_string(),
+    }
+}
+
+fn asset_warranty_view(record: AssetWarrantyRecord) -> AssetWarrantyView {
+    AssetWarrantyView {
+        maintenance_issue_route: record.maintenance_issue_id.map(|issue_id| {
+            format!(
+                "/assets/{}/maintenance?issue_id={}",
+                record.asset_id, issue_id
+            )
+        }),
+        status_label: asset_warranty_status_label(&record.claim_status),
+        warranty_document_route: format!("/assets/{}/documents", record.asset_id),
+        eligibility_label: asset_warranty_eligibility_label(&record.eligibility_status),
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        maintenance_issue_id: record.maintenance_issue_id,
+        warranty_provider: record.warranty_provider,
+        coverage_type: record.coverage_type,
+        start_date: record.start_date,
+        expiration_date: record.expiration_date,
+        mileage_limit: record.mileage_limit,
+        hour_limit: record.hour_limit,
+        claim_number: record.claim_number,
+        claim_status: record.claim_status,
+        warranty_document_id: record.warranty_document_id,
+        eligibility_status: record.eligibility_status,
+        notes: record.notes,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_warranty_update_request(
+    request: &AssetWarrantyUpdateRequest,
+) -> Result<NormalizedAssetWarrantyUpdate, &'static str> {
+    if request.warranties.is_empty() {
+        return Err("asset_warranty_required");
+    }
+    let reason =
+        normalize_asset_text(request.reason.as_deref()).ok_or("asset_warranty_reason_required")?;
+    let mut seen = std::collections::HashSet::new();
+    let mut warranties = Vec::with_capacity(request.warranties.len());
+    for warranty in &request.warranties {
+        let maintenance_issue_id =
+            match normalize_asset_text(warranty.maintenance_issue_id.as_deref()) {
+                Some(value) => Some(
+                    Uuid::parse_str(&value)
+                        .map_err(|_| "asset_warranty_maintenance_issue_invalid")?,
+                ),
+                None => None,
+            };
+        let warranty_provider = normalize_asset_text(warranty.warranty_provider.as_deref())
+            .ok_or("asset_warranty_provider_required")?
+            .chars()
+            .take(160)
+            .collect::<String>();
+        let coverage_type = normalize_asset_text(warranty.coverage_type.as_deref())
+            .ok_or("asset_warranty_coverage_type_required")?
+            .chars()
+            .take(120)
+            .collect::<String>();
+        let start_date = normalize_asset_text(warranty.start_date.as_deref())
+            .ok_or("asset_warranty_start_date_required")?;
+        let start = NaiveDate::parse_from_str(&start_date, "%Y-%m-%d")
+            .map_err(|_| "asset_warranty_start_date_invalid")?;
+        let expiration_date = normalize_asset_text(warranty.expiration_date.as_deref())
+            .ok_or("asset_warranty_expiration_date_required")?;
+        let expiration = NaiveDate::parse_from_str(&expiration_date, "%Y-%m-%d")
+            .map_err(|_| "asset_warranty_expiration_date_invalid")?;
+        if expiration < start {
+            return Err("asset_warranty_expiration_before_start");
+        }
+        if warranty
+            .mileage_limit
+            .map(|value| value < 0)
+            .unwrap_or(false)
+        {
+            return Err("asset_warranty_mileage_limit_invalid");
+        }
+        if warranty.hour_limit.map(|value| value < 0).unwrap_or(false) {
+            return Err("asset_warranty_hour_limit_invalid");
+        }
+        let claim_number = normalize_asset_text(warranty.claim_number.as_deref())
+            .map(|value| value.chars().take(80).collect());
+        let claim_status = normalize_asset_warranty_claim_status(warranty.claim_status.as_deref())?;
+        let warranty_document_id = normalize_asset_text(warranty.warranty_document_id.as_deref())
+            .ok_or("asset_warranty_document_required")
+            .and_then(|value| {
+                Uuid::parse_str(&value).map_err(|_| "asset_warranty_document_invalid")
+            })?;
+        let eligibility_status =
+            normalize_asset_warranty_eligibility(warranty.eligibility_status.as_deref())?;
+        if eligibility_status == "eligible" && maintenance_issue_id.is_none() {
+            return Err("asset_warranty_maintenance_issue_required");
+        }
+        if !seen.insert((
+            warranty_provider.to_ascii_lowercase(),
+            coverage_type.to_ascii_lowercase(),
+            warranty_document_id,
+        )) {
+            return Err("asset_warranty_duplicate");
+        }
+        warranties.push(NormalizedAssetWarranty {
+            maintenance_issue_id,
+            warranty_provider,
+            coverage_type,
+            start_date,
+            expiration_date,
+            mileage_limit: warranty.mileage_limit,
+            hour_limit: warranty.hour_limit,
+            claim_number,
+            claim_status,
+            warranty_document_id,
+            eligibility_status,
+            notes: normalize_asset_text(warranty.notes.as_deref())
+                .map(|value| value.chars().take(500).collect()),
+        });
+    }
+    Ok(NormalizedAssetWarrantyUpdate { warranties, reason })
+}
+
+fn normalize_asset_warranty_claim_status(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "not_filed".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "not_filed" | "draft" | "submitted" | "approved" | "denied" | "paid" | "closed" => {
+            Ok(token)
+        }
+        _ => Err("asset_warranty_claim_status_invalid"),
+    }
+}
+
+fn normalize_asset_warranty_eligibility(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "unknown".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "eligible" | "review_required" | "expired" | "limit_exceeded" | "not_covered"
+        | "unknown" => Ok(token),
+        _ => Err("asset_warranty_eligibility_invalid"),
+    }
+}
+
+fn asset_warranty_status_label(status: &str) -> String {
+    match status {
+        "not_filed" => "Not filed".to_string(),
+        "draft" => "Draft".to_string(),
+        "submitted" => "Submitted".to_string(),
+        "approved" => "Approved".to_string(),
+        "denied" => "Denied".to_string(),
+        "paid" => "Paid".to_string(),
+        "closed" => "Closed".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_warranty_eligibility_label(status: &str) -> String {
+    match status {
+        "eligible" => "Warranty eligibility".to_string(),
+        "review_required" => "Review required".to_string(),
+        "expired" => "Expired".to_string(),
+        "limit_exceeded" => "Limit exceeded".to_string(),
+        "not_covered" => "Not covered".to_string(),
+        "unknown" => "Unknown".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_lease_lifecycle_view(record: AssetLeaseLifecycleRecord) -> AssetLeaseLifecycleView {
+    AssetLeaseLifecycleView {
+        renewal_task_route: asset_lease_lifecycle_task_route(record.renewal_task_id.as_deref()),
+        return_task_route: asset_lease_lifecycle_task_route(record.return_task_id.as_deref()),
+        status_label: asset_lease_lifecycle_status_label(&record.lifecycle_status),
+        expiring_lease: asset_lease_lifecycle_is_expiring(&record.lease_end),
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        lease_start: record.lease_start,
+        lease_end: record.lease_end,
+        lessor: record.lessor,
+        return_requirements: record.return_requirements,
+        mileage_limit: record.mileage_limit,
+        hour_limit: record.hour_limit,
+        buyout_option: record.buyout_option,
+        buyout_amount: record.buyout_amount,
+        renewal_state: record.renewal_state,
+        return_state: record.return_state,
+        renewal_task_id: record.renewal_task_id,
+        return_task_id: record.return_task_id,
+        lifecycle_status: record.lifecycle_status,
+        notes: record.notes,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_lease_lifecycle_update_request(
+    request: &AssetLeaseLifecycleUpdateRequest,
+) -> Result<NormalizedAssetLeaseLifecycleUpdate, &'static str> {
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_lease_lifecycle_reason_required")?;
+    let lease_start = normalize_asset_text(request.lease_start.as_deref())
+        .ok_or("asset_lease_lifecycle_start_required")?;
+    let start_date = NaiveDate::parse_from_str(&lease_start, "%Y-%m-%d")
+        .map_err(|_| "asset_lease_lifecycle_start_invalid")?;
+    let lease_end = normalize_asset_text(request.lease_end.as_deref())
+        .ok_or("asset_lease_lifecycle_end_required")?;
+    let end_date = NaiveDate::parse_from_str(&lease_end, "%Y-%m-%d")
+        .map_err(|_| "asset_lease_lifecycle_end_invalid")?;
+    if end_date < start_date {
+        return Err("asset_lease_lifecycle_end_before_start");
+    }
+    let lessor = normalize_asset_text(request.lessor.as_deref())
+        .ok_or("asset_lease_lifecycle_lessor_required")?
+        .chars()
+        .take(160)
+        .collect::<String>();
+    let return_requirements = normalize_asset_text(request.return_requirements.as_deref())
+        .ok_or("asset_lease_lifecycle_return_requirements_required")?
+        .chars()
+        .take(500)
+        .collect::<String>();
+    if request
+        .mileage_limit
+        .map(|value| value < 0)
+        .unwrap_or(false)
+    {
+        return Err("asset_lease_lifecycle_mileage_limit_invalid");
+    }
+    if request.hour_limit.map(|value| value < 0).unwrap_or(false) {
+        return Err("asset_lease_lifecycle_hour_limit_invalid");
+    }
+    let buyout_option = request.buyout_option.unwrap_or(false);
+    if request
+        .buyout_amount
+        .map(|amount| amount < 0.0 || !amount.is_finite())
+        .unwrap_or(false)
+    {
+        return Err("asset_lease_lifecycle_buyout_amount_invalid");
+    }
+    let renewal_state = normalize_asset_lease_renewal_state(request.renewal_state.as_deref())?;
+    let return_state = normalize_asset_lease_return_state(request.return_state.as_deref())?;
+    let renewal_task_id = normalize_asset_text(request.renewal_task_id.as_deref())
+        .map(|value| value.chars().take(80).collect::<String>());
+    let return_task_id = normalize_asset_text(request.return_task_id.as_deref())
+        .map(|value| value.chars().take(80).collect::<String>());
+    if matches!(renewal_state.as_str(), "review" | "renewing") && renewal_task_id.is_none() {
+        return Err("asset_lease_lifecycle_renewal_task_required");
+    }
+    if matches!(return_state.as_str(), "scheduled" | "in_progress") && return_task_id.is_none() {
+        return Err("asset_lease_lifecycle_return_task_required");
+    }
+    let lifecycle_status = asset_lease_lifecycle_status(&end_date, &renewal_state, &return_state);
+    Ok(NormalizedAssetLeaseLifecycleUpdate {
+        lease_start,
+        lease_end,
+        lessor,
+        return_requirements,
+        mileage_limit: request.mileage_limit,
+        hour_limit: request.hour_limit,
+        buyout_option,
+        buyout_amount: request.buyout_amount,
+        renewal_state,
+        return_state,
+        renewal_task_id,
+        return_task_id,
+        lifecycle_status,
+        notes: normalize_asset_text(request.notes.as_deref())
+            .map(|value| value.chars().take(500).collect()),
+        reason,
+    })
+}
+
+fn normalize_asset_lease_renewal_state(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "not_started".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "not_started" | "review" | "renewing" | "renewed" | "declined" => Ok(token),
+        _ => Err("asset_lease_lifecycle_renewal_state_invalid"),
+    }
+}
+
+fn normalize_asset_lease_return_state(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "not_started".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "not_started" | "scheduled" | "in_progress" | "returned" | "cancelled" => Ok(token),
+        _ => Err("asset_lease_lifecycle_return_state_invalid"),
+    }
+}
+
+fn asset_lease_lifecycle_status(
+    lease_end: &NaiveDate,
+    renewal_state: &str,
+    return_state: &str,
+) -> String {
+    let today = Utc::now().date_naive();
+    if return_state == "returned" {
+        "returned".to_string()
+    } else if renewal_state == "renewed" {
+        "renewed".to_string()
+    } else if *lease_end < today {
+        "expired".to_string()
+    } else if *lease_end <= today + Duration::days(60) {
+        "expiring".to_string()
+    } else {
+        "active".to_string()
+    }
+}
+
+fn asset_lease_lifecycle_is_expiring(lease_end: &str) -> bool {
+    NaiveDate::parse_from_str(lease_end, "%Y-%m-%d")
+        .map(|date| asset_lease_lifecycle_status(&date, "not_started", "not_started") == "expiring")
+        .unwrap_or(false)
+}
+
+fn asset_lease_lifecycle_status_label(status: &str) -> String {
+    match status {
+        "active" => "Active".to_string(),
+        "expiring" => "Expiring lease".to_string(),
+        "expired" => "Expired".to_string(),
+        "renewed" => "Renewed".to_string(),
+        "returned" => "Returned".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_lease_lifecycle_task_route(task_id: Option<&str>) -> Option<String> {
+    task_id.map(|id| format!("/tasks?task_id={id}"))
+}
+
+fn asset_lease_buyout_return_view(
+    record: AssetLeaseBuyoutReturnRecord,
+) -> AssetLeaseBuyoutReturnView {
+    AssetLeaseBuyoutReturnView {
+        return_document_route: asset_lease_buyout_return_document_route(record.asset_id),
+        decision_document_route: asset_lease_buyout_return_document_route(record.asset_id),
+        status_label: asset_lease_buyout_return_status_label(&record.workflow_state),
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        workflow_state: record.workflow_state,
+        buyout_review: record.buyout_review,
+        return_inspection_completed: record.return_inspection_completed,
+        return_document_id: record.return_document_id,
+        decision_document_id: record.decision_document_id,
+        final_mileage: record.final_mileage,
+        damage_review: record.damage_review,
+        approval_state: record.approval_state,
+        approved_by: record.approved_by,
+        approved_at: record.approved_at,
+        dispatch_blocked: record.dispatch_blocked,
+        notes: record.notes,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_lease_buyout_return_update_request(
+    request: &AssetLeaseBuyoutReturnUpdateRequest,
+) -> Result<NormalizedAssetLeaseBuyoutReturnUpdate, &'static str> {
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_lease_buyout_return_reason_required")?;
+    let workflow_state =
+        normalize_asset_lease_buyout_return_state(request.workflow_state.as_deref())?;
+    let damage_review =
+        normalize_asset_lease_buyout_return_damage(request.damage_review.as_deref())?;
+    let approval_state =
+        normalize_asset_lease_buyout_return_approval(request.approval_state.as_deref())?;
+    let return_document_id = request
+        .return_document_id
+        .ok_or("asset_lease_buyout_return_document_required")?;
+    let decision_document_id = request
+        .decision_document_id
+        .ok_or("asset_lease_buyout_return_decision_document_required")?;
+    let final_mileage = request
+        .final_mileage
+        .ok_or("asset_lease_buyout_return_final_mileage_required")?;
+    if final_mileage < 0 {
+        return Err("asset_lease_buyout_return_final_mileage_invalid");
+    }
+    let buyout_review = request.buyout_review.unwrap_or(false);
+    let return_inspection_completed = request.return_inspection_completed.unwrap_or(false);
+    let requires_completion_approval = matches!(
+        workflow_state.as_str(),
+        "buyout_completed" | "return_completed"
+    );
+    let approved_by = normalize_asset_text(request.approved_by.as_deref())
+        .map(|value| value.chars().take(160).collect::<String>());
+    let approved_at = normalize_asset_text(request.approved_at.as_deref())
+        .map(|value| value.chars().take(80).collect::<String>());
+    if requires_completion_approval {
+        if approval_state != "approved" || approved_by.is_none() || approved_at.is_none() {
+            return Err("asset_lease_buyout_return_approval_required");
+        }
+        if workflow_state == "buyout_completed" && !buyout_review {
+            return Err("asset_lease_buyout_return_buyout_review_required");
+        }
+    }
+    if workflow_state == "return_completed" {
+        if !return_inspection_completed {
+            return Err("asset_lease_buyout_return_inspection_required");
+        }
+        if damage_review == "unresolved" {
+            return Err("asset_lease_buyout_return_damage_unresolved");
+        }
+    }
+    let dispatch_blocked = request
+        .dispatch_blocked
+        .unwrap_or_else(|| asset_lease_buyout_return_requires_dispatch_block(&workflow_state));
+    if asset_lease_buyout_return_requires_dispatch_block(&workflow_state) && !dispatch_blocked {
+        return Err("asset_lease_buyout_return_dispatch_block_required");
+    }
+    Ok(NormalizedAssetLeaseBuyoutReturnUpdate {
+        workflow_state,
+        buyout_review,
+        return_inspection_completed,
+        return_document_id,
+        decision_document_id,
+        final_mileage,
+        damage_review,
+        approval_state,
+        approved_by,
+        approved_at,
+        dispatch_blocked,
+        notes: normalize_asset_text(request.notes.as_deref())
+            .map(|value| value.chars().take(500).collect()),
+        reason,
+    })
+}
+
+fn normalize_asset_lease_buyout_return_state(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "draft".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "draft" | "buyout_review" | "return_inspection" | "pending_approval"
+        | "buyout_completed" | "return_completed" | "cancelled" => Ok(token),
+        _ => Err("asset_lease_buyout_return_state_invalid"),
+    }
+}
+
+fn normalize_asset_lease_buyout_return_damage(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "none".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "none" | "minor" | "major" | "unresolved" => Ok(token),
+        _ => Err("asset_lease_buyout_return_damage_invalid"),
+    }
+}
+
+fn normalize_asset_lease_buyout_return_approval(
+    value: Option<&str>,
+) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "pending".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "pending" | "approved" | "rejected" => Ok(token),
+        _ => Err("asset_lease_buyout_return_approval_invalid"),
+    }
+}
+
+fn asset_lease_buyout_return_requires_dispatch_block(workflow_state: &str) -> bool {
+    workflow_state == "return_completed"
+}
+
+fn asset_lease_buyout_return_status_label(status: &str) -> String {
+    match status {
+        "draft" => "Draft".to_string(),
+        "buyout_review" => "Buyout review".to_string(),
+        "return_inspection" => "Return inspection".to_string(),
+        "pending_approval" => "Pending approval".to_string(),
+        "buyout_completed" => "Buyout completed".to_string(),
+        "return_completed" => "Return completed".to_string(),
+        "cancelled" => "Cancelled".to_string(),
+        other => asset_reefer_state_label(other),
+    }
+}
+
+fn asset_lease_buyout_return_document_route(asset_id: Uuid) -> String {
+    format!("/assets/{asset_id}/documents")
+}
+
 fn asset_reefer_state_label(value: &str) -> String {
     value
         .replace('_', " ")
@@ -17414,6 +20597,27 @@ async fn asset_detail_response(
         .into_iter()
         .map(asset_brake_component_view)
         .collect();
+    let parts_inventory = fetch_asset_parts_inventory(db, company_name, asset_id)
+        .await?
+        .into_iter()
+        .map(asset_parts_inventory_link_view)
+        .collect();
+    let vendor_shops = fetch_asset_vendor_shops(db, company_name, asset_id)
+        .await?
+        .into_iter()
+        .map(asset_vendor_shop_link_view)
+        .collect();
+    let warranties = fetch_asset_warranties(db, company_name, asset_id)
+        .await?
+        .into_iter()
+        .map(asset_warranty_view)
+        .collect();
+    let lease_lifecycle = fetch_asset_lease_lifecycle(db, company_name, asset_id)
+        .await?
+        .map(asset_lease_lifecycle_view);
+    let lease_buyout_return = fetch_asset_lease_buyout_return(db, company_name, asset_id)
+        .await?
+        .map(asset_lease_buyout_return_view);
     let risk_summary = fetch_asset_risk_evidence(db, company_name, asset_id)
         .await?
         .map(|evidence| {
@@ -17442,6 +20646,11 @@ async fn asset_detail_response(
         reefer_calibration,
         tire_components,
         brake_components,
+        parts_inventory,
+        vendor_shops,
+        warranties,
+        lease_lifecycle,
+        lease_buyout_return,
         assignments,
         maintenance,
         compliance,
@@ -27780,6 +30989,11 @@ fn asset_audit_event_type(event: &SearchAuditEvent) -> &'static str {
         "asset_assigned" | "asset_unassigned" => "assignment",
         operation if operation.contains("tire_component") => "tire_component",
         operation if operation.contains("brake_component") => "brake_component",
+        operation if operation.contains("parts_inventory") => "parts_inventory",
+        operation if operation.contains("vendor_shop") => "vendor_shop",
+        operation if operation.contains("warranty") => "warranty",
+        operation if operation.contains("lease_lifecycle") => "lease_lifecycle",
+        operation if operation.contains("lease_buyout_return") => "lease_buyout_return",
         operation if operation.contains("maintenance") => "maintenance",
         operation if operation.contains("compliance") => "compliance",
         operation if operation.contains("document") => "document",
@@ -32429,6 +35643,16 @@ mod tests {
             "PUT /api/assets/:id/tire-components",
             "GET /api/assets/:id/brake-components",
             "PUT /api/assets/:id/brake-components",
+            "GET /api/assets/:id/parts-inventory",
+            "PUT /api/assets/:id/parts-inventory",
+            "GET /api/assets/:id/vendor-shops",
+            "PUT /api/assets/:id/vendor-shops",
+            "GET /api/assets/:id/warranties",
+            "PUT /api/assets/:id/warranties",
+            "GET /api/assets/:id/lease-lifecycle",
+            "PUT /api/assets/:id/lease-lifecycle",
+            "GET /api/assets/:id/lease-buyout-return",
+            "PUT /api/assets/:id/lease-buyout-return",
             "GET /api/assets/:id/risk-flags",
             "GET /api/assets/:id/setup-completeness",
             "GET /api/assets/:id/duplicate-candidates",
@@ -32498,6 +35722,13 @@ mod tests {
             "\"/:id/reefer-alarms\"",
             "\"/:id/reefer-alarms/:alarm_id\"",
             "\"/:id/reefer-calibration\"",
+            "\"/:id/tire-components\"",
+            "\"/:id/brake-components\"",
+            "\"/:id/parts-inventory\"",
+            "\"/:id/vendor-shops\"",
+            "\"/:id/warranties\"",
+            "\"/:id/lease-lifecycle\"",
+            "\"/:id/lease-buyout-return\"",
             "\"/:id/maintenance\"",
             "\"/:id/risk-flags\"",
             "\"/:id/setup-completeness\"",
@@ -34403,6 +37634,790 @@ mod tests {
     }
 
     #[test]
+    fn asset_parts_inventory_linkage_contract_covers_maintenance_repair_order_quantities_blockers_and_audit(
+    ) {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let parts_docs = include_str!("../../../docs/assets-parts-inventory-linkage.md");
+        let parts_script =
+            include_str!("../../../scripts/assets-parts-inventory-linkage-check.ps1");
+        let migration = include_str!("../../migrations/0316_asset_parts_inventory_linkage.sql");
+
+        for expected in [
+            "Asset parts inventory linkage is documented in `docs/assets-parts-inventory-linkage.md`",
+            "Link maintenance issues and repair orders to parts inventory records",
+            "requested, allocated, used, returned, and unavailable parts",
+            "Surface parts blockers in maintenance",
+            "Audit parts usage",
+            "asset_parts_inventory_links",
+            "AssetPartsInventoryLinkRecord",
+            "AssetPartsInventoryLinkView",
+            "AssetPartsInventoryResponse",
+            "AssetPartsInventoryUpdateRequest",
+            "validate_asset_parts_inventory_update_request",
+            "asset_parts_inventory_status_label",
+            "asset_parts_inventory_has_blocker",
+            "asset_parts_inventory_audit_event",
+            "asset_parts_inventory_updated",
+            "asset_parts_inventory_audit_failed",
+            "GET /api/assets/:id/parts-inventory",
+            "PUT /api/assets/:id/parts-inventory",
+            "/assets?selected_id={asset_id}",
+            "Parts Inventory",
+            "Repair order",
+            "Parts blocker",
+            "Assets parts inventory linkage contract passed.",
+            "scripts/assets-parts-inventory-linkage-check.ps1",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || parts_docs.contains(expected)
+                    || parts_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset parts inventory linkage contract term {expected}"
+            );
+        }
+
+        let request = super::AssetPartsInventoryUpdateRequest {
+            parts: vec![super::AssetPartsInventoryInput {
+                maintenance_issue_id: Some("550e8400-e29b-41d4-a716-446655440000".to_string()),
+                repair_order_id: Some("RO-100".to_string()),
+                inventory_part_id: Some("550e8400-e29b-41d4-a716-446655440001".to_string()),
+                part_number: Some("BRK-PAD-22".to_string()),
+                part_description: Some("Brake pad kit".to_string()),
+                requested_quantity: Some(2),
+                allocated_quantity: Some(1),
+                used_quantity: Some(1),
+                returned_quantity: Some(0),
+                unavailable_quantity: Some(1),
+                status: Some("unavailable".to_string()),
+                notes: Some("Backordered".to_string()),
+            }],
+            reason: Some("Parts issued".to_string()),
+        };
+        let normalized = super::validate_asset_parts_inventory_update_request(&request)
+            .expect("parts inventory update should normalize");
+        assert_eq!(normalized.parts[0].repair_order_id, "RO-100");
+        assert_eq!(normalized.parts[0].requested_quantity, 2);
+        assert_eq!(normalized.parts[0].status, "unavailable");
+        assert!(super::asset_parts_inventory_has_blocker(
+            &normalized.parts[0].status,
+            normalized.parts[0].unavailable_quantity
+        ));
+        assert_eq!(
+            super::asset_parts_inventory_status_label("unavailable"),
+            "Parts blocker".to_string()
+        );
+        assert_eq!(
+            super::validate_asset_parts_inventory_update_request(
+                &super::AssetPartsInventoryUpdateRequest {
+                    parts: vec![super::AssetPartsInventoryInput {
+                        maintenance_issue_id: Some(
+                            "550e8400-e29b-41d4-a716-446655440000".to_string()
+                        ),
+                        repair_order_id: Some("RO-100".to_string()),
+                        inventory_part_id: Some("550e8400-e29b-41d4-a716-446655440001".to_string()),
+                        part_number: Some("BRK-PAD-22".to_string()),
+                        part_description: Some("Brake pad kit".to_string()),
+                        requested_quantity: Some(2),
+                        allocated_quantity: Some(1),
+                        used_quantity: Some(2),
+                        returned_quantity: Some(0),
+                        unavailable_quantity: Some(0),
+                        status: Some("allocated".to_string()),
+                        ..Default::default()
+                    }],
+                    reason: Some("used exceeds allocated".to_string()),
+                }
+            ),
+            Err("asset_parts_inventory_used_exceeds_allocated")
+        );
+
+        let record = super::AssetPartsInventoryLinkRecord {
+            id: uuid::Uuid::from_u128(16),
+            asset_id: uuid::Uuid::from_u128(100),
+            unit_number: "TRL-100".to_string(),
+            maintenance_issue_id: uuid::Uuid::from_u128(88),
+            repair_order_id: "RO-100".to_string(),
+            inventory_part_id: uuid::Uuid::from_u128(77),
+            part_number: "BRK-PAD-22".to_string(),
+            part_description: "Brake pad kit".to_string(),
+            requested_quantity: 2,
+            allocated_quantity: 1,
+            used_quantity: 1,
+            returned_quantity: 0,
+            unavailable_quantity: 1,
+            status: "unavailable".to_string(),
+            notes: Some("Backordered".to_string()),
+            updated_by: Some("ops@example.com".to_string()),
+            updated_at: Some("2026-06-08T15:30:00Z".to_string()),
+        };
+        let view = super::asset_parts_inventory_link_view(record.clone());
+        assert!(view.parts_blocker);
+        assert!(view.repair_order_route.contains("repair_order_id=RO-100"));
+        assert!(view.maintenance_issue_route.contains("issue_id="));
+        assert_eq!(
+            view.inventory_part_route,
+            format!("/inventory/parts/{}", record.inventory_part_id)
+        );
+        assert_eq!(view.status_label, "Parts blocker");
+
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.update".to_string()],
+        };
+        let asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRL-100".to_string(),
+            ..Default::default()
+        };
+        let event = super::asset_parts_inventory_audit_event(
+            &actor,
+            "Saber",
+            &asset,
+            &asset,
+            &[],
+            &[record],
+            &normalized,
+            Some("corr-parts"),
+        );
+        assert_eq!(event.operation, "asset_parts_inventory_updated");
+        assert_eq!(super::asset_audit_event_type(&event), "parts_inventory");
+    }
+
+    #[test]
+    fn asset_vendor_shop_linkage_contract_covers_repairs_contacts_preferences_routes_and_audit() {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let vendor_docs = include_str!("../../../docs/assets-vendor-shop-linkage.md");
+        let vendor_script = include_str!("../../../scripts/assets-vendor-shop-linkage-check.ps1");
+        let migration = include_str!("../../migrations/0317_asset_vendor_shop_linkage.sql");
+
+        for expected in [
+            "Asset vendor and shop management linkage is documented in `docs/assets-vendor-shop-linkage.md`",
+            "Link maintenance records to repair vendors and shops",
+            "Track vendor contact, location, status, estimate, invoice, and performance",
+            "Surface preferred vendors by terminal or asset type",
+            "Audit vendor assignment changes",
+            "asset_vendor_shop_links",
+            "AssetVendorShopLinkRecord",
+            "AssetVendorShopLinkView",
+            "AssetVendorShopResponse",
+            "AssetVendorShopUpdateRequest",
+            "validate_asset_vendor_shop_update_request",
+            "asset_vendor_shop_status_label",
+            "asset_vendor_shop_preference_label",
+            "asset_vendor_shop_audit_event",
+            "asset_vendor_shop_updated",
+            "asset_vendor_shop_audit_failed",
+            "GET /api/assets/:id/vendor-shops",
+            "PUT /api/assets/:id/vendor-shops",
+            "/assets?selected_id={asset_id}",
+            "Vendor Shops",
+            "Repair vendor",
+            "Preferred vendor",
+            "Assets vendor and shop linkage contract passed.",
+            "scripts/assets-vendor-shop-linkage-check.ps1",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || vendor_docs.contains(expected)
+                    || vendor_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset vendor and shop linkage contract term {expected}"
+            );
+        }
+
+        let request = super::AssetVendorShopUpdateRequest {
+            vendors: vec![super::AssetVendorShopInput {
+                maintenance_issue_id: Some("550e8400-e29b-41d4-a716-446655440000".to_string()),
+                repair_order_id: Some("RO-200".to_string()),
+                vendor_id: Some("550e8400-e29b-41d4-a716-446655440001".to_string()),
+                vendor_name: Some("Dallas Fleet Shop".to_string()),
+                shop_location_id: Some("550e8400-e29b-41d4-a716-446655440002".to_string()),
+                shop_location_name: Some("Dallas Terminal Shop".to_string()),
+                contact_name: Some("Casey Rivera".to_string()),
+                contact_phone: Some("214-555-0199".to_string()),
+                contact_email: Some("service@example.com".to_string()),
+                terminal: Some("Dallas".to_string()),
+                asset_type: Some("tractor".to_string()),
+                status: Some("preferred".to_string()),
+                estimate_amount: Some(1250.0),
+                invoice_number: Some("INV-7788".to_string()),
+                performance_score: Some(96.5),
+                preferred: Some(true),
+                notes: Some("Preferred tractor shop".to_string()),
+            }],
+            reason: Some("Vendor assignment update".to_string()),
+        };
+        let normalized = super::validate_asset_vendor_shop_update_request(&request)
+            .expect("vendor and shop update should normalize");
+        assert_eq!(normalized.vendors[0].repair_order_id, "RO-200");
+        assert_eq!(normalized.vendors[0].vendor_name, "Dallas Fleet Shop");
+        assert_eq!(normalized.vendors[0].status, "preferred");
+        assert!(normalized.vendors[0].preferred);
+        assert_eq!(
+            super::asset_vendor_shop_status_label("preferred"),
+            "Preferred vendor".to_string()
+        );
+        assert_eq!(
+            super::asset_vendor_shop_preference_label(true, Some("Dallas"), Some("tractor")),
+            "Preferred vendor for Dallas tractor".to_string()
+        );
+        assert_eq!(
+            super::validate_asset_vendor_shop_update_request(
+                &super::AssetVendorShopUpdateRequest {
+                    vendors: vec![super::AssetVendorShopInput {
+                        maintenance_issue_id: Some(
+                            "550e8400-e29b-41d4-a716-446655440000".to_string()
+                        ),
+                        repair_order_id: Some("RO-200".to_string()),
+                        vendor_id: Some("550e8400-e29b-41d4-a716-446655440001".to_string()),
+                        vendor_name: Some("Dallas Fleet Shop".to_string()),
+                        shop_location_name: Some("Dallas Terminal Shop".to_string()),
+                        contact_name: Some("Casey Rivera".to_string()),
+                        performance_score: Some(101.0),
+                        ..Default::default()
+                    }],
+                    reason: Some("bad score".to_string()),
+                }
+            ),
+            Err("asset_vendor_shop_performance_invalid")
+        );
+
+        let record = super::AssetVendorShopLinkRecord {
+            id: uuid::Uuid::from_u128(17),
+            asset_id: uuid::Uuid::from_u128(100),
+            unit_number: "TRL-100".to_string(),
+            maintenance_issue_id: uuid::Uuid::from_u128(88),
+            repair_order_id: "RO-200".to_string(),
+            vendor_id: uuid::Uuid::from_u128(77),
+            vendor_name: "Dallas Fleet Shop".to_string(),
+            shop_location_id: Some(uuid::Uuid::from_u128(66)),
+            shop_location_name: "Dallas Terminal Shop".to_string(),
+            contact_name: "Casey Rivera".to_string(),
+            contact_phone: Some("214-555-0199".to_string()),
+            contact_email: Some("service@example.com".to_string()),
+            terminal: Some("Dallas".to_string()),
+            asset_type: Some("tractor".to_string()),
+            status: "preferred".to_string(),
+            estimate_amount: Some(1250.0),
+            invoice_number: Some("INV-7788".to_string()),
+            performance_score: 96.5,
+            preferred: true,
+            notes: Some("Preferred tractor shop".to_string()),
+            updated_by: Some("ops@example.com".to_string()),
+            updated_at: Some("2026-06-08T15:30:00Z".to_string()),
+        };
+        let view = super::asset_vendor_shop_link_view(record.clone());
+        assert_eq!(view.status_label, "Preferred vendor");
+        assert_eq!(view.preference_label, "Preferred vendor for Dallas tractor");
+        assert!(view.repair_order_route.contains("repair_order_id=RO-200"));
+        assert!(view.vendor_route.contains("/vendors/"));
+        assert_eq!(
+            view.shop_location_route,
+            Some(format!("/locations/{}", uuid::Uuid::from_u128(66)))
+        );
+
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.update".to_string()],
+        };
+        let asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRL-100".to_string(),
+            ..Default::default()
+        };
+        let event = super::asset_vendor_shop_audit_event(
+            &actor,
+            "Saber",
+            &asset,
+            &asset,
+            &[],
+            &[record],
+            &normalized,
+            Some("corr-vendor"),
+        );
+        assert_eq!(event.operation, "asset_vendor_shop_updated");
+        assert_eq!(super::asset_audit_event_type(&event), "vendor_shop");
+    }
+
+    #[test]
+    fn asset_warranty_tracking_contract_covers_coverage_limits_claims_documents_eligibility_and_audit(
+    ) {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let warranty_docs = include_str!("../../../docs/assets-warranty-tracking.md");
+        let warranty_script = include_str!("../../../scripts/assets-warranty-tracking-check.ps1");
+        let migration = include_str!("../../migrations/0318_asset_warranty_tracking.sql");
+
+        for expected in [
+            "Asset warranty tracking is documented in `docs/assets-warranty-tracking.md`",
+            "Track warranty provider, coverage type, start date, expiration date, mileage or hour limits, claim number, and claim status",
+            "Surface warranty eligibility on maintenance issues",
+            "Link warranty documents",
+            "Audit warranty changes",
+            "asset_warranty_links",
+            "AssetWarrantyRecord",
+            "AssetWarrantyView",
+            "AssetWarrantyResponse",
+            "AssetWarrantyUpdateRequest",
+            "validate_asset_warranty_update_request",
+            "asset_warranty_status_label",
+            "asset_warranty_eligibility_label",
+            "asset_warranty_audit_event",
+            "asset_warranty_updated",
+            "asset_warranty_audit_failed",
+            "GET /api/assets/:id/warranties",
+            "PUT /api/assets/:id/warranties",
+            "/assets?selected_id={asset_id}",
+            "Warranties",
+            "Warranty eligibility",
+            "Warranty document",
+            "Assets warranty tracking contract passed.",
+            "scripts/assets-warranty-tracking-check.ps1",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || warranty_docs.contains(expected)
+                    || warranty_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset warranty tracking contract term {expected}"
+            );
+        }
+
+        let request = super::AssetWarrantyUpdateRequest {
+            warranties: vec![super::AssetWarrantyInput {
+                maintenance_issue_id: Some("550e8400-e29b-41d4-a716-446655440000".to_string()),
+                warranty_provider: Some("Cummins Warranty".to_string()),
+                coverage_type: Some("engine".to_string()),
+                start_date: Some("2026-01-01".to_string()),
+                expiration_date: Some("2027-01-01".to_string()),
+                mileage_limit: Some(100000),
+                hour_limit: Some(3000),
+                claim_number: Some("CLM-900".to_string()),
+                claim_status: Some("submitted".to_string()),
+                warranty_document_id: Some("550e8400-e29b-41d4-a716-446655440001".to_string()),
+                eligibility_status: Some("eligible".to_string()),
+                notes: Some("Eligible engine claim".to_string()),
+            }],
+            reason: Some("Warranty claim review".to_string()),
+        };
+        let normalized = super::validate_asset_warranty_update_request(&request)
+            .expect("warranty update should normalize");
+        assert_eq!(
+            normalized.warranties[0].warranty_provider,
+            "Cummins Warranty"
+        );
+        assert_eq!(normalized.warranties[0].claim_status, "submitted");
+        assert_eq!(normalized.warranties[0].eligibility_status, "eligible");
+        assert_eq!(
+            super::asset_warranty_status_label("submitted"),
+            "Submitted".to_string()
+        );
+        assert_eq!(
+            super::asset_warranty_eligibility_label("eligible"),
+            "Warranty eligibility".to_string()
+        );
+        assert_eq!(
+            super::validate_asset_warranty_update_request(&super::AssetWarrantyUpdateRequest {
+                warranties: vec![super::AssetWarrantyInput {
+                    warranty_provider: Some("Cummins Warranty".to_string()),
+                    coverage_type: Some("engine".to_string()),
+                    start_date: Some("2027-01-01".to_string()),
+                    expiration_date: Some("2026-01-01".to_string()),
+                    warranty_document_id: Some("550e8400-e29b-41d4-a716-446655440001".to_string()),
+                    ..Default::default()
+                }],
+                reason: Some("bad dates".to_string()),
+            }),
+            Err("asset_warranty_expiration_before_start")
+        );
+
+        let record = super::AssetWarrantyRecord {
+            id: uuid::Uuid::from_u128(18),
+            asset_id: uuid::Uuid::from_u128(100),
+            unit_number: "TRL-100".to_string(),
+            maintenance_issue_id: Some(uuid::Uuid::from_u128(88)),
+            warranty_provider: "Cummins Warranty".to_string(),
+            coverage_type: "engine".to_string(),
+            start_date: "2026-01-01".to_string(),
+            expiration_date: "2027-01-01".to_string(),
+            mileage_limit: Some(100000),
+            hour_limit: Some(3000),
+            claim_number: Some("CLM-900".to_string()),
+            claim_status: "submitted".to_string(),
+            warranty_document_id: uuid::Uuid::from_u128(77),
+            eligibility_status: "eligible".to_string(),
+            notes: Some("Eligible engine claim".to_string()),
+            updated_by: Some("ops@example.com".to_string()),
+            updated_at: Some("2026-06-08T15:30:00Z".to_string()),
+        };
+        let view = super::asset_warranty_view(record.clone());
+        assert_eq!(view.status_label, "Submitted");
+        assert_eq!(view.eligibility_label, "Warranty eligibility");
+        assert!(view
+            .maintenance_issue_route
+            .as_deref()
+            .unwrap_or_default()
+            .contains("issue_id="));
+        assert_eq!(
+            view.warranty_document_route,
+            format!("/assets/{}/documents", record.asset_id)
+        );
+
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.update".to_string()],
+        };
+        let asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRL-100".to_string(),
+            ..Default::default()
+        };
+        let event = super::asset_warranty_audit_event(
+            &actor,
+            "Saber",
+            &asset,
+            &asset,
+            &[],
+            &[record],
+            &normalized,
+            Some("corr-warranty"),
+        );
+        assert_eq!(event.operation, "asset_warranty_updated");
+        assert_eq!(super::asset_audit_event_type(&event), "warranty");
+    }
+
+    #[test]
+    fn asset_lease_lifecycle_workflow_contract_covers_terms_expiration_tasks_and_audit() {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let lease_docs = include_str!("../../../docs/assets-lease-lifecycle-workflow.md");
+        let lease_script =
+            include_str!("../../../scripts/assets-lease-lifecycle-workflow-check.ps1");
+        let migration = include_str!("../../migrations/0319_asset_lease_lifecycle_workflow.sql");
+
+        for expected in [
+            "Asset lease lifecycle workflow is documented in `docs/assets-lease-lifecycle-workflow.md`",
+            "Track lease start, lease end, lessor, return requirements, mileage limits, buyout option, renewal state, and return state",
+            "Surface expiring leases",
+            "Route lease renewal or return tasks",
+            "Audit lease lifecycle changes",
+            "asset_lease_lifecycle_states",
+            "AssetLeaseLifecycleRecord",
+            "AssetLeaseLifecycleView",
+            "AssetLeaseLifecycleResponse",
+            "AssetLeaseLifecycleUpdateRequest",
+            "validate_asset_lease_lifecycle_update_request",
+            "asset_lease_lifecycle_status_label",
+            "asset_lease_lifecycle_task_route",
+            "asset_lease_lifecycle_audit_event",
+            "asset_lease_lifecycle_updated",
+            "asset_lease_lifecycle_audit_failed",
+            "GET /api/assets/:id/lease-lifecycle",
+            "PUT /api/assets/:id/lease-lifecycle",
+            "/assets?selected_id={asset_id}",
+            "Lease Lifecycle",
+            "Expiring lease",
+            "Renewal task",
+            "Return task",
+            "Assets lease lifecycle workflow contract passed.",
+            "scripts/assets-lease-lifecycle-workflow-check.ps1",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || lease_docs.contains(expected)
+                    || lease_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset lease lifecycle workflow contract term {expected}"
+            );
+        }
+
+        let request = super::AssetLeaseLifecycleUpdateRequest {
+            lease_start: Some("2026-01-01".to_string()),
+            lease_end: Some("2026-07-15".to_string()),
+            lessor: Some("LeaseCo".to_string()),
+            return_requirements: Some("Return washed with current inspection".to_string()),
+            mileage_limit: Some(120000),
+            hour_limit: Some(4000),
+            buyout_option: Some(true),
+            buyout_amount: Some(45000.0),
+            renewal_state: Some("review".to_string()),
+            return_state: Some("scheduled".to_string()),
+            renewal_task_id: Some("task-renew".to_string()),
+            return_task_id: Some("task-return".to_string()),
+            notes: Some("Lease ending soon".to_string()),
+            reason: Some("Lifecycle review".to_string()),
+        };
+        let normalized = super::validate_asset_lease_lifecycle_update_request(&request)
+            .expect("lease lifecycle update should normalize");
+        assert_eq!(normalized.lessor, "LeaseCo");
+        assert_eq!(normalized.renewal_state, "review");
+        assert_eq!(normalized.return_state, "scheduled");
+        assert_eq!(
+            super::asset_lease_lifecycle_task_route(Some("task-renew")),
+            Some("/tasks?task_id=task-renew".to_string())
+        );
+        assert_eq!(
+            super::asset_lease_lifecycle_status_label("expiring"),
+            "Expiring lease".to_string()
+        );
+        assert_eq!(
+            super::validate_asset_lease_lifecycle_update_request(
+                &super::AssetLeaseLifecycleUpdateRequest {
+                    lease_start: Some("2026-08-01".to_string()),
+                    lease_end: Some("2026-07-15".to_string()),
+                    lessor: Some("LeaseCo".to_string()),
+                    return_requirements: Some("Return washed".to_string()),
+                    reason: Some("bad dates".to_string()),
+                    ..Default::default()
+                }
+            ),
+            Err("asset_lease_lifecycle_end_before_start")
+        );
+
+        let record = super::AssetLeaseLifecycleRecord {
+            id: uuid::Uuid::from_u128(19),
+            asset_id: uuid::Uuid::from_u128(100),
+            unit_number: "TRL-100".to_string(),
+            lease_start: "2026-01-01".to_string(),
+            lease_end: "2026-07-15".to_string(),
+            lessor: "LeaseCo".to_string(),
+            return_requirements: "Return washed with current inspection".to_string(),
+            mileage_limit: Some(120000),
+            hour_limit: Some(4000),
+            buyout_option: true,
+            buyout_amount: Some(45000.0),
+            renewal_state: "review".to_string(),
+            return_state: "scheduled".to_string(),
+            renewal_task_id: Some("task-renew".to_string()),
+            return_task_id: Some("task-return".to_string()),
+            lifecycle_status: "expiring".to_string(),
+            notes: Some("Lease ending soon".to_string()),
+            updated_by: Some("ops@example.com".to_string()),
+            updated_at: Some("2026-06-08T15:30:00Z".to_string()),
+        };
+        let view = super::asset_lease_lifecycle_view(record.clone());
+        assert_eq!(view.status_label, "Expiring lease");
+        assert!(view.expiring_lease);
+        assert_eq!(
+            view.renewal_task_route,
+            Some("/tasks?task_id=task-renew".to_string())
+        );
+        assert_eq!(
+            view.return_task_route,
+            Some("/tasks?task_id=task-return".to_string())
+        );
+
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.update".to_string()],
+        };
+        let asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRL-100".to_string(),
+            ..Default::default()
+        };
+        let event = super::asset_lease_lifecycle_audit_event(
+            &actor,
+            "Saber",
+            &asset,
+            &asset,
+            None,
+            &record,
+            &normalized,
+            Some("corr-lease"),
+        );
+        assert_eq!(event.operation, "asset_lease_lifecycle_updated");
+        assert_eq!(super::asset_audit_event_type(&event), "lease_lifecycle");
+    }
+
+    #[test]
+    fn asset_lease_buyout_return_workflow_contract_covers_approval_documents_dispatch_block_and_audit(
+    ) {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let workflow_docs = include_str!("../../../docs/assets-lease-buyout-return-workflow.md");
+        let workflow_script =
+            include_str!("../../../scripts/assets-lease-buyout-return-workflow-check.ps1");
+        let migration =
+            include_str!("../../migrations/0320_asset_lease_buyout_return_workflow.sql");
+
+        for expected in [
+            "Asset lease buyout and return workflow is documented in `docs/assets-lease-buyout-return-workflow.md`",
+            "Support buyout review, return inspection, return documents, final mileage, damage review, and approval",
+            "Require approval before buyout or return completion",
+            "Link decisions to documents and audit",
+            "Prevent dispatch after completed return",
+            "asset_lease_buyout_return_workflows",
+            "AssetLeaseBuyoutReturnRecord",
+            "AssetLeaseBuyoutReturnView",
+            "AssetLeaseBuyoutReturnResponse",
+            "AssetLeaseBuyoutReturnUpdateRequest",
+            "validate_asset_lease_buyout_return_update_request",
+            "asset_lease_buyout_return_status_label",
+            "asset_lease_buyout_return_requires_dispatch_block",
+            "asset_lease_buyout_return_audit_event",
+            "asset_lease_buyout_return_updated",
+            "asset_lease_buyout_return_audit_failed",
+            "GET /api/assets/:id/lease-buyout-return",
+            "PUT /api/assets/:id/lease-buyout-return",
+            "/assets?selected_id={asset_id}",
+            "Lease Buyout Return",
+            "Buyout review",
+            "Return inspection",
+            "Dispatch blocked",
+            "Assets lease buyout and return workflow contract passed.",
+            "scripts/assets-lease-buyout-return-workflow-check.ps1",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || workflow_docs.contains(expected)
+                    || workflow_script.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset lease buyout and return workflow contract term {expected}"
+            );
+        }
+
+        let return_document_id = uuid::Uuid::from_u128(501);
+        let decision_document_id = uuid::Uuid::from_u128(502);
+        let request = super::AssetLeaseBuyoutReturnUpdateRequest {
+            workflow_state: Some("return_completed".to_string()),
+            buyout_review: Some(true),
+            return_inspection_completed: Some(true),
+            return_document_id: Some(return_document_id),
+            decision_document_id: Some(decision_document_id),
+            final_mileage: Some(125000),
+            damage_review: Some("minor".to_string()),
+            approval_state: Some("approved".to_string()),
+            approved_by: Some("lease.manager@example.com".to_string()),
+            approved_at: Some("2026-06-08T15:30:00Z".to_string()),
+            dispatch_blocked: None,
+            notes: Some("Approved final return.".to_string()),
+            reason: Some("Lease return completed".to_string()),
+        };
+        let normalized = super::validate_asset_lease_buyout_return_update_request(&request)
+            .expect("lease buyout return update should normalize");
+        assert_eq!(normalized.workflow_state, "return_completed");
+        assert!(normalized.dispatch_blocked);
+        assert!(super::asset_lease_buyout_return_requires_dispatch_block(
+            "return_completed"
+        ));
+        assert_eq!(
+            super::validate_asset_lease_buyout_return_update_request(
+                &super::AssetLeaseBuyoutReturnUpdateRequest {
+                    workflow_state: Some("buyout_completed".to_string()),
+                    buyout_review: Some(true),
+                    return_document_id: Some(return_document_id),
+                    decision_document_id: Some(decision_document_id),
+                    final_mileage: Some(120000),
+                    damage_review: Some("none".to_string()),
+                    reason: Some("missing approval".to_string()),
+                    ..Default::default()
+                }
+            ),
+            Err("asset_lease_buyout_return_approval_required")
+        );
+
+        let record = super::AssetLeaseBuyoutReturnRecord {
+            id: uuid::Uuid::from_u128(20),
+            asset_id: uuid::Uuid::from_u128(100),
+            unit_number: "TRL-100".to_string(),
+            workflow_state: "return_completed".to_string(),
+            buyout_review: true,
+            return_inspection_completed: true,
+            return_document_id,
+            decision_document_id,
+            final_mileage: 125000,
+            damage_review: "minor".to_string(),
+            approval_state: "approved".to_string(),
+            approved_by: Some("lease.manager@example.com".to_string()),
+            approved_at: Some("2026-06-08T15:30:00Z".to_string()),
+            dispatch_blocked: true,
+            notes: Some("Approved final return.".to_string()),
+            updated_by: Some("ops@example.com".to_string()),
+            updated_at: Some("2026-06-08T15:35:00Z".to_string()),
+        };
+        let view = super::asset_lease_buyout_return_view(record.clone());
+        assert_eq!(view.status_label, "Return completed");
+        assert!(view.dispatch_blocked);
+        assert_eq!(
+            view.return_document_route,
+            format!("/assets/{}/documents", record.asset_id)
+        );
+        assert_eq!(
+            view.decision_document_route,
+            format!("/assets/{}/documents", record.asset_id)
+        );
+
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.update".to_string()],
+        };
+        let before_asset = super::AssetRecord {
+            id: uuid::Uuid::from_u128(100).to_string(),
+            unit_number: "TRL-100".to_string(),
+            dispatch_blocked: Some(false),
+            dispatch_hold: Some(false),
+            available_now: Some(true),
+            ..Default::default()
+        };
+        let after_asset = super::AssetRecord {
+            dispatch_blocked: Some(true),
+            dispatch_hold: Some(true),
+            available_now: Some(false),
+            ..before_asset.clone()
+        };
+        let event = super::asset_lease_buyout_return_audit_event(
+            &actor,
+            "Saber",
+            &before_asset,
+            &after_asset,
+            None,
+            &record,
+            &normalized,
+            Some("corr-buyout-return"),
+        );
+        assert_eq!(event.operation, "asset_lease_buyout_return_updated");
+        assert_eq!(super::asset_audit_event_type(&event), "lease_buyout_return");
+        assert_eq!(
+            event.filters["return_document_route"],
+            format!("/assets/{}/documents", record.asset_id)
+        );
+    }
+
+    #[test]
     fn asset_acceptance_criteria_contract_covers_required_done_areas_routes_and_release_review() {
         let source = include_str!("assets.rs");
         let route_docs = include_str!("../../../apiroutes.md");
@@ -34428,6 +38443,11 @@ mod tests {
             "reefer calibration workflow",
             "tire component tracking",
             "brake component tracking",
+            "parts inventory linkage",
+            "vendor and shop management linkage",
+            "warranty tracking",
+            "lease lifecycle workflow",
+            "lease buyout and return workflow",
             "assignment",
             "maintenance",
             "compliance",
@@ -34498,6 +38518,16 @@ mod tests {
             "PUT /api/assets/:id/tire-components",
             "GET /api/assets/:id/brake-components",
             "PUT /api/assets/:id/brake-components",
+            "GET /api/assets/:id/parts-inventory",
+            "PUT /api/assets/:id/parts-inventory",
+            "GET /api/assets/:id/vendor-shops",
+            "PUT /api/assets/:id/vendor-shops",
+            "GET /api/assets/:id/warranties",
+            "PUT /api/assets/:id/warranties",
+            "GET /api/assets/:id/lease-lifecycle",
+            "PUT /api/assets/:id/lease-lifecycle",
+            "GET /api/assets/:id/lease-buyout-return",
+            "PUT /api/assets/:id/lease-buyout-return",
             "GET /api/assets/:id/assignments",
             "GET /api/assets/:id/maintenance",
             "GET /api/assets/:id/compliance",
