@@ -354,6 +354,791 @@ struct CarrierPreferredCustomerPolicy {
     audit_operation: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierCommodityRestrictionPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    assignment_decision: &'static str,
+    requirement_linkage: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierHazmatProfilePolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    tracked_fields: &'static str,
+    assignment_rule: &'static str,
+    readiness_surface: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierPaymentProfilePolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    tracked_fields: &'static str,
+    permission_gate: &'static str,
+    accounting_linkage: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierRemittanceBankingVerificationPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    verification_fields: &'static str,
+    approval_gate: &'static str,
+    blocker_surface: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierFraudRiskScreeningPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    tracked_fields: &'static str,
+    assignment_rule: &'static str,
+    permission_gate: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierIdentityVerificationPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    verification_fields: &'static str,
+    onboarding_rule: &'static str,
+    override_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierOnboardingChecklistTemplatePolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    template_fields: &'static str,
+    assignment_rule: &'static str,
+    task_application: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierCommunicationTemplatePolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    template_fields: &'static str,
+    activation_rule: &'static str,
+    redaction_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierNotificationRulePolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    rule_fields: &'static str,
+    routing_rule: &'static str,
+    suppression_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierApiSubscriptionPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    subscription_fields: &'static str,
+    event_rule: &'static str,
+    secret_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierWebhookDeliveryPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    delivery_fields: &'static str,
+    task_rule: &'static str,
+    payload_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierIntegrationContractTestPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    contract_surfaces: &'static str,
+    required_assertions: &'static str,
+    fixture_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierMigrationRiskPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    required_evidence: &'static str,
+    classification_rule: &'static str,
+    verification_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierReleasePhasePolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    phase_fields: &'static str,
+    scope_rule: &'static str,
+    review_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierOwnerLabelPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    owner_fields: &'static str,
+    accountability_rule: &'static str,
+    signoff_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierRiskLabelPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    risk_fields: &'static str,
+    classification_rule: &'static str,
+    verification_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierDependencyLabelPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    dependency_fields: &'static str,
+    sequencing_rule: &'static str,
+    blocker_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierProductionSignoffPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    signoff_fields: &'static str,
+    evidence_rule: &'static str,
+    release_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierManualQaPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    qa_fields: &'static str,
+    coverage_rule: &'static str,
+    release_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierProductionReadyPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    readiness_fields: &'static str,
+    evidence_rule: &'static str,
+    release_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierDataDictionaryPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    dictionary_fields: &'static str,
+    coverage_rule: &'static str,
+    blocker_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierObservabilityDashboardPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    observability_fields: &'static str,
+    coverage_rule: &'static str,
+    blocker_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierRollbackValidationPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    rollback_fields: &'static str,
+    validation_rule: &'static str,
+    blocker_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierPrivacySecurityReviewPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    protected_fields: &'static str,
+    redaction_rule: &'static str,
+    audit_rule: &'static str,
+    blocker_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierOperationalAcceptancePolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    role_scope: &'static str,
+    acceptance_rule: &'static str,
+    evidence_rule: &'static str,
+    blocker_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierTrainingSupportPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    workflow_scope: &'static str,
+    note_rule: &'static str,
+    support_rule: &'static str,
+    blocker_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierStaleDataReviewPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    review_scope: &'static str,
+    policy_rule: &'static str,
+    routing_rule: &'static str,
+    blocker_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierDataOwnershipLabelPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    ownership_scope: &'static str,
+    routing_rule: &'static str,
+    inspector_rule: &'static str,
+    blocker_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierTestFixtureStrategyPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    fixture_scope: &'static str,
+    fixture_rule: &'static str,
+    safety_rule: &'static str,
+    blocker_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CarrierTaskConsolidationPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    consolidation_scope: &'static str,
+    review_rule: &'static str,
+    preservation_rule: &'static str,
+    blocker_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CarrierPaymentProfile {
+    factoring_company: Option<String>,
+    remittance_profile: Option<String>,
+    payment_method: Option<String>,
+    payment_terms: Option<String>,
+    #[serde(default)]
+    quick_pay_eligible: bool,
+    payment_hold_state: Option<String>,
+    verification_state: Option<String>,
+    #[serde(default)]
+    accounting_workflow_links: Vec<String>,
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CarrierRemittanceBankingVerification {
+    remittance_address_verified: bool,
+    bank_account_reference_verified: bool,
+    factoring_assignment_verified: bool,
+    payment_contact_verified: bool,
+    approval_state: Option<String>,
+    activation_state: Option<String>,
+    approved_by: Option<String>,
+    approved_at: Option<String>,
+    #[serde(default)]
+    verification_blockers: Vec<String>,
+    verification_evidence: Option<String>,
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CarrierFraudRiskScreening {
+    fraud_screening_provider: Option<String>,
+    screening_status: Option<String>,
+    risk_score: Option<String>,
+    risk_reason: Option<String>,
+    reviewed_by: Option<String>,
+    reviewed_at: Option<String>,
+    resolution: Option<String>,
+    override_state: Option<String>,
+    #[serde(default)]
+    assignment_blockers: Vec<String>,
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CarrierIdentityVerification {
+    mc_dot_identity_verified: bool,
+    authority_identity_verified: bool,
+    contact_identity_verified: bool,
+    remittance_identity_verified: bool,
+    document_consistency_verified: bool,
+    verification_state: Option<String>,
+    override_approval_state: Option<String>,
+    reviewed_by: Option<String>,
+    reviewed_at: Option<String>,
+    #[serde(default)]
+    identity_mismatches: Vec<String>,
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CarrierOnboardingChecklistTemplate {
+    template_key: String,
+    carrier_type: Option<String>,
+    equipment_type: Option<String>,
+    compliance_profile: Option<String>,
+    risk_level: Option<String>,
+    #[serde(default)]
+    template_tasks: Vec<String>,
+    completion_owner: Option<String>,
+    completion_state: Option<String>,
+    applied_at: Option<String>,
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CarrierCommunicationTemplate {
+    template_key: String,
+    template_type: String,
+    channel: Option<String>,
+    subject_template: Option<String>,
+    body_template: Option<String>,
+    #[serde(default)]
+    merge_fields: Vec<String>,
+    #[serde(default)]
+    restricted_merge_fields: Vec<String>,
+    approval_state: Option<String>,
+    #[serde(default)]
+    active: bool,
+    approved_by: Option<String>,
+    approved_at: Option<String>,
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CarrierNotificationRule {
+    rule_key: String,
+    event_type: String,
+    recipient_role: String,
+    routing_target: Option<String>,
+    #[serde(default)]
+    active: bool,
+    suppression_key: Option<String>,
+    last_notification_state: Option<String>,
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CarrierApiSubscription {
+    subscription_key: String,
+    endpoint: String,
+    #[serde(default)]
+    event_types: Vec<String>,
+    status: String,
+    owner: Option<String>,
+    last_delivery_state: Option<String>,
+    secret_reference: Option<String>,
+    #[serde(default)]
+    secret_redacted: bool,
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CarrierWebhookDelivery {
+    delivery_key: String,
+    attempt_number: u32,
+    delivery_status: String,
+    response_code: Option<u16>,
+    retry_count: u32,
+    failure_reason: Option<String>,
+    task_id: Option<String>,
+    payload_hash: Option<String>,
+    #[serde(default)]
+    payload_redacted: bool,
+    suppression_state: Option<String>,
+    next_retry_at: Option<String>,
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierIntegrationContractFixture {
+    fixture_key: &'static str,
+    route_family: &'static str,
+    contract_version: &'static str,
+    required_fields: &'static [&'static str],
+    redaction_assertions: &'static [&'static str],
+    duplicate_handling: &'static str,
+    failure_response_behavior: &'static str,
+    external_provider_failure_case: Option<&'static str>,
+    fixture_path: &'static str,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierMigrationRiskProfile {
+    migration_key: &'static str,
+    risk_level: &'static str,
+    destructive_changes: &'static [&'static str],
+    backfill_required: bool,
+    tenant_isolation_risk: &'static str,
+    data_loss_risk: &'static str,
+    rollback_or_forward_fix_path: &'static str,
+    extra_verification: &'static [&'static str],
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierReleasePhase {
+    phase_key: &'static str,
+    phase_label: &'static str,
+    scope_type: &'static str,
+    required_features: &'static [&'static str],
+    blocker_criteria: &'static [&'static str],
+    task_numbers: &'static [&'static str],
+    review_gate: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierOwnerLabel {
+    owner_key: &'static str,
+    accountable_owner: &'static str,
+    supporting_owners: &'static [&'static str],
+    task_scope: &'static [&'static str],
+    route_scope: &'static [&'static str],
+    signoff_required: bool,
+    change_history: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierRiskLabel {
+    risk_key: &'static str,
+    risk_label: &'static str,
+    risk_category: &'static str,
+    severity: &'static str,
+    task_scope: &'static [&'static str],
+    route_scope: &'static [&'static str],
+    extra_verification: &'static [&'static str],
+    release_blocker_rule: &'static str,
+    risk_acceptance: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierDependencyLabel {
+    dependency_key: &'static str,
+    dependency_label: &'static str,
+    dependency_category: &'static str,
+    prerequisite_scope: &'static [&'static str],
+    dependent_scope: &'static [&'static str],
+    blocked_when: &'static str,
+    sequencing_rule: &'static str,
+    owner_label: &'static str,
+    review_trigger: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierProductionSignoffChecklistItem {
+    signoff_key: &'static str,
+    signoff_role: &'static str,
+    accountable_owner: &'static str,
+    required_when: &'static str,
+    required_evidence: &'static [&'static str],
+    stores_evidence: &'static str,
+    release_blocker: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierManualQaScenario {
+    scenario_key: &'static str,
+    workflow: &'static str,
+    viewport_scope: &'static [&'static str],
+    role_scope: &'static [&'static str],
+    steps: &'static [&'static str],
+    expected_result: &'static str,
+    negative_checks: &'static [&'static str],
+    evidence_required: &'static [&'static str],
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierProductionReadyChecklistItem {
+    readiness_key: &'static str,
+    readiness_area: &'static str,
+    required_evidence: &'static [&'static str],
+    acceptance_rule: &'static str,
+    release_blocker: &'static str,
+    signoff_evidence: &'static str,
+    owner_label: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierDataDictionaryEntry {
+    field_key: &'static str,
+    field_name: &'static str,
+    data_type: &'static str,
+    nullable_state: &'static str,
+    source_of_truth: &'static str,
+    permission_class: &'static str,
+    owning_route: &'static str,
+    machine_value: &'static str,
+    operator_label: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierObservabilityDashboardPanel {
+    panel_key: &'static str,
+    panel_title: &'static str,
+    signal_type: &'static str,
+    metric_or_log: &'static str,
+    alert_owner: &'static str,
+    threshold: &'static str,
+    viewed_in: &'static str,
+    runbook_section: &'static str,
+    production_blocker: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierRollbackValidationCheck {
+    check_key: &'static str,
+    validation_area: &'static str,
+    required_evidence: &'static [&'static str],
+    rollback_rule: &'static str,
+    forward_fix_rule: &'static str,
+    previous_revision_check: &'static str,
+    stores_evidence: &'static str,
+    production_blocker: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierPrivacySecurityReviewCheck {
+    review_key: &'static str,
+    review_area: &'static str,
+    restricted_fields: &'static [&'static str],
+    redaction_rule: &'static str,
+    export_rule: &'static str,
+    audit_safety_rule: &'static str,
+    signoff_required: &'static str,
+    production_blocker: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierOperationalAcceptanceRoleCheck {
+    role_key: &'static str,
+    operator_role: &'static str,
+    allowed_actions: &'static [&'static str],
+    restricted_actions: &'static [&'static str],
+    expected_visible_fields: &'static [&'static str],
+    manual_qa_link: &'static str,
+    signoff_required: &'static str,
+    production_blocker: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierTrainingSupportNote {
+    note_key: &'static str,
+    workflow: &'static str,
+    operator_note: &'static str,
+    common_failure_states: &'static [&'static str],
+    support_escalation_path: &'static str,
+    review_before_rollout: &'static str,
+    production_blocker: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierStaleDataReviewSection {
+    section_key: &'static str,
+    carrier_section: &'static str,
+    policy_window: &'static str,
+    stale_when: &'static [&'static str],
+    owner_route: &'static str,
+    completion_evidence: &'static [&'static str],
+    next_review_rule: &'static str,
+    audit_outcome: &'static str,
+    production_blocker: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierDataOwnershipLabel {
+    ownership_key: &'static str,
+    carrier_section: &'static str,
+    accountable_owner_group: &'static str,
+    supporting_owner_groups: &'static [&'static str],
+    task_queue: &'static str,
+    approval_queue: &'static str,
+    data_quality_queue: &'static str,
+    audit_owner_group: &'static str,
+    inspector_surface: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierTestFixtureScenario {
+    fixture_key: &'static str,
+    scenario: &'static str,
+    fixture_scope: &'static str,
+    required_records: &'static [&'static str],
+    sanitized_fields: &'static [&'static str],
+    forbidden_real_data: &'static [&'static str],
+    refresh_rule: &'static str,
+    automated_test_use: &'static [&'static str],
+    production_blocker: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CarrierTaskConsolidationReview {
+    review_key: &'static str,
+    review_area: &'static str,
+    reviewed_scope: &'static [&'static str],
+    merge_decision: &'static str,
+    preserved_requirements: &'static [&'static str],
+    renumbering_rule: &'static str,
+    production_blocker: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CarrierHazmatProfile {
+    #[serde(default)]
+    hazmat_capable: bool,
+    certification_document_id: Option<String>,
+    certification_expires_at: Option<String>,
+    insurance_requirement: Option<String>,
+    driver_restrictions: Option<String>,
+    #[serde(default)]
+    permitted_classes: Vec<String>,
+    readiness_state: String,
+    #[serde(default)]
+    assignment_blockers: Vec<String>,
+    audit_state: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CarrierCommodityRestriction {
+    commodity_name: String,
+    restriction_type: String,
+    handling_notes: Option<String>,
+    #[serde(default)]
+    required_approvals: Vec<String>,
+    customer_requirement_link: Option<String>,
+    load_requirement_link: Option<String>,
+    assignment_decision: String,
+    audit_state: Option<String>,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 struct CarrierPreferredCustomer {
@@ -2943,6 +3728,5873 @@ fn carrier_preferred_customer_policies() -> &'static [CarrierPreferredCustomerPo
     ]
 }
 
+fn carrier_commodity_restriction_policies() -> &'static [CarrierCommodityRestrictionPolicy] {
+    &[
+        CarrierCommodityRestrictionPolicy {
+            control_key: "carrier_commodity_restriction_store",
+            route_family: "GET /api/carriers/:id, PATCH /api/carriers/:id, carrier lanes, and customer/load requirement reads",
+            stored_fields: "commodity_name, restriction_type, handling_notes, required_approvals, customer_requirement_link, load_requirement_link, assignment_decision, and audit_state",
+            assignment_decision: "prohibited commodities block assignment; restricted commodities require warning, approval, or documented handling evidence",
+            requirement_linkage: "commodity restriction rows link carrier capability to customer commodity profiles and load commodity requirements",
+            stable_error: "carrier_commodity_restriction_blocked",
+            audit_operation: "carrier_commodity_restriction_update",
+        },
+        CarrierCommodityRestrictionPolicy {
+            control_key: "carrier_commodity_restriction_assignment_decision",
+            route_family: "carrier assignment, load assignment, tender acceptance, dispatch, lane matching, and New Load",
+            stored_fields: "commodity_name, restriction_type, required_approvals, assignment_decision",
+            assignment_decision: "assignment_decision=block prevents assignment; assignment_decision=warn surfaces warning copy; assignment_decision=approval_required requires approved evidence",
+            requirement_linkage: "assignment compares carrier commodity restrictions with customer and load commodity fields before carrier selection",
+            stable_error: "carrier_commodity_restriction_warning_required",
+            audit_operation: "carrier_commodity_restriction_assignment_decision",
+        },
+        CarrierCommodityRestrictionPolicy {
+            control_key: "carrier_commodity_restriction_customer_link",
+            route_family: "customer-specific carrier restrictions and customer commodity profile reads",
+            stored_fields: "customer_requirement_link, customer_id, commodity_name, handling_notes, required_approvals",
+            assignment_decision: "customer commodity requirements can elevate carrier commodity restrictions from warning to approval_required or assignment block",
+            requirement_linkage: "link commodity restrictions to customer requirements, customer commodity profiles, customer restricted commodities, and service rules",
+            stable_error: "carrier_commodity_restriction_approval_required",
+            audit_operation: "carrier_commodity_restriction_customer_linked",
+        },
+        CarrierCommodityRestrictionPolicy {
+            control_key: "carrier_commodity_restriction_load_requirement_link",
+            route_family: "Loads, New Load, tender, and load requirement reads",
+            stored_fields: "load_requirement_link, load_id, commodity_name, restriction_type, handling_notes",
+            assignment_decision: "load commodity requirements must be evaluated before quote, tender, save, dispatch, or carrier assignment",
+            requirement_linkage: "link commodity restrictions to load requirements, hazmat state, temperature requirements, high-value flags, documents, and handling notes",
+            stable_error: "carrier_commodity_restriction_approval_required",
+            audit_operation: "carrier_commodity_restriction_load_requirement_linked",
+        },
+        CarrierCommodityRestrictionPolicy {
+            control_key: "carrier_commodity_restriction_audit",
+            route_family: "commodity restriction create, update, assignment block, warning, approval, and override decisions",
+            stored_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, commodity_name, and affected load when present",
+            assignment_decision: "block, warn, approval, and override decisions write audit evidence before assignment state is final",
+            requirement_linkage: "audit evidence preserves customer and load requirement links used for the decision",
+            stable_error: "carrier_commodity_restriction_audit_failed",
+            audit_operation: "carrier_commodity_restriction_audit",
+        },
+    ]
+}
+
+fn carrier_hazmat_profile_policies() -> &'static [CarrierHazmatProfilePolicy] {
+    &[
+        CarrierHazmatProfilePolicy {
+            control_key: "carrier_hazmat_profile_store",
+            route_family: "GET /api/carriers, GET /api/carriers/:id, PATCH /api/carriers/:id, compliance, insurance, and documents",
+            tracked_fields: "hazmat_capable, certification_document_id, certification_expires_at, insurance_requirement, driver_restrictions, permitted_classes, readiness_state, assignment_blockers, and audit_state",
+            assignment_rule: "hazmat-capable carriers require current certification, matching permitted class, insurance evidence, and driver restriction clearance before assignment",
+            readiness_surface: "directory rows and inspector sections show hazmat readiness from real carrier profile, compliance, insurance, and document evidence",
+            stable_error: "carrier_hazmat_profile_incomplete",
+            audit_operation: "carrier_hazmat_profile_update",
+        },
+        CarrierHazmatProfilePolicy {
+            control_key: "carrier_hazmat_assignment_readiness",
+            route_family: "carrier assignment, load assignment, tender acceptance, dispatch, and New Load hazmat requirements",
+            tracked_fields: "hazmat_capable, permitted_classes, certification_expires_at, insurance_requirement, assignment_blockers",
+            assignment_rule: "hazmat assignment is blocked when requirements are missing, expired, outside permitted classes, or blocked by driver restrictions",
+            readiness_surface: "assignment readiness surface shows blocker detail before quote, tender, save, dispatch, or carrier assignment",
+            stable_error: "carrier_hazmat_assignment_blocked",
+            audit_operation: "carrier_hazmat_assignment_readiness_checked",
+        },
+        CarrierHazmatProfilePolicy {
+            control_key: "carrier_hazmat_directory_readiness",
+            route_family: "GET /api/carriers and GET /api/carriers/export",
+            tracked_fields: "hazmat_capable, readiness_state, certification_expires_at, permitted_classes",
+            assignment_rule: "directory readiness is informational and must not bypass assignment blocker evaluation",
+            readiness_surface: "directory and export expose hazmat readiness without fabricating placeholder certification data",
+            stable_error: "carrier_hazmat_certification_expired",
+            audit_operation: "carrier_hazmat_directory_readiness_read",
+        },
+        CarrierHazmatProfilePolicy {
+            control_key: "carrier_hazmat_inspector_readiness",
+            route_family: "GET /api/carriers/:id, compliance, insurance, documents, and lanes",
+            tracked_fields: "hazmat_capable, certification_document_id, certification_expires_at, insurance_requirement, driver_restrictions, permitted_classes, readiness_state, assignment_blockers",
+            assignment_rule: "inspector readiness explains why a hazmat load assignment can be assigned, warned, or blocked",
+            readiness_surface: "inspector readiness shows capability, certification document, expiration, insurance, driver restrictions, permitted classes, blockers, and audit state",
+            stable_error: "carrier_hazmat_profile_incomplete",
+            audit_operation: "carrier_hazmat_inspector_readiness_read",
+        },
+        CarrierHazmatProfilePolicy {
+            control_key: "carrier_hazmat_profile_audit",
+            route_family: "hazmat profile create, update, document link, expiration, assignment check, and override decisions",
+            tracked_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, hazmat_capable audit state, hazmat class, document id, and affected load when present",
+            assignment_rule: "hazmat profile changes and assignment readiness decisions write audit evidence before assignment state is final",
+            readiness_surface: "readiness audit evidence links profile fields, document evidence, insurance requirement, driver restrictions, and permitted classes",
+            stable_error: "carrier_hazmat_profile_audit_failed",
+            audit_operation: "carrier_hazmat_profile_audit",
+        },
+    ]
+}
+
+fn carrier_payment_profile_policies() -> &'static [CarrierPaymentProfilePolicy] {
+    &[
+        CarrierPaymentProfilePolicy {
+            control_key: "carrier_payment_profile_store",
+            route_family: "GET /api/carriers/:id, PATCH /api/carriers/:id, rates, packet, onboarding, and finance reads",
+            tracked_fields: "factoring_company, remittance_profile, payment_method, payment_terms, quick_pay_eligible, payment_hold_state, verification_state, accounting_workflow_links, and audit_state",
+            permission_gate: "payment profile reads require carriers.sensitive, carriers.rate, accounting, or admin permission for banking, remittance, tax, factoring, and payment fields",
+            accounting_linkage: "payment profile links to accounting workflows, carrier payment runs, factoring, settlements, remittance, and quick pay decisions",
+            stable_error: "carrier_payment_profile_update_failed",
+            audit_operation: "carrier_payment_profile_update",
+        },
+        CarrierPaymentProfilePolicy {
+            control_key: "carrier_payment_profile_permission_gate",
+            route_family: "GET /api/carriers/:id, GET /api/carriers/export, GET /api/carriers/:id/rates, and finance surfaces",
+            tracked_fields: "factoring_company, remittance_profile, payment_method, banking_profile, tax_id, quick_pay_eligible",
+            permission_gate: "unpermissioned users receive redacted payment and banking values through carrier_sensitive_value",
+            accounting_linkage: "redacted carrier reads do not expose accounting workflow identifiers or payment provider details",
+            stable_error: "carrier_payment_profile_permission_denied",
+            audit_operation: "carrier_payment_profile_permission_denied",
+        },
+        CarrierPaymentProfilePolicy {
+            control_key: "carrier_payment_profile_accounting_link",
+            route_family: "GET /api/carriers/:id/rates, PUT /api/carriers/:id/rates, Finance Accounting, Finance Factoring, and Carrier Payments",
+            tracked_fields: "accounting_workflow_links, payment_method, payment_terms, factoring_company, quick_pay_eligible, payment_hold_state",
+            permission_gate: "accounting workflow links remain hidden unless the user has permission to view payment profile fields",
+            accounting_linkage: "link payment profile to rate approval, settlements, factoring submissions, payment runs, invoice matching, remittance, and quick pay",
+            stable_error: "carrier_payment_profile_accounting_link_missing",
+            audit_operation: "carrier_payment_profile_accounting_linked",
+        },
+        CarrierPaymentProfilePolicy {
+            control_key: "carrier_payment_profile_payment_hold",
+            route_family: "payment hold, onboarding, approval, restore, and carrier payment workflows",
+            tracked_fields: "payment_hold_state, verification_state, payment_terms, payment_method, quick_pay_eligible",
+            permission_gate: "payment hold reason is sensitive and follows payment profile field permissions",
+            accounting_linkage: "payment hold blocks carrier payment runs, quick pay, factoring handoff, remittance release, and settlement approval until cleared",
+            stable_error: "carrier_payment_profile_payment_hold_active",
+            audit_operation: "carrier_payment_profile_payment_hold_decision",
+        },
+        CarrierPaymentProfilePolicy {
+            control_key: "carrier_payment_profile_audit",
+            route_family: "payment profile create, update, verification, hold, quick pay, factoring, remittance, and accounting-link decisions",
+            tracked_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, changed payment fields, and accounting workflow link",
+            permission_gate: "audit evidence redacts banking, tax, and remittance values unless the actor has sensitive permission",
+            accounting_linkage: "audit evidence preserves accounting workflow links used by payment profile changes",
+            stable_error: "carrier_payment_profile_audit_failed",
+            audit_operation: "carrier_payment_profile_audit",
+        },
+    ]
+}
+
+fn carrier_remittance_banking_verification_policies(
+) -> &'static [CarrierRemittanceBankingVerificationPolicy] {
+    &[
+        CarrierRemittanceBankingVerificationPolicy {
+            control_key: "carrier_remittance_banking_verification_store",
+            route_family: "GET /api/carriers/:id, PATCH /api/carriers/:id, packet, onboarding, approval, and finance reads",
+            verification_fields: "remittance_address_verified, bank_account_reference_verified, factoring_assignment_verified, payment_contact_verified, approval_state, activation_state, verification_blockers, verification_evidence, and audit_state",
+            approval_gate: "payment profile activation requires verified remittance address, bank account reference, factoring assignment, payment contact, and approved approval_state",
+            blocker_surface: "verification blockers surface in the inspector, onboarding, approval, packet, rates, carrier payments, factoring, and remittance workflows",
+            stable_error: "carrier_remittance_banking_verification_update_failed",
+            audit_operation: "carrier_remittance_banking_verification_update",
+        },
+        CarrierRemittanceBankingVerificationPolicy {
+            control_key: "carrier_remittance_banking_verification_approval_gate",
+            route_family: "GET /api/carriers/:id/approval, POST /api/carriers/:id/approval, PATCH /api/carriers/:id, onboarding, and carrier payment activation",
+            verification_fields: "approval_state, activation_state, approved_by, approved_at, verification_blockers",
+            approval_gate: "activation_state=active is blocked until approval_state=approved and all verification evidence is true",
+            blocker_surface: "approval UI, onboarding blockers, and payment profile activation show approval_required when approval is missing",
+            stable_error: "carrier_remittance_banking_verification_approval_required",
+            audit_operation: "carrier_remittance_banking_verification_approval_decision",
+        },
+        CarrierRemittanceBankingVerificationPolicy {
+            control_key: "carrier_remittance_banking_verification_blockers",
+            route_family: "GET /api/carriers/:id, GET /api/carriers/:id/onboarding, GET /api/carriers/:id/packet, GET /api/carriers/:id/rates, and finance surfaces",
+            verification_fields: "verification_blockers, remittance_address_verified, bank_account_reference_verified, factoring_assignment_verified, payment_contact_verified",
+            approval_gate: "open blockers prevent payment profile activation even when an approval value is present",
+            blocker_surface: "blockers name missing remittance address, bank account reference, factoring assignment, payment contact, evidence, approval, and audit state",
+            stable_error: "carrier_remittance_banking_verification_blocked",
+            audit_operation: "carrier_remittance_banking_verification_blocker_reviewed",
+        },
+        CarrierRemittanceBankingVerificationPolicy {
+            control_key: "carrier_remittance_banking_verification_permission_gate",
+            route_family: "GET /api/carriers/:id, GET /api/carriers/export, finance accounting, factoring, and carrier payments reads",
+            verification_fields: "bank_account_reference, remittance_address, payment_contact, factoring_assignment, verification_evidence",
+            approval_gate: "unpermissioned users can see high-level approval and verification state but not raw banking, remittance, factoring, or contact values",
+            blocker_surface: "permission-gated blocker rows use carrier_sensitive_value for evidence and approval context that could expose payment details",
+            stable_error: "carrier_remittance_banking_verification_permission_denied",
+            audit_operation: "carrier_remittance_banking_verification_permission_denied",
+        },
+        CarrierRemittanceBankingVerificationPolicy {
+            control_key: "carrier_remittance_banking_verification_audit",
+            route_family: "verification create, evidence update, blocker review, approval decision, activation decision, and permission denial",
+            verification_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, changed verification fields, blockers, approval state, and activation state",
+            approval_gate: "activation and approval decisions must write audit evidence before payment profile state is treated as active",
+            blocker_surface: "audit failures keep blockers visible and prevent silent payment profile activation",
+            stable_error: "carrier_remittance_banking_verification_audit_failed",
+            audit_operation: "carrier_remittance_banking_verification_audit",
+        },
+    ]
+}
+
+fn carrier_remittance_banking_activation_allowed(
+    verification: Option<&CarrierRemittanceBankingVerification>,
+) -> bool {
+    let Some(verification) = verification else {
+        return false;
+    };
+
+    verification.remittance_address_verified
+        && verification.bank_account_reference_verified
+        && verification.factoring_assignment_verified
+        && verification.payment_contact_verified
+        && verification.approval_state.as_deref() == Some("approved")
+        && verification.verification_blockers.is_empty()
+}
+
+fn carrier_fraud_risk_screening_policies() -> &'static [CarrierFraudRiskScreeningPolicy] {
+    &[
+        CarrierFraudRiskScreeningPolicy {
+            control_key: "carrier_fraud_risk_screening_store",
+            route_family: "GET /api/carriers/:id, PATCH /api/carriers/:id, onboarding, approval, block, duplicate review, and claims reads",
+            tracked_fields: "fraud_screening_provider, screening_status, risk_score, risk_reason, reviewed_by, reviewed_at, resolution, override_state, assignment_blockers, and audit_state",
+            assignment_rule: "screening_status=blocked, fraud_blocked, high or critical risk, or open assignment blockers prevent carrier assignment",
+            permission_gate: "risk reason, reviewer, resolution, override details, and provider evidence require carriers.risk, carriers.claims, carriers.admin, or search.admin",
+            stable_error: "carrier_fraud_risk_screening_update_failed",
+            audit_operation: "carrier_fraud_risk_screening_update",
+        },
+        CarrierFraudRiskScreeningPolicy {
+            control_key: "carrier_fraud_risk_screening_assignment_block",
+            route_family: "carrier assignment, load assignment, tender acceptance, dispatch, New Load, approval, block, restore, and carrier safety reads",
+            tracked_fields: "screening_status, risk_score, risk_reason, resolution, override_state, assignment_blockers",
+            assignment_rule: "fraud screening blocks carrier assignment until resolution is clear or an approved override is present and audited",
+            permission_gate: "assignment surfaces operator-safe blocked labels without exposing sensitive risk details",
+            stable_error: "carrier_fraud_risk_screening_assignment_blocked",
+            audit_operation: "carrier_fraud_risk_screening_assignment_checked",
+        },
+        CarrierFraudRiskScreeningPolicy {
+            control_key: "carrier_fraud_risk_screening_permission_gate",
+            route_family: "GET /api/carriers, GET /api/carriers/export, GET /api/carriers/:id, claims, incidents, and safety surfaces",
+            tracked_fields: "fraud_screening_provider, risk_score, risk_reason, reviewed_by, resolution, override_state",
+            assignment_rule: "permission gating must not hide the fact that assignment is blocked",
+            permission_gate: "sensitive risk details use carrier_risk_note_value while high-level status and blocker labels remain visible",
+            stable_error: "carrier_fraud_risk_screening_permission_denied",
+            audit_operation: "carrier_fraud_risk_screening_permission_denied",
+        },
+        CarrierFraudRiskScreeningPolicy {
+            control_key: "carrier_fraud_risk_screening_override",
+            route_family: "POST /api/carriers/:id/approval, POST /api/carriers/:id/block/restore, PATCH /api/carriers/:id, and claims review workflows",
+            tracked_fields: "override_state, resolution, reviewed_by, reviewed_at, risk_reason, assignment_blockers",
+            assignment_rule: "override_state=approved can clear assignment block only when resolution is reviewed and audit evidence exists",
+            permission_gate: "override reason and reviewer details follow sensitive risk permissions",
+            stable_error: "carrier_fraud_risk_screening_override_required",
+            audit_operation: "carrier_fraud_risk_screening_override_decision",
+        },
+        CarrierFraudRiskScreeningPolicy {
+            control_key: "carrier_fraud_risk_screening_audit",
+            route_family: "screening create, provider refresh, risk score update, review, override, assignment check, block, and restore decisions",
+            tracked_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, changed fields, risk status, override state, and blockers",
+            assignment_rule: "screening and override actions must write audit evidence before assignment state changes",
+            permission_gate: "audit evidence redacts sensitive risk details unless the actor has risk permission",
+            stable_error: "carrier_fraud_risk_screening_audit_failed",
+            audit_operation: "carrier_fraud_risk_screening_audit",
+        },
+    ]
+}
+
+fn carrier_fraud_risk_assignment_blocked(screening: Option<&CarrierFraudRiskScreening>) -> bool {
+    let Some(screening) = screening else {
+        return false;
+    };
+
+    if screening.override_state.as_deref() == Some("approved")
+        && screening.audit_state.as_deref()
+            == Some("carrier_fraud_risk_screening_override_decision")
+    {
+        return false;
+    }
+
+    let status_blocks = matches!(
+        screening.screening_status.as_deref(),
+        Some("blocked") | Some("fraud_blocked") | Some("review_required")
+    );
+    let score_blocks = matches!(
+        screening.risk_score.as_deref(),
+        Some("high") | Some("critical") | Some("fraud_blocked")
+    );
+
+    status_blocks || score_blocks || !screening.assignment_blockers.is_empty()
+}
+
+fn carrier_identity_verification_policies() -> &'static [CarrierIdentityVerificationPolicy] {
+    &[
+        CarrierIdentityVerificationPolicy {
+            control_key: "carrier_identity_verification_store",
+            route_family: "GET /api/carriers/:id, PATCH /api/carriers/:id, authority, contacts, documents, packet, onboarding, and approval reads",
+            verification_fields: "mc_dot_identity_verified, authority_identity_verified, contact_identity_verified, remittance_identity_verified, document_consistency_verified, verification_state, override_approval_state, identity_mismatches, reviewed_by, reviewed_at, and audit_state",
+            onboarding_rule: "identity verification is complete for onboarding only when MC/DOT, authority, contact, remittance, and document consistency checks pass",
+            override_rule: "identity mismatch override requires explicit approval before onboarding can clear",
+            stable_error: "carrier_identity_verification_update_failed",
+            audit_operation: "carrier_identity_verification_update",
+        },
+        CarrierIdentityVerificationPolicy {
+            control_key: "carrier_identity_verification_onboarding_blockers",
+            route_family: "GET /api/carriers/:id/onboarding, POST /api/carriers/:id/onboarding/actions, GET /api/carriers/:id/packet, PUT /api/carriers/:id/packet, and approval reads",
+            verification_fields: "identity_mismatches, verification_state, mc_dot_identity_verified, authority_identity_verified, contact_identity_verified, remittance_identity_verified, document_consistency_verified",
+            onboarding_rule: "open identity mismatches surface as onboarding blockers and prevent ready or approved onboarding state",
+            override_rule: "blockers remain visible until verification passes or override_approval_state=approved",
+            stable_error: "carrier_identity_verification_onboarding_blocked",
+            audit_operation: "carrier_identity_verification_onboarding_checked",
+        },
+        CarrierIdentityVerificationPolicy {
+            control_key: "carrier_identity_verification_override_approval",
+            route_family: "GET /api/carriers/:id/approval, POST /api/carriers/:id/approval, PATCH /api/carriers/:id, block restore, and onboarding actions",
+            verification_fields: "override_approval_state, reviewed_by, reviewed_at, identity_mismatches, verification_state",
+            onboarding_rule: "approval workflow must not silently clear onboarding mismatches without override evidence",
+            override_rule: "identity mismatch override requires approved override state, reviewer, timestamp, reason, and audit evidence",
+            stable_error: "carrier_identity_verification_override_approval_required",
+            audit_operation: "carrier_identity_verification_override_approved",
+        },
+        CarrierIdentityVerificationPolicy {
+            control_key: "carrier_identity_verification_permission_gate",
+            route_family: "GET /api/carriers, GET /api/carriers/export, GET /api/carriers/:id, contacts, authority, documents, packet, and payment reads",
+            verification_fields: "contact identity, remittance identity, document consistency evidence, reviewed_by, identity_mismatches",
+            onboarding_rule: "permission gating cannot hide high-level onboarding identity blocker state",
+            override_rule: "override reviewer and sensitive mismatch details use restricted carrier value rendering",
+            stable_error: "carrier_identity_verification_permission_denied",
+            audit_operation: "carrier_identity_verification_permission_denied",
+        },
+        CarrierIdentityVerificationPolicy {
+            control_key: "carrier_identity_verification_audit",
+            route_family: "identity verification create, update, mismatch review, override approval, onboarding blocker, authority check, contact check, remittance check, and document consistency decisions",
+            verification_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, changed identity fields, mismatches, verification state, and override approval state",
+            onboarding_rule: "identity decisions must write audit evidence before onboarding state is treated as clear",
+            override_rule: "override approval and rejection write bounded audit evidence with sensitive details redacted",
+            stable_error: "carrier_identity_verification_audit_failed",
+            audit_operation: "carrier_identity_verification_audit",
+        },
+    ]
+}
+
+fn carrier_identity_verification_onboarding_blocked(
+    verification: Option<&CarrierIdentityVerification>,
+) -> bool {
+    let Some(verification) = verification else {
+        return true;
+    };
+
+    if verification.override_approval_state.as_deref() == Some("approved")
+        && verification.audit_state.as_deref()
+            == Some("carrier_identity_verification_override_approved")
+    {
+        return false;
+    }
+
+    !(verification.mc_dot_identity_verified
+        && verification.authority_identity_verified
+        && verification.contact_identity_verified
+        && verification.remittance_identity_verified
+        && verification.document_consistency_verified)
+        || !verification.identity_mismatches.is_empty()
+}
+
+fn carrier_onboarding_checklist_template_policies(
+) -> &'static [CarrierOnboardingChecklistTemplatePolicy] {
+    &[
+        CarrierOnboardingChecklistTemplatePolicy {
+            control_key: "carrier_onboarding_checklist_template_store",
+            route_family: "GET /api/carriers/:id, PATCH /api/carriers/:id, GET /api/carriers/:id/onboarding, POST /api/carriers/:id/onboarding/actions, packet, approval, and task reads",
+            template_fields: "template_key, carrier_type, equipment_type, compliance_profile, risk_level, template_tasks, completion_owner, completion_state, applied_at, and audit_state",
+            assignment_rule: "templates are selected by carrier type, equipment type, compliance profile, and risk level before onboarding tasks are applied",
+            task_application: "template tasks are applied to onboarding checklist and carrier task surfaces without creating duplicate active tasks",
+            stable_error: "carrier_onboarding_checklist_template_update_failed",
+            audit_operation: "carrier_onboarding_checklist_template_update",
+        },
+        CarrierOnboardingChecklistTemplatePolicy {
+            control_key: "carrier_onboarding_checklist_template_assignment",
+            route_family: "carrier create, import validate, import execution, detail, onboarding, approval, and setup completeness reads",
+            template_fields: "carrier_type, equipment_type, compliance_profile, risk_level, template_key",
+            assignment_rule: "missing or ambiguous template assignment keeps onboarding in review until the owner selects a template",
+            task_application: "assignment records the selected template key before tasks are generated",
+            stable_error: "carrier_onboarding_checklist_template_assignment_missing",
+            audit_operation: "carrier_onboarding_checklist_template_assigned",
+        },
+        CarrierOnboardingChecklistTemplatePolicy {
+            control_key: "carrier_onboarding_checklist_template_task_application",
+            route_family: "GET /api/carriers/:id/tasks, POST /api/carriers/:id/tasks, GET /api/carriers/:id/onboarding, POST /api/carriers/:id/onboarding/actions, packet, and approval workflows",
+            template_fields: "template_tasks, checklist item keys, task conditions, owner, due state, completion_state",
+            assignment_rule: "template task generation is idempotent and tied to the selected template key",
+            task_application: "apply template tasks during carrier onboarding, link generated tasks to checklist items, and suppress duplicate active carrier tasks",
+            stable_error: "carrier_onboarding_checklist_template_task_application_failed",
+            audit_operation: "carrier_onboarding_checklist_template_tasks_applied",
+        },
+        CarrierOnboardingChecklistTemplatePolicy {
+            control_key: "carrier_onboarding_checklist_template_completion_owner",
+            route_family: "GET /api/carriers/:id/onboarding, GET /api/carriers/:id/tasks, POST /api/carriers/:id/tasks, approval, packet, and inspector reads",
+            template_fields: "completion_owner, completion_state, template_tasks, applied_at, audit_state",
+            assignment_rule: "template completion owner must be present before checklist can be treated as complete",
+            task_application: "completion state follows checklist items and task state for the assigned owner",
+            stable_error: "carrier_onboarding_checklist_template_completion_owner_required",
+            audit_operation: "carrier_onboarding_checklist_template_completion_tracked",
+        },
+        CarrierOnboardingChecklistTemplatePolicy {
+            control_key: "carrier_onboarding_checklist_template_audit",
+            route_family: "template create, update, assignment, task application, owner change, completion change, onboarding approval, and correction workflows",
+            template_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, changed fields, template key, generated tasks, owner, and completion state",
+            assignment_rule: "template changes and assignment decisions write audit evidence before onboarding state is final",
+            task_application: "audit evidence links generated tasks to template key and checklist item keys",
+            stable_error: "carrier_onboarding_checklist_template_audit_failed",
+            audit_operation: "carrier_onboarding_checklist_template_audit",
+        },
+    ]
+}
+
+fn carrier_onboarding_checklist_template_applies(
+    template: &CarrierOnboardingChecklistTemplate,
+    carrier_type: &str,
+    equipment_type: &str,
+    compliance_profile: &str,
+    risk_level: &str,
+) -> bool {
+    template
+        .carrier_type
+        .as_deref()
+        .map_or(true, |value| value == carrier_type)
+        && template
+            .equipment_type
+            .as_deref()
+            .map_or(true, |value| value == equipment_type)
+        && template
+            .compliance_profile
+            .as_deref()
+            .map_or(true, |value| value == compliance_profile)
+        && template
+            .risk_level
+            .as_deref()
+            .map_or(true, |value| value == risk_level)
+}
+
+fn carrier_communication_template_policies() -> &'static [CarrierCommunicationTemplatePolicy] {
+    &[
+        CarrierCommunicationTemplatePolicy {
+            control_key: "carrier_communication_template_store",
+            route_family: "GET /api/carriers/:id, PATCH /api/carriers/:id, onboarding, packet, compliance, insurance, rates, load assignment, tasks, and communication-history reads",
+            template_fields: "template_key, template_type, channel, subject_template, body_template, merge_fields, restricted_merge_fields, approval_state, active, approved_by, approved_at, and audit_state",
+            activation_rule: "templates remain inactive until approval_state=approved and an approving actor plus timestamp are present",
+            redaction_rule: "restricted merge fields are redacted unless the actor can view sensitive carrier fields",
+            stable_error: "carrier_communication_template_update_failed",
+            audit_operation: "carrier_communication_template_update",
+        },
+        CarrierCommunicationTemplatePolicy {
+            control_key: "carrier_communication_template_activation_approval",
+            route_family: "template activation, onboarding packet request, insurance request, compliance correction, tracking update, rate request, and load assignment message workflows",
+            template_fields: "approval_state, active, approved_by, approved_at, template_type, audit_state",
+            activation_rule: "active templates require approval before use in carrier-facing communication workflows",
+            redaction_rule: "approval actor is restricted and permission-gated when it could reveal sensitive reviewer context",
+            stable_error: "carrier_communication_template_activation_approval_required",
+            audit_operation: "carrier_communication_template_activation_approved",
+        },
+        CarrierCommunicationTemplatePolicy {
+            control_key: "carrier_communication_template_restricted_merge_fields",
+            route_family: "GET /api/carriers/:id, GET /api/carriers/export, GET /api/carriers/:id/communication-history, tasks, documents, rates, payment, claims, and compliance surfaces",
+            template_fields: "merge_fields, restricted_merge_fields, subject_template, body_template",
+            activation_rule: "restricted merge fields cannot be activated unless template approval exists for the required permission context",
+            redaction_rule: "restricted merge fields include rate, tax, banking, remittance, risk, claim, private contact, and internal note values",
+            stable_error: "carrier_communication_template_restricted_merge_field_forbidden",
+            audit_operation: "carrier_communication_template_restricted_field_redacted",
+        },
+        CarrierCommunicationTemplatePolicy {
+            control_key: "carrier_communication_template_workflow_surface",
+            route_family: "onboarding packet requests, insurance requests, tracking updates, compliance corrections, rate requests, load assignment messages, and follow-up tasks",
+            template_fields: "template_type, channel, template_key, active, approval_state, merge_fields",
+            activation_rule: "workflow surfaces can only select active templates with approval for the requested template_type",
+            redaction_rule: "workflow previews redact restricted fields before rendering operator copy",
+            stable_error: "carrier_communication_template_workflow_surface_missing",
+            audit_operation: "carrier_communication_template_workflow_selected",
+        },
+        CarrierCommunicationTemplatePolicy {
+            control_key: "carrier_communication_template_audit",
+            route_family: "template create, update, approval, activation, deactivation, restricted merge-field decision, workflow selection, and communication send decisions",
+            template_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, changed fields, template key, template type, approval state, active state, and restricted merge fields",
+            activation_rule: "template changes, approval, and activation decisions write audit evidence before a template can be used",
+            redaction_rule: "audit evidence stores restricted merge-field names and redaction state without resolved restricted values",
+            stable_error: "carrier_communication_template_audit_failed",
+            audit_operation: "carrier_communication_template_audit",
+        },
+    ]
+}
+
+fn carrier_communication_template_activation_allowed(
+    template: &CarrierCommunicationTemplate,
+) -> bool {
+    template.active
+        && template.approval_state.as_deref() == Some("approved")
+        && template
+            .approved_by
+            .as_ref()
+            .is_some_and(|value| !value.trim().is_empty())
+        && template
+            .approved_at
+            .as_ref()
+            .is_some_and(|value| !value.trim().is_empty())
+}
+
+fn carrier_notification_rule_policies() -> &'static [CarrierNotificationRulePolicy] {
+    &[
+        CarrierNotificationRulePolicy {
+            control_key: "carrier_notification_rule_store",
+            route_family: "GET /api/carriers/:id, PATCH /api/carriers/:id, onboarding, compliance, insurance, performance, documents, claims, payment, tasks, and communication-history reads",
+            rule_fields: "rule_key, event_type, recipient_role, routing_target, active, suppression_key, last_notification_state, and audit_state",
+            routing_rule: "notification rules route carrier events to owner, compliance user, accounting user, or dispatcher recipients",
+            suppression_rule: "active suppression keys prevent duplicate active notifications for the same carrier event",
+            stable_error: "carrier_notification_rule_update_failed",
+            audit_operation: "carrier_notification_rule_update",
+        },
+        CarrierNotificationRulePolicy {
+            control_key: "carrier_notification_rule_recipient_routing",
+            route_family: "owner, compliance, accounting, dispatcher, task, onboarding, compliance hold, insurance, claim, document, tracking, and payment workflows",
+            rule_fields: "recipient_role, routing_target, event_type, rule_key, active",
+            routing_rule: "route owner receives ownership work, compliance user receives compliance and document work, accounting user receives payment and rate work, dispatcher receives operational assignment and tracking work",
+            suppression_rule: "routing cannot bypass duplicate active notification suppression",
+            stable_error: "carrier_notification_rule_recipient_missing",
+            audit_operation: "carrier_notification_rule_recipient_resolved",
+        },
+        CarrierNotificationRulePolicy {
+            control_key: "carrier_notification_rule_duplicate_suppression",
+            route_family: "GET /api/carriers/:id/tasks, POST /api/carriers/:id/tasks, GET /api/carriers/:id/communication-history, notification queue, and carrier inspector reads",
+            rule_fields: "rule suppression_key, event_type, carrier_id, recipient_role, active, last_notification_state",
+            routing_rule: "recipient route selection runs only after duplicate suppression checks the active suppression key",
+            suppression_rule: "suppress duplicate active notifications for matching carrier, event_type, recipient_role, and suppression_key",
+            stable_error: "carrier_notification_rule_duplicate_suppressed",
+            audit_operation: "carrier_notification_rule_duplicate_suppressed",
+        },
+        CarrierNotificationRulePolicy {
+            control_key: "carrier_notification_rule_event_coverage",
+            route_family: "insurance expiring, compliance hold, onboarding blocker, assignment eligibility failure, poor tracking, claim update, document request, and payment hold events",
+            rule_fields: "event_type, rule_key, recipient_role, routing_target, audit_state",
+            routing_rule: "every supported event type has an owner, compliance, accounting, or dispatcher route",
+            suppression_rule: "event coverage preserves suppression keys for recurring blocker notifications",
+            stable_error: "carrier_notification_rule_event_unsupported",
+            audit_operation: "carrier_notification_rule_event_matched",
+        },
+        CarrierNotificationRulePolicy {
+            control_key: "carrier_notification_rule_audit",
+            route_family: "notification rule create, update, route match, recipient resolution, duplicate suppression, queue, task creation, and failure decisions",
+            rule_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, changed fields, rule key, event type, recipient, suppression key, and notification state",
+            routing_rule: "notification route generation writes audit evidence before queue, task, or communication history state is final",
+            suppression_rule: "suppressed duplicates write audit evidence without creating another active notification",
+            stable_error: "carrier_notification_rule_audit_failed",
+            audit_operation: "carrier_notification_rule_audit",
+        },
+    ]
+}
+
+fn carrier_notification_rule_suppresses_duplicate(
+    existing: &[CarrierNotificationRule],
+    candidate: &CarrierNotificationRule,
+) -> bool {
+    candidate.active
+        && candidate
+            .suppression_key
+            .as_ref()
+            .is_some_and(|value| !value.trim().is_empty())
+        && existing.iter().any(|rule| {
+            rule.active
+                && rule.event_type == candidate.event_type
+                && rule.recipient_role == candidate.recipient_role
+                && rule.suppression_key == candidate.suppression_key
+                && matches!(
+                    rule.last_notification_state.as_deref(),
+                    Some("active" | "queued")
+                )
+        })
+}
+
+fn carrier_api_subscription_policies() -> &'static [CarrierApiSubscriptionPolicy] {
+    &[
+        CarrierApiSubscriptionPolicy {
+            control_key: "carrier_api_subscription_store",
+            route_family: "GET /api/carriers/:id, PATCH /api/carriers/:id, onboarding, compliance, insurance, documents, assignments, tenders, tracking, claims, payment profile, communication-history, and task reads",
+            subscription_fields: "subscription_key, endpoint, event_types, status, owner, last_delivery_state, secret_reference, secret_redacted, and audit_state",
+            event_rule: "carrier API subscriptions store endpoint, event types, status, owner, and last delivery state for approved carrier event publishing",
+            secret_rule: "subscription secrets are stored as approved secret references and displayed only as redacted state",
+            stable_error: "carrier_api_subscription_update_failed",
+            audit_operation: "carrier_api_subscription_update",
+        },
+        CarrierApiSubscriptionPolicy {
+            control_key: "carrier_api_subscription_event_coverage",
+            route_family: "onboarding, compliance, insurance, documents, assignments, tenders, tracking, claims, and payment profile update events",
+            subscription_fields: "event_types, endpoint, status, owner, last_delivery_state",
+            event_rule: "supported event types are onboarding, compliance, insurance, documents, assignments, tenders, tracking, claims, and payment_profile_updates",
+            secret_rule: "event publishing cannot include subscription secrets in payload previews, audit evidence, or inspector rows",
+            stable_error: "carrier_api_subscription_event_type_invalid",
+            audit_operation: "carrier_api_subscription_event_matched",
+        },
+        CarrierApiSubscriptionPolicy {
+            control_key: "carrier_api_subscription_secret_redaction",
+            route_family: "GET /api/carriers/:id, GET /api/carriers/export, communication-history, tasks, document, claim, payment, and audit surfaces",
+            subscription_fields: "secret_reference, secret_redacted, endpoint, status, owner, audit_state",
+            event_rule: "event delivery uses only approved secret references resolved outside the browser contract",
+            secret_rule: "redact subscription secrets by showing Secret redacted or Secret reference stored without exposing token, bearer, api key, shared secret, webhook secret, or credential values",
+            stable_error: "carrier_api_subscription_secret_forbidden",
+            audit_operation: "carrier_api_subscription_secret_redacted",
+        },
+        CarrierApiSubscriptionPolicy {
+            control_key: "carrier_api_subscription_delivery_state",
+            route_family: "event outbox, webhook delivery worker, GET /api/carriers/:id/tasks, GET /api/carriers/:id/communication-history, and carrier inspector reads",
+            subscription_fields: "last_delivery_state, status, endpoint, event_types, owner",
+            event_rule: "last delivery event state records pending, delivered, failed, paused, disabled, or suppressed without replaying external side effects from the browser",
+            secret_rule: "delivery state rows never expose request headers, authorization values, secret values, or raw payloads",
+            stable_error: "carrier_api_subscription_delivery_state_invalid",
+            audit_operation: "carrier_api_subscription_delivery_state_recorded",
+        },
+        CarrierApiSubscriptionPolicy {
+            control_key: "carrier_api_subscription_audit",
+            route_family: "subscription create, update, pause, resume, disable, secret rotation, event match, delivery state change, redaction decision, and failure decisions",
+            subscription_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, changed fields, endpoint, event types, status, owner, last delivery state, secret reference, and redaction state",
+            event_rule: "subscription changes write audit evidence before event publishing state is considered active",
+            secret_rule: "audit evidence stores secret reference and redaction state without secret material",
+            stable_error: "carrier_api_subscription_audit_failed",
+            audit_operation: "carrier_api_subscription_audit",
+        },
+    ]
+}
+
+fn carrier_api_subscription_secret_display(subscription: &CarrierApiSubscription) -> String {
+    if subscription.secret_redacted {
+        "Secret redacted".to_string()
+    } else if subscription
+        .secret_reference
+        .as_ref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        "Secret reference stored".to_string()
+    } else {
+        "No secret reference".to_string()
+    }
+}
+
+fn carrier_webhook_delivery_policies() -> &'static [CarrierWebhookDeliveryPolicy] {
+    &[
+        CarrierWebhookDeliveryPolicy {
+            control_key: "carrier_webhook_delivery_history_store",
+            route_family: "GET /api/carriers/:id, carrier event outbox, webhook delivery worker, tasks, communication-history, API subscriptions, and carrier inspector reads",
+            delivery_fields: "delivery_key, attempt_number, delivery_status, response_code, retry_count, failure_reason, task_id, payload_hash, payload_redacted, suppression_state, next_retry_at, and audit_state",
+            task_rule: "failed carrier webhook deliveries keep delivery attempts, status, response code, retry count, and failure reason for task follow-up",
+            payload_rule: "payload hashes and redaction state are stored without exposing raw payloads unless permissioned",
+            stable_error: "carrier_webhook_deliveries_query_failed",
+            audit_operation: "carrier_webhook_delivery_history_read",
+        },
+        CarrierWebhookDeliveryPolicy {
+            control_key: "carrier_webhook_delivery_task_link",
+            route_family: "GET /api/carriers/:id/tasks, POST /api/carriers/:id/tasks, communication-history, event outbox, and delivery failure review",
+            delivery_fields: "delivery_status, failure_reason, task_id, retry_count, next_retry_at",
+            task_rule: "failed, retrying, and suppressed deliveries link failed deliveries to Tasks when operator follow-up is required",
+            payload_rule: "task rows reference payload hash and redaction state instead of raw payload bodies",
+            stable_error: "carrier_webhook_delivery_task_link_missing",
+            audit_operation: "carrier_webhook_delivery_task_linked",
+        },
+        CarrierWebhookDeliveryPolicy {
+            control_key: "carrier_webhook_delivery_payload_redaction",
+            route_family: "GET /api/carriers/:id, GET /api/carriers/export, tasks, communication-history, claims, documents, tracking, payment, and audit surfaces",
+            delivery_fields: "delivery payload_hash, payload_redacted, response_code, failure_reason, audit_state",
+            task_rule: "payload access does not change task state or retry eligibility",
+            payload_rule: "redact payloads unless permissioned; unpermissioned rows show carrier_webhook_delivery_payload_redacted and payload hash only",
+            stable_error: "carrier_webhook_delivery_payload_forbidden",
+            audit_operation: "carrier_webhook_delivery_payload_redacted",
+        },
+        CarrierWebhookDeliveryPolicy {
+            control_key: "carrier_webhook_delivery_retry_control",
+            route_family: "retry queue, POST /api/carriers/:id/tasks, event outbox, communication-history, and carrier inspector reads",
+            delivery_fields: "delivery_status, retry_count, failure_reason, task_id, next_retry_at",
+            task_rule: "retry task controls require failed or queued delivery state, non-suppressed status, reason, idempotency key, and audit evidence before another attempt is queued",
+            payload_rule: "retry audit snapshots keep payload redacted unless permissioned",
+            stable_error: "carrier_webhook_delivery_retry_failed",
+            audit_operation: "carrier_webhook_delivery_retry",
+        },
+        CarrierWebhookDeliveryPolicy {
+            control_key: "carrier_webhook_delivery_suppression_control",
+            route_family: "suppression queue, tasks, communication-history, API subscriptions, event outbox, and carrier inspector reads",
+            delivery_fields: "delivery_status, suppression_state, failure_reason, task_id, audit_state",
+            task_rule: "suppression controls require reason and preserve linked task evidence while preventing duplicate retry work",
+            payload_rule: "suppression evidence stores payload hash and redaction state without raw payloads",
+            stable_error: "carrier_webhook_delivery_suppression_failed",
+            audit_operation: "carrier_webhook_delivery_suppressed",
+        },
+        CarrierWebhookDeliveryPolicy {
+            control_key: "carrier_webhook_delivery_audit",
+            route_family: "delivery read, failure capture, task link, retry, suppression, payload redaction, delivery state change, and audit failure decisions",
+            delivery_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, changed fields, delivery key, attempt number, status, response code, retry count, failure reason, task id, payload hash, payload redaction, suppression state, and next retry",
+            task_rule: "delivery state changes write audit evidence before task, retry, or suppression state is final",
+            payload_rule: "audit evidence stores payload hash and redaction state without token, header, credential, raw payload, SQL, stack trace, or cross-company data",
+            stable_error: "carrier_webhook_delivery_audit_failed",
+            audit_operation: "carrier_webhook_delivery_audit",
+        },
+    ]
+}
+
+fn carrier_webhook_delivery_payload_display(
+    delivery: &CarrierWebhookDelivery,
+    permissions: &[String],
+) -> String {
+    if delivery.payload_redacted && !carrier_has_permission(permissions, "carriers.webhooks.payload") {
+        "carrier_webhook_delivery_payload_redacted".to_string()
+    } else if let Some(hash) = delivery
+        .payload_hash
+        .as_ref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        format!("Payload hash {hash}")
+    } else {
+        "No payload hash".to_string()
+    }
+}
+
+fn carrier_webhook_delivery_retry_eligible(delivery: &CarrierWebhookDelivery) -> bool {
+    matches!(
+        delivery.delivery_status.as_str(),
+        "failed" | "queued" | "retrying"
+    ) && !matches!(
+        delivery.suppression_state.as_deref(),
+        Some("suppressed" | "permanently_suppressed")
+    )
+}
+
+fn carrier_integration_contract_test_policies() -> &'static [CarrierIntegrationContractTestPolicy] {
+    &[
+        CarrierIntegrationContractTestPolicy {
+            control_key: "carrier_integration_contract_route_coverage",
+            route_family: "carrier list, detail, compliance, insurance, onboarding, document, lane, performance, payment profile, and webhook payload contracts",
+            contract_surfaces: "carrier_list, carrier_detail, carrier_compliance, carrier_insurance, carrier_onboarding, carrier_document, carrier_lane, carrier_performance, carrier_payment_profile, and carrier_webhook_payload",
+            required_assertions: "contract_version, required_fields, stable envelopes, permission redaction, duplicate handling, and failure_response_behavior",
+            fixture_rule: "each required surface has a named fixture path and production route mapping",
+            stable_error: "carrier_integration_contract_fixture_missing",
+            audit_operation: "carrier_integration_contract_route_coverage_checked",
+        },
+        CarrierIntegrationContractTestPolicy {
+            control_key: "carrier_integration_contract_version_required_fields",
+            route_family: "GET /api/carriers, GET /api/carriers/:id, PATCH /api/carriers/:id, carrier section reads, imports, exports, and webhook payload contracts",
+            contract_surfaces: "contract_version and required_fields for every carrier integration response and webhook payload",
+            required_assertions: "version must be carriers.v1, required fields must not be removed, nullable fields stay explicit, and legacy optional fields remain backward compatible",
+            fixture_rule: "fixtures include versioned valid, missing-version, missing-required-field, and legacy-compatible examples",
+            stable_error: "carrier_integration_contract_version_mismatch",
+            audit_operation: "carrier_integration_contract_version_checked",
+        },
+        CarrierIntegrationContractTestPolicy {
+            control_key: "carrier_integration_contract_redaction_duplicate_failure",
+            route_family: "carrier list, detail, export, import validation, duplicate review, merge, payment profile, webhook deliveries, and task routes",
+            contract_surfaces: "carrier redaction_assertions, duplicate_handling, and failure_response_behavior",
+            required_assertions: "required restricted fields redact without permission, duplicate candidates are deterministic, duplicate side effects are suppressed, and failures return stable safe messages",
+            fixture_rule: "fixtures include permissioned and unpermissioned redaction cases, duplicate carrier identifiers, idempotency conflicts, provider errors, and validation failures",
+            stable_error: "carrier_integration_contract_redaction_failed",
+            audit_operation: "carrier_integration_contract_redaction_checked",
+        },
+        CarrierIntegrationContractTestPolicy {
+            control_key: "carrier_integration_contract_external_provider_failure",
+            route_family: "compliance verification, insurance verification, authority verification, identity verification, fraud screening, payment verification, documents, and webhook delivery provider workflows",
+            contract_surfaces: "carrier external_provider_failure_case for FMCSA, insurance, identity, fraud, banking, document, and webhook providers",
+            required_assertions: "required external provider timeout, unavailable, malformed response, stale response, duplicate callback, and unauthorized callback failures are covered with stable errors",
+            fixture_rule: "provider-failure fixtures store sanitized request context, response class, stable error, retryability, redaction state, and audit expectation",
+            stable_error: "carrier_integration_contract_provider_failure_uncovered",
+            audit_operation: "carrier_integration_contract_provider_failure_checked",
+        },
+        CarrierIntegrationContractTestPolicy {
+            control_key: "carrier_integration_contract_fixture_library",
+            route_family: "docs, test fixtures, route docs, frontend contract tests, backend contract tests, and integration provider fixtures",
+            contract_surfaces: "carrier fixture_path, fixture_key, route_family, contract_version, required_fields, redaction_assertions, duplicate_handling, failure_response_behavior, and external_provider_failure_case",
+            required_assertions: "Document required contract fixtures with sanitized tenant-safe payloads and no credentials, tokens, raw provider payloads, SQL, stack traces, or cross-company identifiers",
+            fixture_rule: "fixture paths are documented in docs/carriers-integration-contract-tests.md and route docs before production release",
+            stable_error: "carrier_integration_contract_fixture_missing",
+            audit_operation: "carrier_integration_contract_fixture_documented",
+        },
+        CarrierIntegrationContractTestPolicy {
+            control_key: "carrier_integration_contract_audit",
+            route_family: "contract test creation, fixture updates, provider failure coverage, redaction checks, duplicate checks, failure response checks, and release evidence",
+            contract_surfaces: "carrier before state, after state, actor, route, fixture key, route family, assertion set, stable error, provider failure class, changed fields, and correlation id",
+            required_assertions: "required audit evidence records which integration contract tests protect each production route without storing restricted payload values",
+            fixture_rule: "fixture changes require audit evidence and route documentation updates",
+            stable_error: "carrier_integration_contract_audit_failed",
+            audit_operation: "carrier_integration_contract_audit",
+        },
+    ]
+}
+
+fn carrier_integration_contract_fixtures() -> &'static [CarrierIntegrationContractFixture] {
+    &[
+        CarrierIntegrationContractFixture {
+            fixture_key: "carrier_list",
+            route_family: "GET /api/carriers",
+            contract_version: "carriers.v1",
+            required_fields: &["contract_version", "carriers", "limit", "next_cursor"],
+            redaction_assertions: &["payment fields redacted", "risk notes redacted"],
+            duplicate_handling: "duplicate mc/dot identifiers remain deterministic in list filters",
+            failure_response_behavior: "carrier_list_query_failed uses stable envelope",
+            external_provider_failure_case: None,
+            fixture_path: "fixtures/carriers/integration/carrier_list.valid.json",
+        },
+        CarrierIntegrationContractFixture {
+            fixture_key: "carrier_detail",
+            route_family: "GET /api/carriers/:id",
+            contract_version: "carriers.v1",
+            required_fields: &["id", "name", "status", "sections", "updated_at"],
+            redaction_assertions: &["restricted contacts redacted", "banking redacted"],
+            duplicate_handling: "duplicate candidates do not mutate detail response",
+            failure_response_behavior: "not_found and carrier_query_failed are stable",
+            external_provider_failure_case: None,
+            fixture_path: "fixtures/carriers/integration/carrier_detail.valid.json",
+        },
+        CarrierIntegrationContractFixture {
+            fixture_key: "carrier_compliance",
+            route_family: "GET /api/carriers/:id/compliance",
+            contract_version: "carriers.v1",
+            required_fields: &["compliance_status", "authority_status", "holds"],
+            redaction_assertions: &["internal compliance notes redacted"],
+            duplicate_handling: "duplicate provider evidence is deduplicated by provider key",
+            failure_response_behavior: "carrier_compliance_query_failed is stable",
+            external_provider_failure_case: Some("FMCSA unavailable"),
+            fixture_path: "fixtures/carriers/integration/carrier_compliance.provider_failed.json",
+        },
+        CarrierIntegrationContractFixture {
+            fixture_key: "carrier_insurance",
+            route_family: "GET /api/carriers/:id/insurance",
+            contract_version: "carriers.v1",
+            required_fields: &["policy_number", "expires_at", "coverage_state"],
+            redaction_assertions: &["certificate private notes redacted"],
+            duplicate_handling: "duplicate insurance provider callbacks are idempotent",
+            failure_response_behavior: "carrier_insurance_query_failed is stable",
+            external_provider_failure_case: Some("insurance provider timeout"),
+            fixture_path: "fixtures/carriers/integration/carrier_insurance.provider_timeout.json",
+        },
+        CarrierIntegrationContractFixture {
+            fixture_key: "carrier_onboarding",
+            route_family: "GET /api/carriers/:id/onboarding",
+            contract_version: "carriers.v1",
+            required_fields: &["onboarding_state", "blockers", "completed_steps"],
+            redaction_assertions: &["restricted onboarding notes redacted"],
+            duplicate_handling: "duplicate onboarding actions are idempotent",
+            failure_response_behavior: "carrier_onboarding_query_failed is stable",
+            external_provider_failure_case: Some("external verification stale response"),
+            fixture_path: "fixtures/carriers/integration/carrier_onboarding.stale_provider.json",
+        },
+        CarrierIntegrationContractFixture {
+            fixture_key: "carrier_document",
+            route_family: "GET /api/carriers/:id/documents, POST /api/carriers/:id/documents",
+            contract_version: "carriers.v1",
+            required_fields: &["id", "document_type", "file_name", "status"],
+            redaction_assertions: &["document private metadata redacted"],
+            duplicate_handling: "duplicate document upload hash is detected",
+            failure_response_behavior: "carrier_document_query_failed is stable",
+            external_provider_failure_case: Some("document scanner unavailable"),
+            fixture_path: "fixtures/carriers/integration/carrier_document.scanner_failed.json",
+        },
+        CarrierIntegrationContractFixture {
+            fixture_key: "carrier_lane",
+            route_family: "GET /api/carriers/:id/lanes, POST /api/carriers/:id/lanes, PATCH /api/carriers/:id/lanes/:lane_id",
+            contract_version: "carriers.v1",
+            required_fields: &["lane_id", "origin", "destination", "equipment"],
+            redaction_assertions: &["customer-specific notes redacted"],
+            duplicate_handling: "duplicate lane key is rejected or merged deterministically",
+            failure_response_behavior: "carrier_lane_query_failed is stable",
+            external_provider_failure_case: None,
+            fixture_path: "fixtures/carriers/integration/carrier_lane.duplicate.json",
+        },
+        CarrierIntegrationContractFixture {
+            fixture_key: "carrier_performance",
+            route_family: "GET /api/carriers/:id/performance",
+            contract_version: "carriers.v1",
+            required_fields: &["on_time_rate", "tracking_score", "claim_count"],
+            redaction_assertions: &["internal score notes redacted"],
+            duplicate_handling: "duplicate load history events are counted once",
+            failure_response_behavior: "carrier_performance_query_failed is stable",
+            external_provider_failure_case: Some("tracking provider malformed response"),
+            fixture_path: "fixtures/carriers/integration/carrier_performance.provider_malformed.json",
+        },
+        CarrierIntegrationContractFixture {
+            fixture_key: "carrier_payment_profile",
+            route_family: "GET /api/carriers/:id/rates, PUT /api/carriers/:id/rates, PATCH /api/carriers/:id",
+            contract_version: "carriers.v1",
+            required_fields: &["payment_method", "payment_terms", "verification_state"],
+            redaction_assertions: &["banking", "tax", "factoring", "remittance"],
+            duplicate_handling: "duplicate remittance profile changes are idempotent",
+            failure_response_behavior: "carrier_payment_profile_update_failed is stable",
+            external_provider_failure_case: Some("bank verification provider unavailable"),
+            fixture_path: "fixtures/carriers/integration/carrier_payment_profile.provider_failed.json",
+        },
+        CarrierIntegrationContractFixture {
+            fixture_key: "carrier_webhook_payload",
+            route_family: "carrier API subscription webhook payload and delivery history",
+            contract_version: "carriers.v1",
+            required_fields: &["event_id", "event_type", "carrier_id", "occurred_at"],
+            redaction_assertions: &["payload credentials redacted", "private notes redacted"],
+            duplicate_handling: "duplicate event_id does not create duplicate active delivery",
+            failure_response_behavior: "carrier_webhook_delivery_retry_failed is stable",
+            external_provider_failure_case: Some("webhook receiver unavailable"),
+            fixture_path: "fixtures/carriers/integration/carrier_webhook_payload.receiver_failed.json",
+        },
+    ]
+}
+
+fn carrier_integration_contract_fixture_covers_required_surface(
+    fixtures: &[CarrierIntegrationContractFixture],
+) -> bool {
+    [
+        "carrier_list",
+        "carrier_detail",
+        "carrier_compliance",
+        "carrier_insurance",
+        "carrier_onboarding",
+        "carrier_document",
+        "carrier_lane",
+        "carrier_performance",
+        "carrier_payment_profile",
+        "carrier_webhook_payload",
+    ]
+    .iter()
+    .all(|fixture_key| {
+        fixtures
+            .iter()
+            .any(|fixture| fixture.fixture_key == *fixture_key)
+    })
+}
+
+fn carrier_integration_contract_fixture_rows(
+    fixtures: &[CarrierIntegrationContractFixture],
+) -> Vec<(String, String)> {
+    fixtures
+        .iter()
+        .map(|fixture| {
+            (
+                carrier_label(fixture.fixture_key),
+                compact_parts([
+                    Some(fixture.route_family.to_string()),
+                    Some(format!("Version {}", fixture.contract_version)),
+                    Some(format!(
+                        "Required fields {}",
+                        fixture.required_fields.join(", ")
+                    )),
+                    Some(format!(
+                        "Redaction {}",
+                        fixture.redaction_assertions.join(", ")
+                    )),
+                    Some(format!("Duplicate {}", fixture.duplicate_handling)),
+                    Some(format!("Failure {}", fixture.failure_response_behavior)),
+                    fixture
+                        .external_provider_failure_case
+                        .map(|case| format!("Provider failure {case}")),
+                    Some(format!("Fixture {}", fixture.fixture_path)),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_migration_risk_policies() -> &'static [CarrierMigrationRiskPolicy] {
+    &[
+        CarrierMigrationRiskPolicy {
+            control_key: "carrier_migration_risk_classification",
+            route_family: "carrier schema migrations, route-contract migrations, indexes, additive columns, backfills, import/export schema changes, payment profile migrations, compliance verification migrations, and webhook history migrations",
+            required_evidence: "migration key, risk_level low medium high, impacted carrier routes, owner, verification commands, rollback or forward-fix path, and route impact",
+            classification_rule: "Classify carrier migrations as low, medium, or high risk before route code depends on them",
+            verification_rule: "all classifications require verification manifest, rollback classification, route docs, and smoke scope evidence",
+            stable_error: "carrier_migration_risk_classification_missing",
+            audit_operation: "carrier_migration_risk_classified",
+        },
+        CarrierMigrationRiskPolicy {
+            control_key: "carrier_migration_destructive_change_review",
+            route_family: "drop column, drop table, type narrowing, constraint hardening, dedupe merge, purge, archive, payment cleanup, compliance cleanup, and document cleanup migrations",
+            required_evidence: "destructive_changes list, affected rows, backup or restore point, business owner approval, database owner approval, and blocked route list",
+            classification_rule: "destructive changes are high risk unless proven no durable carrier data or audit evidence can be removed",
+            verification_rule: "destructive high-risk migrations require verification on a restored-copy rehearsal, route smoke, backup id, approval record, and no cross-company data exposure",
+            stable_error: "carrier_migration_destructive_change_unreviewed",
+            audit_operation: "carrier_migration_destructive_change_reviewed",
+        },
+        CarrierMigrationRiskPolicy {
+            control_key: "carrier_migration_backfill_tenant_isolation",
+            route_family: "carrier backfills, company_name propagation, contacts, compliance, insurance, documents, lanes, performance, rates, onboarding, payment profile, fraud, identity, and webhook delivery backfills",
+            required_evidence: "backfill_required state, tenant isolation predicate, row counts by company, sample verification, route impact, and retry or resume behavior",
+            classification_rule: "backfills touching company scope or cross-entity carrier data are medium risk, or high risk when destructive or payment/compliance related",
+            verification_rule: "backfills require verification through tenant-isolation checks, row-count reconciliation, idempotent rerun evidence, and company-scoped route smoke",
+            stable_error: "carrier_migration_tenant_isolation_unverified",
+            audit_operation: "carrier_migration_tenant_isolation_verified",
+        },
+        CarrierMigrationRiskPolicy {
+            control_key: "carrier_migration_data_loss_review",
+            route_family: "carrier payment, remittance, fraud, identity, compliance, insurance, document, claim, task, communication, webhook, legal hold, and audit evidence migrations",
+            required_evidence: "data_loss_risk, retained evidence, export or backup path, protected tables, legal hold impact, and audit preservation plan",
+            classification_rule: "any migration that can remove payment, compliance, legal hold, document, task, claim, webhook, or audit evidence is high risk",
+            verification_rule: "data-loss risk requires verification with backup/restore evidence, route compatibility evidence, and signoff before production release",
+            stable_error: "carrier_migration_data_loss_unreviewed",
+            audit_operation: "carrier_migration_data_loss_reviewed",
+        },
+        CarrierMigrationRiskPolicy {
+            control_key: "carrier_migration_rollback_forward_fix_path",
+            route_family: "all carrier migrations and route-impacting schema changes",
+            required_evidence: "rollback_or_forward_fix_path, compatible application revision, database restore point when required, disabled route or feature flag plan, and post-fix smoke scope",
+            classification_rule: "low risk can prefer forward fix for additive changes; medium and high risk must name rollback or tested forward-fix path",
+            verification_rule: "rollback or forward-fix verification evidence must be current before migration is considered production ready",
+            stable_error: "carrier_migration_rollback_path_missing",
+            audit_operation: "carrier_migration_rollback_path_recorded",
+        },
+        CarrierMigrationRiskPolicy {
+            control_key: "carrier_migration_high_risk_verification",
+            route_family: "high risk carrier migrations across compliance, insurance, documents, lanes, onboarding, performance, payment, fraud, identity, webhook, claims, tasks, duplicate merge, legal hold, and audit routes",
+            required_evidence: "extra_verification commands, restored-copy rehearsal, tenant isolation proof, destructive review, data-loss review, route smoke, owner signoff, and rollback or forward-fix decision",
+            classification_rule: "high risk migrations block release until extra verification passes fresh",
+            verification_rule: "Require extra verification for high-risk migrations including route smoke, restored database rehearsal, manifest check, rollback classification check, and owner signoff",
+            stable_error: "carrier_migration_high_risk_verification_missing",
+            audit_operation: "carrier_migration_high_risk_verified",
+        },
+        CarrierMigrationRiskPolicy {
+            control_key: "carrier_migration_route_impact",
+            route_family: "browser /carriers, /carriers/:carrier_id, /carriers/:carrier_id/performance and all carrier API read, write, import, export, duplicate, merge, task, claims, payment, compliance, insurance, document, lane, onboarding, and webhook routes",
+            required_evidence: "route_impact list, route owner, smoke scope, redaction impact, permission impact, performance impact, and audit impact",
+            classification_rule: "Document route impact risk for every migration, including no-impact decisions",
+            verification_rule: "route impact verification must be listed in apiroutes.md and migration docs before task completion",
+            stable_error: "carrier_migration_route_impact_missing",
+            audit_operation: "carrier_migration_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_migration_risk_profiles() -> &'static [CarrierMigrationRiskProfile] {
+    &[
+        CarrierMigrationRiskProfile {
+            migration_key: "carrier_additive_index",
+            risk_level: "low",
+            destructive_changes: &[],
+            backfill_required: false,
+            tenant_isolation_risk: "company-scoped read performance only",
+            data_loss_risk: "none",
+            rollback_or_forward_fix_path: "forward fix preferred; drop unused index only after route compatibility review",
+            extra_verification: &["manifest check", "route smoke"],
+            route_impact: &["GET /api/carriers", "GET /api/carriers/:id"],
+        },
+        CarrierMigrationRiskProfile {
+            migration_key: "carrier_company_scope_backfill",
+            risk_level: "medium",
+            destructive_changes: &[],
+            backfill_required: true,
+            tenant_isolation_risk: "company_name propagation across carrier detail sections",
+            data_loss_risk: "incorrect tenant scope can hide or expose carrier rows",
+            rollback_or_forward_fix_path: "pause writes, restore from backup when scope corruption occurs, otherwise forward-fix idempotent backfill",
+            extra_verification: &[
+                "tenant isolation row counts",
+                "idempotent rerun evidence",
+                "company-scoped route smoke",
+            ],
+            route_impact: &[
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/contacts",
+                "GET /api/carriers/:id/documents",
+                "GET /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierMigrationRiskProfile {
+            migration_key: "carrier_payment_profile_backfill",
+            risk_level: "high",
+            destructive_changes: &["payment profile normalization", "remittance reference rewrite"],
+            backfill_required: true,
+            tenant_isolation_risk: "payment and remittance rows must remain company scoped",
+            data_loss_risk: "payment, factoring, remittance, tax, and audit evidence can be lost or mislinked",
+            rollback_or_forward_fix_path: "restore-point required before migration; rollback application first or forward-fix with audited correction job",
+            extra_verification: &[
+                "restored-copy rehearsal",
+                "payment redaction smoke",
+                "tenant isolation proof",
+                "accounting owner signoff",
+                "rollback classification check",
+            ],
+            route_impact: &[
+                "PATCH /api/carriers/:id",
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierMigrationRiskProfile {
+            migration_key: "carrier_duplicate_merge_cleanup",
+            risk_level: "high",
+            destructive_changes: &[
+                "duplicate carrier merge",
+                "archived row cleanup",
+                "linked task reassignment",
+            ],
+            backfill_required: true,
+            tenant_isolation_risk: "duplicate candidates and retained carrier must be same company",
+            data_loss_risk: "merge can orphan contacts, documents, lanes, claims, tasks, audit, payment, and webhook evidence",
+            rollback_or_forward_fix_path: "backup restore or audited forward-fix remap plan required before cleanup",
+            extra_verification: &[
+                "duplicate candidate fixture check",
+                "linked record reconciliation",
+                "audit preservation check",
+                "restore rehearsal",
+            ],
+            route_impact: &[
+                "GET /api/carriers/:id/duplicate-candidates",
+                "POST /api/carriers/:id/duplicate-review",
+                "POST /api/carriers/:id/merge",
+                "GET /api/carriers/:id/tasks",
+                "GET /api/carriers/:id/claims-incidents",
+            ],
+        },
+    ]
+}
+
+fn carrier_migration_requires_extra_verification(profile: &CarrierMigrationRiskProfile) -> bool {
+    profile.risk_level == "high"
+        || !profile.destructive_changes.is_empty()
+        || profile.data_loss_risk != "none"
+}
+
+fn carrier_migration_risk_profile_rows(
+    profiles: &[CarrierMigrationRiskProfile],
+) -> Vec<(String, String)> {
+    profiles
+        .iter()
+        .map(|profile| {
+            (
+                carrier_label(profile.migration_key),
+                compact_parts([
+                    Some(format!("Risk {}", carrier_label(profile.risk_level))),
+                    Some(format!(
+                        "Destructive {}",
+                        if profile.destructive_changes.is_empty() {
+                            "none".to_string()
+                        } else {
+                            profile.destructive_changes.join(", ")
+                        }
+                    )),
+                    Some(format!("Backfill {}", profile.backfill_required)),
+                    Some(format!(
+                        "Tenant isolation {}",
+                        profile.tenant_isolation_risk
+                    )),
+                    Some(format!("Data loss {}", profile.data_loss_risk)),
+                    Some(format!(
+                        "Rollback or forward-fix {}",
+                        profile.rollback_or_forward_fix_path
+                    )),
+                    Some(format!(
+                        "Extra verification {}",
+                        profile.extra_verification.join(", ")
+                    )),
+                    Some(format!("Route impact {}", profile.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_release_phase_policies() -> &'static [CarrierReleasePhasePolicy] {
+    &[
+        CarrierReleasePhasePolicy {
+            control_key: "carrier_release_phase_v1_required_scope",
+            route_family: "carrier list, detail, create, edit, contacts, compliance, insurance, documents, lanes, rates, packet, onboarding, approval, block, restore, load history, tender history, communication history, tasks, duplicate review, merge, claims, payment profile, fraud, identity, webhook, and export route families",
+            phase_fields: "phase_key, phase_label, scope_type, required_features, blocker_criteria, task_numbers, review_gate, and route_impact",
+            scope_rule: "Define v1 required scope as the carrier features that must ship before production",
+            review_rule: "v1 required scope must be reviewed before every implementation batch and before production signoff",
+            stable_error: "carrier_release_phase_missing",
+            audit_operation: "carrier_release_phase_v1_required_reviewed",
+        },
+        CarrierReleasePhasePolicy {
+            control_key: "carrier_release_phase_v1_blockers",
+            route_family: "auth, company scope, permissions, CSRF, idempotency, audit, compliance, insurance, payment, redaction, import, export, duplicate merge, webhook, migration, monitoring, runbook, smoke, and production signoff route families",
+            phase_fields: "phase_key, blocker_criteria, required_features, task_numbers, review_gate, route_impact",
+            scope_rule: "v1 blockers cannot move to hardening or deferred scope without business, engineering, and release owner approval",
+            review_rule: "unresolved v1 blockers require review and stop production release and implementation batches that depend on them",
+            stable_error: "carrier_release_phase_blocker_unresolved",
+            audit_operation: "carrier_release_phase_blocker_reviewed",
+        },
+        CarrierReleasePhasePolicy {
+            control_key: "carrier_release_phase_later_hardening",
+            route_family: "advanced automation, richer analytics, expanded integrations, enhanced notifications, provider replay, advanced scoring, additional dashboards, and extended browser coverage",
+            phase_fields: "scope_type, required_features, blocker_criteria, task_numbers, review_gate",
+            scope_rule: "later hardening may ship after v1 only when it does not hide unresolved auth, tenant scope, permission, redaction, audit, migration, rollback, or STLoads boundary blockers",
+            review_rule: "hardening scope is reviewed before implementation batches so it cannot silently become v1 required work",
+            stable_error: "carrier_release_phase_hardening_misclassified",
+            audit_operation: "carrier_release_phase_hardening_reviewed",
+        },
+        CarrierReleasePhasePolicy {
+            control_key: "carrier_release_phase_deferred_scope",
+            route_family: "noncritical personalization, advanced analytics, optional provider expansions, future dedicated APIs, and enterprise-only workflow enhancements",
+            phase_fields: "scope_type, required_features, task_numbers, review_gate, route_impact",
+            scope_rule: "deferred scope is not a production blocker unless it exposes a safety, compliance, auth, tenant isolation, payment, migration, rollback, or data quality issue",
+            review_rule: "deferred items require explicit review, acceptance, and revisit notes before being skipped in v1",
+            stable_error: "carrier_release_phase_deferred_scope_unapproved",
+            audit_operation: "carrier_release_phase_deferred_scope_reviewed",
+        },
+        CarrierReleasePhasePolicy {
+            control_key: "carrier_release_phase_task_links",
+            route_family: "carriers.md implementation tracker, carrier route documentation, release blockers, migration risk, contract tests, owner labels, risk labels, dependency labels, QA, signoff, and production readiness",
+            phase_fields: "task_numbers, phase_key, scope_type, required_features, blocker_criteria",
+            scope_rule: "Link release phases to task numbers so implementation batches are sequenced against visible v1 scope",
+            review_rule: "phase task links must be reviewed before implementation batches and after renumbering carriers.md",
+            stable_error: "carrier_release_phase_task_link_missing",
+            audit_operation: "carrier_release_phase_task_linked",
+        },
+        CarrierReleasePhasePolicy {
+            control_key: "carrier_release_phase_batch_review",
+            route_family: "implementation batches, release planning, production readiness, route docs, manual QA, smoke checks, monitoring, and signoff",
+            phase_fields: "review_gate, task_numbers, scope_type, route_impact, blocker_criteria",
+            scope_rule: "Review release phase before implementation batches so v1 work, blockers, hardening, and deferred scope are explicit",
+            review_rule: "batch review records accepted scope, blockers, deferred items, route impact, and owner signoff before work starts",
+            stable_error: "carrier_release_phase_batch_review_missing",
+            audit_operation: "carrier_release_phase_batch_reviewed",
+        },
+        CarrierReleasePhasePolicy {
+            control_key: "carrier_release_phase_route_impact",
+            route_family: "browser /carriers, /carriers/:carrier_id, /carriers/:carrier_id/performance and the complete carrier API route inventory",
+            phase_fields: "route_impact, required_features, blocker_criteria, scope_type",
+            scope_rule: "every release phase scope documents impacted browser and API routes, including no-impact decisions",
+            review_rule: "route impact review must be present in apiroutes.md before a phase can be considered production ready",
+            stable_error: "carrier_release_phase_route_impact_missing",
+            audit_operation: "carrier_release_phase_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_release_phases() -> &'static [CarrierReleasePhase] {
+    &[
+        CarrierReleasePhase {
+            phase_key: "v1_required_scope",
+            phase_label: "V1 Required Scope",
+            scope_type: "v1 required",
+            required_features: &[
+                "carrier list",
+                "carrier detail",
+                "create and edit",
+                "contacts",
+                "compliance",
+                "insurance",
+                "documents",
+                "lanes",
+                "rates",
+                "onboarding",
+                "approval",
+                "block and restore",
+                "duplicate review",
+                "merge",
+                "tasks",
+                "claims",
+                "payment profile",
+                "fraud screening",
+                "identity verification",
+                "API subscriptions",
+                "webhook delivery history",
+                "export",
+            ],
+            blocker_criteria: &["missing route docs", "failed contract tests", "broken auth"],
+            task_numbers: &["1", "2", "3", "4", "5", "6"],
+            review_gate: "review before every v1 implementation batch",
+            route_impact: &[
+                "/carriers",
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierReleasePhase {
+            phase_key: "v1_blockers",
+            phase_label: "V1 Blockers",
+            scope_type: "v1 blocker",
+            required_features: &[
+                "auth",
+                "company scope",
+                "permissions",
+                "redaction",
+                "audit",
+                "CSRF",
+                "idempotency",
+                "tenant isolation",
+                "migration safety",
+                "rollback readiness",
+                "production signoff",
+                "manual QA",
+                "monitoring",
+            ],
+            blocker_criteria: &[
+                "failed tests",
+                "missing route documentation",
+                "cross-company exposure",
+                "unsafe migration",
+                "missing rollback path",
+                "failed smoke checks",
+                "missing signoff",
+            ],
+            task_numbers: &["1", "2", "3", "4", "5", "6", "7", "8"],
+            review_gate: "blocker review before production release and dependent batches",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/merge",
+            ],
+        },
+        CarrierReleasePhase {
+            phase_key: "later_hardening",
+            phase_label: "Later Hardening",
+            scope_type: "later hardening",
+            required_features: &[
+                "advanced carrier analytics",
+                "provider replay tooling",
+                "expanded notification personalization",
+                "advanced score feedback",
+                "richer integration dashboards",
+                "extended browser matrix",
+            ],
+            blocker_criteria: &[
+                "cannot weaken auth",
+                "cannot weaken tenant isolation",
+                "cannot weaken redaction",
+                "cannot bypass audit",
+            ],
+            task_numbers: &["9", "10", "11", "12", "13"],
+            review_gate: "hardening review before post-v1 implementation batches",
+            route_impact: &[
+                "GET /api/carriers/:id/performance",
+                "GET /api/carriers/:id/communication-history",
+                "GET /api/carriers/:id/tender-history",
+            ],
+        },
+        CarrierReleasePhase {
+            phase_key: "deferred_scope",
+            phase_label: "Deferred Scope",
+            scope_type: "deferred",
+            required_features: &[
+                "noncritical personalization",
+                "optional provider expansion",
+                "future dedicated webhook APIs",
+                "enterprise-only automation",
+            ],
+            blocker_criteria: &[
+                "must not hide v1 blocker",
+                "must not create fake production data",
+                "must not mutate STLoads",
+            ],
+            task_numbers: &["14", "15", "16", "17"],
+            review_gate: "deferred scope acceptance before implementation batches skip work",
+            route_impact: &[
+                "GET /api/carriers/:id/load-history",
+                "GET /api/carriers/:id/claims-incidents",
+                "PUT /api/carriers/:id/claims-incidents",
+            ],
+        },
+    ]
+}
+
+fn carrier_release_phase_blocks_production(phase: &CarrierReleasePhase) -> bool {
+    phase.scope_type == "v1 blocker"
+        || (phase.scope_type == "v1 required" && !phase.blocker_criteria.is_empty())
+}
+
+fn carrier_release_phase_rows(phases: &[CarrierReleasePhase]) -> Vec<(String, String)> {
+    phases
+        .iter()
+        .map(|phase| {
+            (
+                phase.phase_label.to_string(),
+                compact_parts([
+                    Some(format!("Scope {}", carrier_label(phase.phase_label))),
+                    Some(format!("Required {}", phase.required_features.join(", "))),
+                    Some(format!("Blockers {}", phase.blocker_criteria.join(", "))),
+                    Some(format!("Tasks {}", phase.task_numbers.join(", "))),
+                    Some(format!("Review {}", phase.review_gate)),
+                    Some(format!("Route impact {}", phase.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_owner_label_policies() -> &'static [CarrierOwnerLabelPolicy] {
+    &[
+        CarrierOwnerLabelPolicy {
+            control_key: "carrier_owner_label_supported_groups",
+            route_family: "carriers.md tasks, apiroutes.md carrier route inventory, release phasing, owner labels, risk labels, dependency labels, production signoff, and route review",
+            owner_fields: "frontend owner, backend owner, middleware owner, database owner, docs owner, QA owner, DevOps owner, operations owner, compliance owner, accounting owner, claims owner, and carrier sales owner",
+            accountability_rule: "Label each task and route by frontend, backend, middleware, database, docs, QA, DevOps, operations, compliance, accounting, claims, or carrier sales owner",
+            signoff_rule: "supported owner groups are the only accountable owner labels accepted for production signoff",
+            stable_error: "carrier_owner_label_missing",
+            audit_operation: "carrier_owner_label_supported_groups_reviewed",
+        },
+        CarrierOwnerLabelPolicy {
+            control_key: "carrier_owner_label_task_accountability",
+            route_family: "carriers.md task tracker, implementation batches, release phasing, migration risk, QA, production signoff, and production-ready definition",
+            owner_fields: "owner_key, accountable_owner, supporting_owners, task_scope, signoff_required, and change_history",
+            accountability_rule: "each carrier task has one accountable owner and optional supporting owners",
+            signoff_rule: "task signoff evidence names the accountable owner before task completion",
+            stable_error: "carrier_owner_label_missing",
+            audit_operation: "carrier_owner_label_task_assigned",
+        },
+        CarrierOwnerLabelPolicy {
+            control_key: "carrier_owner_label_route_accountability",
+            route_family: "browser /carriers, /carriers/:carrier_id, /carriers/:carrier_id/performance and every carrier API route",
+            owner_fields: "route_scope, route_impact, accountable_owner, supporting_owners, signoff_required",
+            accountability_rule: "Keep one accountable owner per production route",
+            signoff_rule: "production route signoff must name exactly one accountable owner for final readiness",
+            stable_error: "carrier_owner_label_multiple_accountable_owners",
+            audit_operation: "carrier_owner_label_route_assigned",
+        },
+        CarrierOwnerLabelPolicy {
+            control_key: "carrier_owner_label_signoff",
+            route_family: "production signoff, release blockers, release phasing, manual QA, monitoring, route docs, and owner labels",
+            owner_fields: "signoff_required, accountable_owner, task_scope, route_scope, change_history",
+            accountability_rule: "Use owner labels for signoff",
+            signoff_rule: "signoff is blocked when a required owner label is missing, ambiguous, stale, or not tied to route impact",
+            stable_error: "carrier_owner_label_signoff_missing",
+            audit_operation: "carrier_owner_label_signoff_recorded",
+        },
+        CarrierOwnerLabelPolicy {
+            control_key: "carrier_owner_label_change_history",
+            route_family: "owner reassignment, task renumbering, route ownership changes, release phase changes, and production signoff updates",
+            owner_fields: "change_history, owner_key, accountable_owner, supporting_owners, task_scope, route_scope",
+            accountability_rule: "Document owner changes",
+            signoff_rule: "owner changes require signoff with before and after owner evidence, reason, route impact, actor, and date",
+            stable_error: "carrier_owner_label_change_history_missing",
+            audit_operation: "carrier_owner_label_change_documented",
+        },
+        CarrierOwnerLabelPolicy {
+            control_key: "carrier_owner_label_route_impact",
+            route_family: "carrier route inventory, apiroutes.md, release phasing, risk labels, dependency labels, signoff, manual QA, observability, and rollback validation",
+            owner_fields: "route_impact, route_scope, accountable_owner, supporting_owners, signoff_required",
+            accountability_rule: "route impact lists every production route owned by the owner label",
+            signoff_rule: "route impact must be documented before production signoff and after owner changes",
+            stable_error: "carrier_owner_label_route_impact_missing",
+            audit_operation: "carrier_owner_label_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_owner_labels() -> &'static [CarrierOwnerLabel] {
+    &[
+        CarrierOwnerLabel {
+            owner_key: "carrier_frontend_owner",
+            accountable_owner: "frontend owner",
+            supporting_owners: &["QA owner", "docs owner"],
+            task_scope: &["browser routes", "inspector", "tables", "filters", "exports"],
+            route_scope: &["/carriers", "/carriers/:carrier_id", "/carriers/:carrier_id/performance"],
+            signoff_required: true,
+            change_history: "frontend owner changes require UI evidence and route impact notes",
+            route_impact: &["/carriers", "/carriers/:carrier_id", "/carriers/:carrier_id/performance"],
+        },
+        CarrierOwnerLabel {
+            owner_key: "carrier_backend_owner",
+            accountable_owner: "backend owner",
+            supporting_owners: &["middleware owner", "database owner", "QA owner"],
+            task_scope: &["API reads", "API mutations", "stable errors", "audit"],
+            route_scope: &[
+                "GET /api/carriers",
+                "POST /api/carriers",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "POST /api/carriers/import",
+                "POST /api/carriers/import/validate",
+            ],
+            signoff_required: true,
+            change_history: "backend owner changes require route contract and stable error evidence",
+            route_impact: &[
+                "GET /api/carriers",
+                "POST /api/carriers",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+            ],
+        },
+        CarrierOwnerLabel {
+            owner_key: "carrier_middleware_owner",
+            accountable_owner: "middleware owner",
+            supporting_owners: &["backend owner", "QA owner"],
+            task_scope: &["auth", "company scope", "permission gates", "CSRF", "idempotency"],
+            route_scope: &["all carrier mutation routes", "all carrier permissioned reads"],
+            signoff_required: true,
+            change_history: "middleware owner changes require auth, tenant isolation, CSRF, and idempotency evidence",
+            route_impact: &[
+                "POST /api/carriers",
+                "PATCH /api/carriers/:id",
+                "PUT /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/insurance",
+                "POST /api/carriers/:id/merge",
+            ],
+        },
+        CarrierOwnerLabel {
+            owner_key: "carrier_database_owner",
+            accountable_owner: "database owner",
+            supporting_owners: &["backend owner", "DevOps owner"],
+            task_scope: &["migrations", "indexes", "backfills", "tenant isolation", "rollback"],
+            route_scope: &["carrier migrations", "carrier backfills", "carrier query performance"],
+            signoff_required: true,
+            change_history: "database owner changes require migration risk, rollback or forward-fix, and route impact evidence",
+            route_impact: &[
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/export",
+                "POST /api/carriers/import",
+            ],
+        },
+        CarrierOwnerLabel {
+            owner_key: "carrier_docs_owner",
+            accountable_owner: "docs owner",
+            supporting_owners: &["frontend owner", "backend owner", "QA owner"],
+            task_scope: &["carriers.md", "apiroutes.md", "feature docs", "runbooks"],
+            route_scope: &["all documented carrier routes"],
+            signoff_required: true,
+            change_history: "docs owner changes require route inventory and task renumber evidence",
+            route_impact: &["apiroutes.md carrier route inventory"],
+        },
+        CarrierOwnerLabel {
+            owner_key: "carrier_qa_owner",
+            accountable_owner: "QA owner",
+            supporting_owners: &["frontend owner", "backend owner", "operations owner"],
+            task_scope: &["manual QA", "negative tests", "smoke checks", "contract checks"],
+            route_scope: &["carrier list", "carrier detail", "carrier mutations", "carrier exports"],
+            signoff_required: true,
+            change_history: "QA owner changes require updated smoke and manual QA evidence",
+            route_impact: &[
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/export",
+                "POST /api/carriers/import/validate",
+            ],
+        },
+        CarrierOwnerLabel {
+            owner_key: "carrier_devops_owner",
+            accountable_owner: "DevOps owner",
+            supporting_owners: &["database owner", "operations owner"],
+            task_scope: &["deployment readiness", "monitoring", "rollback validation", "alerts"],
+            route_scope: &["post-deploy smoke routes", "observability routes", "rollback validation routes"],
+            signoff_required: true,
+            change_history: "DevOps owner changes require rollback, monitoring, and smoke evidence",
+            route_impact: &["/carriers", "GET /api/carriers", "GET /api/carriers/:id"],
+        },
+        CarrierOwnerLabel {
+            owner_key: "carrier_operations_owner",
+            accountable_owner: "operations owner",
+            supporting_owners: &["carrier sales owner", "QA owner"],
+            task_scope: &["carrier workflows", "onboarding", "assignment eligibility", "tasks"],
+            route_scope: &[
+                "GET /api/carriers/:id/onboarding",
+                "POST /api/carriers/:id/onboarding/actions",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+            signoff_required: true,
+            change_history: "operations owner changes require workflow and task queue evidence",
+            route_impact: &[
+                "GET /api/carriers/:id/onboarding",
+                "GET /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierOwnerLabel {
+            owner_key: "carrier_compliance_owner",
+            accountable_owner: "compliance owner",
+            supporting_owners: &["operations owner", "docs owner"],
+            task_scope: &["compliance", "insurance", "authority", "legal hold", "identity"],
+            route_scope: &[
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "PUT /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/authority",
+                "PUT /api/carriers/:id/authority",
+            ],
+            signoff_required: true,
+            change_history: "compliance owner changes require hold, insurance, authority, and identity evidence",
+            route_impact: &[
+                "GET /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/authority",
+            ],
+        },
+        CarrierOwnerLabel {
+            owner_key: "carrier_accounting_owner",
+            accountable_owner: "accounting owner",
+            supporting_owners: &["database owner", "QA owner"],
+            task_scope: &["rates", "payment profile", "factoring", "remittance", "export redaction"],
+            route_scope: &[
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "GET /api/carriers/export",
+                "PATCH /api/carriers/:id",
+            ],
+            signoff_required: true,
+            change_history: "accounting owner changes require payment, remittance, and redaction evidence",
+            route_impact: &[
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierOwnerLabel {
+            owner_key: "carrier_claims_owner",
+            accountable_owner: "claims owner",
+            supporting_owners: &["operations owner", "compliance owner"],
+            task_scope: &["claims", "incidents", "claim documents", "claim tasks"],
+            route_scope: &[
+                "GET /api/carriers/:id/claims-incidents",
+                "PUT /api/carriers/:id/claims-incidents",
+                "GET /api/carriers/:id/documents",
+            ],
+            signoff_required: true,
+            change_history: "claims owner changes require claim, incident, task, and document evidence",
+            route_impact: &[
+                "GET /api/carriers/:id/claims-incidents",
+                "PUT /api/carriers/:id/claims-incidents",
+            ],
+        },
+        CarrierOwnerLabel {
+            owner_key: "carrier_sales_owner",
+            accountable_owner: "carrier sales owner",
+            supporting_owners: &["operations owner", "compliance owner"],
+            task_scope: &["carrier profile", "contacts", "lanes", "relationships", "preferred customers"],
+            route_scope: &[
+                "GET /api/carriers/:id/contacts",
+                "POST /api/carriers/:id/contacts",
+                "PATCH /api/carriers/:id/contacts/:contact_id",
+                "GET /api/carriers/:id/lanes",
+                "POST /api/carriers/:id/lanes",
+                "PATCH /api/carriers/:id/lanes/:lane_id",
+            ],
+            signoff_required: true,
+            change_history: "carrier sales owner changes require contact, lane, and relationship evidence",
+            route_impact: &[
+                "GET /api/carriers/:id/contacts",
+                "GET /api/carriers/:id/lanes",
+            ],
+        },
+    ]
+}
+
+fn carrier_owner_label_has_single_accountable_owner(labels: &[CarrierOwnerLabel]) -> bool {
+    labels.iter().all(|label| {
+        !label.accountable_owner.trim().is_empty()
+            && !label
+                .supporting_owners
+                .iter()
+                .any(|owner| *owner == label.accountable_owner)
+    })
+}
+
+fn carrier_owner_label_rows(labels: &[CarrierOwnerLabel]) -> Vec<(String, String)> {
+    labels
+        .iter()
+        .map(|label| {
+            (
+                carrier_label(label.owner_key),
+                compact_parts([
+                    Some(format!("Accountable {}", label.accountable_owner)),
+                    Some(format!("Supporting {}", label.supporting_owners.join(", "))),
+                    Some(format!("Tasks {}", label.task_scope.join(", "))),
+                    Some(format!("Routes {}", label.route_scope.join(", "))),
+                    Some(format!("Signoff {}", label.signoff_required)),
+                    Some(format!("Change history {}", label.change_history)),
+                    Some(format!("Route impact {}", label.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_risk_label_policies() -> &'static [CarrierRiskLabelPolicy] {
+    &[
+        CarrierRiskLabelPolicy {
+            control_key: "carrier_risk_label_supported_categories",
+            route_family: "carriers.md tasks, carrier release blockers, migration risk, owner labels, dependency labels, production signoff, and route documentation",
+            risk_fields: "risk: security, risk: migration, risk: performance, risk: external dependency, risk: production deploy, risk: compliance, risk: financial, risk: fraud, risk: payment, and risk: data quality",
+            classification_rule: "Label tasks with security, migration, performance, external dependency, production deploy, compliance, financial, fraud, payment, and data quality risk",
+            verification_rule: "supported risk labels define verification requirements and release blocker behavior",
+            stable_error: "carrier_risk_label_missing",
+            audit_operation: "carrier_risk_label_supported_categories_reviewed",
+        },
+        CarrierRiskLabelPolicy {
+            control_key: "carrier_risk_label_task_classification",
+            route_family: "implementation tasks, release phasing, owner labels, dependency labels, migration risk, manual QA, observability, rollback validation, and production signoff",
+            risk_fields: "risk_key, risk_label, risk_category, severity, task_scope, route_scope, route_impact",
+            classification_rule: "every carrier task records applicable risk labels before completion evidence is accepted",
+            verification_rule: "task classification verification is reviewed when scope, owner, dependency, route impact, or acceptance evidence changes",
+            stable_error: "carrier_risk_label_missing",
+            audit_operation: "carrier_risk_label_task_classified",
+        },
+        CarrierRiskLabelPolicy {
+            control_key: "carrier_risk_label_high_risk_verification",
+            route_family: "security, migration, production deploy, compliance, financial, fraud, payment, external dependency, and data quality high-risk carrier work",
+            risk_fields: "severity, extra_verification, risk_acceptance, release_blocker_rule, route_impact",
+            classification_rule: "high severity risk labels require extra verification before production readiness",
+            verification_rule: "Require extra verification for high-risk labels",
+            stable_error: "carrier_risk_label_high_risk_verification_missing",
+            audit_operation: "carrier_risk_label_high_risk_verified",
+        },
+        CarrierRiskLabelPolicy {
+            control_key: "carrier_risk_label_release_blockers",
+            route_family: "release blockers, production signoff, migration risk, owner labels, route docs, manual QA, smoke checks, monitoring, and rollback validation",
+            risk_fields: "risk release_blocker_rule, severity, route_scope, route_impact, extra_verification",
+            classification_rule: "Use risk labels in release blockers",
+            verification_rule: "release blockers remain open while high-risk verification or risk acceptance is missing",
+            stable_error: "carrier_risk_label_release_blocker_missing",
+            audit_operation: "carrier_risk_label_release_blocker_recorded",
+        },
+        CarrierRiskLabelPolicy {
+            control_key: "carrier_risk_label_acceptance",
+            route_family: "risk acceptance, release phasing, production signoff, deferred scope, hardening, route impact, and owner evidence",
+            risk_fields: "risk_acceptance, accountable owner, reviewer, accepted risk, compensating control, revisit date, route_impact",
+            classification_rule: "Document risk acceptance",
+            verification_rule: "accepted risk verification must name owner, route impact, compensating control, expiration or revisit date, and production signoff evidence",
+            stable_error: "carrier_risk_label_acceptance_missing",
+            audit_operation: "carrier_risk_label_acceptance_documented",
+        },
+        CarrierRiskLabelPolicy {
+            control_key: "carrier_risk_label_route_impact",
+            route_family: "complete carrier browser and API route inventory, release blockers, dependency labels, production signoff, observability, rollback validation, and manual QA",
+            risk_fields: "route_scope, route_impact, risk_category, severity, extra_verification",
+            classification_rule: "route impact lists every production route affected by each risk label",
+            verification_rule: "route impact verification must be listed in apiroutes.md before production signoff",
+            stable_error: "carrier_risk_label_route_impact_missing",
+            audit_operation: "carrier_risk_label_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_risk_labels() -> &'static [CarrierRiskLabel] {
+    &[
+        CarrierRiskLabel {
+            risk_key: "carrier_security_risk",
+            risk_label: "risk: security",
+            risk_category: "security",
+            severity: "high",
+            task_scope: &["auth", "permissions", "redaction", "restricted fields"],
+            route_scope: &["all carrier reads", "all carrier mutations", "export"],
+            extra_verification: &["permission matrix", "redaction check", "negative auth test"],
+            release_blocker_rule: "blocks release when auth, permission, or redaction evidence is missing",
+            risk_acceptance: "security risk requires security owner and release owner acceptance",
+            route_impact: &["GET /api/carriers", "GET /api/carriers/:id", "GET /api/carriers/export"],
+        },
+        CarrierRiskLabel {
+            risk_key: "carrier_migration_risk",
+            risk_label: "risk: migration",
+            risk_category: "migration",
+            severity: "high",
+            task_scope: &["migrations", "backfills", "tenant isolation", "rollback"],
+            route_scope: &["carrier schema", "carrier imports", "carrier exports"],
+            extra_verification: &["migration manifest", "rollback classification", "tenant isolation proof"],
+            release_blocker_rule: "blocks release when migration verification or rollback path is missing",
+            risk_acceptance: "migration risk requires database owner acceptance",
+            route_impact: &["POST /api/carriers/import", "POST /api/carriers/import/validate"],
+        },
+        CarrierRiskLabel {
+            risk_key: "carrier_performance_risk",
+            risk_label: "risk: performance",
+            risk_category: "performance",
+            severity: "medium",
+            task_scope: &["list", "detail", "export", "performance"],
+            route_scope: &["GET /api/carriers", "GET /api/carriers/:id/performance", "GET /api/carriers/export"],
+            extra_verification: &["query plan", "row limit check", "export volume check"],
+            release_blocker_rule: "blocks release when list/detail/export latency breaches production budget",
+            risk_acceptance: "performance risk requires engineering owner acceptance",
+            route_impact: &["GET /api/carriers", "GET /api/carriers/:id/performance"],
+        },
+        CarrierRiskLabel {
+            risk_key: "carrier_external_dependency_risk",
+            risk_label: "risk: external dependency",
+            risk_category: "external dependency",
+            severity: "high",
+            task_scope: &["FMCSA", "insurance provider", "identity provider", "fraud provider", "webhook receiver"],
+            route_scope: &["compliance", "insurance", "authority", "identity", "webhook delivery"],
+            extra_verification: &["provider unavailable fixture", "timeout fixture", "retry/suppression check"],
+            release_blocker_rule: "blocks release when provider failure behavior is undocumented or unsafe",
+            risk_acceptance: "external dependency risk requires integration owner acceptance",
+            route_impact: &[
+                "GET /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/authority",
+            ],
+        },
+        CarrierRiskLabel {
+            risk_key: "carrier_production_deploy_risk",
+            risk_label: "risk: production deploy",
+            risk_category: "production deploy",
+            severity: "high",
+            task_scope: &["Code Engine", "smoke", "rollback", "monitoring"],
+            route_scope: &["post-deploy smoke routes", "rollback validation routes"],
+            extra_verification: &["post-deploy smoke", "rollback readiness", "monitoring owner"],
+            release_blocker_rule: "blocks release when smoke, monitoring, or rollback readiness is missing",
+            risk_acceptance: "production deploy risk requires DevOps owner acceptance",
+            route_impact: &["/carriers", "GET /api/carriers", "GET /api/carriers/:id"],
+        },
+        CarrierRiskLabel {
+            risk_key: "carrier_compliance_risk",
+            risk_label: "risk: compliance",
+            risk_category: "compliance",
+            severity: "high",
+            task_scope: &["compliance", "insurance", "authority", "legal hold", "identity"],
+            route_scope: &["compliance routes", "insurance routes", "authority routes"],
+            extra_verification: &["hold bypass negative test", "insurance expiration check", "authority verification failure"],
+            release_blocker_rule: "blocks release when compliance hold, insurance hold, or authority checks can be bypassed",
+            risk_acceptance: "compliance risk requires compliance owner acceptance",
+            route_impact: &[
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+            ],
+        },
+        CarrierRiskLabel {
+            risk_key: "carrier_financial_risk",
+            risk_label: "risk: financial",
+            risk_category: "financial",
+            severity: "high",
+            task_scope: &["rates", "claims", "settlements", "export financial fields"],
+            route_scope: &["rates", "claims incidents", "export"],
+            extra_verification: &["financial redaction", "rate audit", "claim amount permission check"],
+            release_blocker_rule: "blocks release when financial fields can leak or mutate without audit",
+            risk_acceptance: "financial risk requires accounting owner acceptance",
+            route_impact: &[
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "GET /api/carriers/:id/claims-incidents",
+            ],
+        },
+        CarrierRiskLabel {
+            risk_key: "carrier_fraud_risk",
+            risk_label: "risk: fraud",
+            risk_category: "fraud",
+            severity: "high",
+            task_scope: &["fraud screening", "identity verification", "assignment blockers"],
+            route_scope: &["carrier detail", "assignment eligibility", "duplicate review"],
+            extra_verification: &["fraud provider failure", "identity mismatch", "override audit"],
+            release_blocker_rule: "blocks release when fraud or identity blockers can be bypassed",
+            risk_acceptance: "fraud risk requires compliance owner and operations owner acceptance",
+            route_impact: &[
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/duplicate-candidates",
+                "POST /api/carriers/:id/duplicate-review",
+            ],
+        },
+        CarrierRiskLabel {
+            risk_key: "carrier_payment_risk",
+            risk_label: "risk: payment",
+            risk_category: "payment",
+            severity: "high",
+            task_scope: &["payment profile", "factoring", "remittance", "bank verification"],
+            route_scope: &["payment profile", "rates", "carrier patch", "export"],
+            extra_verification: &["banking redaction", "payment hold check", "remittance verification"],
+            release_blocker_rule: "blocks release when payment profile or banking verification is unsafe",
+            risk_acceptance: "payment risk requires accounting owner acceptance",
+            route_impact: &["PATCH /api/carriers/:id", "GET /api/carriers/:id/rates"],
+        },
+        CarrierRiskLabel {
+            risk_key: "carrier_data_quality_risk",
+            risk_label: "risk: data quality",
+            risk_category: "data quality",
+            severity: "medium",
+            task_scope: &["required fields", "duplicates", "imports", "setup completeness"],
+            route_scope: &["list", "detail", "import validation", "duplicate review", "merge"],
+            extra_verification: &["required field check", "duplicate fixture", "import validation check"],
+            release_blocker_rule: "blocks release when bad data can create unsafe carrier assignments or duplicate corruption",
+            risk_acceptance: "data quality risk requires operations owner acceptance",
+            route_impact: &[
+                "POST /api/carriers/import/validate",
+                "GET /api/carriers/:id/duplicate-candidates",
+                "POST /api/carriers/:id/merge",
+            ],
+        },
+    ]
+}
+
+fn carrier_risk_label_requires_extra_verification(label: &CarrierRiskLabel) -> bool {
+    label.severity == "high" || !label.extra_verification.is_empty()
+}
+
+fn carrier_risk_label_rows(labels: &[CarrierRiskLabel]) -> Vec<(String, String)> {
+    labels
+        .iter()
+        .map(|label| {
+            (
+                carrier_label(label.risk_key),
+                compact_parts([
+                    Some(label.risk_label.to_string()),
+                    Some(format!("Category {}", carrier_label(label.risk_category))),
+                    Some(format!("Severity {}", carrier_label(label.severity))),
+                    Some(format!("Tasks {}", label.task_scope.join(", "))),
+                    Some(format!("Routes {}", label.route_scope.join(", "))),
+                    Some(format!(
+                        "Extra verification {}",
+                        label.extra_verification.join(", ")
+                    )),
+                    Some(format!("Release blocker {}", label.release_blocker_rule)),
+                    Some(format!("Risk acceptance {}", label.risk_acceptance)),
+                    Some(format!("Route impact {}", label.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_dependency_label_policies() -> &'static [CarrierDependencyLabelPolicy] {
+    &[
+        CarrierDependencyLabelPolicy {
+            control_key: "carrier_dependency_label_map",
+            route_family: "carrier migrations, API route contracts, frontend views, compliance verification, insurance verification, payment profile, documents, permissions, monitoring, owner labels, risk labels, release phasing, and production signoff",
+            dependency_fields: "dependency_key, dependency_label, dependency_category, prerequisite_scope, dependent_scope, blocked_when, sequencing_rule, owner_label, review_trigger, and route_impact",
+            sequencing_rule: "Record dependencies between migrations, API routes, frontend views, compliance verification, insurance verification, payment profile, documents, permissions, and monitoring",
+            blocker_rule: "tasks with unresolved prerequisites remain blocked from completion and production signoff",
+            stable_error: "carrier_dependency_label_missing",
+            audit_operation: "carrier_dependency_label_map_reviewed",
+        },
+        CarrierDependencyLabelPolicy {
+            control_key: "carrier_dependency_label_prerequisite_block",
+            route_family: "implementation tasks, route contracts, migrations, verification evidence, permission checks, monitoring checks, and production signoff",
+            dependency_fields: "dependency blocked_when, prerequisite_scope, dependent_scope, sequencing_rule, owner_label, review_trigger",
+            sequencing_rule: "Block tasks whose prerequisites are incomplete",
+            blocker_rule: "blocked tasks cannot close until prerequisite evidence, route documentation, owner evidence, and audit evidence are current",
+            stable_error: "carrier_dependency_prerequisite_incomplete",
+            audit_operation: "carrier_dependency_prerequisite_block_recorded",
+        },
+        CarrierDependencyLabelPolicy {
+            control_key: "carrier_dependency_label_implementation_sequence",
+            route_family: "migrations before route use, API contracts before UI hydration, permissions before restricted reads or writes, verification before assignment eligibility, monitoring before production signoff",
+            dependency_fields: "dependency_category, prerequisite_scope, dependent_scope, sequencing_rule, route_impact",
+            sequencing_rule: "Use labels during implementation sequencing",
+            blocker_rule: "implementation batches are blocked and must not mark dependent UI, route, compliance, insurance, payment, document, permission, or monitoring work production ready ahead of prerequisites",
+            stable_error: "carrier_dependency_sequence_violation",
+            audit_operation: "carrier_dependency_sequence_reviewed",
+        },
+        CarrierDependencyLabelPolicy {
+            control_key: "carrier_dependency_label_map_current",
+            route_family: "carriers.md renumbering, apiroutes.md route inventory, owner labels, risk labels, release phase changes, route additions, migrations, and production signoff updates",
+            dependency_fields: "dependency review_trigger, route_impact, owner_label, dependent_scope, prerequisite_scope",
+            sequencing_rule: "Keep dependency map current",
+            blocker_rule: "dependency map review is blocked until route inventory, task scope, owner label, risk label, migration scope, or production readiness evidence changes are reviewed",
+            stable_error: "carrier_dependency_map_stale",
+            audit_operation: "carrier_dependency_map_updated",
+        },
+        CarrierDependencyLabelPolicy {
+            control_key: "carrier_dependency_label_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, route documentation, manual QA, monitoring, rollback validation, and production signoff",
+            dependency_fields: "route_impact, dependency_category, prerequisite_scope, dependent_scope, blocker_rule",
+            sequencing_rule: "route impact lists every production route governed by dependency labels",
+            blocker_rule: "production signoff is blocked when any affected carrier route is absent from dependency docs or apiroutes.md",
+            stable_error: "carrier_dependency_route_impact_missing",
+            audit_operation: "carrier_dependency_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_dependency_labels() -> &'static [CarrierDependencyLabel] {
+    &[
+        CarrierDependencyLabel {
+            dependency_key: "carrier_migration_dependency",
+            dependency_label: "depends on: carrier migrations",
+            dependency_category: "migrations",
+            prerequisite_scope: &[
+                "carrier schema",
+                "indexes",
+                "backfills",
+                "tenant isolation",
+                "rollback or forward-fix notes",
+            ],
+            dependent_scope: &["API reads", "API mutations", "imports", "exports", "frontend hydration"],
+            blocked_when: "schema, index, backfill, tenant isolation, migration risk, or rollback evidence is incomplete",
+            sequencing_rule: "migrations and rollback notes must be production-reviewed before route code depends on schema-backed carrier state",
+            owner_label: "database owner",
+            review_trigger: "migration added, field added, index changed, import/export volume changed, or rollback classification changed",
+            route_impact: &[
+                "GET /api/carriers",
+                "POST /api/carriers",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "POST /api/carriers/import",
+                "POST /api/carriers/import/validate",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierDependencyLabel {
+            dependency_key: "carrier_api_route_dependency",
+            dependency_label: "depends on: carrier API routes",
+            dependency_category: "API routes",
+            prerequisite_scope: &[
+                "route contract",
+                "stable errors",
+                "audit operations",
+                "idempotency",
+                "pagination and bounds",
+            ],
+            dependent_scope: &["frontend list", "frontend detail", "inspector sections", "mutations", "manual QA"],
+            blocked_when: "API route contract, stable error, audit, permission, CSRF, idempotency, or route documentation evidence is missing",
+            sequencing_rule: "frontend views and QA scripts must not depend on browser-invented carrier data ahead of route contracts",
+            owner_label: "backend owner",
+            review_trigger: "route added, route changed, stable error changed, audit operation changed, or UI consumes new route data",
+            route_impact: &[
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "GET /api/carriers/:id/contacts",
+                "GET /api/carriers/:id/documents",
+                "GET /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/performance",
+            ],
+        },
+        CarrierDependencyLabel {
+            dependency_key: "carrier_frontend_view_dependency",
+            dependency_label: "depends on: carrier frontend views",
+            dependency_category: "frontend views",
+            prerequisite_scope: &["browser route shell", "empty state", "loading state", "error state", "permission denied state", "selection and inspector state"],
+            dependent_scope: &["manual QA", "operator acceptance", "training notes", "production signoff"],
+            blocked_when: "frontend route states, inspector hydration, responsive layout, or permission-gated controls are incomplete",
+            sequencing_rule: "manual QA, training, and production signoff run only after list, detail, and performance views render route-owned states",
+            owner_label: "frontend owner",
+            review_trigger: "view layout changed, inspector section added, route data changed, permission state changed, or mobile behavior changed",
+            route_impact: &["/carriers", "/carriers/:carrier_id", "/carriers/:carrier_id/performance"],
+        },
+        CarrierDependencyLabel {
+            dependency_key: "carrier_compliance_dependency",
+            dependency_label: "depends on: compliance verification",
+            dependency_category: "compliance verification",
+            prerequisite_scope: &["authority", "compliance status", "legal hold", "identity verification", "assignment blocker evidence"],
+            dependent_scope: &["assignment eligibility", "onboarding completion", "block/restore", "approval", "production signoff"],
+            blocked_when: "compliance hold, authority verification, legal hold, identity evidence, or assignment blocker evidence is missing",
+            sequencing_rule: "assignment-facing work cannot close until compliance verification and bypass-negative evidence are complete",
+            owner_label: "compliance owner",
+            review_trigger: "authority rule changed, legal hold changed, identity verification changed, assignment blocker changed, or approval workflow changed",
+            route_impact: &[
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/authority",
+                "PUT /api/carriers/:id/authority",
+                "GET /api/carriers/:id/approval",
+                "POST /api/carriers/:id/approval",
+                "GET /api/carriers/:id/block",
+                "POST /api/carriers/:id/block",
+                "POST /api/carriers/:id/block/restore",
+            ],
+        },
+        CarrierDependencyLabel {
+            dependency_key: "carrier_insurance_dependency",
+            dependency_label: "depends on: insurance verification",
+            dependency_category: "insurance verification",
+            prerequisite_scope: &["insurance policy", "coverage limits", "expiration", "verification state", "insurance hold"],
+            dependent_scope: &["hazmat readiness", "assignment eligibility", "onboarding completion", "manual QA", "production signoff"],
+            blocked_when: "insurance policy evidence, expiration evidence, coverage verification, hold behavior, or audit evidence is missing",
+            sequencing_rule: "insurance-sensitive work cannot close until insurance verification and hold bypass-negative checks are complete",
+            owner_label: "compliance owner",
+            review_trigger: "coverage rule changed, policy field changed, hazmat requirement changed, hold logic changed, or verification provider changed",
+            route_impact: &[
+                "GET /api/carriers/:id/insurance",
+                "PUT /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/onboarding",
+            ],
+        },
+        CarrierDependencyLabel {
+            dependency_key: "carrier_payment_profile_dependency",
+            dependency_label: "depends on: carrier payment profile",
+            dependency_category: "payment profile",
+            prerequisite_scope: &["payment profile", "factoring", "remittance", "banking verification", "rate permissions", "export redaction"],
+            dependent_scope: &["rates", "claims", "exports", "settlement readiness", "production signoff"],
+            blocked_when: "payment profile, remittance, factoring, banking verification, payment hold, financial redaction, or audit evidence is missing",
+            sequencing_rule: "financial, payment, rate, and export work cannot close until payment profile verification and restricted-field redaction are complete",
+            owner_label: "accounting owner",
+            review_trigger: "rate field changed, payment field changed, factoring workflow changed, remittance workflow changed, or export field changed",
+            route_impact: &[
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "PATCH /api/carriers/:id",
+                "GET /api/carriers/export",
+                "GET /api/carriers/:id/claims-incidents",
+                "PUT /api/carriers/:id/claims-incidents",
+            ],
+        },
+        CarrierDependencyLabel {
+            dependency_key: "carrier_documents_dependency",
+            dependency_label: "depends on: carrier documents",
+            dependency_category: "documents",
+            prerequisite_scope: &["document metadata", "document upload", "virus scan", "restricted document permission", "document audit"],
+            dependent_scope: &["compliance verification", "insurance verification", "claims", "onboarding", "manual QA"],
+            blocked_when: "document metadata, upload handling, virus scan status, restricted document permission, or audit evidence is missing",
+            sequencing_rule: "document-backed compliance, insurance, claim, and onboarding work cannot close before document contracts are verified",
+            owner_label: "backend owner",
+            review_trigger: "document type added, document permission changed, virus scan behavior changed, upload route changed, or restricted document field changed",
+            route_impact: &[
+                "GET /api/carriers/:id/documents",
+                "POST /api/carriers/:id/documents",
+                "GET /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/claims-incidents",
+            ],
+        },
+        CarrierDependencyLabel {
+            dependency_key: "carrier_permissions_dependency",
+            dependency_label: "depends on: carrier permissions",
+            dependency_category: "permissions",
+            prerequisite_scope: &["auth session", "company scope", "permission matrix", "CSRF", "idempotency", "field redaction"],
+            dependent_scope: &["all carrier reads", "all carrier mutations", "exports", "imports", "restricted financial and compliance sections"],
+            blocked_when: "permission matrix, cross-company denial, restricted field redaction, CSRF, idempotency, or audit evidence is missing",
+            sequencing_rule: "restricted routes and UI controls cannot be production-ready until permission gates and negative tests are complete",
+            owner_label: "middleware owner",
+            review_trigger: "permission added, role changed, restricted field changed, mutation added, export changed, or import changed",
+            route_impact: &[
+                "GET /api/carriers",
+                "GET /api/carriers/export",
+                "POST /api/carriers",
+                "POST /api/carriers/import",
+                "POST /api/carriers/import/validate",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "POST /api/carriers/:id/merge",
+            ],
+        },
+        CarrierDependencyLabel {
+            dependency_key: "carrier_monitoring_dependency",
+            dependency_label: "depends on: carrier monitoring",
+            dependency_category: "monitoring",
+            prerequisite_scope: &["structured logs", "metrics", "alerts", "slow route panels", "failure panels", "runbook links"],
+            dependent_scope: &["production signoff", "rollback validation", "manual QA evidence", "post-deploy smoke"],
+            blocked_when: "monitoring dashboard, alert owner, threshold, runbook link, slow route signal, or mutation failure signal is missing",
+            sequencing_rule: "production signoff cannot close before monitoring and alert evidence covers the carrier route inventory",
+            owner_label: "DevOps owner",
+            review_trigger: "route added, route latency budget changed, mutation added, import/export changed, or release phase changed",
+            route_impact: &[
+                "/carriers",
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/performance",
+                "POST /api/carriers/import",
+                "POST /api/carriers/import/validate",
+                "GET /api/carriers/export",
+            ],
+        },
+    ]
+}
+
+fn carrier_dependency_label_blocks_completion(label: &CarrierDependencyLabel) -> bool {
+    !label.blocked_when.trim().is_empty()
+        && !label.prerequisite_scope.is_empty()
+        && !label.dependent_scope.is_empty()
+}
+
+fn carrier_dependency_label_rows(labels: &[CarrierDependencyLabel]) -> Vec<(String, String)> {
+    labels
+        .iter()
+        .map(|label| {
+            (
+                carrier_label(label.dependency_key),
+                compact_parts([
+                    Some(label.dependency_label.to_string()),
+                    Some(format!(
+                        "Category {}",
+                        carrier_label(label.dependency_category)
+                    )),
+                    Some(format!(
+                        "Prerequisites {}",
+                        label.prerequisite_scope.join(", ")
+                    )),
+                    Some(format!("Dependents {}", label.dependent_scope.join(", "))),
+                    Some(format!("Blocked when {}", label.blocked_when)),
+                    Some(format!("Sequence {}", label.sequencing_rule)),
+                    Some(format!("Owner {}", label.owner_label)),
+                    Some(format!("Review {}", label.review_trigger)),
+                    Some(format!("Route impact {}", label.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_production_signoff_policies() -> &'static [CarrierProductionSignoffPolicy] {
+    &[
+        CarrierProductionSignoffPolicy {
+            control_key: "carrier_production_signoff_required_roles",
+            route_family: "engineering, operations, compliance, accounting, claims, carrier sales, QA, and DevOps production approvals for the complete carrier route inventory",
+            signoff_fields: "signoff_key, signoff_role, accountable_owner, required_when, required_evidence, stores_evidence, release_blocker, and route_impact",
+            evidence_rule: "Require engineering, operations, compliance, accounting, claims, carrier sales, QA, and DevOps signoff where applicable",
+            release_rule: "production release is blocked until all applicable signoff roles record current evidence",
+            stable_error: "carrier_production_signoff_missing",
+            audit_operation: "carrier_production_signoff_roles_reviewed",
+        },
+        CarrierProductionSignoffPolicy {
+            control_key: "carrier_production_signoff_evidence_packet",
+            route_family: "tests, route docs, migrations, smoke checks, monitoring, audit, permissions, rollback readiness, owner labels, risk labels, dependency labels, and release blockers",
+            signoff_fields: "signoff required_evidence, stores_evidence, route_impact, accountable_owner, release_blocker",
+            evidence_rule: "Include signoff evidence for tests, route docs, migrations, smoke checks, monitoring, audit, permissions, and rollback readiness",
+            release_rule: "evidence packets are blocked until they include route evidence, command output or manual evidence, owner, reviewed date, accepted risk, and blocker disposition",
+            stable_error: "carrier_production_signoff_evidence_missing",
+            audit_operation: "carrier_production_signoff_evidence_recorded",
+        },
+        CarrierProductionSignoffPolicy {
+            control_key: "carrier_production_signoff_evidence_store",
+            route_family: "release documentation, production readiness tracker, route inventory, audit evidence, smoke evidence, rollback evidence, monitoring evidence, and accepted residual risk",
+            signoff_fields: "stores_evidence, signoff_key, accountable_owner, required_evidence, route_impact",
+            evidence_rule: "Store signoff evidence",
+            release_rule: "signoff records must be stored with owner, date, environment, route coverage, evidence links, blocker status, and accepted risk before release",
+            stable_error: "carrier_production_signoff_store_missing",
+            audit_operation: "carrier_production_signoff_evidence_stored",
+        },
+        CarrierProductionSignoffPolicy {
+            control_key: "carrier_production_signoff_release_block",
+            route_family: "release blockers, final production-ready definition, rollback validation, observability, manual QA, route docs, and owner approvals",
+            signoff_fields: "signoff release_blocker, required_when, required_evidence, route_impact",
+            evidence_rule: "Block release when signoff is incomplete",
+            release_rule: "release is blocked when any required signoff is missing, stale, lacks route evidence, lacks rollback readiness, lacks monitoring evidence, or has unresolved blockers",
+            stable_error: "carrier_production_signoff_incomplete",
+            audit_operation: "carrier_production_signoff_release_blocked",
+        },
+        CarrierProductionSignoffPolicy {
+            control_key: "carrier_production_signoff_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, route documentation, smoke checks, manual QA, monitoring, rollback validation, and production signoff",
+            signoff_fields: "route_impact, signoff_role, accountable_owner, required_evidence, release_blocker",
+            evidence_rule: "Document route impact for every production signoff role",
+            release_rule: "production signoff is blocked and invalid when any affected carrier route is absent from signoff docs or apiroutes.md",
+            stable_error: "carrier_production_signoff_route_impact_missing",
+            audit_operation: "carrier_production_signoff_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_production_signoff_checklist() -> &'static [CarrierProductionSignoffChecklistItem] {
+    &[
+        CarrierProductionSignoffChecklistItem {
+            signoff_key: "carrier_engineering_signoff",
+            signoff_role: "engineering signoff",
+            accountable_owner: "engineering owner",
+            required_when: "required for all carrier production releases and every carrier route, migration, source contract, or frontend workflow change",
+            required_evidence: &[
+                "tests",
+                "route docs",
+                "migrations",
+                "permissions",
+                "audit",
+                "rollback readiness",
+                "source contract checks",
+            ],
+            stores_evidence: "release evidence packet records command output, route coverage, migration manifest, rollback or forward-fix notes, unresolved risks, owner, reviewed_at, and decision",
+            release_blocker: "blocks release when tests, route docs, migration safety, source contracts, permission coverage, audit evidence, or rollback readiness is missing",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers",
+                "POST /api/carriers",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierProductionSignoffChecklistItem {
+            signoff_key: "carrier_operations_signoff",
+            signoff_role: "operations signoff",
+            accountable_owner: "operations owner",
+            required_when: "required when carrier directory, onboarding, assignment eligibility, import, export, tasks, communication history, duplicate review, or operational workflows change",
+            required_evidence: &[
+                "smoke checks",
+                "manual workflow evidence",
+                "monitoring",
+                "audit",
+                "route docs",
+                "rollback readiness",
+            ],
+            stores_evidence: "operations signoff record stores workflow evidence, affected route list, smoke result, monitoring panel or alert owner, accepted blockers, reviewed_at, and decision",
+            release_blocker: "blocks release when core carrier workflows, imports, exports, assignment eligibility, operational smoke checks, monitoring, or rollback escalation evidence is missing",
+            route_impact: &[
+                "GET /api/carriers",
+                "POST /api/carriers/import",
+                "POST /api/carriers/import/validate",
+                "GET /api/carriers/export",
+                "GET /api/carriers/:id/onboarding",
+                "POST /api/carriers/:id/onboarding/actions",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+                "GET /api/carriers/:id/communication-history",
+            ],
+        },
+        CarrierProductionSignoffChecklistItem {
+            signoff_key: "carrier_compliance_signoff",
+            signoff_role: "compliance signoff",
+            accountable_owner: "compliance owner",
+            required_when: "required when compliance, insurance, authority, identity, legal hold, fraud, approval, block, restore, document, or restricted evidence changes",
+            required_evidence: &[
+                "compliance verification",
+                "insurance verification",
+                "audit",
+                "permissions",
+                "route docs",
+                "rollback readiness",
+                "risk acceptance",
+            ],
+            stores_evidence: "compliance signoff stores verification evidence, hold bypass negative checks, redaction evidence, route coverage, audit evidence, reviewed_at, and decision",
+            release_blocker: "blocks release when compliance hold, insurance hold, authority, identity, legal hold, approval, block/restore, audit, or permission evidence is incomplete",
+            route_impact: &[
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "PUT /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/authority",
+                "PUT /api/carriers/:id/authority",
+                "GET /api/carriers/:id/approval",
+                "POST /api/carriers/:id/approval",
+                "GET /api/carriers/:id/block",
+                "POST /api/carriers/:id/block",
+                "POST /api/carriers/:id/block/restore",
+                "POST /api/carriers/:id/restore",
+            ],
+        },
+        CarrierProductionSignoffChecklistItem {
+            signoff_key: "carrier_accounting_signoff",
+            signoff_role: "accounting signoff",
+            accountable_owner: "accounting owner",
+            required_when: "required when rates, payment profile, factoring, remittance, banking verification, financial redaction, claims amounts, export, or settlement readiness changes",
+            required_evidence: &[
+                "payment profile verification",
+                "rate evidence",
+                "financial redaction",
+                "permissions",
+                "audit",
+                "route docs",
+                "rollback readiness",
+            ],
+            stores_evidence: "accounting signoff stores payment/rate evidence, redaction evidence, permission matrix row, affected routes, audit evidence, reviewed_at, and decision",
+            release_blocker: "blocks release when financial values, payment profile, rates, factoring, remittance, claim amounts, export redaction, audit, or permission evidence is incomplete",
+            route_impact: &[
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "PATCH /api/carriers/:id",
+                "GET /api/carriers/export",
+                "GET /api/carriers/:id/claims-incidents",
+                "PUT /api/carriers/:id/claims-incidents",
+            ],
+        },
+        CarrierProductionSignoffChecklistItem {
+            signoff_key: "carrier_claims_signoff",
+            signoff_role: "claims signoff",
+            accountable_owner: "claims owner",
+            required_when: "required when claims, incidents, claim documents, claim tasks, carrier legal holds, financial claim fields, or claims audit behavior changes",
+            required_evidence: &[
+                "claims workflow evidence",
+                "document evidence",
+                "audit",
+                "permissions",
+                "route docs",
+                "rollback readiness",
+            ],
+            stores_evidence: "claims signoff stores claim/incident workflow evidence, document links, restricted-field redaction evidence, audit evidence, route impact, reviewed_at, and decision",
+            release_blocker: "blocks release when claim or incident fields, claim documents, restricted claim values, claim tasks, audit, permissions, or rollback evidence is incomplete",
+            route_impact: &[
+                "GET /api/carriers/:id/claims-incidents",
+                "PUT /api/carriers/:id/claims-incidents",
+                "GET /api/carriers/:id/documents",
+                "POST /api/carriers/:id/documents",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierProductionSignoffChecklistItem {
+            signoff_key: "carrier_sales_signoff",
+            signoff_role: "carrier sales signoff",
+            accountable_owner: "carrier sales owner",
+            required_when: "required when carrier profile, contacts, lanes, preferred customer context, onboarding readiness, duplicate review, merge, or relationship workflows change",
+            required_evidence: &[
+                "workflow evidence",
+                "route docs",
+                "permissions",
+                "audit",
+                "smoke checks",
+                "rollback readiness",
+            ],
+            stores_evidence: "carrier sales signoff stores profile/contact/lane workflow evidence, duplicate review evidence, affected routes, permission state, audit evidence, reviewed_at, and decision",
+            release_blocker: "blocks release when profile, contact, lane, relationship, duplicate review, merge, onboarding, audit, permission, or rollback evidence is incomplete",
+            route_impact: &[
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "GET /api/carriers/:id/contacts",
+                "POST /api/carriers/:id/contacts",
+                "PATCH /api/carriers/:id/contacts/:contact_id",
+                "GET /api/carriers/:id/lanes",
+                "POST /api/carriers/:id/lanes",
+                "PATCH /api/carriers/:id/lanes/:lane_id",
+                "GET /api/carriers/:id/duplicate-candidates",
+                "POST /api/carriers/:id/duplicate-review",
+                "POST /api/carriers/:id/merge",
+            ],
+        },
+        CarrierProductionSignoffChecklistItem {
+            signoff_key: "carrier_qa_signoff",
+            signoff_role: "QA signoff",
+            accountable_owner: "QA owner",
+            required_when: "required for every carrier production release and every browser, API, import, export, permission, smoke, regression, manual QA, or route documentation change",
+            required_evidence: &[
+                "tests",
+                "manual QA",
+                "smoke checks",
+                "route docs",
+                "permissions",
+                "negative tests",
+                "no demo data evidence",
+            ],
+            stores_evidence: "QA signoff stores test output, manual QA result, smoke result, failed/deferred checks, route inventory count, no-demo evidence, reviewed_at, and decision",
+            release_blocker: "blocks release when tests, manual QA, smoke checks, permission negatives, route inventory, no-demo evidence, or unresolved defects are incomplete",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/export",
+                "POST /api/carriers/import/validate",
+            ],
+        },
+        CarrierProductionSignoffChecklistItem {
+            signoff_key: "carrier_devops_signoff",
+            signoff_role: "DevOps signoff",
+            accountable_owner: "DevOps owner",
+            required_when: "required when deployment readiness, smoke checks, monitoring, alerting, rollback validation, runtime configuration, route latency, import/export volume, or production incident response changes",
+            required_evidence: &[
+                "smoke checks",
+                "monitoring",
+                "alert owners",
+                "rollback readiness",
+                "route docs",
+                "runtime configuration evidence",
+            ],
+            stores_evidence: "DevOps signoff stores smoke evidence, monitoring dashboard links, alert owner and threshold evidence, rollback or forward-fix plan, runtime configuration checklist, reviewed_at, and decision",
+            release_blocker: "blocks release when smoke checks, monitoring, alert ownership, rollback readiness, runtime configuration, or incident escalation evidence is incomplete",
+            route_impact: &[
+                "/carriers",
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/performance",
+                "POST /api/carriers/import",
+                "POST /api/carriers/import/validate",
+                "GET /api/carriers/export",
+            ],
+        },
+    ]
+}
+
+fn carrier_production_signoff_blocks_release(item: &CarrierProductionSignoffChecklistItem) -> bool {
+    !item.required_evidence.is_empty()
+        && !item.stores_evidence.trim().is_empty()
+        && !item.release_blocker.trim().is_empty()
+        && !item.route_impact.is_empty()
+}
+
+fn carrier_production_signoff_rows(
+    items: &[CarrierProductionSignoffChecklistItem],
+) -> Vec<(String, String)> {
+    items
+        .iter()
+        .map(|item| {
+            (
+                carrier_label(item.signoff_key),
+                compact_parts([
+                    Some(item.signoff_role.to_string()),
+                    Some(format!("Owner {}", item.accountable_owner)),
+                    Some(format!("Required when {}", item.required_when)),
+                    Some(format!("Evidence {}", item.required_evidence.join(", "))),
+                    Some(format!("Store {}", item.stores_evidence)),
+                    Some(format!("Release blocker {}", item.release_blocker)),
+                    Some(format!("Route impact {}", item.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_manual_qa_policies() -> &'static [CarrierManualQaPolicy] {
+    &[
+        CarrierManualQaPolicy {
+            control_key: "carrier_manual_qa_workflow_coverage",
+            route_family: "carrier list, filters, sort, selection, inspector, create, edit, contacts, compliance, insurance, documents, lanes, equipment, onboarding, performance, rates, import, export, permissions, manual QA, production signoff, and route documentation",
+            qa_fields: "scenario_key, workflow, viewport_scope, role_scope, steps, expected_result, negative_checks, evidence_required, and route_impact",
+            coverage_rule: "Cover list, filters, sort, selection, inspector, create, edit, contacts, compliance, insurance, documents, lanes, equipment, onboarding, performance, rates, import, export, and permissions",
+            release_rule: "manual QA is incomplete until every required workflow has expected results, route evidence, and pass/fail evidence",
+            stable_error: "carrier_manual_qa_workflow_missing",
+            audit_operation: "carrier_manual_qa_workflows_reviewed",
+        },
+        CarrierManualQaPolicy {
+            control_key: "carrier_manual_qa_negative_tests",
+            route_family: "restricted carrier fields, unauthorized actions, cross-company access, permissions, redaction, imports, exports, merge, block, restore, compliance, insurance, rates, claims, and documents",
+            qa_fields: "scenario negative_checks, role_scope, expected_result, evidence_required, route_impact",
+            coverage_rule: "Include negative tests for unauthorized fields and cross-company access",
+            release_rule: "release is blocked when unauthorized fields are visible, forbidden actions execute, cross-company records hydrate, or stable denial evidence is missing",
+            stable_error: "carrier_manual_qa_negative_test_missing",
+            audit_operation: "carrier_manual_qa_negative_tests_recorded",
+        },
+        CarrierManualQaPolicy {
+            control_key: "carrier_manual_qa_viewport_matrix",
+            route_family: "desktop and mobile carrier browser routes, tables, filters, inspector, forms, modals, tabs, import/export controls, and permission-denied states",
+            qa_fields: "scenario viewport_scope, workflow, steps, expected_result, evidence_required",
+            coverage_rule: "Include mobile and desktop checks",
+            release_rule: "manual QA is blocked when desktop or mobile viewport evidence is missing for visible carrier workflows",
+            stable_error: "carrier_manual_qa_viewport_missing",
+            audit_operation: "carrier_manual_qa_viewport_evidence_recorded",
+        },
+        CarrierManualQaPolicy {
+            control_key: "carrier_manual_qa_expected_results",
+            route_family: "manual QA evidence packet, production signoff, release blockers, route docs, smoke checks, owner labels, and final production-ready definition",
+            qa_fields: "expected_result, evidence_required, route_impact, scenario_key, workflow",
+            coverage_rule: "Document expected results",
+            release_rule: "manual QA evidence is incomplete until it records expected result, actual result, pass/fail status, route, viewport, role, defect link when applicable, and reviewer",
+            stable_error: "carrier_manual_qa_expected_result_missing",
+            audit_operation: "carrier_manual_qa_expected_results_documented",
+        },
+        CarrierManualQaPolicy {
+            control_key: "carrier_manual_qa_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, route documentation, manual QA, smoke checks, production signoff, monitoring, and rollback validation",
+            qa_fields: "route_impact, scenario_key, workflow, expected_result, negative_checks",
+            coverage_rule: "List every carrier route touched by manual QA scenarios",
+            release_rule: "manual QA is invalid when an affected carrier route is absent from manual QA docs or apiroutes.md",
+            stable_error: "carrier_manual_qa_route_impact_missing",
+            audit_operation: "carrier_manual_qa_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_manual_qa_scenarios() -> &'static [CarrierManualQaScenario] {
+    &[
+        CarrierManualQaScenario {
+            scenario_key: "carrier_directory_list_filters_sort_selection",
+            workflow: "list, filters, sort, selection",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["carrier read", "read-only"],
+            steps: &[
+                "open /carriers with an authenticated company-scoped operator",
+                "apply text, status, equipment, compliance, insurance, owner, risk, and region filters",
+                "sort directory columns and select a carrier row",
+                "clear filters and verify selection remains route-owned",
+            ],
+            expected_result: "directory renders company-scoped rows or safe empty state, filters update visible rows, sort order is stable, selected carrier is highlighted, no demo rows appear, and pagination remains bounded",
+            negative_checks: &[
+                "cross-company carrier rows do not appear in list results",
+                "unpermissioned export control is hidden or disabled",
+            ],
+            evidence_required: &["viewport", "role", "route", "filters", "sort", "row count", "selected carrier", "pass/fail"],
+            route_impact: &["/carriers", "GET /api/carriers", "GET /api/carriers/:id"],
+        },
+        CarrierManualQaScenario {
+            scenario_key: "carrier_inspector_detail_sections",
+            workflow: "inspector",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["carrier read", "compliance", "accounting", "read-only"],
+            steps: &[
+                "select an in-company carrier from /carriers",
+                "review profile, contacts, compliance, insurance, documents, lanes, onboarding, performance, rates, tasks, and claims sections",
+                "verify loading, empty, error, and permission-denied section states stay readable",
+            ],
+            expected_result: "inspector hydrates route-backed sections, restricted values are redacted without permission, section counts match API evidence, and no browser-invented fallback rows appear",
+            negative_checks: &[
+                "guessed cross-company carrier id returns stable not_found or forbidden behavior",
+                "restricted tax, banking, rate, claim, and risk-note fields stay redacted for unauthorized roles",
+            ],
+            evidence_required: &["viewport", "role", "selected carrier", "section names", "redaction state", "stable error", "pass/fail"],
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/contacts",
+                "GET /api/carriers/:id/documents",
+                "GET /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/lanes",
+                "GET /api/carriers/:id/onboarding",
+                "GET /api/carriers/:id/performance",
+                "GET /api/carriers/:id/rates",
+                "GET /api/carriers/:id/tasks",
+                "GET /api/carriers/:id/claims-incidents",
+            ],
+        },
+        CarrierManualQaScenario {
+            scenario_key: "carrier_create_edit_profile_permissions",
+            workflow: "create, edit, permissions",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["carrier create", "carrier update", "read-only"],
+            steps: &[
+                "open carrier create workflow and submit required fields",
+                "edit profile fields including status, contact summary, equipment labels, assignment state, and notes",
+                "retry create and edit as read-only or unauthorized role",
+            ],
+            expected_result: "authorized create and edit show validation, CSRF/idempotency behavior, audit-safe success state, and refreshed route-backed data; unauthorized roles cannot mutate fields",
+            negative_checks: &[
+                "read-only role cannot create carrier",
+                "unauthorized role cannot edit restricted fields",
+                "cross-company profile mutation is rejected",
+            ],
+            evidence_required: &["viewport", "role", "validation result", "mutation status", "stable error", "audit evidence", "pass/fail"],
+            route_impact: &["/carriers", "POST /api/carriers", "GET /api/carriers/:id", "PATCH /api/carriers/:id"],
+        },
+        CarrierManualQaScenario {
+            scenario_key: "carrier_contacts_documents_lanes_equipment",
+            workflow: "contacts, documents, lanes, equipment",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["carrier update", "documents", "read-only"],
+            steps: &[
+                "add and edit carrier contacts",
+                "upload or review document metadata and virus scan state",
+                "add or edit lanes and equipment labels",
+                "verify unauthorized roles see read-only or redacted states",
+            ],
+            expected_result: "contacts, documents, lanes, and equipment changes are route-backed, bounded, audited where mutable, and visible in the inspector without layout overlap",
+            negative_checks: &[
+                "unauthorized role cannot add contact, document, or lane",
+                "restricted document values are redacted without permission",
+                "cross-company document or lane id is rejected",
+            ],
+            evidence_required: &["viewport", "role", "section count", "mutation status", "redaction state", "stable error", "pass/fail"],
+            route_impact: &[
+                "GET /api/carriers/:id/contacts",
+                "POST /api/carriers/:id/contacts",
+                "PATCH /api/carriers/:id/contacts/:contact_id",
+                "GET /api/carriers/:id/documents",
+                "POST /api/carriers/:id/documents",
+                "GET /api/carriers/:id/lanes",
+                "POST /api/carriers/:id/lanes",
+                "PATCH /api/carriers/:id/lanes/:lane_id",
+            ],
+        },
+        CarrierManualQaScenario {
+            scenario_key: "carrier_compliance_insurance_onboarding",
+            workflow: "compliance, insurance, onboarding",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["compliance", "operations", "read-only"],
+            steps: &[
+                "review compliance state, authority state, insurance policies, and assignment blockers",
+                "update compliance and insurance evidence as authorized role",
+                "run onboarding action and verify readiness state",
+                "verify hold and blocker messages remain visible",
+            ],
+            expected_result: "compliance, authority, insurance, and onboarding workflows show current verification state, block unsafe assignment, audit mutations, and surface stable denial for unauthorized changes",
+            negative_checks: &[
+                "unauthorized role cannot bypass compliance hold",
+                "unauthorized role cannot bypass insurance hold",
+                "cross-company onboarding action is rejected",
+            ],
+            evidence_required: &["viewport", "role", "verification state", "blocker list", "mutation status", "audit evidence", "pass/fail"],
+            route_impact: &[
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "PUT /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/authority",
+                "PUT /api/carriers/:id/authority",
+                "GET /api/carriers/:id/onboarding",
+                "POST /api/carriers/:id/onboarding/actions",
+                "GET /api/carriers/:id/approval",
+                "POST /api/carriers/:id/approval",
+                "GET /api/carriers/:id/block",
+                "POST /api/carriers/:id/block",
+                "POST /api/carriers/:id/block/restore",
+                "POST /api/carriers/:id/restore",
+            ],
+        },
+        CarrierManualQaScenario {
+            scenario_key: "carrier_performance_rates_import_export",
+            workflow: "performance, rates, import, export",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["accounting", "operations", "export", "read-only"],
+            steps: &[
+                "open performance route and verify scorecard sections",
+                "review rates with permissioned and unpermissioned roles",
+                "run import validation with valid and invalid rows",
+                "run export with permitted role and verify redaction",
+            ],
+            expected_result: "performance hydrates without restricted financial leaks, rates are permission-gated, import validation does not create records, export is scoped and redacted, and expected errors are stable",
+            negative_checks: &[
+                "unauthorized role cannot view restricted rate or financial fields",
+                "unauthorized role cannot export restricted values",
+                "cross-company import or export data is rejected or absent",
+            ],
+            evidence_required: &["viewport", "role", "performance status", "redaction state", "import validation result", "export row count", "pass/fail"],
+            route_impact: &[
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers/:id/performance",
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "POST /api/carriers/import",
+                "POST /api/carriers/import/validate",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierManualQaScenario {
+            scenario_key: "carrier_duplicate_merge_claims_tasks_history",
+            workflow: "duplicate review, merge, claims, tasks, history",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["operations", "claims", "admin", "read-only"],
+            steps: &[
+                "review duplicate candidates and duplicate review decision",
+                "verify merge confirmation and blocked merge states",
+                "review claims/incidents, tasks, load history, tender history, and communication history",
+                "verify unauthorized roles cannot mutate claims, tasks, merge, or restricted notes",
+            ],
+            expected_result: "duplicate, merge, claims, tasks, and history workflows use route-backed data, destructive actions require permission and confirmation, and history rows stay read-only and company-scoped",
+            negative_checks: &[
+                "read-only role cannot merge carriers",
+                "unauthorized role cannot edit claims/incidents or tasks",
+                "cross-company history, claim, task, or duplicate id is rejected",
+            ],
+            evidence_required: &["viewport", "role", "route status", "confirmation state", "stable error", "audit evidence", "pass/fail"],
+            route_impact: &[
+                "GET /api/carriers/:id/duplicate-candidates",
+                "POST /api/carriers/:id/duplicate-review",
+                "POST /api/carriers/:id/merge",
+                "GET /api/carriers/:id/claims-incidents",
+                "PUT /api/carriers/:id/claims-incidents",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+                "GET /api/carriers/:id/load-history",
+                "GET /api/carriers/:id/tender-history",
+                "GET /api/carriers/:id/communication-history",
+            ],
+        },
+    ]
+}
+
+fn carrier_manual_qa_scenario_has_negative_coverage(scenario: &CarrierManualQaScenario) -> bool {
+    !scenario.negative_checks.is_empty()
+        && scenario
+            .negative_checks
+            .iter()
+            .any(|check| check.contains("unauthorized") || check.contains("cross-company"))
+}
+
+fn carrier_manual_qa_rows(scenarios: &[CarrierManualQaScenario]) -> Vec<(String, String)> {
+    scenarios
+        .iter()
+        .map(|scenario| {
+            (
+                carrier_label(scenario.scenario_key),
+                compact_parts([
+                    Some(format!("Workflow {}", scenario.workflow)),
+                    Some(format!("Viewports {}", scenario.viewport_scope.join(", "))),
+                    Some(format!("Roles {}", scenario.role_scope.join(", "))),
+                    Some(format!("Steps {}", scenario.steps.join(", "))),
+                    Some(format!("Expected {}", scenario.expected_result)),
+                    Some(format!("Negative {}", scenario.negative_checks.join(", "))),
+                    Some(format!(
+                        "Evidence {}",
+                        scenario.evidence_required.join(", ")
+                    )),
+                    Some(format!("Route impact {}", scenario.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_production_ready_policies() -> &'static [CarrierProductionReadyPolicy] {
+    &[
+        CarrierProductionReadyPolicy {
+            control_key: "carrier_production_ready_complete_checklist",
+            route_family: "Carriers tab, carrier route inventory, source contracts, production signoff, manual QA, route docs, monitoring, rollback, fraud, payment, privacy, permissions, audit, and no-demo evidence",
+            readiness_fields: "readiness_key, readiness_area, required_evidence, acceptance_rule, release_blocker, signoff_evidence, owner_label, and route_impact",
+            evidence_rule: "Define the complete production-ready checklist for the Carriers tab",
+            release_rule: "the Carriers tab is not production ready until every checklist item has current evidence and owner signoff",
+            stable_error: "carrier_production_ready_checklist_incomplete",
+            audit_operation: "carrier_production_ready_checklist_reviewed",
+        },
+        CarrierProductionReadyPolicy {
+            control_key: "carrier_production_ready_required_evidence",
+            route_family: "implemented routes, tests, migrations, route docs, permissions, audit, monitoring, rollback, fraud/payment review, privacy review, QA, signoff, and no demo data",
+            readiness_fields: "readiness_key, required_evidence, acceptance_rule, signoff_evidence, owner_label, route_impact",
+            evidence_rule: "Include implemented routes, tests, migrations, route docs, permissions, audit, monitoring, rollback, fraud/payment review, privacy review, QA, signoff, and no demo data",
+            release_rule: "readiness evidence is blocked until it includes route coverage, command output or manual evidence, owner, reviewed date, blocker status, accepted risk, and final decision",
+            stable_error: "carrier_production_ready_evidence_missing",
+            audit_operation: "carrier_production_ready_evidence_recorded",
+        },
+        CarrierProductionReadyPolicy {
+            control_key: "carrier_production_ready_release_block",
+            route_family: "production release, release blockers, production signoff, manual QA, observability, rollback validation, privacy/security review, and final go/no-go",
+            readiness_fields: "readiness_key, release_blocker, required_evidence, acceptance_rule, signoff_evidence, route_impact",
+            evidence_rule: "Block production release until every required item is complete",
+            release_rule: "release is blocked when any readiness item is missing, stale, failed, lacks route impact, lacks owner signoff, or has unresolved blockers",
+            stable_error: "carrier_production_ready_release_blocked",
+            audit_operation: "carrier_production_ready_release_block_recorded",
+        },
+        CarrierProductionReadyPolicy {
+            control_key: "carrier_production_ready_final_signoff_store",
+            route_family: "final signoff evidence, production readiness tracker, release evidence packet, route docs, accepted residual risk, and audit trail",
+            readiness_fields: "readiness_key, signoff_evidence, owner_label, readiness_area, required_evidence, release_blocker",
+            evidence_rule: "Store final signoff evidence",
+            release_rule: "final signoff evidence must record owner, reviewed_at, environment, route coverage, evidence links, unresolved blockers, accepted residual risk, and approve or block decision",
+            stable_error: "carrier_production_ready_signoff_missing",
+            audit_operation: "carrier_production_ready_final_signoff_stored",
+        },
+        CarrierProductionReadyPolicy {
+            control_key: "carrier_production_ready_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, route documentation, tests, smoke, manual QA, monitoring, rollback, and final production-ready definition",
+            readiness_fields: "route_impact, readiness_key, readiness_area, required_evidence, signoff_evidence",
+            evidence_rule: "Document route impact for every production-ready checklist item",
+            release_rule: "production-ready status is invalid when any affected carrier route is absent from readiness docs or apiroutes.md",
+            stable_error: "carrier_production_ready_route_impact_missing",
+            audit_operation: "carrier_production_ready_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_production_ready_checklist() -> &'static [CarrierProductionReadyChecklistItem] {
+    &[
+        CarrierProductionReadyChecklistItem {
+            readiness_key: "carrier_ready_implemented_routes",
+            readiness_area: "implemented routes",
+            required_evidence: &["browser routes", "API routes", "route inventory", "stable errors", "route ownership"],
+            acceptance_rule: "all carrier browser and API routes in apiroutes.md are implemented or explicitly governed by documented source contracts with no hidden route surface",
+            release_blocker: "blocks release when any carrier route is missing, undocumented, unowned, unstable, or absent from the final route inventory",
+            signoff_evidence: "final signoff evidence stores route inventory count, route owner, route docs link, reviewed_at, and readiness decision",
+            owner_label: "engineering owner",
+            route_impact: &["/carriers", "/carriers/:carrier_id", "/carriers/:carrier_id/performance", "GET /api/carriers", "GET /api/carriers/:id", "GET /api/carriers/export"],
+        },
+        CarrierProductionReadyChecklistItem {
+            readiness_key: "carrier_ready_tests_and_qa",
+            readiness_area: "tests and QA",
+            required_evidence: &["tests", "contract checks", "manual QA", "smoke checks", "negative tests", "desktop evidence", "mobile evidence"],
+            acceptance_rule: "automated checks, manual QA scenarios, smoke checks, negative permission checks, desktop checks, and mobile checks have current passing or accepted-blocker evidence",
+            release_blocker: "blocks release when tests, smoke checks, manual QA, negative tests, desktop evidence, mobile evidence, or defect disposition is missing",
+            signoff_evidence: "final signoff evidence stores command output, manual QA result, smoke result, defect list, reviewer, reviewed_at, and readiness decision",
+            owner_label: "QA owner",
+            route_impact: &["/carriers", "/carriers/:carrier_id", "/carriers/:carrier_id/performance", "GET /api/carriers", "POST /api/carriers/import/validate"],
+        },
+        CarrierProductionReadyChecklistItem {
+            readiness_key: "carrier_ready_migrations_rollback",
+            readiness_area: "migrations and rollback",
+            required_evidence: &["migrations", "rollback", "forward-fix notes", "tenant isolation", "restore evidence", "schema compatibility"],
+            acceptance_rule: "migration manifest, rollback or forward-fix path, tenant isolation proof, restore or compatibility evidence, and route impact are current",
+            release_blocker: "blocks release when migration safety, rollback readiness, restore evidence, tenant isolation, schema compatibility, or affected-route evidence is incomplete",
+            signoff_evidence: "final signoff evidence stores migration list, rollback or forward-fix notes, restore evidence, database owner, reviewed_at, and readiness decision",
+            owner_label: "database owner",
+            route_impact: &["GET /api/carriers", "POST /api/carriers", "GET /api/carriers/:id", "PATCH /api/carriers/:id", "POST /api/carriers/import", "GET /api/carriers/export"],
+        },
+        CarrierProductionReadyChecklistItem {
+            readiness_key: "carrier_ready_permissions_audit_privacy",
+            readiness_area: "permissions, audit, and privacy",
+            required_evidence: &["permissions", "audit", "privacy review", "field redaction", "cross-company denial", "CSRF", "idempotency"],
+            acceptance_rule: "permission matrix, restricted-field redaction, cross-company denial, CSRF/idempotency, audit evidence, and privacy review are complete for protected reads, mutations, imports, exports, and restricted fields",
+            release_blocker: "blocks release when permission gates, audit events, privacy review, restricted-field redaction, cross-company denial, CSRF, or idempotency evidence is incomplete",
+            signoff_evidence: "final signoff evidence stores permission matrix, redaction evidence, audit sample, privacy review owner, reviewed_at, and readiness decision",
+            owner_label: "middleware owner",
+            route_impact: &["GET /api/carriers", "GET /api/carriers/export", "POST /api/carriers", "POST /api/carriers/import", "PATCH /api/carriers/:id", "POST /api/carriers/:id/merge"],
+        },
+        CarrierProductionReadyChecklistItem {
+            readiness_key: "carrier_ready_monitoring_observability",
+            readiness_area: "monitoring and observability",
+            required_evidence: &["monitoring", "alerts", "runbook", "slow route signals", "mutation failures", "import failures", "export failures"],
+            acceptance_rule: "carrier dashboards, alert owners, thresholds, runbook links, slow route signals, mutation failure signals, import failures, and export failures are documented and reviewed",
+            release_blocker: "blocks release when monitoring dashboard, alert ownership, thresholds, runbook, slow route signal, mutation failure signal, import failure signal, or export failure signal is missing",
+            signoff_evidence: "final signoff evidence stores dashboard links, alert owner, thresholds, runbook section, DevOps owner, reviewed_at, and readiness decision",
+            owner_label: "DevOps owner",
+            route_impact: &["/carriers", "GET /api/carriers", "GET /api/carriers/:id", "GET /api/carriers/:id/performance", "POST /api/carriers/import", "GET /api/carriers/export"],
+        },
+        CarrierProductionReadyChecklistItem {
+            readiness_key: "carrier_ready_fraud_payment_review",
+            readiness_area: "fraud/payment review",
+            required_evidence: &["fraud review", "payment review", "banking verification", "factoring verification", "rate redaction", "claim amount redaction"],
+            acceptance_rule: "fraud screening, identity verification, payment profile, banking/remittance/factoring verification, rate redaction, and claim amount redaction are reviewed before release",
+            release_blocker: "blocks release when fraud risk, identity verification, payment profile, banking verification, factoring, rate redaction, claim amount redaction, or accepted risk evidence is incomplete",
+            signoff_evidence: "final signoff evidence stores fraud/payment review, redaction sample, accepted risk, accounting/compliance owner, reviewed_at, and readiness decision",
+            owner_label: "accounting owner",
+            route_impact: &["GET /api/carriers/:id/rates", "PUT /api/carriers/:id/rates", "PATCH /api/carriers/:id", "GET /api/carriers/export", "GET /api/carriers/:id/duplicate-candidates", "GET /api/carriers/:id/claims-incidents"],
+        },
+        CarrierProductionReadyChecklistItem {
+            readiness_key: "carrier_ready_operations_signoff",
+            readiness_area: "operations and signoff",
+            required_evidence: &["signoff", "owner labels", "risk labels", "dependency labels", "production signoff", "release blockers", "no demo data"],
+            acceptance_rule: "engineering, operations, compliance, accounting, claims, carrier sales, QA, and DevOps signoffs are current, release blockers are closed or accepted, dependency/risk/owner labels are current, and no demo data is present",
+            release_blocker: "blocks release when required signoff, owner label, risk label, dependency label, blocker disposition, no-demo evidence, or final go/no-go evidence is missing",
+            signoff_evidence: "final signoff evidence stores all signoff roles, blocker status, no-demo evidence, accepted residual risk, release owner, reviewed_at, and approve or block decision",
+            owner_label: "operations owner",
+            route_impact: &["/carriers", "GET /api/carriers", "GET /api/carriers/:id", "GET /api/carriers/:id/onboarding", "GET /api/carriers/:id/tasks", "POST /api/carriers/:id/tasks"],
+        },
+    ]
+}
+
+fn carrier_production_ready_item_blocks_release(
+    item: &CarrierProductionReadyChecklistItem,
+) -> bool {
+    !item.required_evidence.is_empty()
+        && !item.acceptance_rule.trim().is_empty()
+        && item.release_blocker.contains("blocks release")
+        && !item.signoff_evidence.trim().is_empty()
+        && !item.route_impact.is_empty()
+}
+
+fn carrier_production_ready_rows(
+    items: &[CarrierProductionReadyChecklistItem],
+) -> Vec<(String, String)> {
+    items
+        .iter()
+        .map(|item| {
+            (
+                carrier_label(item.readiness_key),
+                compact_parts([
+                    Some(format!("Area {}", item.readiness_area)),
+                    Some(format!("Evidence {}", item.required_evidence.join(", "))),
+                    Some(format!("Acceptance {}", item.acceptance_rule)),
+                    Some(format!("Release blocker {}", item.release_blocker)),
+                    Some(format!("Signoff {}", item.signoff_evidence)),
+                    Some(format!("Owner {}", item.owner_label)),
+                    Some(format!("Route impact {}", item.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_data_dictionary_policies() -> &'static [CarrierDataDictionaryPolicy] {
+    &[
+        CarrierDataDictionaryPolicy {
+            control_key: "carrier_data_dictionary_field_contract",
+            route_family: "carrier list, detail, contacts, compliance, insurance, documents, lanes, equipment, performance, rates, onboarding, payment, fraud, audit, route docs, and production readiness",
+            dictionary_fields: "field_key, field_name, data_type, nullable_state, source_of_truth, permission_class, owning_route, machine_value, operator_label, and route_impact",
+            coverage_rule: "Define every carrier field, data type, nullable state, source of truth, permission class, and owning route",
+            blocker_rule: "missing field dictionary entries block production readiness and route documentation signoff",
+            stable_error: "carrier_data_dictionary_entry_missing",
+            audit_operation: "carrier_data_dictionary_fields_reviewed",
+        },
+        CarrierDataDictionaryPolicy {
+            control_key: "carrier_data_dictionary_required_sections",
+            route_family: "list, detail, contacts, compliance, insurance, documents, lanes, equipment, performance, rates, onboarding, payment, fraud, and audit carrier sections",
+            dictionary_fields: "field_name, source_of_truth, owning_route, permission_class, route_impact",
+            coverage_rule: "Include list, detail, contacts, compliance, insurance, documents, lanes, equipment, performance, rates, onboarding, payment, fraud, and audit fields",
+            blocker_rule: "production signoff is blocked when any required carrier section lacks dictionary coverage",
+            stable_error: "carrier_data_dictionary_section_missing",
+            audit_operation: "carrier_data_dictionary_sections_reviewed",
+        },
+        CarrierDataDictionaryPolicy {
+            control_key: "carrier_data_dictionary_machine_label_boundary",
+            route_family: "canonical statuses, risk labels, owner labels, dependency labels, UI badges, API machine values, operator-facing labels, imports, exports, and audit evidence",
+            dictionary_fields: "machine_value, operator_label, field_name, data_type, permission_class",
+            coverage_rule: "Keep machine values and operator-facing labels separate",
+            blocker_rule: "release is blocked when machine values are replaced by display labels or labels are treated as persisted source-of-truth values",
+            stable_error: "carrier_data_dictionary_machine_label_mixed",
+            audit_operation: "carrier_data_dictionary_machine_label_reviewed",
+        },
+        CarrierDataDictionaryPolicy {
+            control_key: "carrier_data_dictionary_documentation_blocker",
+            route_family: "route docs, apiroutes.md, manual QA, production signoff, production-ready definition, imports, exports, and data ownership",
+            dictionary_fields: "field route_impact, owning_route, source_of_truth, nullable_state, permission_class",
+            coverage_rule: "Treat missing dictionary entries as a documentation blocker",
+            blocker_rule: "route documentation and production-ready signoff are blocked until missing dictionary entries are added and reviewed",
+            stable_error: "carrier_data_dictionary_documentation_blocked",
+            audit_operation: "carrier_data_dictionary_documentation_block_recorded",
+        },
+        CarrierDataDictionaryPolicy {
+            control_key: "carrier_data_dictionary_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, route documentation, source contracts, exports, imports, manual QA, and final readiness",
+            dictionary_fields: "route_impact, owning_route, field_key, field_name, permission_class",
+            coverage_rule: "Document route impact for every carrier data dictionary field",
+            blocker_rule: "dictionary coverage blocks release and is invalid when any affected carrier route is absent from dictionary docs or apiroutes.md",
+            stable_error: "carrier_data_dictionary_route_impact_missing",
+            audit_operation: "carrier_data_dictionary_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_data_dictionary_entries() -> &'static [CarrierDataDictionaryEntry] {
+    &[
+        CarrierDataDictionaryEntry {
+            field_key: "carrier_list_status",
+            field_name: "status",
+            data_type: "enum string",
+            nullable_state: "required",
+            source_of_truth: "carriers.status",
+            permission_class: "carriers.read",
+            owning_route: "GET /api/carriers",
+            machine_value: "active, onboarding, blocked, compliance_hold, insurance_hold, do_not_use",
+            operator_label: "Active, Onboarding, Blocked, Compliance Hold, Insurance Hold, Do Not Use",
+            route_impact: &["/carriers", "GET /api/carriers", "PATCH /api/carriers/:id"],
+        },
+        CarrierDataDictionaryEntry {
+            field_key: "carrier_detail_identity",
+            field_name: "carrier identity fields",
+            data_type: "uuid and text",
+            nullable_state: "id and name required; MC, DOT, SCAC, email, and phone nullable",
+            source_of_truth: "carriers profile record",
+            permission_class: "carriers.read",
+            owning_route: "GET /api/carriers/:id",
+            machine_value: "id, name, mc_number, dot_number, scac, email, phone",
+            operator_label: "Carrier ID, Name, MC Number, DOT Number, SCAC, Email, Phone",
+            route_impact: &["/carriers/:carrier_id", "GET /api/carriers/:id", "PATCH /api/carriers/:id"],
+        },
+        CarrierDataDictionaryEntry {
+            field_key: "carrier_contact_directory",
+            field_name: "contacts",
+            data_type: "array of contact records",
+            nullable_state: "defaults to empty array",
+            source_of_truth: "company-scoped contacts linked to carrier",
+            permission_class: "carriers.contact",
+            owning_route: "GET /api/carriers/:id/contacts",
+            machine_value: "contact_id, name, role, email, phone, active, do_not_contact",
+            operator_label: "Contact, Role, Email, Phone, Active, Do Not Contact",
+            route_impact: &[
+                "GET /api/carriers/:id/contacts",
+                "POST /api/carriers/:id/contacts",
+                "PATCH /api/carriers/:id/contacts/:contact_id",
+            ],
+        },
+        CarrierDataDictionaryEntry {
+            field_key: "carrier_compliance_state",
+            field_name: "compliance",
+            data_type: "object",
+            nullable_state: "section nullable until route hydrates; booleans default false when absent",
+            source_of_truth: "carrier_compliance and authority evidence",
+            permission_class: "carriers.compliance",
+            owning_route: "GET /api/carriers/:id/compliance",
+            machine_value: "compliance_state, assignment_eligible, w9_on_file, carrier_agreement_on_file, blockers",
+            operator_label: "Compliance State, Assignment Eligible, W-9 On File, Agreement On File, Blockers",
+            route_impact: &[
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/authority",
+                "PUT /api/carriers/:id/authority",
+            ],
+        },
+        CarrierDataDictionaryEntry {
+            field_key: "carrier_insurance_policies",
+            field_name: "insurance",
+            data_type: "object with policy array",
+            nullable_state: "section nullable; policies default to empty array",
+            source_of_truth: "carrier_insurance_policies",
+            permission_class: "carriers.compliance",
+            owning_route: "GET /api/carriers/:id/insurance",
+            machine_value: "insurance_state, policy_type, verification_state, expires_at, required, expired, expiring",
+            operator_label: "Insurance State, Policy Type, Verification, Expires, Required, Expired, Expiring",
+            route_impact: &["GET /api/carriers/:id/insurance", "PUT /api/carriers/:id/insurance"],
+        },
+        CarrierDataDictionaryEntry {
+            field_key: "carrier_document_metadata",
+            field_name: "documents",
+            data_type: "array of document records",
+            nullable_state: "defaults to empty array",
+            source_of_truth: "documents and carrier document links",
+            permission_class: "carriers.document",
+            owning_route: "GET /api/carriers/:id/documents",
+            machine_value: "document_id, document_type, status, virus_scan_status, sensitive, restricted",
+            operator_label: "Document, Type, Status, Virus Scan, Sensitive, Restricted",
+            route_impact: &["GET /api/carriers/:id/documents", "POST /api/carriers/:id/documents"],
+        },
+        CarrierDataDictionaryEntry {
+            field_key: "carrier_lane_equipment",
+            field_name: "lanes and equipment",
+            data_type: "arrays of lane and equipment values",
+            nullable_state: "defaults to empty arrays",
+            source_of_truth: "carrier_lanes and carrier_equipment",
+            permission_class: "carriers.update",
+            owning_route: "GET /api/carriers/:id/lanes",
+            machine_value: "lane_type, origin, destination, equipment_codes",
+            operator_label: "Lane Type, Origin, Destination, Equipment",
+            route_impact: &[
+                "GET /api/carriers/:id/lanes",
+                "POST /api/carriers/:id/lanes",
+                "PATCH /api/carriers/:id/lanes/:lane_id",
+            ],
+        },
+        CarrierDataDictionaryEntry {
+            field_key: "carrier_performance_scorecard",
+            field_name: "performance",
+            data_type: "object with metrics",
+            nullable_state: "metric values nullable when no source records exist",
+            source_of_truth: "carrier_performance_snapshots and company-scoped load/tender history",
+            permission_class: "carriers.read",
+            owning_route: "GET /api/carriers/:id/performance",
+            machine_value: "on_time_percent, tender_acceptance_percent, tracking_responsiveness_state, claim_rate",
+            operator_label: "On-Time %, Tender Acceptance %, Tracking Responsiveness, Claim Rate",
+            route_impact: &["/carriers/:carrier_id/performance", "GET /api/carriers/:id/performance"],
+        },
+        CarrierDataDictionaryEntry {
+            field_key: "carrier_rate_profile",
+            field_name: "rates",
+            data_type: "array of rate records",
+            nullable_state: "defaults to empty array; amounts nullable when redacted",
+            source_of_truth: "carrier_rate_agreements",
+            permission_class: "carriers.rates",
+            owning_route: "GET /api/carriers/:id/rates",
+            machine_value: "agreement_type, lane, rate_cents, currency, effective_at, expires_at",
+            operator_label: "Agreement Type, Lane, Rate, Currency, Effective, Expires",
+            route_impact: &["GET /api/carriers/:id/rates", "PUT /api/carriers/:id/rates"],
+        },
+        CarrierDataDictionaryEntry {
+            field_key: "carrier_onboarding_readiness",
+            field_name: "onboarding",
+            data_type: "object with checklist rows",
+            nullable_state: "section nullable until onboarding route hydrates; checklist defaults to empty array",
+            source_of_truth: "carrier_packets, onboarding actions, and related carrier tasks",
+            permission_class: "carriers.onboarding",
+            owning_route: "GET /api/carriers/:id/onboarding",
+            machine_value: "readiness_state, checklist_item_key, state, blockers, task_ids",
+            operator_label: "Readiness, Checklist Item, State, Blockers, Tasks",
+            route_impact: &[
+                "GET /api/carriers/:id/onboarding",
+                "POST /api/carriers/:id/onboarding/actions",
+                "GET /api/carriers/:id/packet",
+                "PUT /api/carriers/:id/packet",
+            ],
+        },
+        CarrierDataDictionaryEntry {
+            field_key: "carrier_payment_profile",
+            field_name: "payment profile",
+            data_type: "object",
+            nullable_state: "nullable until verified or unavailable to role",
+            source_of_truth: "carrier payment, remittance, banking, and factoring records",
+            permission_class: "carriers.payment",
+            owning_route: "PATCH /api/carriers/:id",
+            machine_value: "payment_method, payment_terms, quick_pay_eligible, payment_hold_state, verification_state",
+            operator_label: "Payment Method, Payment Terms, Quick Pay, Payment Hold, Verification",
+            route_impact: &["PATCH /api/carriers/:id", "GET /api/carriers/export", "GET /api/carriers/:id/rates"],
+        },
+        CarrierDataDictionaryEntry {
+            field_key: "carrier_fraud_risk_profile",
+            field_name: "fraud",
+            data_type: "object",
+            nullable_state: "nullable until fraud screening runs",
+            source_of_truth: "fraud screening and identity verification evidence",
+            permission_class: "carriers.compliance",
+            owning_route: "GET /api/carriers/:id",
+            machine_value: "screening_status, risk_score, risk_reason, override_state, assignment_blockers",
+            operator_label: "Screening Status, Risk Score, Risk Reason, Override, Assignment Blockers",
+            route_impact: &[
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/duplicate-candidates",
+                "POST /api/carriers/:id/duplicate-review",
+                "POST /api/carriers/:id/merge",
+            ],
+        },
+        CarrierDataDictionaryEntry {
+            field_key: "carrier_audit_evidence",
+            field_name: "audit",
+            data_type: "array of audit facts",
+            nullable_state: "defaults to empty array for reads; required for mutations",
+            source_of_truth: "search_audit_log and carrier_audit_events",
+            permission_class: "carriers.admin",
+            owning_route: "carrier mutation routes",
+            machine_value: "operation, actor, route, before, after, reason, correlation_id",
+            operator_label: "Operation, Actor, Route, Before, After, Reason, Correlation ID",
+            route_impact: &[
+                "POST /api/carriers",
+                "PATCH /api/carriers/:id",
+                "POST /api/carriers/import",
+                "POST /api/carriers/:id/approval",
+                "POST /api/carriers/:id/block",
+                "POST /api/carriers/:id/restore",
+            ],
+        },
+    ]
+}
+
+fn carrier_data_dictionary_entry_has_required_metadata(entry: &CarrierDataDictionaryEntry) -> bool {
+    !entry.field_name.trim().is_empty()
+        && !entry.data_type.trim().is_empty()
+        && !entry.nullable_state.trim().is_empty()
+        && !entry.source_of_truth.trim().is_empty()
+        && !entry.permission_class.trim().is_empty()
+        && !entry.owning_route.trim().is_empty()
+        && !entry.machine_value.trim().is_empty()
+        && !entry.operator_label.trim().is_empty()
+        && !entry.route_impact.is_empty()
+}
+
+fn carrier_data_dictionary_keeps_machine_labels_separate(
+    entry: &CarrierDataDictionaryEntry,
+) -> bool {
+    entry.machine_value != entry.operator_label
+}
+
+fn carrier_data_dictionary_rows(entries: &[CarrierDataDictionaryEntry]) -> Vec<(String, String)> {
+    entries
+        .iter()
+        .map(|entry| {
+            (
+                carrier_label(entry.field_key),
+                compact_parts([
+                    Some(format!("Field {}", entry.field_name)),
+                    Some(format!("Type {}", entry.data_type)),
+                    Some(format!("Nullable {}", entry.nullable_state)),
+                    Some(format!("Source {}", entry.source_of_truth)),
+                    Some(format!("Permission {}", entry.permission_class)),
+                    Some(format!("Owning route {}", entry.owning_route)),
+                    Some(format!("Machine {}", entry.machine_value)),
+                    Some(format!("Label {}", entry.operator_label)),
+                    Some(format!("Route impact {}", entry.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_observability_dashboard_policies() -> &'static [CarrierObservabilityDashboardPolicy] {
+    &[
+        CarrierObservabilityDashboardPolicy {
+            control_key: "carrier_observability_dashboard_surface",
+            route_family: "carrier metrics, alerts, errors, slow route signals, production runbook, production-ready definition, signoff, rollback validation, and complete carrier route inventory",
+            observability_fields: "panel_key, panel_title, signal_type, metric_or_log, alert_owner, threshold, viewed_in, runbook_section, production_blocker, and route_impact",
+            coverage_rule: "Define where carrier metrics, alerts, errors, and slow route signals are viewed",
+            blocker_rule: "production signoff is blocked when the observability dashboard surface, alert owner, threshold, or runbook link is missing",
+            stable_error: "carrier_observability_dashboard_missing",
+            audit_operation: "carrier_observability_dashboard_reviewed",
+        },
+        CarrierObservabilityDashboardPolicy {
+            control_key: "carrier_observability_required_signals",
+            route_family: "list latency, detail latency, mutation failures, onboarding blockers, compliance holds, insurance holds, assignment failures, import failures, and export failures",
+            observability_fields: "panel signal_type, metric_or_log, threshold, route_impact, production_blocker",
+            coverage_rule: "Include list latency, detail latency, mutation failures, onboarding blockers, compliance holds, insurance holds, assignment failures, import failures, and export failures",
+            blocker_rule: "release is blocked when any required carrier signal lacks dashboard coverage or alert evidence",
+            stable_error: "carrier_observability_signal_missing",
+            audit_operation: "carrier_observability_signals_reviewed",
+        },
+        CarrierObservabilityDashboardPolicy {
+            control_key: "carrier_observability_runbook_links",
+            route_family: "carrier production runbook, incident response, alert triage, smoke checks, rollback validation, and post-deploy monitoring",
+            observability_fields: "runbook_section, panel_key, viewed_in, alert_owner, threshold",
+            coverage_rule: "Link dashboard panels to runbook sections",
+            blocker_rule: "observability evidence blocks release and is incomplete when a panel lacks a runbook section or response owner",
+            stable_error: "carrier_observability_runbook_link_missing",
+            audit_operation: "carrier_observability_runbook_links_reviewed",
+        },
+        CarrierObservabilityDashboardPolicy {
+            control_key: "carrier_observability_production_blocker",
+            route_family: "production-ready definition, production signoff, release blockers, monitoring dashboard, runbooks, alert ownership, and route docs",
+            observability_fields: "panel production_blocker, viewed_in, alert_owner, threshold, route_impact",
+            coverage_rule: "Treat missing observability dashboard as a production blocker",
+            blocker_rule: "production release remains blocked while dashboard panels, alert thresholds, owners, runbook links, or route impact are missing",
+            stable_error: "carrier_observability_production_blocked",
+            audit_operation: "carrier_observability_production_block_recorded",
+        },
+        CarrierObservabilityDashboardPolicy {
+            control_key: "carrier_observability_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, route documentation, observability dashboard, alerts, runbooks, and production signoff",
+            observability_fields: "route_impact, panel_key, metric_or_log, viewed_in, runbook_section",
+            coverage_rule: "Document route impact for every carrier observability dashboard panel",
+            blocker_rule: "observability coverage blocks release and is invalid when any affected carrier route is absent from dashboard docs or apiroutes.md",
+            stable_error: "carrier_observability_route_impact_missing",
+            audit_operation: "carrier_observability_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_observability_dashboard_panels() -> &'static [CarrierObservabilityDashboardPanel] {
+    &[
+        CarrierObservabilityDashboardPanel {
+            panel_key: "carrier_list_latency_panel",
+            panel_title: "Carrier list latency",
+            signal_type: "list latency",
+            metric_or_log: "carrier_list_query_latency_ms p95 and carrier_list_route_errors_total",
+            alert_owner: "DevOps owner",
+            threshold: "p95 above 800ms for 10 minutes or error rate above 2%",
+            viewed_in: "Operations Observability > Carriers > Route latency",
+            runbook_section: "carrier_list_failures",
+            production_blocker: "blocks release when list latency or list errors lack dashboard and alert evidence",
+            route_impact: &["/carriers", "GET /api/carriers"],
+        },
+        CarrierObservabilityDashboardPanel {
+            panel_key: "carrier_detail_latency_panel",
+            panel_title: "Carrier detail latency",
+            signal_type: "detail latency",
+            metric_or_log: "carrier_detail_query_latency_ms p95 and carrier_detail_section_errors_total",
+            alert_owner: "engineering owner",
+            threshold: "p95 above 1000ms for 10 minutes or section error rate above 2%",
+            viewed_in: "Operations Observability > Carriers > Route latency",
+            runbook_section: "detail_hydration_failures",
+            production_blocker: "blocks release when detail latency, section hydration, or stable error dashboard evidence is missing",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/contacts",
+                "GET /api/carriers/:id/documents",
+                "GET /api/carriers/:id/performance",
+            ],
+        },
+        CarrierObservabilityDashboardPanel {
+            panel_key: "carrier_mutation_failures_panel",
+            panel_title: "Carrier mutation failures",
+            signal_type: "mutation failures",
+            metric_or_log: "carrier_mutation_failures_total by route, operation, stable_error, and owner",
+            alert_owner: "engineering owner",
+            threshold: "any protected mutation failure spike above baseline or audit failure above zero",
+            viewed_in: "Operations Observability > Carriers > Mutations",
+            runbook_section: "mutation_failures",
+            production_blocker: "blocks release when create, edit, approval, block, restore, merge, compliance, insurance, rate, lane, contact, document, or claims mutation failures lack alert coverage",
+            route_impact: &[
+                "POST /api/carriers",
+                "PATCH /api/carriers/:id",
+                "POST /api/carriers/:id/approval",
+                "POST /api/carriers/:id/block",
+                "POST /api/carriers/:id/restore",
+                "POST /api/carriers/:id/merge",
+            ],
+        },
+        CarrierObservabilityDashboardPanel {
+            panel_key: "carrier_onboarding_blockers_panel",
+            panel_title: "Carrier onboarding blockers",
+            signal_type: "onboarding blockers",
+            metric_or_log: "carrier_onboarding_blockers_total by blocker_type, owner, and age_bucket",
+            alert_owner: "operations owner",
+            threshold: "critical blocker count above zero for release candidate or blocker age above SLA",
+            viewed_in: "Operations Observability > Carriers > Readiness",
+            runbook_section: "onboarding_blockers",
+            production_blocker: "blocks release when onboarding blocker dashboard or owner triage evidence is missing",
+            route_impact: &[
+                "GET /api/carriers/:id/onboarding",
+                "POST /api/carriers/:id/onboarding/actions",
+                "GET /api/carriers/:id/packet",
+                "PUT /api/carriers/:id/packet",
+            ],
+        },
+        CarrierObservabilityDashboardPanel {
+            panel_key: "carrier_compliance_holds_panel",
+            panel_title: "Carrier compliance holds",
+            signal_type: "compliance holds",
+            metric_or_log: "carrier_compliance_holds_total and carrier_authority_verification_failures_total",
+            alert_owner: "compliance owner",
+            threshold: "unexpected compliance hold spike, authority verification failure spike, or hold bypass alert above zero",
+            viewed_in: "Operations Observability > Carriers > Compliance",
+            runbook_section: "compliance_hold_spikes",
+            production_blocker: "blocks release when compliance hold, authority, legal hold, or bypass monitoring is missing",
+            route_impact: &[
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/authority",
+                "PUT /api/carriers/:id/authority",
+            ],
+        },
+        CarrierObservabilityDashboardPanel {
+            panel_key: "carrier_insurance_holds_panel",
+            panel_title: "Carrier insurance holds",
+            signal_type: "insurance holds",
+            metric_or_log: "carrier_insurance_holds_total and carrier_insurance_verification_failures_total",
+            alert_owner: "compliance owner",
+            threshold: "expired required policy spike, verification failure spike, or hold bypass alert above zero",
+            viewed_in: "Operations Observability > Carriers > Compliance",
+            runbook_section: "insurance_hold_spikes",
+            production_blocker: "blocks release when insurance hold, policy expiration, verification, or bypass monitoring is missing",
+            route_impact: &["GET /api/carriers/:id/insurance", "PUT /api/carriers/:id/insurance"],
+        },
+        CarrierObservabilityDashboardPanel {
+            panel_key: "carrier_assignment_failures_panel",
+            panel_title: "Carrier assignment failures",
+            signal_type: "assignment failures",
+            metric_or_log: "carrier_assignment_eligibility_failures_total by blocker, carrier_status, and route",
+            alert_owner: "operations owner",
+            threshold: "assignment eligibility failure spike above baseline or unsafe override attempt above zero",
+            viewed_in: "Operations Observability > Carriers > Readiness",
+            runbook_section: "assignment_eligibility_failures",
+            production_blocker: "blocks release when assignment blocker or unsafe override monitoring is missing",
+            route_impact: &[
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/block",
+            ],
+        },
+        CarrierObservabilityDashboardPanel {
+            panel_key: "carrier_import_failures_panel",
+            panel_title: "Carrier import failures",
+            signal_type: "import failures",
+            metric_or_log: "carrier_import_failures_total and carrier_import_validation_errors_total",
+            alert_owner: "operations owner",
+            threshold: "import validation failure spike, parser failure, duplicate spike, or audit failure above baseline",
+            viewed_in: "Operations Observability > Carriers > Imports and exports",
+            runbook_section: "import_failures",
+            production_blocker: "blocks release when import validation, parser, duplicate, or audit failure monitoring is missing",
+            route_impact: &["POST /api/carriers/import", "POST /api/carriers/import/validate"],
+        },
+        CarrierObservabilityDashboardPanel {
+            panel_key: "carrier_export_failures_panel",
+            panel_title: "Carrier export failures",
+            signal_type: "export failures",
+            metric_or_log: "carrier_export_failures_total and carrier_export_rows_total",
+            alert_owner: "operations owner",
+            threshold: "export failure above zero, redaction failure above zero, or row count above approved cap",
+            viewed_in: "Operations Observability > Carriers > Imports and exports",
+            runbook_section: "export_failures",
+            production_blocker: "blocks release when export failure, redaction, row cap, or audit monitoring is missing",
+            route_impact: &["GET /api/carriers/export"],
+        },
+    ]
+}
+
+fn carrier_observability_panel_blocks_production(
+    panel: &CarrierObservabilityDashboardPanel,
+) -> bool {
+    panel.production_blocker.contains("blocks release")
+        && !panel.metric_or_log.trim().is_empty()
+        && !panel.viewed_in.trim().is_empty()
+        && !panel.runbook_section.trim().is_empty()
+        && !panel.route_impact.is_empty()
+}
+
+fn carrier_observability_dashboard_rows(
+    panels: &[CarrierObservabilityDashboardPanel],
+) -> Vec<(String, String)> {
+    panels
+        .iter()
+        .map(|panel| {
+            (
+                carrier_label(panel.panel_key),
+                compact_parts([
+                    Some(panel.panel_title.to_string()),
+                    Some(format!("Signal {}", panel.signal_type)),
+                    Some(format!("Metric {}", panel.metric_or_log)),
+                    Some(format!("Owner {}", panel.alert_owner)),
+                    Some(format!("Threshold {}", panel.threshold)),
+                    Some(format!("Viewed in {}", panel.viewed_in)),
+                    Some(format!("Runbook {}", panel.runbook_section)),
+                    Some(format!("Blocker {}", panel.production_blocker)),
+                    Some(format!("Route impact {}", panel.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_rollback_validation_policies() -> &'static [CarrierRollbackValidationPolicy] {
+    &[
+        CarrierRollbackValidationPolicy {
+            control_key: "carrier_rollback_previous_revision_reads",
+            route_family: "previous application revision, carrier browser routes, carrier API reads, Code Engine rollback target, route contracts, and production smoke",
+            rollback_fields: "check_key, validation_area, required_evidence, rollback_rule, forward_fix_rule, previous_revision_check, stores_evidence, production_blocker, and route_impact",
+            validation_rule: "Verify previous application revision can read carrier routes after rollback",
+            blocker_rule: "release is blocked when previous revision compatibility for carrier routes is unverified or stale",
+            stable_error: "carrier_rollback_previous_revision_unverified",
+            audit_operation: "carrier_rollback_previous_revision_verified",
+        },
+        CarrierRollbackValidationPolicy {
+            control_key: "carrier_rollback_migration_notes",
+            route_family: "carrier migrations, migration manifest, rollback classification, forward-fix notes, restore point, schema compatibility, tenant isolation, and database owner signoff",
+            rollback_fields: "required_evidence, rollback_rule, forward_fix_rule, stores_evidence, production_blocker, route_impact",
+            validation_rule: "Verify migrations have rollback or forward-fix notes",
+            blocker_rule: "release is blocked when a carrier migration lacks rollback classification, forward-fix notes, restore-point evidence, or schema compatibility review",
+            stable_error: "carrier_rollback_migration_notes_missing",
+            audit_operation: "carrier_rollback_migration_notes_reviewed",
+        },
+        CarrierRollbackValidationPolicy {
+            control_key: "carrier_rollback_route_smoke_matrix",
+            route_family: "carrier list, detail, contacts, compliance, insurance, documents, lanes, onboarding, performance, route docs, and post-rollback smoke checks",
+            rollback_fields: "validation_area, previous_revision_check, route_impact, required_evidence",
+            validation_rule: "Verify carrier list, detail, contacts, compliance, insurance, documents, lanes, onboarding, and performance routes after rollback",
+            blocker_rule: "release is blocked when any required carrier route family lacks post-rollback read evidence",
+            stable_error: "carrier_rollback_route_validation_missing",
+            audit_operation: "carrier_rollback_route_smoke_recorded",
+        },
+        CarrierRollbackValidationPolicy {
+            control_key: "carrier_rollback_evidence_store",
+            route_family: "rollback validation evidence, release evidence packet, production signoff, observability dashboard, runbook, and rollback owner review",
+            rollback_fields: "stores_evidence, required_evidence, production_blocker, validation_area, route_impact",
+            validation_rule: "Document rollback validation evidence",
+            blocker_rule: "production-ready signoff is blocked until rollback validation evidence names owner, revision, migration state, route result, gaps, and decision",
+            stable_error: "carrier_rollback_evidence_missing",
+            audit_operation: "carrier_rollback_evidence_stored",
+        },
+        CarrierRollbackValidationPolicy {
+            control_key: "carrier_rollback_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, rollback validation, route docs, runbook, smoke, and production signoff",
+            rollback_fields: "route_impact, check_key, validation_area, previous_revision_check, stores_evidence",
+            validation_rule: "Document route impact for every carrier rollback validation check",
+            blocker_rule: "rollback validation blocks release and is invalid when any affected carrier route is absent from rollback docs or apiroutes.md",
+            stable_error: "carrier_rollback_route_impact_missing",
+            audit_operation: "carrier_rollback_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_rollback_validation_checks() -> &'static [CarrierRollbackValidationCheck] {
+    &[
+        CarrierRollbackValidationCheck {
+            check_key: "carrier_previous_revision_read_compatibility",
+            validation_area: "previous revision read compatibility",
+            required_evidence: &[
+                "last known good revision",
+                "current revision",
+                "route contract version",
+                "read-only smoke result",
+                "company scope",
+            ],
+            rollback_rule: "roll back application revision before destructive schema rollback and confirm the previous revision reads carrier list and detail routes without stack traces",
+            forward_fix_rule: "prefer forward fix when additive schema or route contract changes keep the previous revision read-compatible",
+            previous_revision_check: "previous revision application can read carrier routes after rollback; previous application revision compatibility verified",
+            stores_evidence: "rollback evidence packet records current revision, previous revision, image digest, route statuses, owner, reviewed_at, and decision",
+            production_blocker: "blocks release when previous revision carrier read compatibility is missing or failed",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/performance",
+            ],
+        },
+        CarrierRollbackValidationCheck {
+            check_key: "carrier_migration_rollback_forward_fix_notes",
+            validation_area: "migration rollback or forward-fix notes",
+            required_evidence: &[
+                "migration manifest",
+                "rollback classification",
+                "forward-fix notes",
+                "restore point",
+                "schema compatibility",
+                "tenant isolation",
+            ],
+            rollback_rule: "database owner records whether each carrier migration is reversible, compensating, or forward-only before rollback is approved",
+            forward_fix_rule: "forward-fix notes name owner, route impact, verification command, data preservation rule, and expected smoke routes",
+            previous_revision_check: "previous revision compatibility is verified against the migration set before traffic moves",
+            stores_evidence: "rollback evidence packet stores migration ids, classification, restore point, forward-fix note, route impact, database owner, reviewed_at, and decision",
+            production_blocker: "blocks release when migration rollback or forward-fix notes are missing",
+            route_impact: &[
+                "GET /api/carriers",
+                "POST /api/carriers",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "POST /api/carriers/import",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierRollbackValidationCheck {
+            check_key: "carrier_list_detail_rollback_smoke",
+            validation_area: "carrier list and detail rollback smoke",
+            required_evidence: &["list status", "detail status", "selected carrier id", "stable errors", "no demo data"],
+            rollback_rule: "after rollback, carrier list and detail read routes must return company-scoped data or safe empty states",
+            forward_fix_rule: "forward fix list/detail query regressions when previous revision remains schema-compatible",
+            previous_revision_check: "previous revision reads list and detail routes after rollback",
+            stores_evidence: "evidence stores list status, detail status, selected company-safe carrier id, stable error samples, reviewed_at, and decision",
+            production_blocker: "blocks release when carrier list or detail rollback smoke is missing or failed",
+            route_impact: &["/carriers", "/carriers/:carrier_id", "GET /api/carriers", "GET /api/carriers/:id"],
+        },
+        CarrierRollbackValidationCheck {
+            check_key: "carrier_section_rollback_smoke",
+            validation_area: "contacts, compliance, insurance, documents, lanes, onboarding, and performance rollback smoke",
+            required_evidence: &[
+                "contacts status",
+                "compliance status",
+                "insurance status",
+                "documents status",
+                "lanes status",
+                "onboarding status",
+                "performance status",
+            ],
+            rollback_rule: "after rollback, each required carrier section route hydrates route-owned data or safe empty state without browser-invented rows",
+            forward_fix_rule: "forward fix section hydration regressions only when tenant scope, permissions, and stable errors remain safe",
+            previous_revision_check: "previous revision can read carrier section routes after rollback",
+            stores_evidence: "evidence stores route statuses, section counts, stable errors, redaction state, reviewed_at, and decision",
+            production_blocker: "blocks release when section rollback validation is missing for contacts, compliance, insurance, documents, lanes, onboarding, or performance",
+            route_impact: &[
+                "GET /api/carriers/:id/contacts",
+                "GET /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/documents",
+                "GET /api/carriers/:id/lanes",
+                "GET /api/carriers/:id/onboarding",
+                "GET /api/carriers/:id/performance",
+            ],
+        },
+        CarrierRollbackValidationCheck {
+            check_key: "carrier_mutation_route_rollback_safety",
+            validation_area: "mutation route rollback safety",
+            required_evidence: &["CSRF", "idempotency", "audit compatibility", "permission denial", "safe disabled mutation"],
+            rollback_rule: "after rollback, mutation routes are either compatible, safely denied, or disabled with operator-safe stable errors",
+            forward_fix_rule: "forward fix mutation compatibility when audit schema and idempotency records remain readable",
+            previous_revision_check: "previous revision safely handles carrier mutation routes after rollback without unsafe writes",
+            stores_evidence: "evidence stores mutation route status, denied-action sample, audit compatibility note, reviewed_at, and decision",
+            production_blocker: "blocks release when carrier mutation routes can write unsafely after rollback",
+            route_impact: &[
+                "POST /api/carriers",
+                "PATCH /api/carriers/:id",
+                "POST /api/carriers/:id/contacts",
+                "POST /api/carriers/:id/documents",
+                "PUT /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/insurance",
+                "POST /api/carriers/:id/onboarding/actions",
+                "POST /api/carriers/:id/merge",
+            ],
+        },
+        CarrierRollbackValidationCheck {
+            check_key: "carrier_import_export_rollback_smoke",
+            validation_area: "import and export rollback smoke",
+            required_evidence: &["import validation result", "export result", "row cap", "redaction state", "audit state"],
+            rollback_rule: "after rollback, import validation remains non-mutating and export remains scoped, capped, redacted, and audited",
+            forward_fix_rule: "forward fix parser, validation, redaction, or export cap regressions before accepting production imports or exports",
+            previous_revision_check: "previous revision can validate imports and export scoped carrier rows after rollback",
+            stores_evidence: "evidence stores validation-only result, export row count, redaction sample, audit state, reviewed_at, and decision",
+            production_blocker: "blocks release when import or export rollback smoke is missing or unsafe",
+            route_impact: &["POST /api/carriers/import", "POST /api/carriers/import/validate", "GET /api/carriers/export"],
+        },
+    ]
+}
+
+fn carrier_rollback_validation_check_blocks_release(
+    check: &CarrierRollbackValidationCheck,
+) -> bool {
+    check.production_blocker.contains("blocks release")
+        && !check.required_evidence.is_empty()
+        && !check.previous_revision_check.trim().is_empty()
+        && !check.stores_evidence.trim().is_empty()
+        && !check.route_impact.is_empty()
+}
+
+fn carrier_rollback_validation_rows(
+    checks: &[CarrierRollbackValidationCheck],
+) -> Vec<(String, String)> {
+    checks
+        .iter()
+        .map(|check| {
+            (
+                carrier_label(check.check_key),
+                compact_parts([
+                    Some(format!("Area {}", check.validation_area)),
+                    Some(format!("Evidence {}", check.required_evidence.join(", "))),
+                    Some(format!("Rollback {}", check.rollback_rule)),
+                    Some(format!("Forward fix {}", check.forward_fix_rule)),
+                    Some(format!(
+                        "Previous revision {}",
+                        check.previous_revision_check
+                    )),
+                    Some(format!("Store {}", check.stores_evidence)),
+                    Some(format!("Blocker {}", check.production_blocker)),
+                    Some(format!("Route impact {}", check.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_privacy_security_review_policies() -> &'static [CarrierPrivacySecurityReviewPolicy] {
+    &[
+        CarrierPrivacySecurityReviewPolicy {
+            control_key: "carrier_privacy_security_restricted_fields_review",
+            route_family: "carrier tax, banking, remittance, contact, fraud, claim, incident, risk-note, rate, document, profile, list, detail, import, export, and audit routes",
+            protected_fields: "tax identifiers, bank account references, routing references, remittance values, private contacts, fraud signals, claim strategy, incident details, risk notes, rate values, and document metadata",
+            redaction_rule: "Review tax, banking, remittance, contact, fraud, claim, incident, risk-note, rate, and document fields before production release",
+            audit_rule: "audit samples store field class, redaction state, actor, route, decision, and correlation id without raw restricted values",
+            blocker_rule: "release is blocked when restricted carrier fields are not reviewed by security, compliance, finance, and operations owners",
+            stable_error: "carrier_privacy_security_restricted_field_review_missing",
+            audit_operation: "carrier_privacy_security_fields_reviewed",
+        },
+        CarrierPrivacySecurityReviewPolicy {
+            control_key: "carrier_privacy_security_field_redaction",
+            route_family: "carrier browser inspector, list, detail, contacts, compliance, insurance, documents, lanes, onboarding, performance, rates, packet, fraud, payment, claims, incidents, tasks, history, duplicate review, merge, block, restore, import, and export views",
+            protected_fields: "field-level redaction flags, visible field labels, masked values, permission denial samples, role matrix, and cross-company denial evidence",
+            redaction_rule: "Verify field-level redaction and export redaction",
+            audit_rule: "audit evidence records redacted_fields and permission set without exposing secrets or restricted values",
+            blocker_rule: "release is blocked when field-level redaction is missing, inconsistent, or different between frontend visibility and backend permission decisions",
+            stable_error: "carrier_privacy_security_field_redaction_missing",
+            audit_operation: "carrier_privacy_security_field_redaction_reviewed",
+        },
+        CarrierPrivacySecurityReviewPolicy {
+            control_key: "carrier_privacy_security_export_redaction",
+            route_family: "GET /api/carriers/export, import validation evidence, export filters, row caps, selected rows, audit rows, and downloadable carrier CSV data",
+            protected_fields: "export redacted_fields, tax fields, banking fields, remittance fields, private contacts, fraud values, claim values, incident values, risk notes, rates, document restricted metadata, and cross-company data",
+            redaction_rule: "export route must redact restricted fields, cap rows, scope by company, and audit filters before returning downloadable carrier data",
+            audit_rule: "export audit stores requester, filters, row count, redacted_fields, permission set, and correlation id without raw restricted values",
+            blocker_rule: "release is blocked when carrier export can expose restricted fields or audit raw export bodies",
+            stable_error: "carrier_privacy_security_export_redaction_missing",
+            audit_operation: "carrier_privacy_security_export_redaction_reviewed",
+        },
+        CarrierPrivacySecurityReviewPolicy {
+            control_key: "carrier_privacy_security_audit_secret_safety",
+            route_family: "carrier mutation audit, import audit, export audit, task audit, approval audit, block audit, restore audit, duplicate review audit, merge audit, claims and incidents audit, and security review evidence",
+            protected_fields: "secrets, tokens, credentials, raw tax identifiers, raw banking values, raw remittance values, restricted notes, private contacts, provider payloads, document contents, and raw export bodies",
+            redaction_rule: "audit payloads must use field class, masked references, hashes, redaction state, route, actor, and correlation id instead of raw restricted values",
+            audit_rule: "Verify audit logs do not expose secrets or restricted values",
+            blocker_rule: "release is blocked when audit logs expose secrets, credentials, raw restricted values, unrestricted provider payloads, document contents, or cross-company data",
+            stable_error: "carrier_privacy_security_audit_secret_leak",
+            audit_operation: "carrier_privacy_security_audit_logs_reviewed",
+        },
+        CarrierPrivacySecurityReviewPolicy {
+            control_key: "carrier_privacy_security_production_signoff",
+            route_family: "carrier production release, final signoff, security owner review, compliance owner review, finance owner review, operations owner review, release owner review, manual QA, and production readiness packet",
+            protected_fields: "signoff owner, role, reviewed_at, evidence packet link, unresolved gaps, release decision, route impact, redaction samples, audit samples, and export samples",
+            redaction_rule: "signoff evidence must prove restricted field review, field redaction, export redaction, audit secrecy, route impact, and unresolved gap disposition",
+            audit_rule: "signoff audit stores owner, role, reviewed_at, decision, evidence reference, and redaction summary without raw secrets",
+            blocker_rule: "Require signoff before production release",
+            stable_error: "carrier_privacy_security_signoff_missing",
+            audit_operation: "carrier_privacy_security_production_signoff_recorded",
+        },
+        CarrierPrivacySecurityReviewPolicy {
+            control_key: "carrier_privacy_security_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, privacy/security review docs, route docs, manual QA, production signoff, and release evidence",
+            protected_fields: "route_impact, review_key, review_area, restricted_fields, redaction_rule, export_rule, audit_safety_rule, signoff_required, and production_blocker",
+            redaction_rule: "Review and redact route impact for every carrier privacy and security review check",
+            audit_rule: "audit route impact evidence maps protected fields and redaction decisions to every affected carrier route without leaking restricted values",
+            blocker_rule: "privacy/security review blocks release and is invalid when any affected carrier route is absent from review docs or apiroutes.md",
+            stable_error: "carrier_privacy_security_route_impact_missing",
+            audit_operation: "carrier_privacy_security_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_privacy_security_review_checks() -> &'static [CarrierPrivacySecurityReviewCheck] {
+    &[
+        CarrierPrivacySecurityReviewCheck {
+            review_key: "carrier_tax_field_review",
+            review_area: "tax field review",
+            restricted_fields: &[
+                "tax_identifier",
+                "w9_document",
+                "ein",
+                "tin",
+                "tax_classification",
+                "tax_document_metadata",
+            ],
+            redaction_rule: "tax fields render only masked references or document state unless the actor has finance, compliance, carrier admin, or search admin permission",
+            export_rule: "exports include tax status and document state but never raw tax identifiers or raw W-9 content",
+            audit_safety_rule: "audit logs store tax field class, masked suffix when policy allows, document id, actor, route, and correlation id without raw tax values",
+            signoff_required: "finance owner and security owner sign off tax field redaction before production release",
+            production_blocker: "blocks release when tax field redaction, export redaction, or audit sanitization is missing",
+            route_impact: &[
+                "GET /api/carriers",
+                "GET /api/carriers/export",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/documents",
+                "POST /api/carriers/:id/documents",
+                "GET /api/carriers/:id/packet",
+                "PUT /api/carriers/:id/packet",
+            ],
+        },
+        CarrierPrivacySecurityReviewCheck {
+            review_key: "carrier_banking_remittance_review",
+            review_area: "banking and remittance review",
+            restricted_fields: &[
+                "bank_account_reference",
+                "routing_reference",
+                "factoring_assignment",
+                "remittance_address",
+                "payment_contact",
+                "quick_pay_state",
+            ],
+            redaction_rule: "banking and remittance fields render masked references, verification state, and allowed payment workflow links only for permitted finance users",
+            export_rule: "exports redact banking, routing, factoring, remittance, and payment contact values while preserving verification state and payment hold labels",
+            audit_safety_rule: "audit logs store payment field class, redaction state, verification state, and actor without raw bank, routing, or remittance values",
+            signoff_required: "finance owner, accounting owner, and security owner sign off banking and remittance redaction before production release",
+            production_blocker: "blocks release when banking or remittance values can appear in unauthorized reads, exports, audit logs, tasks, or history",
+            route_impact: &[
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "GET /api/carriers/:id/onboarding",
+                "POST /api/carriers/:id/onboarding/actions",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierPrivacySecurityReviewCheck {
+            review_key: "carrier_contact_redaction_review",
+            review_area: "contact redaction review",
+            restricted_fields: &[
+                "private_contact",
+                "after_hours_phone",
+                "dispatch_email",
+                "owner_phone",
+                "do_not_contact_reason",
+                "credential_reference",
+            ],
+            redaction_rule: "contact routes show allowed business contact fields and redact private, do-not-contact, after-hours, and credential references by role",
+            export_rule: "exports include contact availability labels but redact private contact values and credential references",
+            audit_safety_rule: "audit logs record changed contact field names, redaction state, contact id, actor, and route without raw private contact values",
+            signoff_required: "operations owner and security owner sign off contact redaction before production release",
+            production_blocker: "blocks release when private contact, credential reference, or do-not-contact values can leak through list, detail, contact, export, history, or task routes",
+            route_impact: &[
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/contacts",
+                "POST /api/carriers/:id/contacts",
+                "PATCH /api/carriers/:id/contacts/:contact_id",
+                "GET /api/carriers/:id/communication-history",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierPrivacySecurityReviewCheck {
+            review_key: "carrier_fraud_claim_incident_risk_note_review",
+            review_area: "fraud, claim, incident, and risk-note review",
+            restricted_fields: &[
+                "fraud_score",
+                "fraud_reason",
+                "identity_mismatch",
+                "claim_strategy",
+                "incident_sensitive_detail",
+                "risk_note",
+                "legal_note",
+            ],
+            redaction_rule: "fraud, claim, incident, and risk-note routes show state, owner, and action labels while restricting investigation details to authorized security, claims, compliance, admin, and search admin roles",
+            export_rule: "exports omit fraud reasons, claim strategy, incident sensitive details, legal notes, and unrestricted risk notes",
+            audit_safety_rule: "audit logs store investigation category, severity label, redaction state, linked record ids, actor, and route without raw investigative notes",
+            signoff_required: "security owner, claims owner, compliance owner, and release owner sign off investigative field redaction before production release",
+            production_blocker: "blocks release when fraud, claim, incident, legal, or risk-note details can leak through unauthorized reads, exports, audit, duplicate review, merge, block, restore, or task routes",
+            route_impact: &[
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/block",
+                "POST /api/carriers/:id/block",
+                "POST /api/carriers/:id/block/restore",
+                "POST /api/carriers/:id/restore",
+                "GET /api/carriers/:id/duplicate-candidates",
+                "POST /api/carriers/:id/duplicate-review",
+                "POST /api/carriers/:id/merge",
+                "GET /api/carriers/:id/claims-incidents",
+                "PUT /api/carriers/:id/claims-incidents",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierPrivacySecurityReviewCheck {
+            review_key: "carrier_rate_document_redaction_review",
+            review_area: "rate and document redaction review",
+            restricted_fields: &[
+                "rate_amount",
+                "accessorial_amount",
+                "rate_note",
+                "document_contents",
+                "document_restricted_metadata",
+                "insurance_document",
+                "compliance_document",
+            ],
+            redaction_rule: "rate and document routes show permissioned financial values and document metadata while redacting restricted notes, raw document contents, and unauthorized financial fields",
+            export_rule: "exports include rate availability and document status labels but redact restricted rate values, document contents, and restricted document metadata when permission is absent",
+            audit_safety_rule: "audit logs store rate/document field class, document id, redaction state, actor, route, and correlation id without raw document contents or unauthorized rates",
+            signoff_required: "finance owner, compliance owner, document owner, and security owner sign off rate and document redaction before production release",
+            production_blocker: "blocks release when unauthorized rates, document contents, restricted document metadata, or insurance/compliance document values can leak through reads, exports, audit, packet, or import routes",
+            route_impact: &[
+                "GET /api/carriers/:id/documents",
+                "POST /api/carriers/:id/documents",
+                "GET /api/carriers/:id/insurance",
+                "PUT /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "GET /api/carriers/:id/packet",
+                "PUT /api/carriers/:id/packet",
+                "POST /api/carriers/import",
+                "POST /api/carriers/import/validate",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierPrivacySecurityReviewCheck {
+            review_key: "carrier_export_redaction_review",
+            review_area: "export redaction review",
+            restricted_fields: &[
+                "raw_export_body",
+                "selected_ids",
+                "active_filters",
+                "redacted_fields",
+                "restricted_values",
+                "cross_company_rows",
+            ],
+            redaction_rule: "export requests must be permissioned, company-scoped, capped, filter-audited, and redacted before returning CSV rows",
+            export_rule: "export response includes redacted_fields and row count evidence while omitting raw restricted tax, banking, remittance, contact, fraud, claim, incident, risk-note, rate, and document values",
+            audit_safety_rule: "export audit stores filters, row count, selected ids hash, permission set, redacted_fields, actor, and correlation id without raw export bodies",
+            signoff_required: "finance owner and security owner sign off export redaction before production release",
+            production_blocker: "blocks release when export redaction, row cap, company scope, permission evidence, or sanitized export audit is missing",
+            route_impact: &["GET /api/carriers/export"],
+        },
+        CarrierPrivacySecurityReviewCheck {
+            review_key: "carrier_audit_log_secret_safety",
+            review_area: "audit log secret safety",
+            restricted_fields: &[
+                "secrets",
+                "tokens",
+                "credentials",
+                "raw_tax_values",
+                "raw_banking_values",
+                "restricted_notes",
+                "provider_payloads",
+                "raw_export_bodies",
+            ],
+            redaction_rule: "audit-producing carrier workflows must sanitize payloads before writing audit, task, history, notification, import, export, approval, block, merge, or restore evidence",
+            export_rule: "audit exports or evidence packets must include redaction state and stable errors only, not raw restricted values",
+            audit_safety_rule: "Verify audit logs do not expose secrets or restricted values",
+            signoff_required: "security owner and audit owner sign off sanitized audit evidence before production release",
+            production_blocker: "blocks release when any carrier audit log, task evidence, history row, import audit, export audit, or approval audit can expose secrets or restricted values",
+            route_impact: &[
+                "POST /api/carriers",
+                "PATCH /api/carriers/:id",
+                "POST /api/carriers/import",
+                "POST /api/carriers/import/validate",
+                "POST /api/carriers/:id/approval",
+                "POST /api/carriers/:id/block",
+                "POST /api/carriers/:id/block/restore",
+                "POST /api/carriers/:id/restore",
+                "POST /api/carriers/:id/duplicate-review",
+                "POST /api/carriers/:id/merge",
+                "PUT /api/carriers/:id/claims-incidents",
+                "GET /api/carriers/:id/load-history",
+                "GET /api/carriers/:id/tender-history",
+                "GET /api/carriers/:id/communication-history",
+            ],
+        },
+        CarrierPrivacySecurityReviewCheck {
+            review_key: "carrier_production_security_signoff",
+            review_area: "production security signoff",
+            restricted_fields: &[
+                "security_owner_signoff",
+                "compliance_owner_signoff",
+                "finance_owner_signoff",
+                "operations_owner_signoff",
+                "release_owner_signoff",
+                "unresolved_privacy_gaps",
+            ],
+            redaction_rule: "production signoff requires evidence for restricted field review, field redaction, export redaction, audit log secrecy, route impact, manual QA, and unresolved gap disposition",
+            export_rule: "signoff evidence references sanitized export samples and redacted_fields without raw restricted carrier data",
+            audit_safety_rule: "signoff audit stores owner, role, reviewed_at, evidence reference, route impact, and decision without secrets or restricted values",
+            signoff_required: "Require signoff before production release",
+            production_blocker: "blocks release when security, compliance, finance, operations, or release owner signoff is missing or any privacy/security gap remains unaccepted",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers",
+                "GET /api/carriers/export",
+                "POST /api/carriers",
+                "POST /api/carriers/import",
+                "POST /api/carriers/import/validate",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+            ],
+        },
+    ]
+}
+
+fn carrier_privacy_security_check_blocks_release(
+    check: &CarrierPrivacySecurityReviewCheck,
+) -> bool {
+    check.production_blocker.contains("blocks release")
+        && !check.restricted_fields.is_empty()
+        && !check.redaction_rule.trim().is_empty()
+        && !check.export_rule.trim().is_empty()
+        && !check.audit_safety_rule.trim().is_empty()
+        && (check.signoff_required.contains("sign off")
+            || check.signoff_required.contains("Require signoff"))
+        && !check.route_impact.is_empty()
+}
+
+fn carrier_privacy_security_review_rows(
+    checks: &[CarrierPrivacySecurityReviewCheck],
+) -> Vec<(String, String)> {
+    checks
+        .iter()
+        .map(|check| {
+            (
+                carrier_label(check.review_key),
+                compact_parts([
+                    Some(format!("Area {}", check.review_area)),
+                    Some(format!(
+                        "Restricted fields {}",
+                        check.restricted_fields.join(", ")
+                    )),
+                    Some(format!("Redaction {}", check.redaction_rule)),
+                    Some(format!("Export {}", check.export_rule)),
+                    Some(format!("Audit {}", check.audit_safety_rule)),
+                    Some(format!("Signoff {}", check.signoff_required)),
+                    Some(format!("Blocker {}", check.production_blocker)),
+                    Some(format!("Route impact {}", check.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_operational_acceptance_policies() -> &'static [CarrierOperationalAcceptancePolicy] {
+    &[
+        CarrierOperationalAcceptancePolicy {
+            control_key: "carrier_operational_acceptance_role_matrix",
+            route_family: "carrier directory, inspector, contacts, compliance, insurance, documents, lanes, onboarding, performance, rates, approvals, blocks, claims, incidents, tasks, import, export, and history routes",
+            role_scope: "dispatcher, carrier sales, compliance, accounting, claims, admin, and read-only users",
+            acceptance_rule: "Define acceptance checks for dispatcher, carrier sales, compliance, accounting, claims, admin, and read-only users",
+            evidence_rule: "role evidence records authenticated role, company scope, route, expected visible fields, allowed actions, restricted actions, manual QA scenario, stable errors, reviewer, reviewed_at, and decision",
+            blocker_rule: "release is blocked when any required carrier role lacks operational acceptance coverage",
+            stable_error: "carrier_operational_acceptance_role_missing",
+            audit_operation: "carrier_operational_acceptance_roles_reviewed",
+        },
+        CarrierOperationalAcceptancePolicy {
+            control_key: "carrier_operational_acceptance_allowed_actions",
+            route_family: "role-specific carrier read, create, update, contact, compliance, accounting, claims, approval, block, restore, import, export, duplicate review, merge, task, and document workflows",
+            role_scope: "all carrier operational roles",
+            acceptance_rule: "Include allowed actions for every role check",
+            evidence_rule: "allowed action evidence names each enabled UI control, backend route, required permission, expected status, audit operation, and manual QA step",
+            blocker_rule: "release is blocked when allowed actions are missing, untested, or inconsistent between UI controls and backend permission decisions",
+            stable_error: "carrier_operational_acceptance_allowed_actions_missing",
+            audit_operation: "carrier_operational_acceptance_allowed_actions_reviewed",
+        },
+        CarrierOperationalAcceptancePolicy {
+            control_key: "carrier_operational_acceptance_restricted_actions",
+            route_family: "permission-denied carrier mutations, protected field reads, export, import, merge, block, restore, approval, claims, rates, banking, compliance, and admin-only controls",
+            role_scope: "all carrier operational roles",
+            acceptance_rule: "Include restricted actions for every role check",
+            evidence_rule: "restricted action evidence names hidden or disabled controls, backend denial route, stable error, redacted fields, and no unsafe audit side effect",
+            blocker_rule: "release is blocked when restricted actions are visible, enabled, or accepted for an unauthorized role",
+            stable_error: "carrier_operational_acceptance_restricted_actions_missing",
+            audit_operation: "carrier_operational_acceptance_restricted_actions_reviewed",
+        },
+        CarrierOperationalAcceptancePolicy {
+            control_key: "carrier_operational_acceptance_visible_fields",
+            route_family: "carrier list columns, inspector fields, contacts, compliance, insurance, documents, lanes, onboarding, performance, rates, claims, incidents, tasks, history, import, and export summaries",
+            role_scope: "role-specific field visibility and redaction expectations",
+            acceptance_rule: "Include expected visible fields for every role check",
+            evidence_rule: "visible field evidence records fields that must appear, fields that must be redacted, role permission set, route, viewport, and expected result",
+            blocker_rule: "release is blocked when expected visible fields are missing or restricted fields appear for the wrong role",
+            stable_error: "carrier_operational_acceptance_visible_fields_missing",
+            audit_operation: "carrier_operational_acceptance_visible_fields_reviewed",
+        },
+        CarrierOperationalAcceptancePolicy {
+            control_key: "carrier_operational_acceptance_manual_qa_link",
+            route_family: "carrier manual QA script, role-based scenario evidence, browser acceptance, backend permission evidence, and production signoff packet",
+            role_scope: "manual QA scenario for every carrier role",
+            acceptance_rule: "Link each role check to manual QA",
+            evidence_rule: "manual QA evidence records scenario id, role, route, viewport, allowed action, restricted action, visible fields, expected result, actual result, reviewer, and reviewed_at",
+            blocker_rule: "release is blocked when a role check is not linked to manual QA evidence",
+            stable_error: "carrier_operational_acceptance_manual_qa_missing",
+            audit_operation: "carrier_operational_acceptance_manual_qa_reviewed",
+        },
+        CarrierOperationalAcceptancePolicy {
+            control_key: "carrier_operational_acceptance_role_signoff",
+            route_family: "dispatcher signoff, carrier sales signoff, compliance signoff, accounting signoff, claims signoff, admin signoff, read-only signoff, release owner signoff, and final production readiness",
+            role_scope: "role-based signoff for every carrier operational role",
+            acceptance_rule: "Require role-based signoff",
+            evidence_rule: "signoff evidence stores role owner, reviewer, reviewed_at, acceptance decision, unresolved gaps, route impact, manual QA link, and production blocker state",
+            blocker_rule: "release is blocked when role-based signoff is missing or unresolved gaps remain unaccepted",
+            stable_error: "carrier_operational_acceptance_signoff_missing",
+            audit_operation: "carrier_operational_acceptance_role_signoff_recorded",
+        },
+        CarrierOperationalAcceptancePolicy {
+            control_key: "carrier_operational_acceptance_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, operational acceptance docs, manual QA, role signoff, permission evidence, and production readiness",
+            role_scope: "all carrier browser routes and API routes touched by role acceptance criteria",
+            acceptance_rule: "Document route impact for every carrier operational acceptance role check",
+            evidence_rule: "route impact evidence maps role, allowed actions, restricted actions, visible fields, manual QA, and signoff to every affected carrier route",
+            blocker_rule: "operational acceptance blocks release and is invalid when any affected carrier route is absent from role acceptance docs or apiroutes.md",
+            stable_error: "carrier_operational_acceptance_route_impact_missing",
+            audit_operation: "carrier_operational_acceptance_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_operational_acceptance_role_checks() -> &'static [CarrierOperationalAcceptanceRoleCheck]
+{
+    &[
+        CarrierOperationalAcceptanceRoleCheck {
+            role_key: "dispatcher",
+            operator_role: "dispatcher",
+            allowed_actions: &[
+                "view carrier directory",
+                "open carrier inspector",
+                "view contacts",
+                "view lanes",
+                "view performance",
+                "create carrier task",
+                "review load and tender history",
+            ],
+            restricted_actions: &[
+                "edit compliance",
+                "edit insurance",
+                "edit rates",
+                "approve carrier",
+                "block or restore carrier",
+                "merge carrier",
+                "export restricted fields",
+            ],
+            expected_visible_fields: &[
+                "carrier name",
+                "status",
+                "dispatch contact",
+                "lane summary",
+                "performance score",
+                "load history",
+                "assignment blockers",
+            ],
+            manual_qa_link: "carrier_manual_qa_dispatcher_role_acceptance",
+            signoff_required: "dispatcher owner and operations owner sign off before production release",
+            production_blocker: "blocks release when dispatcher allowed actions, restricted actions, expected visible fields, or manual QA evidence are missing",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/contacts",
+                "GET /api/carriers/:id/lanes",
+                "GET /api/carriers/:id/performance",
+                "GET /api/carriers/:id/load-history",
+                "GET /api/carriers/:id/tender-history",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierOperationalAcceptanceRoleCheck {
+            role_key: "carrier_sales",
+            operator_role: "carrier sales",
+            allowed_actions: &[
+                "create carrier",
+                "edit carrier profile",
+                "manage contacts",
+                "manage lanes",
+                "review onboarding",
+                "request approval",
+                "review duplicate candidates",
+            ],
+            restricted_actions: &[
+                "view raw banking",
+                "edit compliance",
+                "edit insurance",
+                "resolve claims",
+                "override fraud hold",
+                "export restricted fields",
+            ],
+            expected_visible_fields: &[
+                "carrier identity",
+                "contact summary",
+                "lane preferences",
+                "equipment",
+                "onboarding state",
+                "approval state",
+                "duplicate review state",
+            ],
+            manual_qa_link: "carrier_manual_qa_carrier_sales_role_acceptance",
+            signoff_required: "carrier sales owner and operations owner sign off before production release",
+            production_blocker: "blocks release when carrier sales create, edit, contact, lane, onboarding, approval, duplicate review, or restricted-field evidence is missing",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "GET /api/carriers",
+                "POST /api/carriers",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "GET /api/carriers/:id/contacts",
+                "POST /api/carriers/:id/contacts",
+                "PATCH /api/carriers/:id/contacts/:contact_id",
+                "GET /api/carriers/:id/lanes",
+                "POST /api/carriers/:id/lanes",
+                "PATCH /api/carriers/:id/lanes/:lane_id",
+                "GET /api/carriers/:id/onboarding",
+                "POST /api/carriers/:id/onboarding/actions",
+                "GET /api/carriers/:id/approval",
+                "POST /api/carriers/:id/approval",
+                "GET /api/carriers/:id/duplicate-candidates",
+                "POST /api/carriers/:id/duplicate-review",
+            ],
+        },
+        CarrierOperationalAcceptanceRoleCheck {
+            role_key: "compliance",
+            operator_role: "compliance",
+            allowed_actions: &[
+                "view compliance",
+                "edit compliance",
+                "view insurance",
+                "edit insurance",
+                "view authority",
+                "edit authority",
+                "review documents",
+                "approve compliance holds",
+            ],
+            restricted_actions: &[
+                "edit banking",
+                "edit rates",
+                "resolve accounting holds",
+                "merge carrier",
+                "export financial fields",
+            ],
+            expected_visible_fields: &[
+                "compliance state",
+                "insurance state",
+                "authority state",
+                "document status",
+                "expiration dates",
+                "hold reason",
+                "audit evidence",
+            ],
+            manual_qa_link: "carrier_manual_qa_compliance_role_acceptance",
+            signoff_required: "compliance owner and security owner sign off before production release",
+            production_blocker: "blocks release when compliance and insurance allowed actions, restricted actions, visible fields, or signoff evidence are missing",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/documents",
+                "POST /api/carriers/:id/documents",
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "PUT /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/authority",
+                "PUT /api/carriers/:id/authority",
+                "GET /api/carriers/:id/approval",
+                "POST /api/carriers/:id/approval",
+            ],
+        },
+        CarrierOperationalAcceptanceRoleCheck {
+            role_key: "accounting",
+            operator_role: "accounting",
+            allowed_actions: &[
+                "view rates",
+                "edit rates",
+                "review remittance",
+                "review payment holds",
+                "export permitted accounting fields",
+                "review packet status",
+            ],
+            restricted_actions: &[
+                "edit compliance",
+                "edit insurance",
+                "approve carrier identity",
+                "resolve fraud holds",
+                "view unrestricted claim strategy",
+            ],
+            expected_visible_fields: &[
+                "rate status",
+                "payment hold state",
+                "remittance verification state",
+                "factoring label",
+                "packet status",
+                "redacted banking reference",
+                "export redaction state",
+            ],
+            manual_qa_link: "carrier_manual_qa_accounting_role_acceptance",
+            signoff_required: "accounting owner and finance owner sign off before production release",
+            production_blocker: "blocks release when accounting rate, payment, export, restricted-action, or redaction acceptance evidence is missing",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "GET /api/carriers/export",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "GET /api/carriers/:id/packet",
+                "PUT /api/carriers/:id/packet",
+                "GET /api/carriers/:id/onboarding",
+            ],
+        },
+        CarrierOperationalAcceptanceRoleCheck {
+            role_key: "claims",
+            operator_role: "claims",
+            allowed_actions: &[
+                "view claims and incidents",
+                "update claims and incidents",
+                "create carrier task",
+                "review load history",
+                "review communication history",
+                "review block state",
+            ],
+            restricted_actions: &[
+                "edit rates",
+                "edit banking",
+                "edit compliance",
+                "approve carrier",
+                "merge carrier without admin approval",
+                "export restricted financial fields",
+            ],
+            expected_visible_fields: &[
+                "claim state",
+                "incident severity",
+                "linked load",
+                "task state",
+                "communication summary",
+                "block state",
+                "redacted sensitive notes",
+            ],
+            manual_qa_link: "carrier_manual_qa_claims_role_acceptance",
+            signoff_required: "claims owner and compliance owner sign off before production release",
+            production_blocker: "blocks release when claims allowed actions, incident update evidence, restricted-action evidence, visible field redaction, or signoff is missing",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/block",
+                "GET /api/carriers/:id/load-history",
+                "GET /api/carriers/:id/communication-history",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+                "GET /api/carriers/:id/claims-incidents",
+                "PUT /api/carriers/:id/claims-incidents",
+            ],
+        },
+        CarrierOperationalAcceptanceRoleCheck {
+            role_key: "admin",
+            operator_role: "admin",
+            allowed_actions: &[
+                "manage carrier profile",
+                "manage permissions",
+                "manage compliance and insurance",
+                "manage rates",
+                "import carriers",
+                "export carriers",
+                "block and restore carrier",
+                "merge carrier",
+            ],
+            restricted_actions: &[
+                "bypass company scope",
+                "bypass CSRF",
+                "bypass idempotency",
+                "view secrets in audit",
+                "export raw restricted values without permission",
+            ],
+            expected_visible_fields: &[
+                "admin controls",
+                "permission labels",
+                "audit evidence",
+                "import validation state",
+                "export redaction state",
+                "merge state",
+                "block state",
+            ],
+            manual_qa_link: "carrier_manual_qa_admin_role_acceptance",
+            signoff_required: "admin owner, security owner, and release owner sign off before production release",
+            production_blocker: "blocks release when admin controls, backend denials, CSRF, idempotency, import, export, merge, block, restore, audit, or signoff evidence is missing",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers",
+                "GET /api/carriers/export",
+                "POST /api/carriers",
+                "POST /api/carriers/import",
+                "POST /api/carriers/import/validate",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "GET /api/carriers/:id/block",
+                "POST /api/carriers/:id/block",
+                "POST /api/carriers/:id/block/restore",
+                "POST /api/carriers/:id/restore",
+                "POST /api/carriers/:id/merge",
+            ],
+        },
+        CarrierOperationalAcceptanceRoleCheck {
+            role_key: "read_only",
+            operator_role: "read-only",
+            allowed_actions: &[
+                "view carrier directory",
+                "view carrier inspector",
+                "view permitted contacts",
+                "view permitted compliance",
+                "view permitted insurance",
+                "view permitted performance",
+            ],
+            restricted_actions: &[
+                "create carrier",
+                "edit carrier",
+                "create contact",
+                "upload document",
+                "edit compliance",
+                "edit insurance",
+                "edit rates",
+                "import carriers",
+                "export carriers",
+                "create task",
+                "approve carrier",
+                "block carrier",
+                "merge carrier",
+            ],
+            expected_visible_fields: &[
+                "carrier name",
+                "status",
+                "public contact labels",
+                "compliance labels",
+                "insurance labels",
+                "performance summary",
+                "redacted restricted fields",
+            ],
+            manual_qa_link: "carrier_manual_qa_read_only_role_acceptance",
+            signoff_required: "read-only owner and security owner sign off before production release",
+            production_blocker: "blocks release when read-only users see enabled mutation controls, unrestricted fields, export controls, import controls, or missing denial evidence",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/contacts",
+                "GET /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/performance",
+            ],
+        },
+    ]
+}
+
+fn carrier_operational_acceptance_role_blocks_release(
+    check: &CarrierOperationalAcceptanceRoleCheck,
+) -> bool {
+    check.production_blocker.contains("blocks release")
+        && !check.allowed_actions.is_empty()
+        && !check.restricted_actions.is_empty()
+        && !check.expected_visible_fields.is_empty()
+        && check.manual_qa_link.starts_with("carrier_manual_qa_")
+        && check.signoff_required.contains("sign off")
+        && !check.route_impact.is_empty()
+}
+
+fn carrier_operational_acceptance_rows(
+    checks: &[CarrierOperationalAcceptanceRoleCheck],
+) -> Vec<(String, String)> {
+    checks
+        .iter()
+        .map(|check| {
+            (
+                carrier_label(check.role_key),
+                compact_parts([
+                    Some(format!("Role {}", check.operator_role)),
+                    Some(format!(
+                        "Allowed actions {}",
+                        check.allowed_actions.join(", ")
+                    )),
+                    Some(format!(
+                        "Restricted actions {}",
+                        check.restricted_actions.join(", ")
+                    )),
+                    Some(format!(
+                        "Expected visible fields {}",
+                        check.expected_visible_fields.join(", ")
+                    )),
+                    Some(format!("Manual QA {}", check.manual_qa_link)),
+                    Some(format!("Signoff {}", check.signoff_required)),
+                    Some(format!("Blocker {}", check.production_blocker)),
+                    Some(format!("Route impact {}", check.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_training_support_policies() -> &'static [CarrierTrainingSupportPolicy] {
+    &[
+        CarrierTrainingSupportPolicy {
+            control_key: "carrier_training_support_operator_workflows",
+            route_family: "carrier directory, filters, inspector, contacts, compliance, insurance, documents, lanes, onboarding, performance, import, and export workflows",
+            workflow_scope: "directory, filters, inspector, contacts, compliance, insurance, documents, lanes, onboarding, performance, import, and export",
+            note_rule: "Document how operators use directory, filters, inspector, contacts, compliance, insurance, documents, lanes, onboarding, performance, import, and export",
+            support_rule: "operator notes must be terse, production-focused, route-owned, and free of demo data or placeholder steps",
+            blocker_rule: "release is blocked when any required carrier workflow lacks operator training notes",
+            stable_error: "carrier_training_support_workflow_missing",
+            audit_operation: "carrier_training_support_workflows_reviewed",
+        },
+        CarrierTrainingSupportPolicy {
+            control_key: "carrier_training_support_failure_states",
+            route_family: "carrier route failures, permission denials, redaction states, validation failures, import failures, export failures, compliance holds, insurance holds, onboarding blockers, and performance route gaps",
+            workflow_scope: "common carrier failure states for each training note",
+            note_rule: "Include common failure states and support escalation path",
+            support_rule: "failure state notes name stable errors, route symptoms, operator-safe next action, and owner without SQL, stack traces, secrets, or restricted values",
+            blocker_rule: "release is blocked when failure states are missing from training and support notes",
+            stable_error: "carrier_training_support_failure_states_missing",
+            audit_operation: "carrier_training_support_failure_states_reviewed",
+        },
+        CarrierTrainingSupportPolicy {
+            control_key: "carrier_training_support_escalation_path",
+            route_family: "support triage, dispatcher support, carrier sales support, compliance support, accounting support, claims support, admin support, security escalation, and release owner escalation",
+            workflow_scope: "support escalation path for every carrier workflow",
+            note_rule: "Include common failure states and support escalation path",
+            support_rule: "support escalation path names first responder, owner, escalation trigger, evidence to capture, and blocked-release handling",
+            blocker_rule: "release is blocked when support escalation path is missing or vague",
+            stable_error: "carrier_training_support_escalation_missing",
+            audit_operation: "carrier_training_support_escalation_reviewed",
+        },
+        CarrierTrainingSupportPolicy {
+            control_key: "carrier_training_support_terse_notes",
+            route_family: "operator-facing training notes, support notes, rollout notes, manual QA, acceptance evidence, and production readiness packet",
+            workflow_scope: "terse production-focused notes",
+            note_rule: "Keep notes terse and production-focused",
+            support_rule: "notes use direct action language, real route names, stable errors, and escalation owners; no marketing copy, broad tutorials, or placeholder data",
+            blocker_rule: "release is blocked when notes are verbose, generic, demo-driven, or not production-focused",
+            stable_error: "carrier_training_support_notes_too_verbose",
+            audit_operation: "carrier_training_support_terse_notes_reviewed",
+        },
+        CarrierTrainingSupportPolicy {
+            control_key: "carrier_training_support_rollout_review",
+            route_family: "rollout review, support readiness, role acceptance, manual QA, privacy/security review, final production signoff, and release notes",
+            workflow_scope: "review notes before rollout",
+            note_rule: "Review notes before rollout",
+            support_rule: "rollout review records reviewer, reviewed_at, route impact, open gaps, support owner, acceptance decision, and signoff evidence",
+            blocker_rule: "release is blocked when training and support notes are not reviewed before rollout",
+            stable_error: "carrier_training_support_rollout_review_missing",
+            audit_operation: "carrier_training_support_rollout_reviewed",
+        },
+        CarrierTrainingSupportPolicy {
+            control_key: "carrier_training_support_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, training notes, support notes, manual QA, operational acceptance, and rollout review",
+            workflow_scope: "route impact for every training and support note",
+            note_rule: "Document route impact for every carrier training and support note",
+            support_rule: "support route impact evidence maps each workflow note, failure state, escalation owner, and rollout review to affected carrier routes",
+            blocker_rule: "training and support notes block release and are invalid when any affected carrier route is absent from notes or apiroutes.md",
+            stable_error: "carrier_training_support_route_impact_missing",
+            audit_operation: "carrier_training_support_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_training_support_notes() -> &'static [CarrierTrainingSupportNote] {
+    &[
+        CarrierTrainingSupportNote {
+            note_key: "carrier_directory_training",
+            workflow: "directory",
+            operator_note: "Use the carrier directory to find company-scoped carriers, confirm status, open the inspector, and avoid action when rows show permission, compliance, insurance, or assignment blockers.",
+            common_failure_states: &["empty company scope", "permission denied", "route unavailable", "stale carrier status"],
+            support_escalation_path: "dispatcher support captures filters, selected carrier id, stable error, and correlation id; escalate persistent list failures to operations owner",
+            review_before_rollout: "operations owner reviews directory note before rollout",
+            production_blocker: "blocks release when directory use, failures, escalation, or review evidence is missing",
+            route_impact: &["/carriers", "GET /api/carriers"],
+        },
+        CarrierTrainingSupportNote {
+            note_key: "carrier_filters_training",
+            workflow: "filters",
+            operator_note: "Use filters to narrow by status, hold, compliance, insurance, onboarding, lane, performance, and assignment state; clear filters before reporting missing carriers.",
+            common_failure_states: &["invalid filters", "empty filtered result", "permission-filtered counts", "stale saved view"],
+            support_escalation_path: "support captures active filters, role, result count, and route response; escalate filter mismatches to operations owner",
+            review_before_rollout: "operations owner reviews filters note before rollout",
+            production_blocker: "blocks release when filters use, failure handling, escalation, or review evidence is missing",
+            route_impact: &["/carriers", "GET /api/carriers"],
+        },
+        CarrierTrainingSupportNote {
+            note_key: "carrier_inspector_training",
+            workflow: "inspector",
+            operator_note: "Use the inspector to review profile, contacts, compliance, insurance, documents, lanes, onboarding, performance, rates, tasks, history, and blockers from route-owned data only.",
+            common_failure_states: &["detail hydration failed", "section unavailable", "redacted fields", "cross-company denial"],
+            support_escalation_path: "support captures carrier id, section, role, stable error, and correlation id; escalate detail failures to carrier route owner",
+            review_before_rollout: "operations owner reviews inspector note before rollout",
+            production_blocker: "blocks release when inspector use, failure states, escalation, or review evidence is missing",
+            route_impact: &["/carriers/:carrier_id", "GET /api/carriers/:id"],
+        },
+        CarrierTrainingSupportNote {
+            note_key: "carrier_contacts_training",
+            workflow: "contacts",
+            operator_note: "Use contacts for dispatch, after-hours, billing, compliance, and escalation contacts; do not copy private or redacted contact values into notes or tasks.",
+            common_failure_states: &["contact permission denied", "private contact redacted", "do-not-contact active", "contact update failed"],
+            support_escalation_path: "support captures contact id, role, redacted fields, stable error, and correlation id; escalate contact privacy issues to security owner",
+            review_before_rollout: "carrier sales owner reviews contacts note before rollout",
+            production_blocker: "blocks release when contacts guidance, privacy failures, escalation, or review evidence is missing",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/contacts",
+                "POST /api/carriers/:id/contacts",
+                "PATCH /api/carriers/:id/contacts/:contact_id",
+            ],
+        },
+        CarrierTrainingSupportNote {
+            note_key: "carrier_compliance_training",
+            workflow: "compliance",
+            operator_note: "Use compliance to confirm authority, certificates, safety status, holds, expiration dates, and release blockers before dispatching or approving a carrier.",
+            common_failure_states: &["compliance hold active", "expired certificate", "authority mismatch", "compliance update denied"],
+            support_escalation_path: "support captures compliance route, hold reason, expiration state, stable error, and correlation id; escalate blockers to compliance owner",
+            review_before_rollout: "compliance owner reviews compliance note before rollout",
+            production_blocker: "blocks release when compliance guidance, failure states, escalation, or review evidence is missing",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/authority",
+                "PUT /api/carriers/:id/authority",
+            ],
+        },
+        CarrierTrainingSupportNote {
+            note_key: "carrier_insurance_training",
+            workflow: "insurance",
+            operator_note: "Use insurance to confirm policy state, coverage, expiration, document evidence, and insurance holds before dispatch, onboarding, or approval decisions.",
+            common_failure_states: &["insurance hold active", "expired policy", "document missing", "insurance update denied"],
+            support_escalation_path: "support captures policy id, coverage state, expiration, stable error, and correlation id; escalate coverage gaps to compliance owner",
+            review_before_rollout: "compliance owner reviews insurance note before rollout",
+            production_blocker: "blocks release when insurance guidance, failure states, escalation, or review evidence is missing",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/insurance",
+                "PUT /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/documents",
+            ],
+        },
+        CarrierTrainingSupportNote {
+            note_key: "carrier_documents_training",
+            workflow: "documents",
+            operator_note: "Use documents to review uploaded carrier evidence, packet status, virus scan state, compliance links, and insurance links without exposing raw restricted document contents.",
+            common_failure_states: &["document missing", "virus scan pending", "document permission denied", "restricted metadata redacted"],
+            support_escalation_path: "support captures document id, document type, scan state, stable error, and correlation id; escalate upload or redaction issues to document owner",
+            review_before_rollout: "document owner reviews documents note before rollout",
+            production_blocker: "blocks release when documents guidance, failure states, escalation, or review evidence is missing",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/documents",
+                "POST /api/carriers/:id/documents",
+                "GET /api/carriers/:id/packet",
+                "PUT /api/carriers/:id/packet",
+            ],
+        },
+        CarrierTrainingSupportNote {
+            note_key: "carrier_lanes_training",
+            workflow: "lanes",
+            operator_note: "Use lanes to confirm preferred regions, equipment, restrictions, service lanes, and assignment fit before tendering or carrier sales updates.",
+            common_failure_states: &["lane unavailable", "lane update denied", "equipment mismatch", "assignment blocker active"],
+            support_escalation_path: "support captures lane id, origin, destination, equipment, stable error, and correlation id; escalate lane gaps to carrier sales owner",
+            review_before_rollout: "carrier sales owner reviews lanes note before rollout",
+            production_blocker: "blocks release when lanes guidance, failure states, escalation, or review evidence is missing",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/lanes",
+                "POST /api/carriers/:id/lanes",
+                "PATCH /api/carriers/:id/lanes/:lane_id",
+            ],
+        },
+        CarrierTrainingSupportNote {
+            note_key: "carrier_onboarding_training",
+            workflow: "onboarding",
+            operator_note: "Use onboarding to track packet progress, approvals, missing evidence, payment verification, compliance readiness, and next action before production activation.",
+            common_failure_states: &["onboarding blocker active", "approval missing", "packet incomplete", "onboarding action denied"],
+            support_escalation_path: "support captures onboarding state, blocker, action, stable error, and correlation id; escalate stuck onboarding to carrier sales owner",
+            review_before_rollout: "carrier sales owner reviews onboarding note before rollout",
+            production_blocker: "blocks release when onboarding guidance, failure states, escalation, or review evidence is missing",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/onboarding",
+                "POST /api/carriers/:id/onboarding/actions",
+                "GET /api/carriers/:id/approval",
+                "POST /api/carriers/:id/approval",
+            ],
+        },
+        CarrierTrainingSupportNote {
+            note_key: "carrier_performance_training",
+            workflow: "performance",
+            operator_note: "Use performance to review service, tender, tracking, claims, and lane performance signals before assignment, coaching, or do-not-use decisions.",
+            common_failure_states: &["performance unavailable", "stale performance snapshot", "tracking signal missing", "claims signal redacted"],
+            support_escalation_path: "support captures carrier id, performance panel, snapshot date, stable error, and correlation id; escalate stale performance to operations owner",
+            review_before_rollout: "operations owner reviews performance note before rollout",
+            production_blocker: "blocks release when performance guidance, failure states, escalation, or review evidence is missing",
+            route_impact: &[
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers/:id/performance",
+                "GET /api/carriers/:id/load-history",
+                "GET /api/carriers/:id/tender-history",
+                "GET /api/carriers/:id/claims-incidents",
+            ],
+        },
+        CarrierTrainingSupportNote {
+            note_key: "carrier_import_training",
+            workflow: "import",
+            operator_note: "Use import validation before import, resolve duplicate and required-field errors, and import only production-safe carrier data with no real secrets in support evidence.",
+            common_failure_states: &["import validation failed", "duplicate carrier", "required field missing", "parser error"],
+            support_escalation_path: "support captures import batch id, validation result, stable errors, and correlation id; escalate parser or duplicate failures to operations owner",
+            review_before_rollout: "operations owner reviews import note before rollout",
+            production_blocker: "blocks release when import guidance, failure states, escalation, or review evidence is missing",
+            route_impact: &[
+                "/carriers",
+                "POST /api/carriers/import",
+                "POST /api/carriers/import/validate",
+                "GET /api/carriers/:id/duplicate-candidates",
+                "POST /api/carriers/:id/duplicate-review",
+            ],
+        },
+        CarrierTrainingSupportNote {
+            note_key: "carrier_export_training",
+            workflow: "export",
+            operator_note: "Use export only when permitted, confirm filters and row caps, verify redacted_fields, and never attach raw restricted export bodies to support tickets.",
+            common_failure_states: &["export permission denied", "row cap exceeded", "redaction missing", "export audit failed"],
+            support_escalation_path: "support captures filters, row count, redacted_fields, stable error, and correlation id; escalate redaction or audit failures to security owner",
+            review_before_rollout: "security owner reviews export note before rollout",
+            production_blocker: "blocks release when export guidance, failure states, escalation, or review evidence is missing",
+            route_impact: &["/carriers", "GET /api/carriers/export"],
+        },
+    ]
+}
+
+fn carrier_training_support_note_blocks_release(note: &CarrierTrainingSupportNote) -> bool {
+    note.production_blocker.contains("blocks release")
+        && !note.operator_note.trim().is_empty()
+        && note.operator_note.len() <= 240
+        && !note.common_failure_states.is_empty()
+        && note.support_escalation_path.contains("support captures")
+        && note.review_before_rollout.contains("before rollout")
+        && !note.route_impact.is_empty()
+}
+
+fn carrier_training_support_rows(notes: &[CarrierTrainingSupportNote]) -> Vec<(String, String)> {
+    notes
+        .iter()
+        .map(|note| {
+            (
+                carrier_label(note.note_key),
+                compact_parts([
+                    Some(format!("Workflow {}", note.workflow)),
+                    Some(format!("Operator note {}", note.operator_note)),
+                    Some(format!(
+                        "Failure states {}",
+                        note.common_failure_states.join(", ")
+                    )),
+                    Some(format!("Escalation {}", note.support_escalation_path)),
+                    Some(format!("Rollout review {}", note.review_before_rollout)),
+                    Some(format!("Blocker {}", note.production_blocker)),
+                    Some(format!("Route impact {}", note.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_stale_data_review_policies() -> &'static [CarrierStaleDataReviewPolicy] {
+    &[
+        CarrierStaleDataReviewPolicy {
+            control_key: "carrier_stale_data_review_policy_window",
+            route_family: "carrier profile, contacts, compliance, insurance, lanes, equipment, payment profile, onboarding, inspector, tasks, owner routing, and stale data review evidence",
+            review_scope: "profile, contacts, compliance, insurance, lanes, equipment, payment profile, and onboarding sections",
+            policy_rule: "Flag carriers whose profile, contacts, compliance, insurance, lanes, equipment, payment profile, or onboarding data has not been reviewed within policy",
+            routing_rule: "each stale section has an accountable owner route before review is assigned",
+            blocker_rule: "release is blocked when stale data policy windows are missing for required carrier sections",
+            stable_error: "carrier_stale_data_review_policy_missing",
+            audit_operation: "carrier_stale_data_review_policy_reviewed",
+        },
+        CarrierStaleDataReviewPolicy {
+            control_key: "carrier_stale_data_review_owner_routing",
+            route_family: "carrier owner labels, task routing, approval routing, data quality routing, compliance owner routing, finance owner routing, and operations owner routing",
+            review_scope: "owner routing for every stale carrier section",
+            policy_rule: "Route stale data reviews to carrier owners",
+            routing_rule: "route stale reviews to accountable carrier owner group, supporting owner group, task queue, and escalation owner",
+            blocker_rule: "release is blocked when stale carrier sections cannot route to an owner",
+            stable_error: "carrier_stale_data_review_owner_missing",
+            audit_operation: "carrier_stale_data_review_owner_routed",
+        },
+        CarrierStaleDataReviewPolicy {
+            control_key: "carrier_stale_data_review_completion_tracking",
+            route_family: "stale review completion, review state, reviewer, completed_at, completion notes, task evidence, and inspector stale labels",
+            review_scope: "completion tracking for every stale data review",
+            policy_rule: "Track review completion and next review date",
+            routing_rule: "completion evidence records reviewer, reviewed fields, decision, stale flag clearance, completion notes, and linked task when applicable",
+            blocker_rule: "release is blocked when review completion tracking is missing",
+            stable_error: "carrier_stale_data_review_completion_missing",
+            audit_operation: "carrier_stale_data_review_completion_recorded",
+        },
+        CarrierStaleDataReviewPolicy {
+            control_key: "carrier_stale_data_review_next_review_date",
+            route_family: "next review date calculation, review cadence, due review filters, stale labels, owner queues, and route-owned inspector state",
+            review_scope: "next review date and stale due state",
+            policy_rule: "Track review completion and next review date",
+            routing_rule: "next review date uses section policy window, source updated date, completed_at, owner decision, and escalation state",
+            blocker_rule: "release is blocked when next review date is missing or invalid",
+            stable_error: "carrier_stale_data_review_next_date_missing",
+            audit_operation: "carrier_stale_data_review_next_date_recorded",
+        },
+        CarrierStaleDataReviewPolicy {
+            control_key: "carrier_stale_data_review_audit_outcomes",
+            route_family: "stale review audit, before and after section state, owner routing, completed reviews, next review dates, policy flags, task links, and production evidence",
+            review_scope: "audited stale data review outcomes",
+            policy_rule: "Audit review outcomes",
+            routing_rule: "audit review outcomes store section, owner route, previous stale state, new stale state, reviewer, reviewed_at, next_review_at, and decision",
+            blocker_rule: "release is blocked when stale data review outcomes are unaudited",
+            stable_error: "carrier_stale_data_review_audit_missing",
+            audit_operation: "carrier_stale_data_review_outcome_audited",
+        },
+        CarrierStaleDataReviewPolicy {
+            control_key: "carrier_stale_data_review_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, stale data review docs, owner routing, tasks, inspector, and production readiness evidence",
+            review_scope: "route impact for every stale data review section",
+            policy_rule: "Document route impact for every carrier stale data review section",
+            routing_rule: "route impact maps section, owner route, completion tracking, next review date, audit outcome, and task evidence to affected carrier routes",
+            blocker_rule: "stale data review cycle blocks release and is invalid when any affected carrier route is absent from docs or apiroutes.md",
+            stable_error: "carrier_stale_data_review_route_impact_missing",
+            audit_operation: "carrier_stale_data_review_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_stale_data_review_sections() -> &'static [CarrierStaleDataReviewSection] {
+    &[
+        CarrierStaleDataReviewSection {
+            section_key: "carrier_profile_stale_review",
+            carrier_section: "profile",
+            policy_window: "review every 180 days or when profile source updated_at changes",
+            stale_when: &["never reviewed", "last reviewed outside policy", "profile source updated after review"],
+            owner_route: "carrier profile owner group through carrier_owner_labels and carrier tasks",
+            completion_evidence: &["reviewer", "reviewed_at", "profile fields checked", "completion state", "next_review_at"],
+            next_review_rule: "next review date is 180 days after completion unless profile source changes sooner",
+            audit_outcome: "carrier_stale_data_profile_reviewed",
+            production_blocker: "blocks release when profile stale data review policy, owner route, completion, next review date, or audit outcome is missing",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierStaleDataReviewSection {
+            section_key: "carrier_contacts_stale_review",
+            carrier_section: "contacts",
+            policy_window: "review every 120 days or when contact source updated_at changes",
+            stale_when: &["never reviewed", "contact update after review", "do-not-contact state changed", "private contact redaction changed"],
+            owner_route: "carrier sales owner group with security escalation for private contact redaction",
+            completion_evidence: &["reviewer", "reviewed_at", "contact ids checked", "redaction state", "next_review_at"],
+            next_review_rule: "next review date is 120 days after completion unless a contact is added, changed, or deactivated",
+            audit_outcome: "carrier_stale_data_contacts_reviewed",
+            production_blocker: "blocks release when contact stale data review routing, completion, next review date, or audit evidence is missing",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/contacts",
+                "POST /api/carriers/:id/contacts",
+                "PATCH /api/carriers/:id/contacts/:contact_id",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierStaleDataReviewSection {
+            section_key: "carrier_compliance_stale_review",
+            carrier_section: "compliance",
+            policy_window: "review every 90 days or when compliance, authority, certificate, or hold source changes",
+            stale_when: &["never reviewed", "expired certificate", "authority source changed", "compliance hold changed"],
+            owner_route: "compliance owner group with release escalation for active holds",
+            completion_evidence: &["reviewer", "reviewed_at", "compliance status", "authority status", "hold decision", "next_review_at"],
+            next_review_rule: "next review date is the earliest of 90 days after completion or the next compliance expiration warning",
+            audit_outcome: "carrier_stale_data_compliance_reviewed",
+            production_blocker: "blocks release when compliance stale data review policy, owner route, completion, next review date, or audit evidence is missing",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/authority",
+                "PUT /api/carriers/:id/authority",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierStaleDataReviewSection {
+            section_key: "carrier_insurance_stale_review",
+            carrier_section: "insurance",
+            policy_window: "review every 90 days or when policy, coverage, document, or expiration source changes",
+            stale_when: &["never reviewed", "expired policy", "coverage changed", "insurance document changed"],
+            owner_route: "compliance owner group with document owner support for certificate evidence",
+            completion_evidence: &["reviewer", "reviewed_at", "policy ids checked", "coverage decision", "document evidence", "next_review_at"],
+            next_review_rule: "next review date is the earliest of 90 days after completion or the next policy expiration warning",
+            audit_outcome: "carrier_stale_data_insurance_reviewed",
+            production_blocker: "blocks release when insurance stale data review policy, owner route, completion, next review date, or audit evidence is missing",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/insurance",
+                "PUT /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/documents",
+                "POST /api/carriers/:id/documents",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierStaleDataReviewSection {
+            section_key: "carrier_lanes_stale_review",
+            carrier_section: "lanes",
+            policy_window: "review every 180 days or when lane, equipment fit, restriction, or service area source changes",
+            stale_when: &["never reviewed", "lane source changed", "equipment mismatch reported", "assignment blocker changed"],
+            owner_route: "carrier sales owner group with operations escalation for assignment blockers",
+            completion_evidence: &["reviewer", "reviewed_at", "lane ids checked", "equipment fit", "assignment decision", "next_review_at"],
+            next_review_rule: "next review date is 180 days after completion unless lane source or assignment blocker changes sooner",
+            audit_outcome: "carrier_stale_data_lanes_reviewed",
+            production_blocker: "blocks release when lane stale data review routing, completion, next review date, or audit evidence is missing",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/lanes",
+                "POST /api/carriers/:id/lanes",
+                "PATCH /api/carriers/:id/lanes/:lane_id",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierStaleDataReviewSection {
+            section_key: "carrier_equipment_stale_review",
+            carrier_section: "equipment",
+            policy_window: "review every 180 days or when equipment capability, hazmat, reefer, or service fit source changes",
+            stale_when: &["never reviewed", "equipment source changed", "hazmat capability changed", "service fit conflict reported"],
+            owner_route: "operations owner group with compliance escalation for regulated equipment",
+            completion_evidence: &["reviewer", "reviewed_at", "equipment fields checked", "capability decision", "next_review_at"],
+            next_review_rule: "next review date is 180 days after completion unless equipment or regulated capability changes sooner",
+            audit_outcome: "carrier_stale_data_equipment_reviewed",
+            production_blocker: "blocks release when equipment stale data review policy, owner route, completion, next review date, or audit outcome is missing",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/lanes",
+                "POST /api/carriers/:id/lanes",
+                "PATCH /api/carriers/:id/lanes/:lane_id",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierStaleDataReviewSection {
+            section_key: "carrier_payment_profile_stale_review",
+            carrier_section: "payment profile",
+            policy_window: "review every 90 days or when rates, remittance, factoring, banking reference, packet, or payment hold source changes",
+            stale_when: &["never reviewed", "payment source changed", "factoring assignment changed", "payment hold changed", "packet source changed"],
+            owner_route: "accounting owner group with finance and security escalation for payment redaction issues",
+            completion_evidence: &["reviewer", "reviewed_at", "payment fields checked", "redaction state", "payment decision", "next_review_at"],
+            next_review_rule: "next review date is 90 days after completion unless payment, packet, factoring, or banking reference changes sooner",
+            audit_outcome: "carrier_stale_data_payment_profile_reviewed",
+            production_blocker: "blocks release when payment profile stale data review routing, completion, next review date, or audit evidence is missing",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "GET /api/carriers/:id/packet",
+                "PUT /api/carriers/:id/packet",
+                "GET /api/carriers/:id/onboarding",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierStaleDataReviewSection {
+            section_key: "carrier_onboarding_stale_review",
+            carrier_section: "onboarding",
+            policy_window: "review every 60 days while onboarding is open or when packet, approval, blocker, or action source changes",
+            stale_when: &["never reviewed", "onboarding blocker changed", "approval state changed", "packet incomplete after policy window"],
+            owner_route: "carrier sales owner group with compliance, accounting, and release owner escalation for blocked activation",
+            completion_evidence: &["reviewer", "reviewed_at", "onboarding state", "blockers checked", "approval decision", "next_review_at"],
+            next_review_rule: "next review date is 60 days after completion while onboarding remains open, then 180 days after activation",
+            audit_outcome: "carrier_stale_data_onboarding_reviewed",
+            production_blocker: "blocks release when onboarding stale data review policy, owner route, completion, next review date, or audit outcome is missing",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/onboarding",
+                "POST /api/carriers/:id/onboarding/actions",
+                "GET /api/carriers/:id/approval",
+                "POST /api/carriers/:id/approval",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+    ]
+}
+
+fn carrier_stale_data_review_section_blocks_release(
+    section: &CarrierStaleDataReviewSection,
+) -> bool {
+    section.production_blocker.contains("blocks release")
+        && !section.policy_window.trim().is_empty()
+        && !section.stale_when.is_empty()
+        && section.owner_route.contains("owner")
+        && section.completion_evidence.contains(&"reviewed_at")
+        && section.completion_evidence.contains(&"next_review_at")
+        && section.next_review_rule.contains("next review date")
+        && section.audit_outcome.starts_with("carrier_stale_data_")
+        && !section.route_impact.is_empty()
+}
+
+fn carrier_stale_data_review_rows(
+    sections: &[CarrierStaleDataReviewSection],
+) -> Vec<(String, String)> {
+    sections
+        .iter()
+        .map(|section| {
+            (
+                carrier_label(section.section_key),
+                compact_parts([
+                    Some(format!("Section {}", section.carrier_section)),
+                    Some(format!("Policy window {}", section.policy_window)),
+                    Some(format!("Stale when {}", section.stale_when.join(", "))),
+                    Some(format!("Owner route {}", section.owner_route)),
+                    Some(format!(
+                        "Completion evidence {}",
+                        section.completion_evidence.join(", ")
+                    )),
+                    Some(format!("Next review {}", section.next_review_rule)),
+                    Some(format!("Audit {}", section.audit_outcome)),
+                    Some(format!("Blocker {}", section.production_blocker)),
+                    Some(format!("Route impact {}", section.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_data_ownership_label_policies() -> &'static [CarrierDataOwnershipLabelPolicy] {
+    &[
+        CarrierDataOwnershipLabelPolicy {
+            control_key: "carrier_data_ownership_section_labels",
+            route_family: "carrier profile, contacts, compliance, insurance, documents, lanes, equipment, performance, rates, payment profile, onboarding, claims, incidents, tasks, approvals, data quality, audit, and inspector routes",
+            ownership_scope: "section-level carrier data ownership labels",
+            routing_rule: "Label each carrier section with accountable owner group",
+            inspector_rule: "ownership labels must be visible in the carrier inspector without exposing restricted values",
+            blocker_rule: "release is blocked when a required carrier section lacks an accountable owner group",
+            stable_error: "carrier_data_ownership_section_missing",
+            audit_operation: "carrier_data_ownership_sections_reviewed",
+        },
+        CarrierDataOwnershipLabelPolicy {
+            control_key: "carrier_data_ownership_task_routing",
+            route_family: "carrier tasks, stale data reviews, data quality follow-up, onboarding blockers, compliance holds, insurance holds, claims follow-up, and operations queues",
+            ownership_scope: "task owner routing from carrier data ownership labels",
+            routing_rule: "Use ownership labels in tasks",
+            inspector_rule: "inspector shows task queue and accountable owner for each carrier section",
+            blocker_rule: "release is blocked when ownership labels cannot route carrier tasks",
+            stable_error: "carrier_data_ownership_task_route_missing",
+            audit_operation: "carrier_data_ownership_task_route_reviewed",
+        },
+        CarrierDataOwnershipLabelPolicy {
+            control_key: "carrier_data_ownership_approval_routing",
+            route_family: "carrier approval, onboarding approval, block and restore approval, duplicate review approval, merge approval, rates approval, compliance approval, insurance approval, and payment approval workflows",
+            ownership_scope: "approval owner routing from carrier data ownership labels",
+            routing_rule: "Use ownership labels in approvals",
+            inspector_rule: "inspector shows approval queue and accountable owner where a section has approval impact",
+            blocker_rule: "release is blocked when ownership labels cannot route carrier approvals",
+            stable_error: "carrier_data_ownership_approval_route_missing",
+            audit_operation: "carrier_data_ownership_approval_route_reviewed",
+        },
+        CarrierDataOwnershipLabelPolicy {
+            control_key: "carrier_data_ownership_data_quality_routing",
+            route_family: "carrier data quality issues, stale data reviews, missing fields, duplicate candidates, bad contacts, compliance gaps, insurance gaps, lane gaps, payment gaps, onboarding gaps, and performance gaps",
+            ownership_scope: "data quality owner routing from carrier data ownership labels",
+            routing_rule: "Use ownership labels in data quality issues",
+            inspector_rule: "inspector shows data quality queue and owner on sections with data quality work",
+            blocker_rule: "release is blocked when ownership labels cannot route carrier data quality issues",
+            stable_error: "carrier_data_ownership_data_quality_route_missing",
+            audit_operation: "carrier_data_ownership_data_quality_route_reviewed",
+        },
+        CarrierDataOwnershipLabelPolicy {
+            control_key: "carrier_data_ownership_audit_payload",
+            route_family: "carrier audit payloads, mutation audit, import audit, export audit, approval audit, block audit, restore audit, merge audit, duplicate review audit, task audit, and data quality audit",
+            ownership_scope: "audit owner routing and audit payload enrichment",
+            routing_rule: "Use ownership labels in audit",
+            inspector_rule: "inspector shows audit owner group and section owner summary for authorized users",
+            blocker_rule: "release is blocked when audit payloads cannot include section ownership labels",
+            stable_error: "carrier_data_ownership_audit_missing",
+            audit_operation: "carrier_data_ownership_audit_payload_reviewed",
+        },
+        CarrierDataOwnershipLabelPolicy {
+            control_key: "carrier_data_ownership_inspector_visibility",
+            route_family: "carrier inspector ownership section, list ownership labels, detail sections, task links, approval links, data quality links, and audit owner labels",
+            ownership_scope: "carrier inspector ownership visibility",
+            routing_rule: "ownership labels surface owner, task queue, approval queue, data quality queue, and audit owner per section",
+            inspector_rule: "Show ownership in the inspector",
+            blocker_rule: "release is blocked when ownership labels are not visible in the inspector",
+            stable_error: "carrier_data_ownership_inspector_missing",
+            audit_operation: "carrier_data_ownership_inspector_reviewed",
+        },
+        CarrierDataOwnershipLabelPolicy {
+            control_key: "carrier_data_ownership_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, data ownership labels, tasks, approvals, data quality issues, audit, inspector, and production readiness evidence",
+            ownership_scope: "route impact for every carrier data ownership label",
+            routing_rule: "Add tests for owner routing",
+            inspector_rule: "route impact evidence proves owner labels appear on affected inspector sections",
+            blocker_rule: "data ownership labels block release and are invalid when any affected carrier route is absent from docs or apiroutes.md",
+            stable_error: "carrier_data_ownership_route_impact_missing",
+            audit_operation: "carrier_data_ownership_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_data_ownership_labels() -> &'static [CarrierDataOwnershipLabel] {
+    &[
+        CarrierDataOwnershipLabel {
+            ownership_key: "carrier_profile_data_owner",
+            carrier_section: "profile",
+            accountable_owner_group: "carrier operations owner",
+            supporting_owner_groups: &["carrier sales owner", "security owner"],
+            task_queue: "carrier_profile_data_quality",
+            approval_queue: "carrier_profile_approval",
+            data_quality_queue: "carrier_profile_data_quality",
+            audit_owner_group: "carrier audit owner",
+            inspector_surface: "Ownership > Profile",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "GET /api/carriers",
+                "POST /api/carriers",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+            ],
+        },
+        CarrierDataOwnershipLabel {
+            ownership_key: "carrier_contacts_data_owner",
+            carrier_section: "contacts",
+            accountable_owner_group: "carrier sales owner",
+            supporting_owner_groups: &["operations owner", "security owner"],
+            task_queue: "carrier_contacts_follow_up",
+            approval_queue: "carrier_contacts_approval",
+            data_quality_queue: "carrier_contacts_data_quality",
+            audit_owner_group: "carrier audit owner",
+            inspector_surface: "Ownership > Contacts",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/contacts",
+                "POST /api/carriers/:id/contacts",
+                "PATCH /api/carriers/:id/contacts/:contact_id",
+            ],
+        },
+        CarrierDataOwnershipLabel {
+            ownership_key: "carrier_compliance_data_owner",
+            carrier_section: "compliance",
+            accountable_owner_group: "compliance owner",
+            supporting_owner_groups: &["operations owner", "release owner"],
+            task_queue: "carrier_compliance_tasks",
+            approval_queue: "carrier_compliance_approval",
+            data_quality_queue: "carrier_compliance_data_quality",
+            audit_owner_group: "compliance audit owner",
+            inspector_surface: "Ownership > Compliance",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/authority",
+                "PUT /api/carriers/:id/authority",
+                "GET /api/carriers/:id/approval",
+                "POST /api/carriers/:id/approval",
+            ],
+        },
+        CarrierDataOwnershipLabel {
+            ownership_key: "carrier_insurance_data_owner",
+            carrier_section: "insurance",
+            accountable_owner_group: "compliance owner",
+            supporting_owner_groups: &["document owner", "security owner"],
+            task_queue: "carrier_insurance_tasks",
+            approval_queue: "carrier_insurance_approval",
+            data_quality_queue: "carrier_insurance_data_quality",
+            audit_owner_group: "compliance audit owner",
+            inspector_surface: "Ownership > Insurance",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/insurance",
+                "PUT /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/documents",
+                "POST /api/carriers/:id/documents",
+            ],
+        },
+        CarrierDataOwnershipLabel {
+            ownership_key: "carrier_documents_data_owner",
+            carrier_section: "documents",
+            accountable_owner_group: "document owner",
+            supporting_owner_groups: &["compliance owner", "security owner"],
+            task_queue: "carrier_document_tasks",
+            approval_queue: "carrier_document_approval",
+            data_quality_queue: "carrier_document_data_quality",
+            audit_owner_group: "document audit owner",
+            inspector_surface: "Ownership > Documents",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/documents",
+                "POST /api/carriers/:id/documents",
+                "GET /api/carriers/:id/packet",
+                "PUT /api/carriers/:id/packet",
+            ],
+        },
+        CarrierDataOwnershipLabel {
+            ownership_key: "carrier_lanes_data_owner",
+            carrier_section: "lanes",
+            accountable_owner_group: "carrier sales owner",
+            supporting_owner_groups: &["operations owner", "data quality owner"],
+            task_queue: "carrier_lanes_tasks",
+            approval_queue: "carrier_lanes_approval",
+            data_quality_queue: "carrier_lanes_data_quality",
+            audit_owner_group: "carrier audit owner",
+            inspector_surface: "Ownership > Lanes",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/lanes",
+                "POST /api/carriers/:id/lanes",
+                "PATCH /api/carriers/:id/lanes/:lane_id",
+            ],
+        },
+        CarrierDataOwnershipLabel {
+            ownership_key: "carrier_equipment_data_owner",
+            carrier_section: "equipment",
+            accountable_owner_group: "operations owner",
+            supporting_owner_groups: &["carrier sales owner", "compliance owner"],
+            task_queue: "carrier_equipment_tasks",
+            approval_queue: "carrier_equipment_approval",
+            data_quality_queue: "carrier_equipment_data_quality",
+            audit_owner_group: "operations audit owner",
+            inspector_surface: "Ownership > Equipment",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/lanes",
+                "POST /api/carriers/:id/lanes",
+                "PATCH /api/carriers/:id/lanes/:lane_id",
+            ],
+        },
+        CarrierDataOwnershipLabel {
+            ownership_key: "carrier_performance_data_owner",
+            carrier_section: "performance",
+            accountable_owner_group: "operations owner",
+            supporting_owner_groups: &["claims owner", "carrier sales owner"],
+            task_queue: "carrier_performance_tasks",
+            approval_queue: "carrier_performance_review",
+            data_quality_queue: "carrier_performance_data_quality",
+            audit_owner_group: "operations audit owner",
+            inspector_surface: "Ownership > Performance",
+            route_impact: &[
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers/:id/performance",
+                "GET /api/carriers/:id/load-history",
+                "GET /api/carriers/:id/tender-history",
+                "GET /api/carriers/:id/claims-incidents",
+            ],
+        },
+        CarrierDataOwnershipLabel {
+            ownership_key: "carrier_rates_data_owner",
+            carrier_section: "rates",
+            accountable_owner_group: "accounting owner",
+            supporting_owner_groups: &["finance owner", "carrier sales owner"],
+            task_queue: "carrier_rates_tasks",
+            approval_queue: "carrier_rates_approval",
+            data_quality_queue: "carrier_rates_data_quality",
+            audit_owner_group: "finance audit owner",
+            inspector_surface: "Ownership > Rates",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierDataOwnershipLabel {
+            ownership_key: "carrier_payment_profile_data_owner",
+            carrier_section: "payment profile",
+            accountable_owner_group: "accounting owner",
+            supporting_owner_groups: &["finance owner", "security owner"],
+            task_queue: "carrier_payment_tasks",
+            approval_queue: "carrier_payment_approval",
+            data_quality_queue: "carrier_payment_data_quality",
+            audit_owner_group: "finance audit owner",
+            inspector_surface: "Ownership > Payment profile",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "GET /api/carriers/:id/packet",
+                "PUT /api/carriers/:id/packet",
+                "GET /api/carriers/:id/onboarding",
+            ],
+        },
+        CarrierDataOwnershipLabel {
+            ownership_key: "carrier_onboarding_data_owner",
+            carrier_section: "onboarding",
+            accountable_owner_group: "carrier sales owner",
+            supporting_owner_groups: &["compliance owner", "accounting owner", "release owner"],
+            task_queue: "carrier_onboarding_tasks",
+            approval_queue: "carrier_onboarding_approval",
+            data_quality_queue: "carrier_onboarding_data_quality",
+            audit_owner_group: "carrier audit owner",
+            inspector_surface: "Ownership > Onboarding",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/onboarding",
+                "POST /api/carriers/:id/onboarding/actions",
+                "GET /api/carriers/:id/approval",
+                "POST /api/carriers/:id/approval",
+            ],
+        },
+        CarrierDataOwnershipLabel {
+            ownership_key: "carrier_claims_incidents_data_owner",
+            carrier_section: "claims and incidents",
+            accountable_owner_group: "claims owner",
+            supporting_owner_groups: &["compliance owner", "security owner"],
+            task_queue: "carrier_claims_tasks",
+            approval_queue: "carrier_claims_approval",
+            data_quality_queue: "carrier_claims_data_quality",
+            audit_owner_group: "claims audit owner",
+            inspector_surface: "Ownership > Claims and incidents",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/claims-incidents",
+                "PUT /api/carriers/:id/claims-incidents",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+    ]
+}
+
+fn carrier_data_ownership_label_routes_work(label: &CarrierDataOwnershipLabel) -> bool {
+    !label.accountable_owner_group.trim().is_empty()
+        && label.accountable_owner_group.contains("owner")
+        && !label.supporting_owner_groups.is_empty()
+        && !label.task_queue.trim().is_empty()
+        && !label.approval_queue.trim().is_empty()
+        && !label.data_quality_queue.trim().is_empty()
+        && label.audit_owner_group.contains("owner")
+        && label.inspector_surface.starts_with("Ownership >")
+        && !label.route_impact.is_empty()
+}
+
+fn carrier_data_ownership_rows(labels: &[CarrierDataOwnershipLabel]) -> Vec<(String, String)> {
+    labels
+        .iter()
+        .map(|label| {
+            (
+                carrier_label(label.ownership_key),
+                compact_parts([
+                    Some(format!("Section {}", label.carrier_section)),
+                    Some(format!("Owner {}", label.accountable_owner_group)),
+                    Some(format!(
+                        "Supporting {}",
+                        label.supporting_owner_groups.join(", ")
+                    )),
+                    Some(format!("Task queue {}", label.task_queue)),
+                    Some(format!("Approval queue {}", label.approval_queue)),
+                    Some(format!("Data quality queue {}", label.data_quality_queue)),
+                    Some(format!("Audit owner {}", label.audit_owner_group)),
+                    Some(format!("Inspector {}", label.inspector_surface)),
+                    Some(format!("Route impact {}", label.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_test_fixture_strategy_policies() -> &'static [CarrierTestFixtureStrategyPolicy] {
+    &[
+        CarrierTestFixtureStrategyPolicy {
+            control_key: "carrier_test_fixture_non_demo_realistic_data",
+            route_family: "local fixtures, automated tests, route contract tests, frontend tests, import validation tests, export tests, permission tests, and manual QA seed data",
+            fixture_scope: "local and automated test fixture library only",
+            fixture_rule: "Create realistic non-demo fixtures for local and automated tests",
+            safety_rule: "fixtures must use synthetic company-scoped carrier records with realistic relationships, dates, statuses, holds, documents, lanes, contacts, payment states, and audit metadata",
+            blocker_rule: "release is blocked when carrier fixtures are demo-like, placeholder-only, or too thin for local and automated test coverage",
+            stable_error: "carrier_test_fixture_non_demo_missing",
+            audit_operation: "carrier_test_fixture_non_demo_reviewed",
+        },
+        CarrierTestFixtureStrategyPolicy {
+            control_key: "carrier_test_fixture_required_scenarios",
+            route_family: "active, onboarding, blocked, compliance hold, insurance hold, do-not-use, preferred, poor tracking, hazmat, factoring, and fraud-review carrier test scenarios",
+            fixture_scope: "required scenario coverage",
+            fixture_rule: "Cover active, onboarding, blocked, compliance hold, insurance hold, do-not-use, preferred, poor tracking, hazmat, factoring, and fraud-review carriers",
+            safety_rule: "each required scenario has a named fixture key, expected routes, validation assertions, permission/redaction expectations, and stable failure examples",
+            blocker_rule: "release is blocked when any required carrier fixture scenario is missing",
+            stable_error: "carrier_test_fixture_scenario_missing",
+            audit_operation: "carrier_test_fixture_scenarios_reviewed",
+        },
+        CarrierTestFixtureStrategyPolicy {
+            control_key: "carrier_test_fixture_no_real_data",
+            route_family: "carrier fixture sanitization, contact fixtures, banking fixtures, credential fixtures, financial fixtures, document fixtures, import fixtures, export fixtures, and support evidence",
+            fixture_scope: "real data exclusion",
+            fixture_rule: "Ensure fixtures never use real carrier, contact, banking, credential, or financial data",
+            safety_rule: "fixture sanitization rejects real carrier names, real MC/DOT numbers, real contact values, real bank values, credentials, tokens, production export bodies, and unrestricted financial data",
+            blocker_rule: "release is blocked when real carrier, contact, banking, credential, or financial data appears in fixtures",
+            stable_error: "carrier_test_fixture_real_data_forbidden",
+            audit_operation: "carrier_test_fixture_real_data_screened",
+        },
+        CarrierTestFixtureStrategyPolicy {
+            control_key: "carrier_test_fixture_refresh_process",
+            route_family: "fixture refresh cadence, schema drift checks, route contract refresh, redaction refresh, reference data refresh, reviewer approval, and fixture changelog",
+            fixture_scope: "fixture refresh process",
+            fixture_rule: "Document fixture refresh process",
+            safety_rule: "refresh evidence records source schema version, sanitizer version, reviewer, reviewed_at, changed fixture keys, route impact, and no-real-data scan result",
+            blocker_rule: "release is blocked when fixture refresh process or approval evidence is missing",
+            stable_error: "carrier_test_fixture_refresh_missing",
+            audit_operation: "carrier_test_fixture_refresh_reviewed",
+        },
+        CarrierTestFixtureStrategyPolicy {
+            control_key: "carrier_test_fixture_local_automated_scope",
+            route_family: "local test fixtures, automated frontend contracts, backend contracts, import validation, export redaction, permissions, owner routing, stale data, onboarding, fraud, payment, and claims fixtures",
+            fixture_scope: "local_test and automated_test only",
+            fixture_rule: "fixtures must be scoped to local and automated tests and must not hydrate production directories, imports, exports, assignment decisions, or external integrations",
+            safety_rule: "fixture scope is explicit as local_test or automated_test and production routes reject fixture-scoped values",
+            blocker_rule: "release is blocked when fixture scope is missing or can cross into production data paths",
+            stable_error: "carrier_test_fixture_scope_missing",
+            audit_operation: "carrier_test_fixture_scope_reviewed",
+        },
+        CarrierTestFixtureStrategyPolicy {
+            control_key: "carrier_test_fixture_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, fixture strategy docs, contract tests, import/export tests, permission tests, and production readiness evidence",
+            fixture_scope: "route impact for every required fixture scenario",
+            fixture_rule: "Document route impact for every carrier test fixture scenario",
+            safety_rule: "route impact evidence maps fixture key, scenario, local/automated test use, sanitized fields, forbidden data classes, refresh process, and affected carrier routes",
+            blocker_rule: "fixture strategy blocks release and is invalid when any affected carrier route is absent from docs or apiroutes.md",
+            stable_error: "carrier_test_fixture_route_impact_missing",
+            audit_operation: "carrier_test_fixture_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_test_fixture_scenarios() -> &'static [CarrierTestFixtureScenario] {
+    &[
+        CarrierTestFixtureScenario {
+            fixture_key: "carrier_fixture_active",
+            scenario: "active",
+            fixture_scope: "local_test automated_test",
+            required_records: &["carrier profile", "dispatch contact", "lane", "insurance", "compliance", "performance"],
+            sanitized_fields: &["legal_name", "dispatch_contact", "mc_number", "dot_number", "insurance_policy", "lane"],
+            forbidden_real_data: &["real carrier", "real contact", "credential", "banking", "financial data"],
+            refresh_rule: "refresh with schema changes, route contract changes, reference data changes, and quarterly sanitizer review",
+            automated_test_use: &["list contract", "detail contract", "assignment eligibility", "export redaction"],
+            production_blocker: "blocks release when active carrier fixture is missing, demo-like, stale, or not sanitized",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/performance",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierTestFixtureScenario {
+            fixture_key: "carrier_fixture_onboarding",
+            scenario: "onboarding",
+            fixture_scope: "local_test automated_test",
+            required_records: &["carrier profile", "onboarding checklist", "packet", "approval", "task"],
+            sanitized_fields: &["legal_name", "onboarding_state", "packet_status", "approval_state", "task_id"],
+            forbidden_real_data: &["real carrier", "real contact", "credential", "banking", "financial data"],
+            refresh_rule: "refresh after onboarding workflow, approval, packet, or task route changes",
+            automated_test_use: &["onboarding contract", "approval contract", "task routing", "manual QA seed"],
+            production_blocker: "blocks release when onboarding fixture lacks packet, approval, task, or sanitized owner evidence",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/onboarding",
+                "POST /api/carriers/:id/onboarding/actions",
+                "GET /api/carriers/:id/approval",
+                "POST /api/carriers/:id/approval",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierTestFixtureScenario {
+            fixture_key: "carrier_fixture_blocked",
+            scenario: "blocked",
+            fixture_scope: "local_test automated_test",
+            required_records: &["carrier profile", "block reason", "restore eligibility", "audit evidence"],
+            sanitized_fields: &["legal_name", "status_reason", "block_reason", "audit_reference"],
+            forbidden_real_data: &["real carrier", "real claim detail", "credential", "banking", "financial data"],
+            refresh_rule: "refresh after block, restore, status, audit, or permission route changes",
+            automated_test_use: &["block contract", "restore contract", "permission denial", "assignment blocker"],
+            production_blocker: "blocks release when blocked carrier fixture lacks block reason, restore state, or sanitized audit evidence",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/block",
+                "POST /api/carriers/:id/block",
+                "POST /api/carriers/:id/block/restore",
+                "POST /api/carriers/:id/restore",
+            ],
+        },
+        CarrierTestFixtureScenario {
+            fixture_key: "carrier_fixture_compliance_hold",
+            scenario: "compliance hold",
+            fixture_scope: "local_test automated_test",
+            required_records: &["carrier profile", "compliance hold", "authority", "document", "task"],
+            sanitized_fields: &["legal_name", "authority_state", "hold_reason", "document_metadata"],
+            forbidden_real_data: &["real carrier", "real certificate", "credential", "banking", "financial data"],
+            refresh_rule: "refresh after compliance, authority, document, hold, or approval route changes",
+            automated_test_use: &["compliance contract", "authority contract", "hold gating", "document redaction"],
+            production_blocker: "blocks release when compliance hold fixture lacks authority, document, hold, or task evidence",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/authority",
+                "PUT /api/carriers/:id/authority",
+                "GET /api/carriers/:id/documents",
+            ],
+        },
+        CarrierTestFixtureScenario {
+            fixture_key: "carrier_fixture_insurance_hold",
+            scenario: "insurance hold",
+            fixture_scope: "local_test automated_test",
+            required_records: &["carrier profile", "insurance hold", "policy", "certificate document", "task"],
+            sanitized_fields: &["legal_name", "policy_state", "coverage_label", "document_metadata"],
+            forbidden_real_data: &["real carrier", "real certificate", "credential", "banking", "financial data"],
+            refresh_rule: "refresh after insurance, document, hold, or packet route changes",
+            automated_test_use: &["insurance contract", "document contract", "expiration warning", "assignment blocker"],
+            production_blocker: "blocks release when insurance hold fixture lacks policy, certificate, hold, or redaction evidence",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id/insurance",
+                "PUT /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/documents",
+                "POST /api/carriers/:id/documents",
+                "GET /api/carriers/:id/packet",
+            ],
+        },
+        CarrierTestFixtureScenario {
+            fixture_key: "carrier_fixture_do_not_use",
+            scenario: "do-not-use",
+            fixture_scope: "local_test automated_test",
+            required_records: &["carrier profile", "do-not-use status", "risk note", "block state", "audit evidence"],
+            sanitized_fields: &["legal_name", "status_reason", "risk_label", "audit_reference"],
+            forbidden_real_data: &["real carrier", "real risk note", "credential", "banking", "financial data"],
+            refresh_rule: "refresh after status, risk, block, restore, or assignment route changes",
+            automated_test_use: &["assignment denial", "status contract", "block contract", "audit redaction"],
+            production_blocker: "blocks release when do-not-use fixture lacks risk reason, block state, or sanitized audit evidence",
+            route_impact: &[
+                "/carriers",
+                "/carriers/:carrier_id",
+                "GET /api/carriers",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/block",
+                "POST /api/carriers/:id/block",
+                "POST /api/carriers/:id/block/restore",
+            ],
+        },
+        CarrierTestFixtureScenario {
+            fixture_key: "carrier_fixture_preferred",
+            scenario: "preferred",
+            fixture_scope: "local_test automated_test",
+            required_records: &["carrier profile", "preferred lane", "performance", "rate", "contact"],
+            sanitized_fields: &["legal_name", "lane", "performance_score", "rate_label", "contact_label"],
+            forbidden_real_data: &["real carrier", "real contact", "credential", "banking", "financial data"],
+            refresh_rule: "refresh after lane, rate, performance, assignment, or customer preference route changes",
+            automated_test_use: &["preferred assignment", "lane contract", "performance contract", "rate redaction"],
+            production_blocker: "blocks release when preferred carrier fixture lacks lane, performance, rate, or contact evidence",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers/:id/lanes",
+                "POST /api/carriers/:id/lanes",
+                "GET /api/carriers/:id/performance",
+                "GET /api/carriers/:id/rates",
+            ],
+        },
+        CarrierTestFixtureScenario {
+            fixture_key: "carrier_fixture_poor_tracking",
+            scenario: "poor tracking",
+            fixture_scope: "local_test automated_test",
+            required_records: &["carrier profile", "performance snapshot", "load history", "tender history", "task"],
+            sanitized_fields: &["legal_name", "tracking_score", "load_reference", "tender_reference"],
+            forbidden_real_data: &["real carrier", "real load", "real contact", "credential", "financial data"],
+            refresh_rule: "refresh after performance, load history, tender history, or tracking score changes",
+            automated_test_use: &["performance warning", "tracking degradation", "task routing", "history redaction"],
+            production_blocker: "blocks release when poor tracking fixture lacks performance, history, or task evidence",
+            route_impact: &[
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers/:id/performance",
+                "GET /api/carriers/:id/load-history",
+                "GET /api/carriers/:id/tender-history",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierTestFixtureScenario {
+            fixture_key: "carrier_fixture_hazmat",
+            scenario: "hazmat",
+            fixture_scope: "local_test automated_test",
+            required_records: &["carrier profile", "hazmat equipment", "compliance evidence", "insurance evidence", "document"],
+            sanitized_fields: &["legal_name", "equipment_code", "compliance_label", "insurance_label", "document_metadata"],
+            forbidden_real_data: &["real carrier", "real certificate", "credential", "banking", "financial data"],
+            refresh_rule: "refresh after equipment, hazmat compliance, insurance, document, or lane route changes",
+            automated_test_use: &["hazmat eligibility", "compliance gate", "insurance gate", "document redaction"],
+            production_blocker: "blocks release when hazmat fixture lacks equipment, compliance, insurance, or document evidence",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/documents",
+                "GET /api/carriers/:id/lanes",
+            ],
+        },
+        CarrierTestFixtureScenario {
+            fixture_key: "carrier_fixture_factoring",
+            scenario: "factoring",
+            fixture_scope: "local_test automated_test",
+            required_records: &["carrier profile", "payment profile", "factoring label", "rate agreement", "packet"],
+            sanitized_fields: &["legal_name", "factoring_label", "payment_state", "rate_label", "packet_status"],
+            forbidden_real_data: &["real carrier", "real bank account", "real factoring company", "credential", "financial data"],
+            refresh_rule: "refresh after payment, rate, packet, export redaction, or onboarding route changes",
+            automated_test_use: &["payment redaction", "rate contract", "packet contract", "export redaction"],
+            production_blocker: "blocks release when factoring fixture lacks payment, rate, packet, or redaction evidence",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+                "GET /api/carriers/:id/packet",
+                "PUT /api/carriers/:id/packet",
+                "GET /api/carriers/export",
+            ],
+        },
+        CarrierTestFixtureScenario {
+            fixture_key: "carrier_fixture_fraud_review",
+            scenario: "fraud-review",
+            fixture_scope: "local_test automated_test",
+            required_records: &["carrier profile", "fraud review state", "identity mismatch", "block state", "task", "audit evidence"],
+            sanitized_fields: &["legal_name", "fraud_state", "risk_label", "identity_label", "audit_reference"],
+            forbidden_real_data: &["real carrier", "real fraud detail", "real identity document", "credential", "banking", "financial data"],
+            refresh_rule: "refresh after fraud, identity, block, restore, duplicate review, merge, or task route changes",
+            automated_test_use: &["fraud gate", "identity redaction", "block contract", "duplicate review", "audit redaction"],
+            production_blocker: "blocks release when fraud-review fixture lacks sanitized risk, identity, block, task, or audit evidence",
+            route_impact: &[
+                "/carriers/:carrier_id",
+                "GET /api/carriers/:id",
+                "GET /api/carriers/:id/block",
+                "POST /api/carriers/:id/block",
+                "POST /api/carriers/:id/block/restore",
+                "GET /api/carriers/:id/duplicate-candidates",
+                "POST /api/carriers/:id/duplicate-review",
+                "POST /api/carriers/:id/merge",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+    ]
+}
+
+fn carrier_test_fixture_scenario_is_production_safe(scenario: &CarrierTestFixtureScenario) -> bool {
+    scenario.fixture_scope.contains("local_test")
+        && scenario.fixture_scope.contains("automated_test")
+        && !scenario.required_records.is_empty()
+        && !scenario.sanitized_fields.is_empty()
+        && scenario.forbidden_real_data.contains(&"real carrier")
+        && scenario.forbidden_real_data.contains(&"credential")
+        && scenario.forbidden_real_data.contains(&"financial data")
+        && scenario.refresh_rule.contains("refresh")
+        && !scenario.automated_test_use.is_empty()
+        && scenario.production_blocker.contains("blocks release")
+        && !scenario.route_impact.is_empty()
+}
+
+fn carrier_test_fixture_rows(scenarios: &[CarrierTestFixtureScenario]) -> Vec<(String, String)> {
+    scenarios
+        .iter()
+        .map(|scenario| {
+            (
+                carrier_label(scenario.fixture_key),
+                compact_parts([
+                    Some(format!("Scenario {}", scenario.scenario)),
+                    Some(format!("Scope {}", scenario.fixture_scope)),
+                    Some(format!("Records {}", scenario.required_records.join(", "))),
+                    Some(format!(
+                        "Sanitized {}",
+                        scenario.sanitized_fields.join(", ")
+                    )),
+                    Some(format!(
+                        "Forbidden {}",
+                        scenario.forbidden_real_data.join(", ")
+                    )),
+                    Some(format!("Refresh {}", scenario.refresh_rule)),
+                    Some(format!("Tests {}", scenario.automated_test_use.join(", "))),
+                    Some(format!("Blocker {}", scenario.production_blocker)),
+                    Some(format!("Route impact {}", scenario.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_task_consolidation_policies() -> &'static [CarrierTaskConsolidationPolicy] {
+    &[
+        CarrierTaskConsolidationPolicy {
+            control_key: "carrier_task_consolidation_duplicate_scope_review",
+            route_family: "carrier task list, completed task contracts, apiroutes.md, docs, frontend source contracts, and checker scripts",
+            consolidation_scope: "duplicate and overlapping Carrier task review",
+            review_rule: "Review all Carrier tasks for duplicate or overlapping scope",
+            preservation_rule: "all duplicate scope decisions preserve route, permission, audit, testing, fraud/payment, compliance, and production-readiness requirements",
+            blocker_rule: "release is blocked when overlapping Carrier task scope is unreviewed or undocumented",
+            stable_error: "carrier_task_consolidation_duplicate_scope_unreviewed",
+            audit_operation: "carrier_task_consolidation_duplicate_scope_reviewed",
+        },
+        CarrierTaskConsolidationPolicy {
+            control_key: "carrier_task_consolidation_merge_acceptance_criteria",
+            route_family: "completed Carrier acceptance criteria, source tests, docs, route docs, and validation scripts",
+            consolidation_scope: "merged repeated requirements",
+            review_rule: "Merge repeated requirements without losing acceptance criteria",
+            preservation_rule: "preserve merged requirements with stable controls, errors, audit operations, tests, and route impact evidence",
+            blocker_rule: "release is blocked when any completed acceptance criterion is missing from the merged production contracts",
+            stable_error: "carrier_task_consolidation_acceptance_criteria_lost",
+            audit_operation: "carrier_task_consolidation_acceptance_criteria_preserved",
+        },
+        CarrierTaskConsolidationPolicy {
+            control_key: "carrier_task_consolidation_preserve_route_requirements",
+            route_family: "carrier browser and API route inventory in apiroutes.md",
+            consolidation_scope: "route requirements preserved",
+            review_rule: "Preserve route requirements during consolidation",
+            preservation_rule: "preserve all three browser routes and forty-four API routes in every new consolidation artifact",
+            blocker_rule: "release is blocked when route inventory is missing from consolidation documentation or route docs",
+            stable_error: "carrier_task_consolidation_route_requirements_lost",
+            audit_operation: "carrier_task_consolidation_routes_preserved",
+        },
+        CarrierTaskConsolidationPolicy {
+            control_key: "carrier_task_consolidation_preserve_permission_audit_testing",
+            route_family: "carrier permissions, audit operations, automated checks, manual QA, and integration contract tests",
+            consolidation_scope: "permission, audit, and testing requirements preserved",
+            review_rule: "Preserve permission, audit, and testing requirements during consolidation",
+            preservation_rule: "preserve permission rules, audit operations, checker scripts, source tests, manual QA, and integration contract evidence after consolidation",
+            blocker_rule: "release is blocked when permission, audit, or testing evidence is lost during consolidation",
+            stable_error: "carrier_task_consolidation_permission_audit_testing_lost",
+            audit_operation: "carrier_task_consolidation_permission_audit_testing_preserved",
+        },
+        CarrierTaskConsolidationPolicy {
+            control_key: "carrier_task_consolidation_preserve_fraud_payment_compliance_readiness",
+            route_family: "fraud screening, remittance, factoring, compliance, insurance, privacy, operational readiness, rollback, observability, training, and production signoff contracts",
+            consolidation_scope: "fraud/payment, compliance, and production-readiness requirements preserved",
+            review_rule: "Preserve fraud/payment, compliance, and production-readiness requirements",
+            preservation_rule: "preserve fraud, payment, compliance, privacy/security, rollback, observability, operational acceptance, training/support, ownership, stale data, fixture, and signoff contracts in documentation",
+            blocker_rule: "release is blocked when fraud/payment, compliance, or production-readiness evidence is lost during consolidation",
+            stable_error: "carrier_task_consolidation_readiness_requirement_lost",
+            audit_operation: "carrier_task_consolidation_readiness_preserved",
+        },
+        CarrierTaskConsolidationPolicy {
+            control_key: "carrier_task_consolidation_renumbered_list",
+            route_family: "carriers.md checklist ordering after completed task removal",
+            consolidation_scope: "renumbering review",
+            review_rule: "Renumber the task list after consolidation",
+            preservation_rule: "preserve renumbering evidence so after the final consolidation task is removed, carriers.md has no remaining numbered Carrier completion tasks",
+            blocker_rule: "release is blocked when carriers.md contains stale numbering or completed Carrier tasks",
+            stable_error: "carrier_task_consolidation_renumbering_missing",
+            audit_operation: "carrier_task_consolidation_renumbering_reviewed",
+        },
+        CarrierTaskConsolidationPolicy {
+            control_key: "carrier_task_consolidation_route_impact",
+            route_family: "complete carrier browser and API route inventory, apiroutes.md, consolidation docs, source contracts, and checker script",
+            consolidation_scope: "route impact documentation",
+            review_rule: "Document route impact for Carrier task consolidation",
+            preservation_rule: "preserve route impact evidence that maps consolidation controls to all carrier browser and API routes without adding backend routes",
+            blocker_rule: "task consolidation blocks release and is invalid when affected carrier routes are absent from docs or apiroutes.md",
+            stable_error: "carrier_task_consolidation_route_impact_missing",
+            audit_operation: "carrier_task_consolidation_route_impact_documented",
+        },
+    ]
+}
+
+fn carrier_task_consolidation_reviews() -> &'static [CarrierTaskConsolidationReview] {
+    &[
+        CarrierTaskConsolidationReview {
+            review_key: "carrier_consolidation_duplicate_scope",
+            review_area: "duplicate and overlapping scope review",
+            reviewed_scope: &[
+                "carrier task checklist",
+                "completed carrier docs",
+                "source contracts",
+                "checker scripts",
+                "apiroutes.md route inventory",
+            ],
+            merge_decision: "merged repeated requirements by retaining completed production contracts and preserving their acceptance criteria",
+            preserved_requirements: &["route", "permission", "audit", "testing", "production-readiness"],
+            renumbering_rule: "renumber carriers.md after removing completed consolidation task",
+            production_blocker: "blocks release when duplicate or overlapping Carrier scope is unreviewed",
+            route_impact: &["/carriers", "/carriers/:carrier_id", "GET /api/carriers"],
+        },
+        CarrierTaskConsolidationReview {
+            review_key: "carrier_consolidation_acceptance_criteria",
+            review_area: "merged repeated requirements",
+            reviewed_scope: &[
+                "acceptance criteria",
+                "stable error codes",
+                "audit operations",
+                "source tests",
+                "PowerShell checks",
+            ],
+            merge_decision: "preserve every completed criterion in its owning production contract instead of duplicating checklist text",
+            preserved_requirements: &["route", "permission", "audit", "testing", "fraud/payment", "compliance"],
+            renumbering_rule: "renumber only after acceptance criteria preservation is documented",
+            production_blocker: "blocks release when merged requirements lose acceptance criteria",
+            route_impact: &[
+                "GET /api/carriers/export",
+                "POST /api/carriers/import",
+                "POST /api/carriers/import/validate",
+            ],
+        },
+        CarrierTaskConsolidationReview {
+            review_key: "carrier_consolidation_route_inventory",
+            review_area: "route requirements preserved",
+            reviewed_scope: &[
+                "browser route inventory",
+                "API route inventory",
+                "route docs",
+                "route impact rows",
+            ],
+            merge_decision: "preserve all route requirements by listing the complete carrier inventory in docs and apiroutes.md",
+            preserved_requirements: &["route", "audit", "testing", "production-readiness"],
+            renumbering_rule: "renumber after all forty-seven carrier routes are documented",
+            production_blocker: "blocks release when any carrier route is omitted from consolidation evidence",
+            route_impact: &[
+                "/carriers/:carrier_id/performance",
+                "GET /api/carriers/:id",
+                "PATCH /api/carriers/:id",
+                "GET /api/carriers/:id/performance",
+            ],
+        },
+        CarrierTaskConsolidationReview {
+            review_key: "carrier_consolidation_permission_audit_testing",
+            review_area: "permission, audit, and testing requirements preserved",
+            reviewed_scope: &[
+                "permission contracts",
+                "audit operations",
+                "integration contract tests",
+                "manual QA",
+                "test fixture strategy",
+            ],
+            merge_decision: "preserve permission, audit, and testing evidence in the existing completed contracts",
+            preserved_requirements: &["permission", "audit", "testing", "route", "production-readiness"],
+            renumbering_rule: "renumber after permission, audit, and testing evidence remains reachable",
+            production_blocker: "blocks release when permission, audit, or testing evidence is lost",
+            route_impact: &[
+                "GET /api/carriers/:id/contacts",
+                "POST /api/carriers/:id/contacts",
+                "PATCH /api/carriers/:id/contacts/:contact_id",
+                "GET /api/carriers/:id/tasks",
+                "POST /api/carriers/:id/tasks",
+            ],
+        },
+        CarrierTaskConsolidationReview {
+            review_key: "carrier_consolidation_fraud_payment_compliance_readiness",
+            review_area: "fraud/payment, compliance, and production-readiness requirements preserved",
+            reviewed_scope: &[
+                "fraud screening",
+                "payment and remittance verification",
+                "factoring profile",
+                "compliance and insurance",
+                "privacy and security",
+                "rollback and observability",
+                "production signoff",
+            ],
+            merge_decision: "preserve fraud/payment, compliance, and production-readiness requirements in completed production contracts and docs",
+            preserved_requirements: &[
+                "fraud/payment",
+                "compliance",
+                "permission",
+                "audit",
+                "testing",
+                "production-readiness",
+            ],
+            renumbering_rule: "renumber after readiness evidence is documented and route docs are updated",
+            production_blocker: "blocks release when readiness requirements are lost during consolidation",
+            route_impact: &[
+                "GET /api/carriers/:id/compliance",
+                "PUT /api/carriers/:id/compliance",
+                "GET /api/carriers/:id/insurance",
+                "PUT /api/carriers/:id/insurance",
+                "GET /api/carriers/:id/rates",
+                "PUT /api/carriers/:id/rates",
+            ],
+        },
+        CarrierTaskConsolidationReview {
+            review_key: "carrier_consolidation_renumbering",
+            review_area: "renumbering review",
+            reviewed_scope: &["carriers.md", "apiroutes.md", "completed final task removal"],
+            merge_decision: "preserve the completed consolidation evidence and remove the final checklist item from carriers.md",
+            preserved_requirements: &["route", "audit", "testing", "production-readiness"],
+            renumbering_rule: "renumber the task list after consolidation; with no remaining tasks, carriers.md keeps only the checklist heading",
+            production_blocker: "blocks release when carriers.md still contains stale numbering or completed tasks",
+            route_impact: &[
+                "POST /api/carriers",
+                "GET /api/carriers/:id/approval",
+                "POST /api/carriers/:id/approval",
+                "GET /api/carriers/:id/block",
+                "POST /api/carriers/:id/block",
+            ],
+        },
+    ]
+}
+
+fn carrier_task_consolidation_review_is_complete(review: &CarrierTaskConsolidationReview) -> bool {
+    !review.review_key.trim().is_empty()
+        && !review.review_area.trim().is_empty()
+        && !review.reviewed_scope.is_empty()
+        && (review.merge_decision.contains("preserve") || review.merge_decision.contains("merged"))
+        && !review.preserved_requirements.is_empty()
+        && review.renumbering_rule.contains("renumber")
+        && review.production_blocker.contains("blocks release")
+        && !review.route_impact.is_empty()
+}
+
+fn carrier_task_consolidation_rows(
+    reviews: &[CarrierTaskConsolidationReview],
+) -> Vec<(String, String)> {
+    reviews
+        .iter()
+        .map(|review| {
+            (
+                carrier_label(review.review_key),
+                compact_parts([
+                    Some(format!("Area {}", review.review_area)),
+                    Some(format!("Scope {}", review.reviewed_scope.join(", "))),
+                    Some(format!("Merge {}", review.merge_decision)),
+                    Some(format!(
+                        "Preserved {}",
+                        review.preserved_requirements.join(", ")
+                    )),
+                    Some(format!("Renumber {}", review.renumbering_rule)),
+                    Some(format!("Blocker {}", review.production_blocker)),
+                    Some(format!("Route impact {}", review.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
 fn carrier_legal_hold_workflow_steps() -> &'static [CarrierLegalHoldWorkflowStep] {
     &[
         CarrierLegalHoldWorkflowStep {
@@ -3132,6 +9784,7 @@ struct CarrierDetailSections {
     #[serde(default)]
     equipment_profile: Vec<String>,
     onboarding: Option<CarrierOnboardingSummary>,
+    onboarding_checklist_template: Option<CarrierOnboardingChecklistTemplate>,
     performance: Option<CarrierPerformanceSummary>,
     #[serde(default)]
     rates: Vec<CarrierRateAgreement>,
@@ -3150,11 +9803,26 @@ struct CarrierDetailSections {
     #[serde(default)]
     preferred_customers: Vec<CarrierPreferredCustomer>,
     #[serde(default)]
+    commodity_restrictions: Vec<CarrierCommodityRestriction>,
+    hazmat_profile: Option<CarrierHazmatProfile>,
+    payment_profile: Option<CarrierPaymentProfile>,
+    remittance_banking_verification: Option<CarrierRemittanceBankingVerification>,
+    fraud_risk_screening: Option<CarrierFraudRiskScreening>,
+    identity_verification: Option<CarrierIdentityVerification>,
+    #[serde(default)]
     load_history: Vec<CarrierLoadHistory>,
     #[serde(default)]
     tender_history: Vec<CarrierTenderHistory>,
     #[serde(default)]
     communication_history: Vec<CarrierActivityRecord>,
+    #[serde(default)]
+    communication_templates: Vec<CarrierCommunicationTemplate>,
+    #[serde(default)]
+    notification_rules: Vec<CarrierNotificationRule>,
+    #[serde(default)]
+    api_subscriptions: Vec<CarrierApiSubscription>,
+    #[serde(default)]
+    webhook_deliveries: Vec<CarrierWebhookDelivery>,
     #[serde(default)]
     field_change_history: Vec<CarrierFieldChangeHistoryRecord>,
     audit_summary: Option<String>,
@@ -5313,12 +11981,37 @@ fn carrier_inspector_section_rows(
             rows: carrier_onboarding_rows(sections.onboarding.as_ref()),
         },
         CarrierInspectorSection {
+            title: "Checklist Template",
+            rows: carrier_onboarding_checklist_template_rows(
+                sections.onboarding_checklist_template.as_ref(),
+            ),
+        },
+        CarrierInspectorSection {
             title: "Loads",
             rows: carrier_load_rows(&sections.load_history, &sections.tender_history),
         },
         CarrierInspectorSection {
             title: "Communications",
             rows: carrier_communication_rows(&sections.communication_history),
+        },
+        CarrierInspectorSection {
+            title: "Communication Templates",
+            rows: carrier_communication_template_rows(
+                &sections.communication_templates,
+                permissions,
+            ),
+        },
+        CarrierInspectorSection {
+            title: "Notification Rules",
+            rows: carrier_notification_rule_rows(&sections.notification_rules),
+        },
+        CarrierInspectorSection {
+            title: "API Subscriptions",
+            rows: carrier_api_subscription_rows(&sections.api_subscriptions),
+        },
+        CarrierInspectorSection {
+            title: "Webhook Deliveries",
+            rows: carrier_webhook_delivery_rows(&sections.webhook_deliveries, permissions),
         },
         CarrierInspectorSection {
             title: "Activity",
@@ -5350,6 +12043,39 @@ fn carrier_inspector_section_rows(
         CarrierInspectorSection {
             title: "Preferred Customers",
             rows: carrier_preferred_customer_rows(&sections.preferred_customers),
+        },
+        CarrierInspectorSection {
+            title: "Commodity Restrictions",
+            rows: carrier_commodity_restriction_rows(&sections.commodity_restrictions),
+        },
+        CarrierInspectorSection {
+            title: "Hazmat",
+            rows: carrier_hazmat_profile_rows(sections.hazmat_profile.as_ref()),
+        },
+        CarrierInspectorSection {
+            title: "Payment Profile",
+            rows: carrier_payment_profile_rows(sections.payment_profile.as_ref(), permissions),
+        },
+        CarrierInspectorSection {
+            title: "Remittance Verification",
+            rows: carrier_remittance_banking_verification_rows(
+                sections.remittance_banking_verification.as_ref(),
+                permissions,
+            ),
+        },
+        CarrierInspectorSection {
+            title: "Fraud Risk",
+            rows: carrier_fraud_risk_screening_rows(
+                sections.fraud_risk_screening.as_ref(),
+                permissions,
+            ),
+        },
+        CarrierInspectorSection {
+            title: "Identity Verification",
+            rows: carrier_identity_verification_rows(
+                sections.identity_verification.as_ref(),
+                permissions,
+            ),
         },
         CarrierInspectorSection {
             title: "Change History",
@@ -5678,6 +12404,69 @@ fn carrier_onboarding_rows(summary: Option<&CarrierOnboardingSummary>) -> Vec<(S
     ]
 }
 
+fn carrier_onboarding_checklist_template_rows(
+    template: Option<&CarrierOnboardingChecklistTemplate>,
+) -> Vec<(String, String)> {
+    let Some(template) = template else {
+        return vec![(
+            "Checklist Template".to_string(),
+            "No onboarding checklist template".to_string(),
+        )];
+    };
+
+    let template_tasks = if template.template_tasks.is_empty() {
+        "No template tasks".to_string()
+    } else {
+        template
+            .template_tasks
+            .iter()
+            .take(8)
+            .map(|task| carrier_label(task))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    vec![
+        (
+            "Template".to_string(),
+            carrier_label(&template.template_key),
+        ),
+        (
+            "Carrier type".to_string(),
+            optional_value(template.carrier_type.clone()),
+        ),
+        (
+            "Equipment type".to_string(),
+            optional_value(template.equipment_type.clone()),
+        ),
+        (
+            "Compliance profile".to_string(),
+            optional_value(template.compliance_profile.clone()),
+        ),
+        (
+            "Risk level".to_string(),
+            optional_value(template.risk_level.clone()),
+        ),
+        ("Template tasks".to_string(), template_tasks),
+        (
+            "Completion owner".to_string(),
+            optional_value(template.completion_owner.clone()),
+        ),
+        (
+            "Completion".to_string(),
+            optional_value(template.completion_state.clone()),
+        ),
+        (
+            "Applied at".to_string(),
+            optional_value(template.applied_at.clone()),
+        ),
+        (
+            "Audit".to_string(),
+            optional_value(template.audit_state.clone()),
+        ),
+    ]
+}
+
 fn carrier_load_rows(
     loads: &[CarrierLoadHistory],
     tenders: &[CarrierTenderHistory],
@@ -5748,6 +12537,223 @@ fn carrier_communication_rows(records: &[CarrierActivityRecord]) -> Vec<(String,
                         }
                         .to_string(),
                     ),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_communication_template_rows(
+    templates: &[CarrierCommunicationTemplate],
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    if templates.is_empty() {
+        return vec![(
+            "Communication Templates".to_string(),
+            "No carrier communication templates".to_string(),
+        )];
+    }
+
+    templates
+        .iter()
+        .take(8)
+        .map(|template| {
+            let merge_fields = template
+                .merge_fields
+                .iter()
+                .take(6)
+                .map(|field| carrier_label(field))
+                .collect::<Vec<_>>()
+                .join(", ")
+                .if_empty("No merge fields");
+            let restricted_fields = template
+                .restricted_merge_fields
+                .iter()
+                .take(6)
+                .map(|field| carrier_label(field))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let restricted_fields = carrier_sensitive_value(
+                Some(restricted_fields.if_empty("No restricted fields")),
+                permissions,
+            );
+
+            (
+                carrier_label(&template.template_key),
+                compact_parts([
+                    Some(carrier_label(&template.template_type)),
+                    template.channel.clone().map(|value| carrier_label(&value)),
+                    Some(
+                        if carrier_communication_template_activation_allowed(template) {
+                            "Active approved".to_string()
+                        } else if template.active {
+                            "Activation blocked".to_string()
+                        } else {
+                            "Inactive".to_string()
+                        },
+                    ),
+                    Some(format!(
+                        "Approval {}",
+                        optional_value(template.approval_state.clone())
+                    )),
+                    template
+                        .subject_template
+                        .as_ref()
+                        .map(|_| "Subject configured".to_string()),
+                    template
+                        .body_template
+                        .as_ref()
+                        .map(|_| "Body configured".to_string()),
+                    Some(format!("Merge fields {merge_fields}")),
+                    Some(format!("Restricted fields {restricted_fields}")),
+                    template.approved_by.as_ref().map(|_| {
+                        format!(
+                            "Approved by {}",
+                            carrier_sensitive_value(template.approved_by.clone(), permissions)
+                        )
+                    }),
+                    template
+                        .approved_at
+                        .clone()
+                        .map(|value| format!("Approved {value}")),
+                    template.audit_state.clone(),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_notification_rule_rows(rules: &[CarrierNotificationRule]) -> Vec<(String, String)> {
+    if rules.is_empty() {
+        return vec![(
+            "Notification Rules".to_string(),
+            "No carrier notification rules".to_string(),
+        )];
+    }
+
+    rules
+        .iter()
+        .take(8)
+        .map(|rule| {
+            (
+                carrier_label(&rule.rule_key),
+                compact_parts([
+                    Some(carrier_label(&rule.event_type)),
+                    Some(format!("Recipient {}", carrier_label(&rule.recipient_role))),
+                    rule.routing_target
+                        .clone()
+                        .map(|target| format!("Route {target}")),
+                    Some(if rule.active { "Active" } else { "Inactive" }.to_string()),
+                    rule.suppression_key
+                        .clone()
+                        .map(|key| format!("Suppression {key}")),
+                    rule.last_notification_state
+                        .clone()
+                        .map(|state| format!("Last {}", carrier_label(&state))),
+                    rule.audit_state.clone(),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_api_subscription_rows(
+    subscriptions: &[CarrierApiSubscription],
+) -> Vec<(String, String)> {
+    if subscriptions.is_empty() {
+        return vec![(
+            "API Subscriptions".to_string(),
+            "No carrier API subscriptions".to_string(),
+        )];
+    }
+
+    subscriptions
+        .iter()
+        .take(8)
+        .map(|subscription| {
+            let event_types = if subscription.event_types.is_empty() {
+                "No event types".to_string()
+            } else {
+                subscription
+                    .event_types
+                    .iter()
+                    .map(|event_type| carrier_label(event_type))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+
+            (
+                carrier_label(&subscription.subscription_key),
+                compact_parts([
+                    Some(format!("Endpoint {}", subscription.endpoint)),
+                    Some(format!("Events {event_types}")),
+                    Some(format!("Status {}", carrier_label(&subscription.status))),
+                    subscription
+                        .owner
+                        .clone()
+                        .map(|owner| format!("Owner {owner}")),
+                    subscription
+                        .last_delivery_state
+                        .clone()
+                        .map(|state| format!("Last {}", carrier_label(&state))),
+                    Some(carrier_api_subscription_secret_display(subscription)),
+                    subscription.audit_state.clone(),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_webhook_delivery_rows(
+    deliveries: &[CarrierWebhookDelivery],
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    if deliveries.is_empty() {
+        return vec![(
+            "Webhook Deliveries".to_string(),
+            "No carrier webhook deliveries".to_string(),
+        )];
+    }
+
+    deliveries
+        .iter()
+        .take(8)
+        .map(|delivery| {
+            (
+                carrier_label(&delivery.delivery_key),
+                compact_parts([
+                    Some(format!("Attempt {}", delivery.attempt_number)),
+                    Some(format!(
+                        "Status {}",
+                        carrier_label(&delivery.delivery_status)
+                    )),
+                    delivery
+                        .response_code
+                        .map(|code| format!("Response code {code}")),
+                    Some(format!("Retry count {}", delivery.retry_count)),
+                    delivery
+                        .failure_reason
+                        .clone()
+                        .map(|reason| format!("Failure {reason}")),
+                    delivery.task_id.clone().map(|task| format!("Task {task}")),
+                    Some(carrier_webhook_delivery_payload_display(
+                        delivery,
+                        permissions,
+                    )),
+                    delivery
+                        .suppression_state
+                        .clone()
+                        .map(|state| format!("Suppression {}", carrier_label(&state))),
+                    delivery
+                        .next_retry_at
+                        .clone()
+                        .map(|value| format!("Next retry {value}")),
+                    Some(if carrier_webhook_delivery_retry_eligible(delivery) {
+                        "Retry eligible".to_string()
+                    } else {
+                        "Retry blocked".to_string()
+                    }),
+                    delivery.audit_state.clone(),
                 ]),
             )
         })
@@ -6106,6 +13112,412 @@ fn carrier_preferred_customer_rows(
             )
         })
         .collect()
+}
+
+fn carrier_commodity_restriction_decision(
+    restrictions: &[CarrierCommodityRestriction],
+    commodity_name: &str,
+) -> Option<String> {
+    restrictions
+        .iter()
+        .find(|restriction| {
+            normalized_carrier_value(&restriction.commodity_name)
+                == normalized_carrier_value(commodity_name)
+        })
+        .map(|restriction| restriction.assignment_decision.clone())
+}
+
+fn carrier_commodity_restriction_rows(
+    restrictions: &[CarrierCommodityRestriction],
+) -> Vec<(String, String)> {
+    if restrictions.is_empty() {
+        return vec![(
+            "Commodity Restrictions".to_string(),
+            "No commodity restrictions".to_string(),
+        )];
+    }
+
+    restrictions
+        .iter()
+        .take(6)
+        .map(|restriction| {
+            let approvals = if restriction.required_approvals.is_empty() {
+                "No required approvals".to_string()
+            } else {
+                restriction
+                    .required_approvals
+                    .iter()
+                    .take(4)
+                    .map(|approval| carrier_label(approval))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            (
+                restriction.commodity_name.clone(),
+                compact_parts([
+                    Some(carrier_label(&restriction.restriction_type)),
+                    Some(carrier_label(&restriction.assignment_decision)),
+                    restriction.handling_notes.clone(),
+                    Some(approvals),
+                    restriction.customer_requirement_link.clone(),
+                    restriction.load_requirement_link.clone(),
+                    restriction.audit_state.clone(),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn carrier_hazmat_assignment_blocked(profile: Option<&CarrierHazmatProfile>) -> bool {
+    let Some(profile) = profile else {
+        return true;
+    };
+
+    !profile.hazmat_capable
+        || matches!(
+            normalized_carrier_value(&profile.readiness_state).as_str(),
+            "blocked" | "expired" | "missing" | "incomplete"
+        )
+        || !profile.assignment_blockers.is_empty()
+}
+
+fn carrier_hazmat_profile_rows(profile: Option<&CarrierHazmatProfile>) -> Vec<(String, String)> {
+    let Some(profile) = profile else {
+        return vec![("Hazmat".to_string(), "No hazmat profile".to_string())];
+    };
+
+    let permitted_classes = if profile.permitted_classes.is_empty() {
+        "No permitted classes".to_string()
+    } else {
+        profile
+            .permitted_classes
+            .iter()
+            .take(8)
+            .map(|class| carrier_label(class))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let blockers = if profile.assignment_blockers.is_empty() {
+        "No assignment blockers".to_string()
+    } else {
+        profile
+            .assignment_blockers
+            .iter()
+            .take(6)
+            .map(|blocker| carrier_label(blocker))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    vec![
+        ("Capable".to_string(), bool_label(profile.hazmat_capable)),
+        (
+            "Readiness".to_string(),
+            carrier_label(&profile.readiness_state),
+        ),
+        (
+            "Certification document".to_string(),
+            optional_value(profile.certification_document_id.clone()),
+        ),
+        (
+            "Certification expires".to_string(),
+            profile
+                .certification_expires_at
+                .as_deref()
+                .map(compact_date)
+                .unwrap_or_else(|| "-".to_string()),
+        ),
+        (
+            "Insurance".to_string(),
+            optional_value(profile.insurance_requirement.clone()),
+        ),
+        (
+            "Driver restrictions".to_string(),
+            optional_value(profile.driver_restrictions.clone()),
+        ),
+        ("Permitted classes".to_string(), permitted_classes),
+        ("Blockers".to_string(), blockers),
+        (
+            "Audit".to_string(),
+            optional_value(profile.audit_state.clone()),
+        ),
+    ]
+}
+
+fn carrier_payment_profile_rows(
+    profile: Option<&CarrierPaymentProfile>,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    let Some(profile) = profile else {
+        return vec![(
+            "Payment Profile".to_string(),
+            "No payment profile".to_string(),
+        )];
+    };
+
+    let workflow_links = if profile.accounting_workflow_links.is_empty() {
+        "No accounting workflow links".to_string()
+    } else {
+        profile
+            .accounting_workflow_links
+            .iter()
+            .take(6)
+            .map(|link| carrier_label(link))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    vec![
+        (
+            "Factoring company".to_string(),
+            carrier_sensitive_value(profile.factoring_company.clone(), permissions),
+        ),
+        (
+            "Remittance".to_string(),
+            carrier_sensitive_value(profile.remittance_profile.clone(), permissions),
+        ),
+        (
+            "Payment method".to_string(),
+            carrier_sensitive_value(profile.payment_method.clone(), permissions),
+        ),
+        (
+            "Payment terms".to_string(),
+            carrier_sensitive_value(profile.payment_terms.clone(), permissions),
+        ),
+        (
+            "Quick pay".to_string(),
+            bool_label(profile.quick_pay_eligible),
+        ),
+        (
+            "Payment hold".to_string(),
+            optional_value(profile.payment_hold_state.clone()),
+        ),
+        (
+            "Verification".to_string(),
+            optional_value(profile.verification_state.clone()),
+        ),
+        ("Accounting".to_string(), workflow_links),
+        (
+            "Audit".to_string(),
+            optional_value(profile.audit_state.clone()),
+        ),
+    ]
+}
+
+fn carrier_remittance_banking_verification_rows(
+    verification: Option<&CarrierRemittanceBankingVerification>,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    let Some(verification) = verification else {
+        return vec![(
+            "Remittance Verification".to_string(),
+            "No remittance and banking verification".to_string(),
+        )];
+    };
+
+    let blockers = if verification.verification_blockers.is_empty() {
+        "No verification blockers".to_string()
+    } else {
+        verification
+            .verification_blockers
+            .iter()
+            .take(8)
+            .map(|blocker| carrier_label(blocker))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    vec![
+        (
+            "Remittance address".to_string(),
+            bool_label(verification.remittance_address_verified),
+        ),
+        (
+            "Bank account reference".to_string(),
+            bool_label(verification.bank_account_reference_verified),
+        ),
+        (
+            "Factoring assignment".to_string(),
+            bool_label(verification.factoring_assignment_verified),
+        ),
+        (
+            "Payment contact".to_string(),
+            bool_label(verification.payment_contact_verified),
+        ),
+        (
+            "Approval".to_string(),
+            optional_value(verification.approval_state.clone()),
+        ),
+        (
+            "Activation".to_string(),
+            optional_value(verification.activation_state.clone()),
+        ),
+        (
+            "Approved by".to_string(),
+            carrier_sensitive_value(verification.approved_by.clone(), permissions),
+        ),
+        (
+            "Approved at".to_string(),
+            optional_value(verification.approved_at.clone()),
+        ),
+        ("Blockers".to_string(), blockers),
+        (
+            "Evidence".to_string(),
+            carrier_sensitive_value(verification.verification_evidence.clone(), permissions),
+        ),
+        (
+            "Audit".to_string(),
+            optional_value(verification.audit_state.clone()),
+        ),
+    ]
+}
+
+fn carrier_fraud_risk_screening_rows(
+    screening: Option<&CarrierFraudRiskScreening>,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    let Some(screening) = screening else {
+        return vec![(
+            "Fraud Risk".to_string(),
+            "No fraud and risk screening".to_string(),
+        )];
+    };
+
+    let blockers = if screening.assignment_blockers.is_empty() {
+        "No assignment blockers".to_string()
+    } else {
+        screening
+            .assignment_blockers
+            .iter()
+            .take(8)
+            .map(|blocker| carrier_label(blocker))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    vec![
+        (
+            "Provider".to_string(),
+            carrier_risk_note_value(screening.fraud_screening_provider.clone(), permissions),
+        ),
+        (
+            "Status".to_string(),
+            optional_value(screening.screening_status.clone()),
+        ),
+        (
+            "Risk score".to_string(),
+            optional_value(screening.risk_score.clone()),
+        ),
+        (
+            "Risk reason".to_string(),
+            carrier_risk_note_value(screening.risk_reason.clone(), permissions),
+        ),
+        (
+            "Reviewed by".to_string(),
+            carrier_risk_note_value(screening.reviewed_by.clone(), permissions),
+        ),
+        (
+            "Reviewed at".to_string(),
+            optional_value(screening.reviewed_at.clone()),
+        ),
+        (
+            "Resolution".to_string(),
+            carrier_risk_note_value(screening.resolution.clone(), permissions),
+        ),
+        (
+            "Override".to_string(),
+            carrier_risk_note_value(screening.override_state.clone(), permissions),
+        ),
+        (
+            "Assignment".to_string(),
+            if carrier_fraud_risk_assignment_blocked(Some(screening)) {
+                "Blocked".to_string()
+            } else {
+                "Allowed".to_string()
+            },
+        ),
+        ("Blockers".to_string(), blockers),
+        (
+            "Audit".to_string(),
+            optional_value(screening.audit_state.clone()),
+        ),
+    ]
+}
+
+fn carrier_identity_verification_rows(
+    verification: Option<&CarrierIdentityVerification>,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    let Some(verification) = verification else {
+        return vec![(
+            "Identity Verification".to_string(),
+            "No identity verification".to_string(),
+        )];
+    };
+
+    let mismatches = if verification.identity_mismatches.is_empty() {
+        "No identity mismatches".to_string()
+    } else {
+        verification
+            .identity_mismatches
+            .iter()
+            .take(8)
+            .map(|mismatch| carrier_label(mismatch))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    vec![
+        (
+            "MC/DOT identity".to_string(),
+            bool_label(verification.mc_dot_identity_verified),
+        ),
+        (
+            "Authority identity".to_string(),
+            bool_label(verification.authority_identity_verified),
+        ),
+        (
+            "Contact identity".to_string(),
+            bool_label(verification.contact_identity_verified),
+        ),
+        (
+            "Remittance identity".to_string(),
+            bool_label(verification.remittance_identity_verified),
+        ),
+        (
+            "Document consistency".to_string(),
+            bool_label(verification.document_consistency_verified),
+        ),
+        (
+            "Verification".to_string(),
+            optional_value(verification.verification_state.clone()),
+        ),
+        (
+            "Onboarding".to_string(),
+            if carrier_identity_verification_onboarding_blocked(Some(verification)) {
+                "Blocked".to_string()
+            } else {
+                "Clear".to_string()
+            },
+        ),
+        (
+            "Override".to_string(),
+            optional_value(verification.override_approval_state.clone()),
+        ),
+        (
+            "Reviewed by".to_string(),
+            carrier_sensitive_value(verification.reviewed_by.clone(), permissions),
+        ),
+        (
+            "Reviewed at".to_string(),
+            optional_value(verification.reviewed_at.clone()),
+        ),
+        ("Mismatches".to_string(), mismatches),
+        (
+            "Audit".to_string(),
+            optional_value(verification.audit_state.clone()),
+        ),
+    ]
 }
 
 fn carrier_field_change_history_rows(
@@ -8479,14 +15891,25 @@ mod tests {
             "title: \"Performance\"",
             "title: \"Rates\"",
             "title: \"Onboarding\"",
+            "title: \"Checklist Template\"",
             "title: \"Loads\"",
             "title: \"Communications\"",
+            "title: \"Communication Templates\"",
+            "title: \"Notification Rules\"",
+            "title: \"API Subscriptions\"",
+            "title: \"Webhook Deliveries\"",
             "title: \"Activity\"",
             "title: \"Legal Hold\"",
             "title: \"Sandbox\"",
             "title: \"Customer Restrictions\"",
             "title: \"Blocked Customers\"",
             "title: \"Preferred Customers\"",
+            "title: \"Commodity Restrictions\"",
+            "title: \"Hazmat\"",
+            "title: \"Payment Profile\"",
+            "title: \"Remittance Verification\"",
+            "title: \"Fraud Risk\"",
+            "title: \"Identity Verification\"",
             "title: \"Change History\"",
             "title: \"Audit\"",
             "/api/carriers/{id}",
@@ -8532,14 +15955,25 @@ mod tests {
                 "Performance",
                 "Rates",
                 "Onboarding",
+                "Checklist Template",
                 "Loads",
                 "Communications",
+                "Communication Templates",
+                "Notification Rules",
+                "API Subscriptions",
+                "Webhook Deliveries",
                 "Activity",
                 "Legal Hold",
                 "Sandbox",
                 "Customer Restrictions",
                 "Blocked Customers",
                 "Preferred Customers",
+                "Commodity Restrictions",
+                "Hazmat",
+                "Payment Profile",
+                "Remittance Verification",
+                "Fraud Risk",
+                "Identity Verification",
                 "Change History",
                 "Audit",
             ]
@@ -9218,6 +16652,4115 @@ mod tests {
                 "No preferred customers".to_string()
             )
         );
+    }
+
+    #[test]
+    fn carrier_commodity_restrictions_contract_stores_blocks_warns_links_and_audits() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_commodity_restriction_policies();
+
+        for required in [
+            "carrier_commodity_restriction_store",
+            "carrier_commodity_restriction_assignment_decision",
+            "carrier_commodity_restriction_customer_link",
+            "carrier_commodity_restriction_load_requirement_link",
+            "carrier_commodity_restriction_audit",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing carrier commodity restriction policy control {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierCommodityRestrictionPolicy",
+            "CarrierCommodityRestriction",
+            "carrier_commodity_restriction_policies",
+            "carrier_commodity_restriction_decision",
+            "carrier_commodity_restriction_rows",
+            "commodity_name",
+            "restriction_type",
+            "handling_notes",
+            "required_approvals",
+            "customer_requirement_link",
+            "load_requirement_link",
+            "assignment_decision",
+            "stable_error",
+            "audit_operation",
+            "carrier_commodity_restriction_blocked",
+            "carrier_commodity_restriction_warning_required",
+            "carrier_commodity_restriction_approval_required",
+            "carrier_commodity_restriction_audit_failed",
+            "carrier_commodity_restriction_update",
+            "docs/carriers-commodity-restrictions.md",
+            "scripts/carriers-commodity-restrictions-check.ps1",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/:id/lanes",
+            "POST /api/carriers/:id/lanes",
+            "PATCH /api/carriers/:id/lanes/:lane_id",
+            "GET /api/carriers/:id/load-history",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.stored_fields.contains("commodity_name"));
+            assert!(policy.assignment_decision.contains("assignment"));
+            assert!(
+                policy.requirement_linkage.contains("customer")
+                    || policy.requirement_linkage.contains("load")
+            );
+            assert!(policy
+                .stable_error
+                .starts_with("carrier_commodity_restriction_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_commodity_restriction_"));
+        }
+
+        let restrictions = vec![CarrierCommodityRestriction {
+            commodity_name: "Lithium batteries".to_string(),
+            restriction_type: "restricted".to_string(),
+            handling_notes: Some("Requires approved packaging and hazmat review".to_string()),
+            required_approvals: vec!["safety_manager".to_string(), "customer_ops".to_string()],
+            customer_requirement_link: Some("customer-restricted-commodities".to_string()),
+            load_requirement_link: Some("load-hazmat-requirements".to_string()),
+            assignment_decision: "approval_required".to_string(),
+            audit_state: Some("carrier_commodity_restriction_update".to_string()),
+        }];
+
+        assert_eq!(
+            carrier_commodity_restriction_decision(&restrictions, "lithium batteries"),
+            Some("approval_required".to_string())
+        );
+        assert_eq!(
+            carrier_commodity_restriction_decision(&restrictions, "paper goods"),
+            None
+        );
+
+        let rows = carrier_commodity_restriction_rows(&restrictions);
+        assert!(rows.iter().any(|(key, value)| key == "Lithium batteries"
+            && value.contains("Restricted")
+            && value.contains("Approval Required")
+            && value.contains("Requires approved packaging")
+            && value.contains("Safety Manager")
+            && value.contains("customer-restricted-commodities")
+            && value.contains("load-hazmat-requirements")
+            && value.contains("carrier_commodity_restriction_update")));
+        assert_eq!(
+            carrier_commodity_restriction_rows(&[])[0],
+            (
+                "Commodity Restrictions".to_string(),
+                "No commodity restrictions".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn carrier_hazmat_profile_contract_tracks_blocks_surfaces_and_audits() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_hazmat_profile_policies();
+
+        for required in [
+            "carrier_hazmat_profile_store",
+            "carrier_hazmat_assignment_readiness",
+            "carrier_hazmat_directory_readiness",
+            "carrier_hazmat_inspector_readiness",
+            "carrier_hazmat_profile_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierHazmatProfilePolicy",
+            "CarrierHazmatProfile",
+            "carrier_hazmat_profile_policies",
+            "carrier_hazmat_assignment_blocked",
+            "carrier_hazmat_profile_rows",
+            "hazmat_capable",
+            "certification_document_id",
+            "certification_expires_at",
+            "insurance_requirement",
+            "driver_restrictions",
+            "permitted_classes",
+            "readiness_state",
+            "assignment_blockers",
+            "stable_error",
+            "audit_operation",
+            "carrier_hazmat_profile_incomplete",
+            "carrier_hazmat_certification_expired",
+            "carrier_hazmat_assignment_blocked",
+            "carrier_hazmat_profile_audit_failed",
+            "carrier_hazmat_profile_update",
+            "docs/carriers-hazmat-profile.md",
+            "scripts/carriers-hazmat-profile-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/:id/compliance",
+            "PUT /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/documents",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.tracked_fields.contains("hazmat_capable"));
+            assert!(policy.assignment_rule.contains("assignment"));
+            assert!(policy.readiness_surface.contains("readiness"));
+            assert!(policy.stable_error.starts_with("carrier_hazmat_"));
+            assert!(policy.audit_operation.starts_with("carrier_hazmat_"));
+        }
+
+        let ready = CarrierHazmatProfile {
+            hazmat_capable: true,
+            certification_document_id: Some("doc-hazmat-1".to_string()),
+            certification_expires_at: Some("2027-06-08T12:00:00Z".to_string()),
+            insurance_requirement: Some("Hazmat endorsement on file".to_string()),
+            driver_restrictions: Some("Hazmat endorsed drivers only".to_string()),
+            permitted_classes: vec!["class_3".to_string(), "class_8".to_string()],
+            readiness_state: "ready".to_string(),
+            assignment_blockers: Vec::new(),
+            audit_state: Some("carrier_hazmat_profile_update".to_string()),
+        };
+        let blocked = CarrierHazmatProfile {
+            hazmat_capable: true,
+            readiness_state: "expired".to_string(),
+            assignment_blockers: vec!["certification_expired".to_string()],
+            ..Default::default()
+        };
+
+        assert!(!carrier_hazmat_assignment_blocked(Some(&ready)));
+        assert!(carrier_hazmat_assignment_blocked(Some(&blocked)));
+        assert!(carrier_hazmat_assignment_blocked(None));
+
+        let rows = carrier_hazmat_profile_rows(Some(&ready));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Readiness" && value == "Ready"));
+        assert!(rows.iter().any(|(key, value)| key == "Permitted classes"
+            && value.contains("Class 3")
+            && value.contains("Class 8")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Audit" && value == "carrier_hazmat_profile_update"));
+        assert_eq!(
+            carrier_hazmat_profile_rows(None)[0],
+            ("Hazmat".to_string(), "No hazmat profile".to_string())
+        );
+    }
+
+    #[test]
+    fn carrier_factoring_payment_profile_contract_tracks_gates_links_and_audits() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_payment_profile_policies();
+
+        for required in [
+            "carrier_payment_profile_store",
+            "carrier_payment_profile_permission_gate",
+            "carrier_payment_profile_accounting_link",
+            "carrier_payment_profile_payment_hold",
+            "carrier_payment_profile_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierPaymentProfilePolicy",
+            "CarrierPaymentProfile",
+            "carrier_payment_profile_policies",
+            "carrier_payment_profile_rows",
+            "factoring_company",
+            "remittance_profile",
+            "payment_method",
+            "payment_terms",
+            "quick_pay_eligible",
+            "payment_hold_state",
+            "verification_state",
+            "accounting_workflow_links",
+            "stable_error",
+            "audit_operation",
+            "carrier_payment_profile_permission_denied",
+            "carrier_payment_profile_update_failed",
+            "carrier_payment_profile_accounting_link_missing",
+            "carrier_payment_profile_audit_failed",
+            "carrier_payment_profile_update",
+            "docs/carriers-factoring-payment-profile.md",
+            "scripts/carriers-factoring-payment-profile-check.ps1",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "GET /api/carriers/:id/rates",
+            "PUT /api/carriers/:id/rates",
+            "GET /api/carriers/:id/packet",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.tracked_fields.contains("payment"));
+            assert!(policy.permission_gate.contains("permission"));
+            assert!(
+                policy.accounting_linkage.contains("accounting")
+                    || policy.accounting_linkage.contains("payment")
+            );
+            assert!(policy.stable_error.starts_with("carrier_payment_profile_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_payment_profile_"));
+        }
+
+        let profile = CarrierPaymentProfile {
+            factoring_company: Some("Saber Factor".to_string()),
+            remittance_profile: Some("ACH ending 4242".to_string()),
+            payment_method: Some("ach".to_string()),
+            payment_terms: Some("net_30".to_string()),
+            quick_pay_eligible: true,
+            payment_hold_state: Some("clear".to_string()),
+            verification_state: Some("verified".to_string()),
+            accounting_workflow_links: vec![
+                "carrier_payments".to_string(),
+                "factoring".to_string(),
+                "settlements".to_string(),
+            ],
+            audit_state: Some("carrier_payment_profile_update".to_string()),
+        };
+
+        let redacted_rows = carrier_payment_profile_rows(Some(&profile), &[]);
+        assert!(redacted_rows
+            .iter()
+            .any(|(key, value)| key == "Factoring company" && value == "Restricted"));
+
+        let allowed_rows =
+            carrier_payment_profile_rows(Some(&profile), &["carriers.sensitive".to_string()]);
+        assert!(allowed_rows
+            .iter()
+            .any(|(key, value)| key == "Factoring company" && value == "Saber Factor"));
+        assert!(allowed_rows.iter().any(|(key, value)| key == "Accounting"
+            && value.contains("Carrier Payments")
+            && value.contains("Factoring")
+            && value.contains("Settlements")));
+        assert!(allowed_rows
+            .iter()
+            .any(|(key, value)| key == "Audit" && value == "carrier_payment_profile_update"));
+        assert_eq!(
+            carrier_payment_profile_rows(None, &[])[0],
+            (
+                "Payment Profile".to_string(),
+                "No payment profile".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn carrier_remittance_banking_verification_contract_verifies_gates_blocks_and_audits() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_remittance_banking_verification_policies();
+
+        for required in [
+            "carrier_remittance_banking_verification_store",
+            "carrier_remittance_banking_verification_approval_gate",
+            "carrier_remittance_banking_verification_blockers",
+            "carrier_remittance_banking_verification_permission_gate",
+            "carrier_remittance_banking_verification_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierRemittanceBankingVerificationPolicy",
+            "CarrierRemittanceBankingVerification",
+            "carrier_remittance_banking_verification_policies",
+            "carrier_remittance_banking_verification_rows",
+            "carrier_remittance_banking_activation_allowed",
+            "remittance_address_verified",
+            "bank_account_reference_verified",
+            "factoring_assignment_verified",
+            "payment_contact_verified",
+            "approval_state",
+            "activation_state",
+            "approved_by",
+            "approved_at",
+            "verification_blockers",
+            "verification_evidence",
+            "stable_error",
+            "audit_operation",
+            "carrier_remittance_banking_verification_update_failed",
+            "carrier_remittance_banking_verification_approval_required",
+            "carrier_remittance_banking_verification_blocked",
+            "carrier_remittance_banking_verification_permission_denied",
+            "carrier_remittance_banking_verification_audit_failed",
+            "carrier_remittance_banking_verification_update",
+            "docs/carriers-remittance-banking-verification.md",
+            "scripts/carriers-remittance-banking-verification-check.ps1",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "GET /api/carriers/:id/approval",
+            "POST /api/carriers/:id/approval",
+            "GET /api/carriers/:id/onboarding",
+            "POST /api/carriers/:id/onboarding/actions",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/packet",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.verification_fields.contains("verification"));
+            assert!(policy.approval_gate.contains("approval"));
+            assert!(policy.blocker_surface.contains("blocker"));
+            assert!(policy
+                .stable_error
+                .starts_with("carrier_remittance_banking_verification_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_remittance_banking_verification_"));
+        }
+
+        let approved = CarrierRemittanceBankingVerification {
+            remittance_address_verified: true,
+            bank_account_reference_verified: true,
+            factoring_assignment_verified: true,
+            payment_contact_verified: true,
+            approval_state: Some("approved".to_string()),
+            activation_state: Some("active".to_string()),
+            approved_by: Some("accounting-lead".to_string()),
+            approved_at: Some("2026-06-09T10:00:00Z".to_string()),
+            verification_blockers: Vec::new(),
+            verification_evidence: Some(
+                "ACH reference and remittance contact verified".to_string(),
+            ),
+            audit_state: Some("carrier_remittance_banking_verification_update".to_string()),
+        };
+        let blocked = CarrierRemittanceBankingVerification {
+            remittance_address_verified: true,
+            bank_account_reference_verified: false,
+            factoring_assignment_verified: true,
+            payment_contact_verified: true,
+            approval_state: Some("pending".to_string()),
+            activation_state: Some("blocked".to_string()),
+            verification_blockers: vec!["bank_account_reference_missing".to_string()],
+            ..Default::default()
+        };
+
+        assert!(carrier_remittance_banking_activation_allowed(Some(
+            &approved
+        )));
+        assert!(!carrier_remittance_banking_activation_allowed(Some(
+            &blocked
+        )));
+        assert!(!carrier_remittance_banking_activation_allowed(None));
+
+        let redacted_rows = carrier_remittance_banking_verification_rows(Some(&approved), &[]);
+        assert!(redacted_rows
+            .iter()
+            .any(|(key, value)| key == "Evidence" && value == "Restricted"));
+        assert!(redacted_rows
+            .iter()
+            .any(|(key, value)| key == "Approved by" && value == "Restricted"));
+
+        let allowed_rows = carrier_remittance_banking_verification_rows(
+            Some(&approved),
+            &["carriers.sensitive".to_string()],
+        );
+        assert!(allowed_rows.iter().any(|(key, value)| key == "Evidence"
+            && value == "ACH reference and remittance contact verified"));
+        assert!(allowed_rows
+            .iter()
+            .any(|(key, value)| key == "Blockers" && value == "No verification blockers"));
+        assert!(allowed_rows.iter().any(|(key, value)| key == "Audit"
+            && value == "carrier_remittance_banking_verification_update"));
+
+        let blocked_rows = carrier_remittance_banking_verification_rows(Some(&blocked), &[]);
+        assert!(blocked_rows
+            .iter()
+            .any(|(key, value)| key == "Blockers"
+                && value.contains("Bank Account Reference Missing")));
+        assert_eq!(
+            carrier_remittance_banking_verification_rows(None, &[])[0],
+            (
+                "Remittance Verification".to_string(),
+                "No remittance and banking verification".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn carrier_fraud_risk_screening_contract_tracks_blocks_gates_and_audits() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_fraud_risk_screening_policies();
+
+        for required in [
+            "carrier_fraud_risk_screening_store",
+            "carrier_fraud_risk_screening_assignment_block",
+            "carrier_fraud_risk_screening_permission_gate",
+            "carrier_fraud_risk_screening_override",
+            "carrier_fraud_risk_screening_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierFraudRiskScreeningPolicy",
+            "CarrierFraudRiskScreening",
+            "carrier_fraud_risk_screening_policies",
+            "carrier_fraud_risk_screening_rows",
+            "carrier_fraud_risk_assignment_blocked",
+            "fraud_screening_provider",
+            "screening_status",
+            "risk_score",
+            "risk_reason",
+            "reviewed_by",
+            "reviewed_at",
+            "resolution",
+            "override_state",
+            "assignment_blockers",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "carrier_fraud_risk_screening_update_failed",
+            "carrier_fraud_risk_screening_assignment_blocked",
+            "carrier_fraud_risk_screening_permission_denied",
+            "carrier_fraud_risk_screening_override_required",
+            "carrier_fraud_risk_screening_audit_failed",
+            "carrier_fraud_risk_screening_update",
+            "docs/carriers-fraud-risk-screening.md",
+            "scripts/carriers-fraud-risk-screening-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "GET /api/carriers/:id/approval",
+            "POST /api/carriers/:id/approval",
+            "GET /api/carriers/:id/block",
+            "POST /api/carriers/:id/block",
+            "POST /api/carriers/:id/block/restore",
+            "GET /api/carriers/:id/claims-incidents",
+            "PUT /api/carriers/:id/claims-incidents",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.tracked_fields.contains("risk"));
+            assert!(policy.assignment_rule.contains("assignment"));
+            assert!(policy.permission_gate.contains("risk"));
+            assert!(policy
+                .stable_error
+                .starts_with("carrier_fraud_risk_screening_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_fraud_risk_screening_"));
+        }
+
+        let blocked = CarrierFraudRiskScreening {
+            fraud_screening_provider: Some("Saber Risk".to_string()),
+            screening_status: Some("fraud_blocked".to_string()),
+            risk_score: Some("critical".to_string()),
+            risk_reason: Some("Double-broker pattern and identity mismatch".to_string()),
+            reviewed_by: Some("risk-lead".to_string()),
+            reviewed_at: Some("2026-06-09T11:00:00Z".to_string()),
+            resolution: Some("block carrier assignment".to_string()),
+            override_state: Some("not_requested".to_string()),
+            assignment_blockers: vec!["fraud_screening_blocked".to_string()],
+            audit_state: Some("carrier_fraud_risk_screening_update".to_string()),
+        };
+        let override_clear = CarrierFraudRiskScreening {
+            screening_status: Some("fraud_review".to_string()),
+            risk_score: Some("high".to_string()),
+            override_state: Some("approved".to_string()),
+            audit_state: Some("carrier_fraud_risk_screening_override_decision".to_string()),
+            ..Default::default()
+        };
+
+        assert!(carrier_fraud_risk_assignment_blocked(Some(&blocked)));
+        assert!(!carrier_fraud_risk_assignment_blocked(Some(
+            &override_clear
+        )));
+        assert!(!carrier_fraud_risk_assignment_blocked(None));
+
+        let redacted_rows = carrier_fraud_risk_screening_rows(Some(&blocked), &[]);
+        assert!(redacted_rows
+            .iter()
+            .any(|(key, value)| key == "Risk reason" && value == "Restricted"));
+        assert!(redacted_rows
+            .iter()
+            .any(|(key, value)| key == "Provider" && value == "Restricted"));
+        assert!(redacted_rows
+            .iter()
+            .any(|(key, value)| key == "Assignment" && value == "Blocked"));
+
+        let allowed_rows =
+            carrier_fraud_risk_screening_rows(Some(&blocked), &["carriers.risk".to_string()]);
+        assert!(allowed_rows.iter().any(|(key, value)| key == "Risk reason"
+            && value == "Double-broker pattern and identity mismatch"));
+        assert!(allowed_rows
+            .iter()
+            .any(|(key, value)| key == "Blockers" && value.contains("Fraud Screening Blocked")));
+        assert!(allowed_rows
+            .iter()
+            .any(|(key, value)| key == "Audit" && value == "carrier_fraud_risk_screening_update"));
+        assert_eq!(
+            carrier_fraud_risk_screening_rows(None, &[])[0],
+            (
+                "Fraud Risk".to_string(),
+                "No fraud and risk screening".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn carrier_identity_verification_contract_verifies_blocks_overrides_and_audits() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_identity_verification_policies();
+
+        for required in [
+            "carrier_identity_verification_store",
+            "carrier_identity_verification_onboarding_blockers",
+            "carrier_identity_verification_override_approval",
+            "carrier_identity_verification_permission_gate",
+            "carrier_identity_verification_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierIdentityVerificationPolicy",
+            "CarrierIdentityVerification",
+            "carrier_identity_verification_policies",
+            "carrier_identity_verification_rows",
+            "carrier_identity_verification_onboarding_blocked",
+            "mc_dot_identity_verified",
+            "authority_identity_verified",
+            "contact_identity_verified",
+            "remittance_identity_verified",
+            "document_consistency_verified",
+            "identity_mismatches",
+            "override_approval_state",
+            "verification_state",
+            "reviewed_by",
+            "reviewed_at",
+            "stable_error",
+            "audit_operation",
+            "carrier_identity_verification_update_failed",
+            "carrier_identity_verification_onboarding_blocked",
+            "carrier_identity_verification_override_approval_required",
+            "carrier_identity_verification_permission_denied",
+            "carrier_identity_verification_audit_failed",
+            "carrier_identity_verification_update",
+            "docs/carriers-identity-verification.md",
+            "scripts/carriers-identity-verification-check.ps1",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "GET /api/carriers/:id/authority",
+            "PUT /api/carriers/:id/authority",
+            "GET /api/carriers/:id/contacts",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/packet",
+            "GET /api/carriers/:id/onboarding",
+            "POST /api/carriers/:id/onboarding/actions",
+            "GET /api/carriers/:id/approval",
+            "POST /api/carriers/:id/approval",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.verification_fields.contains("identity"));
+            assert!(policy.onboarding_rule.contains("onboarding"));
+            assert!(policy.override_rule.contains("override"));
+            assert!(policy
+                .stable_error
+                .starts_with("carrier_identity_verification_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_identity_verification_"));
+        }
+
+        let verified = CarrierIdentityVerification {
+            mc_dot_identity_verified: true,
+            authority_identity_verified: true,
+            contact_identity_verified: true,
+            remittance_identity_verified: true,
+            document_consistency_verified: true,
+            verification_state: Some("verified".to_string()),
+            override_approval_state: Some("not_required".to_string()),
+            reviewed_by: Some("compliance-lead".to_string()),
+            reviewed_at: Some("2026-06-09T12:00:00Z".to_string()),
+            identity_mismatches: Vec::new(),
+            audit_state: Some("carrier_identity_verification_update".to_string()),
+        };
+        let blocked = CarrierIdentityVerification {
+            mc_dot_identity_verified: true,
+            authority_identity_verified: false,
+            contact_identity_verified: true,
+            remittance_identity_verified: false,
+            document_consistency_verified: true,
+            verification_state: Some("mismatch".to_string()),
+            override_approval_state: Some("pending".to_string()),
+            identity_mismatches: vec![
+                "authority_identity_mismatch".to_string(),
+                "remittance_identity_mismatch".to_string(),
+            ],
+            ..Default::default()
+        };
+        let override_clear = CarrierIdentityVerification {
+            verification_state: Some("override_approved".to_string()),
+            override_approval_state: Some("approved".to_string()),
+            audit_state: Some("carrier_identity_verification_override_approved".to_string()),
+            identity_mismatches: vec!["contact_identity_mismatch".to_string()],
+            ..Default::default()
+        };
+
+        assert!(!carrier_identity_verification_onboarding_blocked(Some(
+            &verified
+        )));
+        assert!(carrier_identity_verification_onboarding_blocked(Some(
+            &blocked
+        )));
+        assert!(!carrier_identity_verification_onboarding_blocked(Some(
+            &override_clear
+        )));
+        assert!(carrier_identity_verification_onboarding_blocked(None));
+
+        let redacted_rows = carrier_identity_verification_rows(Some(&verified), &[]);
+        assert!(redacted_rows
+            .iter()
+            .any(|(key, value)| key == "Reviewed by" && value == "Restricted"));
+
+        let allowed_rows = carrier_identity_verification_rows(
+            Some(&verified),
+            &["carriers.sensitive".to_string()],
+        );
+        assert!(allowed_rows
+            .iter()
+            .any(|(key, value)| key == "Reviewed by" && value == "compliance-lead"));
+        assert!(allowed_rows
+            .iter()
+            .any(|(key, value)| key == "Mismatches" && value == "No identity mismatches"));
+
+        let blocked_rows = carrier_identity_verification_rows(Some(&blocked), &[]);
+        assert!(blocked_rows
+            .iter()
+            .any(|(key, value)| key == "Onboarding" && value == "Blocked"));
+        assert!(blocked_rows.iter().any(|(key, value)| key == "Mismatches"
+            && value.contains("Authority Identity Mismatch")
+            && value.contains("Remittance Identity Mismatch")));
+        assert_eq!(
+            carrier_identity_verification_rows(None, &[])[0],
+            (
+                "Identity Verification".to_string(),
+                "No identity verification".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn carrier_onboarding_checklist_templates_contract_assigns_applies_tracks_and_audits() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_onboarding_checklist_template_policies();
+
+        for required in [
+            "carrier_onboarding_checklist_template_store",
+            "carrier_onboarding_checklist_template_assignment",
+            "carrier_onboarding_checklist_template_task_application",
+            "carrier_onboarding_checklist_template_completion_owner",
+            "carrier_onboarding_checklist_template_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierOnboardingChecklistTemplatePolicy",
+            "CarrierOnboardingChecklistTemplate",
+            "carrier_onboarding_checklist_template_policies",
+            "carrier_onboarding_checklist_template_rows",
+            "carrier_onboarding_checklist_template_applies",
+            "template_key",
+            "carrier_type",
+            "equipment_type",
+            "compliance_profile",
+            "risk_level",
+            "template_tasks",
+            "completion_owner",
+            "completion_state",
+            "applied_at",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "carrier_onboarding_checklist_template_update_failed",
+            "carrier_onboarding_checklist_template_assignment_missing",
+            "carrier_onboarding_checklist_template_task_application_failed",
+            "carrier_onboarding_checklist_template_completion_owner_required",
+            "carrier_onboarding_checklist_template_audit_failed",
+            "carrier_onboarding_checklist_template_update",
+            "docs/carriers-onboarding-checklist-templates.md",
+            "scripts/carriers-onboarding-checklist-templates-check.ps1",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/:id/onboarding",
+            "POST /api/carriers/:id/onboarding/actions",
+            "GET /api/carriers/:id/tasks",
+            "POST /api/carriers/:id/tasks",
+            "GET /api/carriers/:id/packet",
+            "PUT /api/carriers/:id/packet",
+            "GET /api/carriers/:id/approval",
+            "POST /api/carriers/:id/approval",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.template_fields.contains("template"));
+            assert!(policy.assignment_rule.contains("template"));
+            assert!(policy.task_application.contains("task"));
+            assert!(policy
+                .stable_error
+                .starts_with("carrier_onboarding_checklist_template_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_onboarding_checklist_template_"));
+        }
+
+        let template = CarrierOnboardingChecklistTemplate {
+            template_key: "dry_van_high_risk".to_string(),
+            carrier_type: Some("contract".to_string()),
+            equipment_type: Some("dry_van".to_string()),
+            compliance_profile: Some("full_packet".to_string()),
+            risk_level: Some("high".to_string()),
+            template_tasks: vec![
+                "verify_authority".to_string(),
+                "collect_w9".to_string(),
+                "approve_packet".to_string(),
+            ],
+            completion_owner: Some("onboarding-owner".to_string()),
+            completion_state: Some("in_progress".to_string()),
+            applied_at: Some("2026-06-09T13:00:00Z".to_string()),
+            audit_state: Some("carrier_onboarding_checklist_template_update".to_string()),
+        };
+        let wildcard_template = CarrierOnboardingChecklistTemplate {
+            template_key: "default".to_string(),
+            template_tasks: vec!["profile".to_string()],
+            ..Default::default()
+        };
+
+        assert!(carrier_onboarding_checklist_template_applies(
+            &template,
+            "contract",
+            "dry_van",
+            "full_packet",
+            "high"
+        ));
+        assert!(!carrier_onboarding_checklist_template_applies(
+            &template,
+            "contract",
+            "reefer",
+            "full_packet",
+            "high"
+        ));
+        assert!(carrier_onboarding_checklist_template_applies(
+            &wildcard_template,
+            "brokered",
+            "flatbed",
+            "standard",
+            "low"
+        ));
+
+        let rows = carrier_onboarding_checklist_template_rows(Some(&template));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Template" && value == "Dry Van High Risk"));
+        assert!(rows.iter().any(|(key, value)| key == "Template tasks"
+            && value.contains("Verify Authority")
+            && value.contains("Collect W9")
+            && value.contains("Approve Packet")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Completion owner" && value == "onboarding-owner"));
+        assert!(rows.iter().any(|(key, value)| key == "Audit"
+            && value == "carrier_onboarding_checklist_template_update"));
+        assert_eq!(
+            carrier_onboarding_checklist_template_rows(None)[0],
+            (
+                "Checklist Template".to_string(),
+                "No onboarding checklist template".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn carrier_communication_templates_contract_stores_approves_redacts_and_audits() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_communication_template_policies();
+
+        for required in [
+            "carrier_communication_template_store",
+            "carrier_communication_template_activation_approval",
+            "carrier_communication_template_restricted_merge_fields",
+            "carrier_communication_template_workflow_surface",
+            "carrier_communication_template_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierCommunicationTemplatePolicy",
+            "CarrierCommunicationTemplate",
+            "carrier_communication_template_policies",
+            "carrier_communication_template_rows",
+            "carrier_communication_template_activation_allowed",
+            "template_key",
+            "template_type",
+            "channel",
+            "subject_template",
+            "body_template",
+            "merge_fields",
+            "restricted_merge_fields",
+            "approval_state",
+            "active",
+            "approved_by",
+            "approved_at",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "carrier_communication_template_update_failed",
+            "carrier_communication_template_activation_approval_required",
+            "carrier_communication_template_restricted_merge_field_forbidden",
+            "carrier_communication_template_workflow_surface_missing",
+            "carrier_communication_template_audit_failed",
+            "carrier_communication_template_update",
+            "docs/carriers-communication-templates.md",
+            "scripts/carriers-communication-templates-check.ps1",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/:id/onboarding",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/load-history",
+            "GET /api/carriers/:id/communication-history",
+            "GET /api/carriers/:id/tasks",
+            "POST /api/carriers/:id/tasks",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.template_fields.contains("template"));
+            assert!(policy.activation_rule.contains("approval"));
+            assert!(policy.redaction_rule.contains("restricted"));
+            assert!(policy
+                .stable_error
+                .starts_with("carrier_communication_template_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_communication_template_"));
+        }
+
+        let approved = CarrierCommunicationTemplate {
+            template_key: "insurance_request".to_string(),
+            template_type: "insurance_request".to_string(),
+            channel: Some("email".to_string()),
+            subject_template: Some("Insurance update needed".to_string()),
+            body_template: Some("Please send {{insurance_expiration}}".to_string()),
+            merge_fields: vec![
+                "carrier_name".to_string(),
+                "insurance_expiration".to_string(),
+            ],
+            restricted_merge_fields: vec!["banking_profile".to_string(), "risk_notes".to_string()],
+            approval_state: Some("approved".to_string()),
+            active: true,
+            approved_by: Some("compliance-lead".to_string()),
+            approved_at: Some("2026-06-09T14:00:00Z".to_string()),
+            audit_state: Some("carrier_communication_template_update".to_string()),
+        };
+        let blocked = CarrierCommunicationTemplate {
+            template_key: "rate_request".to_string(),
+            template_type: "rate_request".to_string(),
+            active: true,
+            approval_state: Some("pending".to_string()),
+            ..Default::default()
+        };
+
+        assert!(carrier_communication_template_activation_allowed(&approved));
+        assert!(!carrier_communication_template_activation_allowed(&blocked));
+
+        let redacted_rows = carrier_communication_template_rows(&[approved.clone()], &[]);
+        assert!(redacted_rows
+            .iter()
+            .any(|(key, value)| key == "Insurance Request"
+                && value.contains("Restricted fields Restricted")));
+        assert!(redacted_rows
+            .iter()
+            .any(|(_, value)| value.contains("Approved by Restricted")));
+
+        let allowed_rows = carrier_communication_template_rows(
+            &[approved.clone()],
+            &["carriers.sensitive".to_string()],
+        );
+        assert!(allowed_rows
+            .iter()
+            .any(|(key, value)| key == "Insurance Request"
+                && value.contains("Insurance Request")
+                && value.contains("Active approved")
+                && value.contains("Merge fields Carrier Name, Insurance Expiration")
+                && value.contains("Restricted fields Banking Profile, Risk Notes")
+                && value.contains("carrier_communication_template_update")));
+
+        let blocked_rows = carrier_communication_template_rows(&[blocked], &[]);
+        assert!(blocked_rows.iter().any(|(key, value)| key == "Rate Request"
+            && value.contains("Activation blocked")
+            && value.contains("Approval pending")));
+        assert_eq!(
+            carrier_communication_template_rows(&[], &[])[0],
+            (
+                "Communication Templates".to_string(),
+                "No carrier communication templates".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn carrier_notification_rules_contract_routes_suppresses_and_audits() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_notification_rule_policies();
+
+        for required in [
+            "carrier_notification_rule_store",
+            "carrier_notification_rule_recipient_routing",
+            "carrier_notification_rule_duplicate_suppression",
+            "carrier_notification_rule_event_coverage",
+            "carrier_notification_rule_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierNotificationRulePolicy",
+            "CarrierNotificationRule",
+            "carrier_notification_rule_policies",
+            "carrier_notification_rule_rows",
+            "carrier_notification_rule_suppresses_duplicate",
+            "rule_key",
+            "event_type",
+            "recipient_role",
+            "routing_target",
+            "active",
+            "suppression_key",
+            "last_notification_state",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "carrier_notification_rule_update_failed",
+            "carrier_notification_rule_recipient_missing",
+            "carrier_notification_rule_duplicate_suppressed",
+            "carrier_notification_rule_event_unsupported",
+            "carrier_notification_rule_audit_failed",
+            "carrier_notification_rule_update",
+            "docs/carriers-notification-rules.md",
+            "scripts/carriers-notification-rules-check.ps1",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/onboarding",
+            "GET /api/carriers/:id/performance",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/claims-incidents",
+            "GET /api/carriers/:id/tasks",
+            "POST /api/carriers/:id/tasks",
+            "GET /api/carriers/:id/communication-history",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.rule_fields.contains("rule"));
+            assert!(policy.routing_rule.contains("route"));
+            assert!(policy.suppression_rule.contains("suppress"));
+            assert!(policy
+                .stable_error
+                .starts_with("carrier_notification_rule_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_notification_rule_"));
+        }
+
+        let existing = CarrierNotificationRule {
+            rule_key: "insurance_expiring_owner".to_string(),
+            event_type: "insurance_expiring".to_string(),
+            recipient_role: "owner".to_string(),
+            routing_target: Some("carrier-owner".to_string()),
+            active: true,
+            suppression_key: Some("carrier-1:insurance_expiring".to_string()),
+            last_notification_state: Some("active".to_string()),
+            audit_state: Some("carrier_notification_rule_update".to_string()),
+        };
+        let duplicate = CarrierNotificationRule {
+            rule_key: "insurance_expiring_owner_duplicate".to_string(),
+            event_type: "insurance_expiring".to_string(),
+            recipient_role: "owner".to_string(),
+            routing_target: Some("carrier-owner".to_string()),
+            active: true,
+            suppression_key: Some("carrier-1:insurance_expiring".to_string()),
+            last_notification_state: Some("pending".to_string()),
+            ..Default::default()
+        };
+        let dispatcher_rule = CarrierNotificationRule {
+            rule_key: "assignment_failure_dispatcher".to_string(),
+            event_type: "assignment_eligibility_failure".to_string(),
+            recipient_role: "dispatcher".to_string(),
+            routing_target: Some("dispatch-queue".to_string()),
+            active: true,
+            suppression_key: Some("carrier-1:assignment_eligibility_failure".to_string()),
+            last_notification_state: Some("queued".to_string()),
+            audit_state: Some("carrier_notification_rule_event_matched".to_string()),
+        };
+
+        assert!(carrier_notification_rule_suppresses_duplicate(
+            &[existing.clone()],
+            &duplicate
+        ));
+        assert!(!carrier_notification_rule_suppresses_duplicate(
+            &[existing.clone()],
+            &dispatcher_rule
+        ));
+
+        let rows = carrier_notification_rule_rows(&[existing, dispatcher_rule]);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Insurance Expiring Owner"
+                && value.contains("Insurance Expiring")
+                && value.contains("Recipient Owner")
+                && value.contains("Suppression carrier-1:insurance_expiring")
+                && value.contains("carrier_notification_rule_update")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Assignment Failure Dispatcher"
+                && value.contains("Assignment Eligibility Failure")
+                && value.contains("Recipient Dispatcher")
+                && value.contains("Route dispatch-queue")));
+        assert_eq!(
+            carrier_notification_rule_rows(&[])[0],
+            (
+                "Notification Rules".to_string(),
+                "No carrier notification rules".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn carrier_api_subscriptions_contract_stores_redacts_and_audits() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_api_subscription_policies();
+
+        for required in [
+            "carrier_api_subscription_store",
+            "carrier_api_subscription_event_coverage",
+            "carrier_api_subscription_secret_redaction",
+            "carrier_api_subscription_delivery_state",
+            "carrier_api_subscription_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierApiSubscriptionPolicy",
+            "CarrierApiSubscription",
+            "carrier_api_subscription_policies",
+            "carrier_api_subscription_rows",
+            "carrier_api_subscription_secret_display",
+            "subscription_key",
+            "endpoint",
+            "event_types",
+            "status",
+            "owner",
+            "last_delivery_state",
+            "secret_reference",
+            "secret_redacted",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "carrier_api_subscription_update_failed",
+            "carrier_api_subscription_event_type_invalid",
+            "carrier_api_subscription_secret_forbidden",
+            "carrier_api_subscription_delivery_state_invalid",
+            "carrier_api_subscription_audit_failed",
+            "carrier_api_subscription_update",
+            "docs/carriers-api-subscriptions.md",
+            "scripts/carriers-api-subscriptions-check.ps1",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/:id/onboarding",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/tender-history",
+            "GET /api/carriers/:id/performance",
+            "GET /api/carriers/:id/claims-incidents",
+            "GET /api/carriers/:id/communication-history",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.subscription_fields.contains("status"));
+            assert!(policy.event_rule.contains("event"));
+            assert!(policy.secret_rule.contains("secret"));
+            assert!(policy.stable_error.starts_with("carrier_api_subscription_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_api_subscription_"));
+        }
+
+        let active_subscription = CarrierApiSubscription {
+            subscription_key: "tracking_updates".to_string(),
+            endpoint: "https://carrier.example.test/events".to_string(),
+            event_types: vec![
+                "tracking".to_string(),
+                "claims".to_string(),
+                "payment_profile_updates".to_string(),
+            ],
+            status: "active".to_string(),
+            owner: Some("integrations@saber.test".to_string()),
+            last_delivery_state: Some("delivered".to_string()),
+            secret_reference: Some("secret://carrier/tracking".to_string()),
+            secret_redacted: true,
+            audit_state: Some("carrier_api_subscription_update".to_string()),
+        };
+        let stored_reference = CarrierApiSubscription {
+            subscription_key: "onboarding_compliance".to_string(),
+            endpoint: "https://carrier.example.test/compliance".to_string(),
+            event_types: vec![
+                "onboarding".to_string(),
+                "compliance".to_string(),
+                "insurance".to_string(),
+                "documents".to_string(),
+                "assignments".to_string(),
+                "tenders".to_string(),
+            ],
+            status: "paused".to_string(),
+            owner: Some("compliance@saber.test".to_string()),
+            last_delivery_state: Some("failed".to_string()),
+            secret_reference: Some("secret://carrier/compliance".to_string()),
+            audit_state: Some("carrier_api_subscription_delivery_state_recorded".to_string()),
+            ..Default::default()
+        };
+        let no_secret = CarrierApiSubscription {
+            subscription_key: "documents".to_string(),
+            endpoint: "https://carrier.example.test/documents".to_string(),
+            event_types: vec!["documents".to_string()],
+            status: "disabled".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            carrier_api_subscription_secret_display(&active_subscription),
+            "Secret redacted"
+        );
+        assert_eq!(
+            carrier_api_subscription_secret_display(&stored_reference),
+            "Secret reference stored"
+        );
+        assert_eq!(
+            carrier_api_subscription_secret_display(&no_secret),
+            "No secret reference"
+        );
+
+        let rows = carrier_api_subscription_rows(&[active_subscription, stored_reference]);
+        assert!(rows.iter().any(|(key, value)| key == "Tracking Updates"
+            && value.contains("Endpoint https://carrier.example.test/events")
+            && value.contains("Events Tracking, Claims, Payment Profile Updates")
+            && value.contains("Status Active")
+            && value.contains("Owner integrations@saber.test")
+            && value.contains("Last Delivered")
+            && value.contains("Secret redacted")
+            && value.contains("carrier_api_subscription_update")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Onboarding Compliance"
+                && value.contains(
+                    "Events Onboarding, Compliance, Insurance, Documents, Assignments, Tenders"
+                )
+                && value.contains("Status Paused")
+                && value.contains("Secret reference stored")));
+        assert_eq!(
+            carrier_api_subscription_rows(&[])[0],
+            (
+                "API Subscriptions".to_string(),
+                "No carrier API subscriptions".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn carrier_webhook_delivery_history_contract_tracks_redacts_and_controls() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_webhook_delivery_policies();
+
+        for required in [
+            "carrier_webhook_delivery_history_store",
+            "carrier_webhook_delivery_task_link",
+            "carrier_webhook_delivery_payload_redaction",
+            "carrier_webhook_delivery_retry_control",
+            "carrier_webhook_delivery_suppression_control",
+            "carrier_webhook_delivery_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierWebhookDeliveryPolicy",
+            "CarrierWebhookDelivery",
+            "carrier_webhook_delivery_policies",
+            "carrier_webhook_delivery_rows",
+            "carrier_webhook_delivery_payload_display",
+            "carrier_webhook_delivery_retry_eligible",
+            "delivery_key",
+            "attempt_number",
+            "delivery_status",
+            "response_code",
+            "retry_count",
+            "failure_reason",
+            "task_id",
+            "payload_hash",
+            "payload_redacted",
+            "suppression_state",
+            "next_retry_at",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "carrier_webhook_deliveries_query_failed",
+            "carrier_webhook_delivery_task_link_missing",
+            "carrier_webhook_delivery_payload_forbidden",
+            "carrier_webhook_delivery_retry_failed",
+            "carrier_webhook_delivery_suppression_failed",
+            "carrier_webhook_delivery_audit_failed",
+            "carrier_webhook_delivery_retry",
+            "carrier_webhook_delivery_suppressed",
+            "carrier_webhook_delivery_payload_redacted",
+            "docs/carriers-webhook-delivery-history.md",
+            "scripts/carriers-webhook-delivery-history-check.ps1",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/:id/tasks",
+            "POST /api/carriers/:id/tasks",
+            "GET /api/carriers/:id/communication-history",
+            "GET /api/carriers/:id/tender-history",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.delivery_fields.contains("delivery"));
+            assert!(policy.task_rule.contains("task") || policy.task_rule.contains("Task"));
+            assert!(policy.payload_rule.contains("payload"));
+            assert!(policy.stable_error.starts_with("carrier_webhook_deliver"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_webhook_delivery"));
+        }
+
+        let failed_delivery = CarrierWebhookDelivery {
+            delivery_key: "tracking_failed".to_string(),
+            attempt_number: 3,
+            delivery_status: "failed".to_string(),
+            response_code: Some(503),
+            retry_count: 2,
+            failure_reason: Some("provider timeout".to_string()),
+            task_id: Some("task-123".to_string()),
+            payload_hash: Some("sha256:abc123".to_string()),
+            payload_redacted: true,
+            suppression_state: Some("active".to_string()),
+            next_retry_at: Some("2026-06-09T14:00:00Z".to_string()),
+            audit_state: Some("carrier_webhook_delivery_retry".to_string()),
+        };
+        let suppressed_delivery = CarrierWebhookDelivery {
+            delivery_key: "claims_suppressed".to_string(),
+            attempt_number: 1,
+            delivery_status: "failed".to_string(),
+            response_code: Some(400),
+            retry_count: 0,
+            failure_reason: Some("bad request".to_string()),
+            task_id: Some("task-456".to_string()),
+            payload_hash: Some("sha256:def456".to_string()),
+            suppression_state: Some("suppressed".to_string()),
+            audit_state: Some("carrier_webhook_delivery_suppressed".to_string()),
+            ..Default::default()
+        };
+        let delivered = CarrierWebhookDelivery {
+            delivery_key: "onboarding_delivered".to_string(),
+            attempt_number: 1,
+            delivery_status: "delivered".to_string(),
+            response_code: Some(200),
+            retry_count: 0,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            carrier_webhook_delivery_payload_display(&failed_delivery, &[]),
+            "carrier_webhook_delivery_payload_redacted"
+        );
+        assert_eq!(
+            carrier_webhook_delivery_payload_display(
+                &failed_delivery,
+                &["carriers.webhooks.payload".to_string()]
+            ),
+            "Payload hash sha256:abc123"
+        );
+        assert!(carrier_webhook_delivery_retry_eligible(&failed_delivery));
+        assert!(!carrier_webhook_delivery_retry_eligible(
+            &suppressed_delivery
+        ));
+        assert!(!carrier_webhook_delivery_retry_eligible(&delivered));
+
+        let rows = carrier_webhook_delivery_rows(&[failed_delivery, suppressed_delivery], &[]);
+        assert!(rows.iter().any(|(key, value)| key == "Tracking Failed"
+            && value.contains("Attempt 3")
+            && value.contains("Status Failed")
+            && value.contains("Response code 503")
+            && value.contains("Retry count 2")
+            && value.contains("Failure provider timeout")
+            && value.contains("Task task-123")
+            && value.contains("carrier_webhook_delivery_payload_redacted")
+            && value.contains("Suppression Active")
+            && value.contains("Retry eligible")
+            && value.contains("carrier_webhook_delivery_retry")));
+        assert!(rows.iter().any(|(key, value)| key == "Claims Suppressed"
+            && value.contains("Status Failed")
+            && value.contains("Task task-456")
+            && value.contains("Suppression Suppressed")
+            && value.contains("Retry blocked")
+            && value.contains("carrier_webhook_delivery_suppressed")));
+        assert_eq!(
+            carrier_webhook_delivery_rows(&[], &[])[0],
+            (
+                "Webhook Deliveries".to_string(),
+                "No carrier webhook deliveries".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn carrier_integration_contract_tests_contract_covers_routes_fixtures_failures_and_redaction() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_integration_contract_test_policies();
+        let fixtures = carrier_integration_contract_fixtures();
+
+        for required in [
+            "carrier_integration_contract_route_coverage",
+            "carrier_integration_contract_version_required_fields",
+            "carrier_integration_contract_redaction_duplicate_failure",
+            "carrier_integration_contract_external_provider_failure",
+            "carrier_integration_contract_fixture_library",
+            "carrier_integration_contract_audit",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierIntegrationContractTestPolicy",
+            "CarrierIntegrationContractFixture",
+            "carrier_integration_contract_test_policies",
+            "carrier_integration_contract_fixture_rows",
+            "carrier_integration_contract_fixture_covers_required_surface",
+            "carrier_list",
+            "carrier_detail",
+            "carrier_compliance",
+            "carrier_insurance",
+            "carrier_onboarding",
+            "carrier_document",
+            "carrier_lane",
+            "carrier_performance",
+            "carrier_payment_profile",
+            "carrier_webhook_payload",
+            "contract_version",
+            "required_fields",
+            "redaction_assertions",
+            "duplicate_handling",
+            "failure_response_behavior",
+            "external_provider_failure_case",
+            "fixture_path",
+            "stable_error",
+            "audit_operation",
+            "carrier_integration_contract_fixture_missing",
+            "carrier_integration_contract_version_mismatch",
+            "carrier_integration_contract_redaction_failed",
+            "carrier_integration_contract_duplicate_handling_failed",
+            "carrier_integration_contract_provider_failure_uncovered",
+            "carrier_integration_contract_audit_failed",
+            "docs/carriers-integration-contract-tests.md",
+            "scripts/carriers-integration-contract-tests-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/onboarding",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/lanes",
+            "GET /api/carriers/:id/performance",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/communication-history",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.contract_surfaces.contains("carrier"));
+            assert!(policy.required_assertions.contains("required"));
+            assert!(policy.fixture_rule.contains("fixture"));
+            assert!(policy
+                .stable_error
+                .starts_with("carrier_integration_contract_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_integration_contract_"));
+        }
+
+        assert!(carrier_integration_contract_fixture_covers_required_surface(fixtures));
+        assert_eq!(fixtures.len(), 10);
+        assert!(fixtures
+            .iter()
+            .all(|fixture| fixture.contract_version == "carriers.v1"));
+        assert!(fixtures
+            .iter()
+            .all(|fixture| !fixture.required_fields.is_empty()));
+        assert!(fixtures
+            .iter()
+            .all(|fixture| !fixture.redaction_assertions.is_empty()));
+        assert!(
+            fixtures
+                .iter()
+                .filter(|fixture| fixture.external_provider_failure_case.is_some())
+                .count()
+                >= 6
+        );
+
+        let rows = carrier_integration_contract_fixture_rows(fixtures);
+        assert!(rows.iter().any(|(key, value)| key == "Carrier List"
+            && value.contains("GET /api/carriers")
+            && value.contains("Version carriers.v1")
+            && value.contains("Required fields contract_version, carriers, limit, next_cursor")
+            && value.contains("Fixture fixtures/carriers/integration/carrier_list.valid.json")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Payment Profile"
+                && value.contains("Provider failure bank verification provider unavailable")
+                && value.contains("Redaction banking, tax, factoring, remittance")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Webhook Payload"
+                && value.contains("duplicate event_id")
+                && value.contains("Provider failure webhook receiver unavailable")));
+    }
+
+    #[test]
+    fn carrier_migration_risk_classification_contract_classifies_routes_and_high_risk_verification()
+    {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_migration_risk_policies();
+        let profiles = carrier_migration_risk_profiles();
+
+        for required in [
+            "carrier_migration_risk_classification",
+            "carrier_migration_destructive_change_review",
+            "carrier_migration_backfill_tenant_isolation",
+            "carrier_migration_data_loss_review",
+            "carrier_migration_rollback_forward_fix_path",
+            "carrier_migration_high_risk_verification",
+            "carrier_migration_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierMigrationRiskPolicy",
+            "CarrierMigrationRiskProfile",
+            "carrier_migration_risk_policies",
+            "carrier_migration_risk_profile_rows",
+            "carrier_migration_requires_extra_verification",
+            "risk_level",
+            "destructive_changes",
+            "backfill_required",
+            "tenant_isolation_risk",
+            "data_loss_risk",
+            "rollback_or_forward_fix_path",
+            "extra_verification",
+            "route_impact",
+            "stable_error",
+            "audit_operation",
+            "carrier_migration_risk_classification_missing",
+            "carrier_migration_destructive_change_unreviewed",
+            "carrier_migration_tenant_isolation_unverified",
+            "carrier_migration_data_loss_unreviewed",
+            "carrier_migration_rollback_path_missing",
+            "carrier_migration_high_risk_verification_missing",
+            "carrier_migration_route_impact_missing",
+            "docs/carriers-migration-risk-classification.md",
+            "scripts/carriers-migration-risk-classification-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/:id/contacts",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/rates",
+            "PUT /api/carriers/:id/rates",
+            "GET /api/carriers/:id/duplicate-candidates",
+            "POST /api/carriers/:id/duplicate-review",
+            "POST /api/carriers/:id/merge",
+            "GET /api/carriers/:id/tasks",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(
+                policy.required_evidence.contains("route")
+                    || policy.required_evidence.contains("risk")
+            );
+            assert!(
+                policy.classification_rule.contains("risk")
+                    || policy.classification_rule.contains("Risk")
+            );
+            assert!(
+                policy.verification_rule.contains("verification")
+                    || policy.verification_rule.contains("Verify")
+            );
+            assert!(policy.stable_error.starts_with("carrier_migration_"));
+            assert!(policy.audit_operation.starts_with("carrier_migration_"));
+        }
+
+        assert!(profiles.iter().any(|profile| profile.risk_level == "low"));
+        assert!(profiles
+            .iter()
+            .any(|profile| profile.risk_level == "medium"));
+        assert!(profiles.iter().any(|profile| profile.risk_level == "high"));
+        assert!(profiles.iter().any(|profile| profile.backfill_required));
+        assert!(profiles
+            .iter()
+            .any(|profile| !profile.destructive_changes.is_empty()));
+        assert!(profiles
+            .iter()
+            .all(|profile| !profile.rollback_or_forward_fix_path.is_empty()));
+        assert!(profiles
+            .iter()
+            .all(|profile| !profile.route_impact.is_empty()));
+
+        let high_risk = profiles
+            .iter()
+            .find(|profile| profile.migration_key == "carrier_payment_profile_backfill")
+            .expect("high risk payment profile fixture");
+        let low_risk = profiles
+            .iter()
+            .find(|profile| profile.migration_key == "carrier_additive_index")
+            .expect("low risk additive index fixture");
+
+        assert!(carrier_migration_requires_extra_verification(high_risk));
+        assert!(!carrier_migration_requires_extra_verification(low_risk));
+
+        let rows = carrier_migration_risk_profile_rows(profiles);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Payment Profile Backfill"
+                && value.contains("Risk High")
+                && value.contains("Backfill true")
+                && value.contains("payment redaction smoke")
+                && value.contains("Rollback or forward-fix restore-point required")
+                && value.contains("GET /api/carriers/:id/rates")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Duplicate Merge Cleanup"
+                && value.contains("Risk High")
+                && value.contains("duplicate carrier merge")
+                && value.contains("POST /api/carriers/:id/merge")));
+    }
+
+    #[test]
+    fn carrier_release_phasing_contract_defines_v1_blockers_hardening_deferred_and_task_links() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_release_phase_policies();
+        let phases = carrier_release_phases();
+
+        for required in [
+            "carrier_release_phase_v1_required_scope",
+            "carrier_release_phase_v1_blockers",
+            "carrier_release_phase_later_hardening",
+            "carrier_release_phase_deferred_scope",
+            "carrier_release_phase_task_links",
+            "carrier_release_phase_batch_review",
+            "carrier_release_phase_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierReleasePhasePolicy",
+            "CarrierReleasePhase",
+            "carrier_release_phase_policies",
+            "carrier_release_phase_rows",
+            "carrier_release_phase_blocks_production",
+            "phase_key",
+            "phase_label",
+            "scope_type",
+            "required_features",
+            "blocker_criteria",
+            "task_numbers",
+            "review_gate",
+            "route_impact",
+            "stable_error",
+            "audit_operation",
+            "carrier_release_phase_missing",
+            "carrier_release_phase_blocker_unresolved",
+            "carrier_release_phase_hardening_misclassified",
+            "carrier_release_phase_deferred_scope_unapproved",
+            "carrier_release_phase_task_link_missing",
+            "carrier_release_phase_batch_review_missing",
+            "carrier_release_phase_route_impact_missing",
+            "docs/carriers-release-phasing.md",
+            "scripts/carriers-release-phasing-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/performance",
+            "GET /api/carriers/:id/tasks",
+            "POST /api/carriers/:id/merge",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.phase_fields.contains("phase") || policy.phase_fields.contains("scope"));
+            assert!(policy.scope_rule.contains("scope") || policy.scope_rule.contains("Scope"));
+            assert!(policy.review_rule.contains("review") || policy.review_rule.contains("Review"));
+            assert!(policy.stable_error.starts_with("carrier_release_phase_"));
+            assert!(policy.audit_operation.starts_with("carrier_release_phase_"));
+        }
+
+        assert!(phases.iter().any(|phase| phase.scope_type == "v1 required"));
+        assert!(phases.iter().any(|phase| phase.scope_type == "v1 blocker"));
+        assert!(phases
+            .iter()
+            .any(|phase| phase.scope_type == "later hardening"));
+        assert!(phases.iter().any(|phase| phase.scope_type == "deferred"));
+        assert!(phases.iter().all(|phase| !phase.task_numbers.is_empty()));
+        assert!(phases.iter().all(|phase| !phase.route_impact.is_empty()));
+        assert!(phases
+            .iter()
+            .any(|phase| phase.required_features.contains(&"payment profile")));
+        assert!(phases
+            .iter()
+            .any(|phase| phase.blocker_criteria.contains(&"missing rollback path")));
+
+        let v1_blocker = phases
+            .iter()
+            .find(|phase| phase.phase_key == "v1_blockers")
+            .expect("v1 blocker phase");
+        let deferred = phases
+            .iter()
+            .find(|phase| phase.phase_key == "deferred_scope")
+            .expect("deferred phase");
+
+        assert!(carrier_release_phase_blocks_production(v1_blocker));
+        assert!(!carrier_release_phase_blocks_production(deferred));
+
+        let rows = carrier_release_phase_rows(phases);
+        assert!(rows.iter().any(|(key, value)| key == "V1 Required Scope"
+            && value.contains("Scope V1 Required")
+            && value.contains("payment profile")
+            && value.contains("Tasks 1, 2, 3, 4, 5, 6")
+            && value.contains("GET /api/carriers/export")));
+        assert!(rows.iter().any(|(key, value)| key == "V1 Blockers"
+            && value.contains("missing rollback path")
+            && value.contains("POST /api/carriers/:id/merge")));
+        assert!(rows.iter().any(|(key, value)| key == "Deferred Scope"
+            && value.contains("must not mutate STLoads")
+            && value.contains("PUT /api/carriers/:id/claims-incidents")));
+    }
+
+    #[test]
+    fn carrier_owner_labels_contract_maps_tasks_routes_signoff_and_changes() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_owner_label_policies();
+        let labels = carrier_owner_labels();
+
+        for required in [
+            "carrier_owner_label_supported_groups",
+            "carrier_owner_label_task_accountability",
+            "carrier_owner_label_route_accountability",
+            "carrier_owner_label_signoff",
+            "carrier_owner_label_change_history",
+            "carrier_owner_label_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierOwnerLabelPolicy",
+            "CarrierOwnerLabel",
+            "carrier_owner_label_policies",
+            "carrier_owner_label_rows",
+            "carrier_owner_label_has_single_accountable_owner",
+            "owner_key",
+            "accountable_owner",
+            "supporting_owners",
+            "task_scope",
+            "route_scope",
+            "signoff_required",
+            "change_history",
+            "route_impact",
+            "stable_error",
+            "audit_operation",
+            "frontend owner",
+            "backend owner",
+            "middleware owner",
+            "database owner",
+            "docs owner",
+            "QA owner",
+            "DevOps owner",
+            "operations owner",
+            "compliance owner",
+            "accounting owner",
+            "claims owner",
+            "carrier sales owner",
+            "carrier_owner_label_missing",
+            "carrier_owner_label_multiple_accountable_owners",
+            "carrier_owner_label_signoff_missing",
+            "carrier_owner_label_change_history_missing",
+            "carrier_owner_label_route_impact_missing",
+            "docs/carriers-owner-labels.md",
+            "scripts/carriers-owner-labels-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/contacts",
+            "GET /api/carriers/:id/lanes",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/claims-incidents",
+            "POST /api/carriers/:id/merge",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.owner_fields.contains("owner"));
+            assert!(
+                policy.accountability_rule.contains("owner")
+                    || policy.accountability_rule.contains("Owner")
+            );
+            assert!(policy.signoff_rule.contains("signoff"));
+            assert!(policy.stable_error.starts_with("carrier_owner_label_"));
+            assert!(policy.audit_operation.starts_with("carrier_owner_label_"));
+        }
+
+        for required_owner in [
+            "frontend owner",
+            "backend owner",
+            "middleware owner",
+            "database owner",
+            "docs owner",
+            "QA owner",
+            "DevOps owner",
+            "operations owner",
+            "compliance owner",
+            "accounting owner",
+            "claims owner",
+            "carrier sales owner",
+        ] {
+            assert!(labels
+                .iter()
+                .any(|label| label.accountable_owner == required_owner));
+        }
+
+        assert!(carrier_owner_label_has_single_accountable_owner(labels));
+        assert!(labels.iter().all(|label| label.signoff_required));
+        assert!(labels.iter().all(|label| !label.change_history.is_empty()));
+        assert!(labels.iter().all(|label| !label.route_impact.is_empty()));
+
+        let rows = carrier_owner_label_rows(labels);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Frontend Owner"
+                && value.contains("Accountable frontend owner")
+                && value.contains("/carriers/:carrier_id/performance")
+                && value.contains("Signoff true")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Compliance Owner"
+                && value.contains("GET /api/carriers/:id/compliance")
+                && value.contains("GET /api/carriers/:id/insurance")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Accounting Owner"
+                && value.contains("GET /api/carriers/:id/rates")
+                && value.contains("export redaction")));
+        assert!(rows.iter().any(|(key, value)| key == "Carrier Sales Owner"
+            && value.contains("GET /api/carriers/:id/contacts")
+            && value.contains("GET /api/carriers/:id/lanes")));
+    }
+
+    #[test]
+    fn carrier_risk_labels_contract_maps_high_risk_release_blockers_and_acceptance() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_risk_label_policies();
+        let labels = carrier_risk_labels();
+
+        for required in [
+            "carrier_risk_label_supported_categories",
+            "carrier_risk_label_task_classification",
+            "carrier_risk_label_high_risk_verification",
+            "carrier_risk_label_release_blockers",
+            "carrier_risk_label_acceptance",
+            "carrier_risk_label_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierRiskLabelPolicy",
+            "CarrierRiskLabel",
+            "carrier_risk_label_policies",
+            "carrier_risk_label_rows",
+            "carrier_risk_label_requires_extra_verification",
+            "risk_key",
+            "risk_label",
+            "risk_category",
+            "severity",
+            "task_scope",
+            "route_scope",
+            "extra_verification",
+            "release_blocker_rule",
+            "risk_acceptance",
+            "route_impact",
+            "stable_error",
+            "audit_operation",
+            "risk: security",
+            "risk: migration",
+            "risk: performance",
+            "risk: external dependency",
+            "risk: production deploy",
+            "risk: compliance",
+            "risk: financial",
+            "risk: fraud",
+            "risk: payment",
+            "risk: data quality",
+            "carrier_risk_label_missing",
+            "carrier_risk_label_high_risk_verification_missing",
+            "carrier_risk_label_release_blocker_missing",
+            "carrier_risk_label_acceptance_missing",
+            "carrier_risk_label_route_impact_missing",
+            "docs/carriers-risk-labels.md",
+            "scripts/carriers-risk-labels-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/rates",
+            "PUT /api/carriers/:id/rates",
+            "POST /api/carriers/:id/merge",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.risk_fields.contains("risk"));
+            assert!(
+                policy.classification_rule.contains("risk")
+                    || policy.classification_rule.contains("Label")
+            );
+            assert!(
+                policy.verification_rule.contains("verification")
+                    || policy.verification_rule.contains("release")
+            );
+            assert!(policy.stable_error.starts_with("carrier_risk_label_"));
+            assert!(policy.audit_operation.starts_with("carrier_risk_label_"));
+        }
+
+        for required_label in [
+            "risk: security",
+            "risk: migration",
+            "risk: performance",
+            "risk: external dependency",
+            "risk: production deploy",
+            "risk: compliance",
+            "risk: financial",
+            "risk: fraud",
+            "risk: payment",
+            "risk: data quality",
+        ] {
+            assert!(labels
+                .iter()
+                .any(|label| label.risk_label == required_label));
+        }
+
+        assert!(labels
+            .iter()
+            .filter(|label| label.severity == "high")
+            .all(carrier_risk_label_requires_extra_verification));
+        assert!(labels
+            .iter()
+            .all(|label| !label.release_blocker_rule.is_empty()));
+        assert!(labels.iter().all(|label| !label.risk_acceptance.is_empty()));
+        assert!(labels.iter().all(|label| !label.route_impact.is_empty()));
+
+        let rows = carrier_risk_label_rows(labels);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Security Risk"
+                && value.contains("risk: security")
+                && value.contains("permission matrix")
+                && value.contains("GET /api/carriers/export")));
+        assert!(rows.iter().any(|(key, value)| key == "Carrier Payment Risk"
+            && value.contains("risk: payment")
+            && value.contains("banking redaction")
+            && value.contains("PATCH /api/carriers/:id")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Data Quality Risk"
+                && value.contains("risk: data quality")
+                && value.contains("duplicate fixture")
+                && value.contains("POST /api/carriers/:id/merge")));
+    }
+
+    #[test]
+    fn carrier_dependency_labels_contract_blocks_incomplete_prerequisites_and_sequences_work() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_dependency_label_policies();
+        let labels = carrier_dependency_labels();
+
+        for required in [
+            "carrier_dependency_label_map",
+            "carrier_dependency_label_prerequisite_block",
+            "carrier_dependency_label_implementation_sequence",
+            "carrier_dependency_label_map_current",
+            "carrier_dependency_label_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierDependencyLabelPolicy",
+            "CarrierDependencyLabel",
+            "carrier_dependency_label_policies",
+            "carrier_dependency_labels",
+            "carrier_dependency_label_blocks_completion",
+            "carrier_dependency_label_rows",
+            "dependency_key",
+            "dependency_label",
+            "dependency_category",
+            "prerequisite_scope",
+            "dependent_scope",
+            "blocked_when",
+            "sequencing_rule",
+            "owner_label",
+            "review_trigger",
+            "route_impact",
+            "stable_error",
+            "audit_operation",
+            "depends on: carrier migrations",
+            "depends on: carrier API routes",
+            "depends on: carrier frontend views",
+            "depends on: compliance verification",
+            "depends on: insurance verification",
+            "depends on: carrier payment profile",
+            "depends on: carrier documents",
+            "depends on: carrier permissions",
+            "depends on: carrier monitoring",
+            "carrier_dependency_label_missing",
+            "carrier_dependency_prerequisite_incomplete",
+            "carrier_dependency_sequence_violation",
+            "carrier_dependency_map_stale",
+            "carrier_dependency_route_impact_missing",
+            "docs/carriers-dependency-labels.md",
+            "scripts/carriers-dependency-labels-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/performance",
+            "POST /api/carriers/:id/merge",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.dependency_fields.contains("dependency"));
+            assert!(
+                policy.sequencing_rule.contains("dependencies")
+                    || policy.sequencing_rule.contains("Block tasks")
+                    || policy.sequencing_rule.contains("Use labels")
+                    || policy.sequencing_rule.contains("Keep dependency map")
+                    || policy.sequencing_rule.contains("route impact")
+            );
+            assert!(policy.blocker_rule.contains("blocked"));
+            assert!(policy.stable_error.starts_with("carrier_dependency_"));
+            assert!(policy.audit_operation.starts_with("carrier_dependency_"));
+        }
+
+        for required_label in [
+            "depends on: carrier migrations",
+            "depends on: carrier API routes",
+            "depends on: carrier frontend views",
+            "depends on: compliance verification",
+            "depends on: insurance verification",
+            "depends on: carrier payment profile",
+            "depends on: carrier documents",
+            "depends on: carrier permissions",
+            "depends on: carrier monitoring",
+        ] {
+            assert!(labels
+                .iter()
+                .any(|label| label.dependency_label == required_label));
+        }
+
+        assert!(labels
+            .iter()
+            .all(carrier_dependency_label_blocks_completion));
+        assert!(labels.iter().all(|label| !label.owner_label.is_empty()));
+        assert!(labels.iter().all(|label| !label.review_trigger.is_empty()));
+        assert!(labels.iter().all(|label| !label.route_impact.is_empty()));
+
+        let rows = carrier_dependency_label_rows(labels);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Migration Dependency"
+                && value.contains("depends on: carrier migrations")
+                && value.contains("database owner")
+                && value.contains("POST /api/carriers/import/validate")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Compliance Dependency"
+                && value.contains("depends on: compliance verification")
+                && value.contains("assignment eligibility")
+                && value.contains("GET /api/carriers/:id/compliance")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Payment Profile Dependency"
+                && value.contains("depends on: carrier payment profile")
+                && value.contains("financial redaction")
+                && value.contains("GET /api/carriers/export")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Monitoring Dependency"
+                && value.contains("depends on: carrier monitoring")
+                && value.contains("production signoff")
+                && value.contains("GET /api/carriers/:id/performance")));
+    }
+
+    #[test]
+    fn carrier_production_signoff_contract_requires_roles_evidence_storage_and_release_block() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_production_signoff_policies();
+        let checklist = carrier_production_signoff_checklist();
+
+        for required in [
+            "carrier_production_signoff_required_roles",
+            "carrier_production_signoff_evidence_packet",
+            "carrier_production_signoff_evidence_store",
+            "carrier_production_signoff_release_block",
+            "carrier_production_signoff_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierProductionSignoffPolicy",
+            "CarrierProductionSignoffChecklistItem",
+            "carrier_production_signoff_policies",
+            "carrier_production_signoff_checklist",
+            "carrier_production_signoff_blocks_release",
+            "carrier_production_signoff_rows",
+            "signoff_key",
+            "signoff_role",
+            "accountable_owner",
+            "required_when",
+            "required_evidence",
+            "stores_evidence",
+            "release_blocker",
+            "route_impact",
+            "engineering signoff",
+            "operations signoff",
+            "compliance signoff",
+            "accounting signoff",
+            "claims signoff",
+            "carrier sales signoff",
+            "QA signoff",
+            "DevOps signoff",
+            "tests",
+            "route docs",
+            "migrations",
+            "smoke checks",
+            "monitoring",
+            "audit",
+            "permissions",
+            "rollback readiness",
+            "carrier_production_signoff_missing",
+            "carrier_production_signoff_evidence_missing",
+            "carrier_production_signoff_store_missing",
+            "carrier_production_signoff_incomplete",
+            "carrier_production_signoff_route_impact_missing",
+            "docs/carriers-production-signoff-checklist.md",
+            "scripts/carriers-production-signoff-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/performance",
+            "POST /api/carriers/:id/merge",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.signoff_fields.contains("signoff"));
+            assert!(
+                policy.evidence_rule.contains("signoff")
+                    || policy.evidence_rule.contains("evidence")
+                    || policy.evidence_rule.contains("Store")
+                    || policy.evidence_rule.contains("Block release")
+            );
+            assert!(
+                policy.release_rule.contains("blocked") || policy.release_rule.contains("stored")
+            );
+            assert!(policy
+                .stable_error
+                .starts_with("carrier_production_signoff_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_production_signoff_"));
+        }
+
+        for required_role in [
+            "engineering signoff",
+            "operations signoff",
+            "compliance signoff",
+            "accounting signoff",
+            "claims signoff",
+            "carrier sales signoff",
+            "QA signoff",
+            "DevOps signoff",
+        ] {
+            assert!(checklist
+                .iter()
+                .any(|item| item.signoff_role == required_role));
+        }
+
+        assert!(checklist
+            .iter()
+            .all(carrier_production_signoff_blocks_release));
+        assert!(checklist
+            .iter()
+            .all(|item| item.stores_evidence.contains("reviewed_at")));
+        assert!(checklist
+            .iter()
+            .all(|item| item.release_blocker.contains("blocks release")));
+        assert!(checklist.iter().all(|item| !item.route_impact.is_empty()));
+
+        let rows = carrier_production_signoff_rows(checklist);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Engineering Signoff"
+                && value.contains("engineering signoff")
+                && value.contains("migrations")
+                && value.contains("GET /api/carriers/export")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Compliance Signoff"
+                && value.contains("compliance signoff")
+                && value.contains("insurance verification")
+                && value.contains("GET /api/carriers/:id/compliance")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Accounting Signoff"
+                && value.contains("accounting signoff")
+                && value.contains("financial redaction")
+                && value.contains("GET /api/carriers/:id/rates")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Devops Signoff"
+                && value.contains("DevOps signoff")
+                && value.contains("monitoring")
+                && value.contains("GET /api/carriers/:id/performance")));
+    }
+
+    #[test]
+    fn carrier_manual_qa_contract_covers_workflows_negative_mobile_desktop_and_expected_results() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_manual_qa_policies();
+        let scenarios = carrier_manual_qa_scenarios();
+
+        for required in [
+            "carrier_manual_qa_workflow_coverage",
+            "carrier_manual_qa_negative_tests",
+            "carrier_manual_qa_viewport_matrix",
+            "carrier_manual_qa_expected_results",
+            "carrier_manual_qa_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierManualQaPolicy",
+            "CarrierManualQaScenario",
+            "carrier_manual_qa_policies",
+            "carrier_manual_qa_scenarios",
+            "carrier_manual_qa_rows",
+            "carrier_manual_qa_scenario_has_negative_coverage",
+            "scenario_key",
+            "workflow",
+            "viewport_scope",
+            "role_scope",
+            "steps",
+            "expected_result",
+            "negative_checks",
+            "evidence_required",
+            "route_impact",
+            "list, filters, sort, selection",
+            "inspector",
+            "create, edit, permissions",
+            "contacts, documents, lanes, equipment",
+            "compliance, insurance, onboarding",
+            "performance, rates, import, export",
+            "duplicate review, merge, claims, tasks, history",
+            "desktop",
+            "mobile",
+            "unauthorized",
+            "cross-company",
+            "carrier_manual_qa_workflow_missing",
+            "carrier_manual_qa_negative_test_missing",
+            "carrier_manual_qa_viewport_missing",
+            "carrier_manual_qa_expected_result_missing",
+            "carrier_manual_qa_route_impact_missing",
+            "docs/carriers-manual-qa-script.md",
+            "scripts/carriers-manual-qa-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/lanes",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/performance",
+            "POST /api/carriers/:id/merge",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.qa_fields.contains("scenario"));
+            assert!(
+                policy.coverage_rule.contains("Cover")
+                    || policy.coverage_rule.contains("negative")
+                    || policy.coverage_rule.contains("mobile")
+                    || policy.coverage_rule.contains("expected")
+                    || policy.coverage_rule.contains("route")
+            );
+            assert!(
+                policy.release_rule.contains("blocked")
+                    || policy.release_rule.contains("incomplete")
+                    || policy.release_rule.contains("invalid")
+            );
+            assert!(policy.stable_error.starts_with("carrier_manual_qa_"));
+            assert!(policy.audit_operation.starts_with("carrier_manual_qa_"));
+        }
+
+        for required_workflow in [
+            "list, filters, sort, selection",
+            "inspector",
+            "create, edit, permissions",
+            "contacts, documents, lanes, equipment",
+            "compliance, insurance, onboarding",
+            "performance, rates, import, export",
+            "duplicate review, merge, claims, tasks, history",
+        ] {
+            assert!(scenarios
+                .iter()
+                .any(|scenario| scenario.workflow == required_workflow));
+        }
+
+        assert!(scenarios
+            .iter()
+            .all(carrier_manual_qa_scenario_has_negative_coverage));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| scenario.viewport_scope.contains(&"desktop")));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| scenario.viewport_scope.contains(&"mobile")));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| !scenario.expected_result.is_empty()));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| !scenario.evidence_required.is_empty()));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| !scenario.route_impact.is_empty()));
+
+        let rows = carrier_manual_qa_rows(scenarios);
+        assert!(rows.iter().any(|(key, value)| key
+            == "Carrier Directory List Filters Sort Selection"
+            && value.contains("list, filters, sort, selection")
+            && value.contains("desktop, mobile")
+            && value.contains("GET /api/carriers")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Inspector Detail Sections"
+                && value.contains("restricted tax, banking, rate, claim, and risk-note fields")
+                && value.contains("GET /api/carriers/:id/compliance")));
+        assert!(rows.iter().any(
+            |(key, value)| key == "Carrier Compliance Insurance Onboarding"
+                && value.contains("unauthorized role cannot bypass insurance hold")
+                && value.contains("POST /api/carriers/:id/onboarding/actions")
+        ));
+        assert!(rows.iter().any(
+            |(key, value)| key == "Carrier Performance Rates Import Export"
+                && value.contains("import validation")
+                && value.contains("GET /api/carriers/export")
+        ));
+    }
+
+    #[test]
+    fn carrier_production_ready_contract_defines_final_gate_evidence_blockers_and_signoff() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_production_ready_policies();
+        let checklist = carrier_production_ready_checklist();
+
+        for required in [
+            "carrier_production_ready_complete_checklist",
+            "carrier_production_ready_required_evidence",
+            "carrier_production_ready_release_block",
+            "carrier_production_ready_final_signoff_store",
+            "carrier_production_ready_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierProductionReadyPolicy",
+            "CarrierProductionReadyChecklistItem",
+            "carrier_production_ready_policies",
+            "carrier_production_ready_checklist",
+            "carrier_production_ready_item_blocks_release",
+            "carrier_production_ready_rows",
+            "readiness_key",
+            "readiness_area",
+            "required_evidence",
+            "acceptance_rule",
+            "release_blocker",
+            "signoff_evidence",
+            "owner_label",
+            "route_impact",
+            "implemented routes",
+            "tests",
+            "migrations",
+            "route docs",
+            "permissions",
+            "audit",
+            "monitoring",
+            "rollback",
+            "fraud/payment review",
+            "privacy review",
+            "QA",
+            "signoff",
+            "no demo data",
+            "carrier_production_ready_checklist_incomplete",
+            "carrier_production_ready_evidence_missing",
+            "carrier_production_ready_release_blocked",
+            "carrier_production_ready_signoff_missing",
+            "carrier_production_ready_route_impact_missing",
+            "docs/carriers-final-production-ready.md",
+            "scripts/carriers-production-ready-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/performance",
+            "POST /api/carriers/:id/merge",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.readiness_fields.contains("readiness"));
+            assert!(
+                policy.evidence_rule.contains("Define")
+                    || policy.evidence_rule.contains("Include")
+                    || policy.evidence_rule.contains("Block")
+                    || policy.evidence_rule.contains("Store")
+                    || policy.evidence_rule.contains("route impact")
+            );
+            assert!(
+                policy.release_rule.contains("blocked")
+                    || policy.release_rule.contains("not production ready")
+                    || policy.release_rule.contains("invalid")
+                    || policy.release_rule.contains("final signoff")
+            );
+            assert!(policy.stable_error.starts_with("carrier_production_ready_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_production_ready_"));
+        }
+
+        for required_area in [
+            "implemented routes",
+            "tests and QA",
+            "migrations and rollback",
+            "permissions, audit, and privacy",
+            "monitoring and observability",
+            "fraud/payment review",
+            "operations and signoff",
+        ] {
+            assert!(checklist
+                .iter()
+                .any(|item| item.readiness_area == required_area));
+        }
+
+        assert!(checklist
+            .iter()
+            .all(carrier_production_ready_item_blocks_release));
+        assert!(checklist
+            .iter()
+            .all(|item| item.signoff_evidence.contains("reviewed_at")));
+        assert!(checklist
+            .iter()
+            .all(|item| item.release_blocker.contains("blocks release")));
+        assert!(checklist.iter().all(|item| !item.route_impact.is_empty()));
+        assert!(checklist
+            .iter()
+            .any(|item| item.required_evidence.contains(&"no demo data")));
+        assert!(checklist
+            .iter()
+            .any(|item| item.required_evidence.contains(&"privacy review")));
+        assert!(checklist
+            .iter()
+            .any(|item| item.required_evidence.contains(&"fraud review")));
+        assert!(checklist
+            .iter()
+            .any(|item| item.required_evidence.contains(&"payment review")));
+
+        let rows = carrier_production_ready_rows(checklist);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Ready Implemented Routes"
+                && value.contains("implemented routes")
+                && value.contains("route inventory")
+                && value.contains("GET /api/carriers/export")));
+        assert!(rows.iter().any(
+            |(key, value)| key == "Carrier Ready Permissions Audit Privacy"
+                && value.contains("privacy review")
+                && value.contains("cross-company denial")
+                && value.contains("POST /api/carriers/:id/merge")
+        ));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Ready Fraud Payment Review"
+                && value.contains("fraud/payment review")
+                && value.contains("banking verification")
+                && value.contains("GET /api/carriers/:id/rates")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Ready Operations Signoff"
+                && value.contains("no-demo evidence")
+                && value.contains("GET /api/carriers/:id/onboarding")));
+    }
+
+    #[test]
+    fn carrier_data_dictionary_contract_defines_fields_sources_permissions_and_labels() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_data_dictionary_policies();
+        let entries = carrier_data_dictionary_entries();
+
+        for required in [
+            "carrier_data_dictionary_field_contract",
+            "carrier_data_dictionary_required_sections",
+            "carrier_data_dictionary_machine_label_boundary",
+            "carrier_data_dictionary_documentation_blocker",
+            "carrier_data_dictionary_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierDataDictionaryPolicy",
+            "CarrierDataDictionaryEntry",
+            "carrier_data_dictionary_policies",
+            "carrier_data_dictionary_entries",
+            "carrier_data_dictionary_rows",
+            "carrier_data_dictionary_entry_has_required_metadata",
+            "carrier_data_dictionary_keeps_machine_labels_separate",
+            "field_key",
+            "field_name",
+            "data_type",
+            "nullable_state",
+            "source_of_truth",
+            "permission_class",
+            "owning_route",
+            "machine_value",
+            "operator_label",
+            "route_impact",
+            "list",
+            "detail",
+            "contacts",
+            "compliance",
+            "insurance",
+            "documents",
+            "lanes",
+            "equipment",
+            "performance",
+            "rates",
+            "onboarding",
+            "payment",
+            "fraud",
+            "audit",
+            "carrier_data_dictionary_entry_missing",
+            "carrier_data_dictionary_section_missing",
+            "carrier_data_dictionary_machine_label_mixed",
+            "carrier_data_dictionary_documentation_blocked",
+            "carrier_data_dictionary_route_impact_missing",
+            "docs/carriers-data-dictionary.md",
+            "scripts/carriers-data-dictionary-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/lanes",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/performance",
+            "POST /api/carriers/:id/merge",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.dictionary_fields.contains("field"));
+            assert!(
+                policy.coverage_rule.contains("Define")
+                    || policy.coverage_rule.contains("Include")
+                    || policy.coverage_rule.contains("machine")
+                    || policy.coverage_rule.contains("missing")
+                    || policy.coverage_rule.contains("route impact")
+            );
+            assert!(policy.blocker_rule.contains("block"));
+            assert!(policy.stable_error.starts_with("carrier_data_dictionary_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_data_dictionary_"));
+        }
+
+        for required_field in [
+            "status",
+            "carrier identity fields",
+            "contacts",
+            "compliance",
+            "insurance",
+            "documents",
+            "lanes and equipment",
+            "performance",
+            "rates",
+            "onboarding",
+            "payment profile",
+            "fraud",
+            "audit",
+        ] {
+            assert!(entries
+                .iter()
+                .any(|entry| entry.field_name == required_field));
+        }
+
+        assert!(entries
+            .iter()
+            .all(carrier_data_dictionary_entry_has_required_metadata));
+        assert!(entries
+            .iter()
+            .all(carrier_data_dictionary_keeps_machine_labels_separate));
+        assert!(entries.iter().all(|entry| !entry.route_impact.is_empty()));
+        assert!(entries
+            .iter()
+            .any(|entry| entry.nullable_state.contains("nullable")));
+        assert!(entries
+            .iter()
+            .any(|entry| entry.permission_class == "carriers.payment"));
+        assert!(entries
+            .iter()
+            .any(|entry| entry.source_of_truth.contains("carrier_insurance_policies")));
+
+        let rows = carrier_data_dictionary_rows(entries);
+        assert!(rows.iter().any(|(key, value)| key == "Carrier List Status"
+            && value.contains("Machine active, onboarding")
+            && value.contains("Label Active, Onboarding")
+            && value.contains("GET /api/carriers")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Contact Directory"
+                && value.contains("array of contact records")
+                && value.contains("GET /api/carriers/:id/contacts")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Payment Profile"
+                && value.contains("carriers.payment")
+                && value.contains("GET /api/carriers/export")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Audit Evidence"
+                && value.contains("search_audit_log")
+                && value.contains("PATCH /api/carriers/:id")));
+    }
+
+    #[test]
+    fn carrier_observability_dashboard_contract_maps_signals_panels_runbooks_and_blockers() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_observability_dashboard_policies();
+        let panels = carrier_observability_dashboard_panels();
+
+        for required in [
+            "carrier_observability_dashboard_surface",
+            "carrier_observability_required_signals",
+            "carrier_observability_runbook_links",
+            "carrier_observability_production_blocker",
+            "carrier_observability_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierObservabilityDashboardPolicy",
+            "CarrierObservabilityDashboardPanel",
+            "carrier_observability_dashboard_policies",
+            "carrier_observability_dashboard_panels",
+            "carrier_observability_dashboard_rows",
+            "carrier_observability_panel_blocks_production",
+            "panel_key",
+            "panel_title",
+            "signal_type",
+            "metric_or_log",
+            "alert_owner",
+            "threshold",
+            "viewed_in",
+            "runbook_section",
+            "production_blocker",
+            "route_impact",
+            "list latency",
+            "detail latency",
+            "mutation failures",
+            "onboarding blockers",
+            "compliance holds",
+            "insurance holds",
+            "assignment failures",
+            "import failures",
+            "export failures",
+            "carrier_observability_dashboard_missing",
+            "carrier_observability_signal_missing",
+            "carrier_observability_runbook_link_missing",
+            "carrier_observability_production_blocked",
+            "carrier_observability_route_impact_missing",
+            "docs/carriers-observability-dashboard.md",
+            "scripts/carriers-observability-dashboard-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "PATCH /api/carriers/:id",
+            "GET /api/carriers/export",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/onboarding",
+            "GET /api/carriers/:id/performance",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.observability_fields.contains("panel"));
+            assert!(
+                policy.coverage_rule.contains("Define")
+                    || policy.coverage_rule.contains("Include")
+                    || policy.coverage_rule.contains("Link")
+                    || policy.coverage_rule.contains("missing")
+                    || policy.coverage_rule.contains("route impact")
+            );
+            assert!(policy.blocker_rule.contains("block"));
+            assert!(policy.stable_error.starts_with("carrier_observability_"));
+            assert!(policy.audit_operation.starts_with("carrier_observability_"));
+        }
+
+        for required_signal in [
+            "list latency",
+            "detail latency",
+            "mutation failures",
+            "onboarding blockers",
+            "compliance holds",
+            "insurance holds",
+            "assignment failures",
+            "import failures",
+            "export failures",
+        ] {
+            assert!(panels
+                .iter()
+                .any(|panel| panel.signal_type == required_signal));
+        }
+
+        assert!(panels
+            .iter()
+            .all(carrier_observability_panel_blocks_production));
+        assert!(panels.iter().all(|panel| !panel.runbook_section.is_empty()));
+        assert!(panels.iter().all(|panel| !panel.viewed_in.is_empty()));
+        assert!(panels.iter().all(|panel| !panel.route_impact.is_empty()));
+
+        let rows = carrier_observability_dashboard_rows(panels);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier List Latency Panel"
+                && value.contains("carrier_list_query_latency_ms")
+                && value.contains("carrier_list_failures")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Compliance Holds Panel"
+                && value.contains("carrier_compliance_holds_total")
+                && value.contains("GET /api/carriers/:id/compliance")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Import Failures Panel"
+                && value.contains("carrier_import_failures_total")
+                && value.contains("POST /api/carriers/import/validate")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Export Failures Panel"
+                && value.contains("carrier_export_failures_total")
+                && value.contains("GET /api/carriers/export")));
+    }
+
+    #[test]
+    fn carrier_rollback_validation_contract_covers_previous_revision_migrations_routes_and_evidence(
+    ) {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_rollback_validation_policies();
+        let checks = carrier_rollback_validation_checks();
+
+        for required in [
+            "carrier_rollback_previous_revision_reads",
+            "carrier_rollback_migration_notes",
+            "carrier_rollback_route_smoke_matrix",
+            "carrier_rollback_evidence_store",
+            "carrier_rollback_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierRollbackValidationPolicy",
+            "CarrierRollbackValidationCheck",
+            "carrier_rollback_validation_policies",
+            "carrier_rollback_validation_checks",
+            "carrier_rollback_validation_rows",
+            "carrier_rollback_validation_check_blocks_release",
+            "check_key",
+            "validation_area",
+            "required_evidence",
+            "rollback_rule",
+            "forward_fix_rule",
+            "previous_revision_check",
+            "stores_evidence",
+            "production_blocker",
+            "route_impact",
+            "previous application revision",
+            "rollback or forward-fix notes",
+            "list and detail rollback smoke",
+            "contacts, compliance, insurance, documents, lanes, onboarding, and performance rollback smoke",
+            "carrier_rollback_previous_revision_unverified",
+            "carrier_rollback_migration_notes_missing",
+            "carrier_rollback_route_validation_missing",
+            "carrier_rollback_evidence_missing",
+            "carrier_rollback_route_impact_missing",
+            "docs/carriers-rollback-validation-checklist.md",
+            "scripts/carriers-rollback-validation-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "GET /api/carriers/:id/contacts",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/lanes",
+            "GET /api/carriers/:id/onboarding",
+            "GET /api/carriers/:id/performance",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/export",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.rollback_fields.contains("route_impact"));
+            assert!(
+                policy.validation_rule.contains("Verify")
+                    || policy.validation_rule.contains("Document")
+                    || policy.validation_rule.contains("route impact")
+            );
+            assert!(policy.blocker_rule.contains("block"));
+            assert!(policy.stable_error.starts_with("carrier_rollback_"));
+            assert!(policy.audit_operation.starts_with("carrier_rollback_"));
+        }
+
+        for required_area in [
+            "previous revision read compatibility",
+            "migration rollback or forward-fix notes",
+            "carrier list and detail rollback smoke",
+            "contacts, compliance, insurance, documents, lanes, onboarding, and performance rollback smoke",
+            "mutation route rollback safety",
+            "import and export rollback smoke",
+        ] {
+            assert!(checks
+                .iter()
+                .any(|check| check.validation_area == required_area));
+        }
+
+        assert!(checks
+            .iter()
+            .all(carrier_rollback_validation_check_blocks_release));
+        assert!(checks
+            .iter()
+            .all(|check| check.stores_evidence.contains("reviewed_at")));
+        assert!(checks
+            .iter()
+            .all(|check| check.previous_revision_check.contains("previous revision")));
+        assert!(checks.iter().all(|check| !check.route_impact.is_empty()));
+        assert!(checks
+            .iter()
+            .any(|check| check.required_evidence.contains(&"forward-fix notes")));
+        assert!(checks
+            .iter()
+            .any(|check| check.required_evidence.contains(&"restore point")));
+
+        let rows = carrier_rollback_validation_rows(checks);
+        assert!(rows.iter().any(|(key, value)| key
+            == "Carrier Previous Revision Read Compatibility"
+            && value.contains("previous application revision")
+            && value.contains("GET /api/carriers/:id/performance")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Section Rollback Smoke"
+                && value.contains("GET /api/carriers/:id/compliance")
+                && value.contains("GET /api/carriers/:id/onboarding")));
+        assert!(rows.iter().any(|(key, value)| key
+            == "Carrier Migration Rollback Forward Fix Notes"
+            && value.contains("rollback classification")
+            && value.contains("POST /api/carriers/import")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Import Export Rollback Smoke"
+                && value.contains("import validation")
+                && value.contains("GET /api/carriers/export")));
+    }
+
+    #[test]
+    fn carrier_privacy_security_contract_covers_restricted_fields_redaction_audit_and_signoff() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_privacy_security_review_policies();
+        let checks = carrier_privacy_security_review_checks();
+
+        for required in [
+            "carrier_privacy_security_restricted_fields_review",
+            "carrier_privacy_security_field_redaction",
+            "carrier_privacy_security_export_redaction",
+            "carrier_privacy_security_audit_secret_safety",
+            "carrier_privacy_security_production_signoff",
+            "carrier_privacy_security_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierPrivacySecurityReviewPolicy",
+            "CarrierPrivacySecurityReviewCheck",
+            "carrier_privacy_security_review_policies",
+            "carrier_privacy_security_review_checks",
+            "carrier_privacy_security_review_rows",
+            "carrier_privacy_security_check_blocks_release",
+            "review_key",
+            "review_area",
+            "restricted_fields",
+            "redaction_rule",
+            "export_rule",
+            "audit_safety_rule",
+            "signoff_required",
+            "production_blocker",
+            "route_impact",
+            "Review tax, banking, remittance, contact, fraud, claim, incident, risk-note, rate, and document fields",
+            "Verify field-level redaction and export redaction",
+            "Verify audit logs do not expose secrets or restricted values",
+            "Require signoff before production release",
+            "carrier_privacy_security_restricted_field_review_missing",
+            "carrier_privacy_security_field_redaction_missing",
+            "carrier_privacy_security_export_redaction_missing",
+            "carrier_privacy_security_audit_secret_leak",
+            "carrier_privacy_security_signoff_missing",
+            "carrier_privacy_security_route_impact_missing",
+            "docs/carriers-privacy-security-review.md",
+            "scripts/carriers-privacy-security-review-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/export",
+            "GET /api/carriers/:id/contacts",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/claims-incidents",
+            "POST /api/carriers/import/validate",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.protected_fields.trim().is_empty());
+            assert!(
+                policy.redaction_rule.contains("redact")
+                    || policy.redaction_rule.contains("Review")
+            );
+            assert!(policy.audit_rule.contains("audit"));
+            assert!(
+                policy.blocker_rule.contains("block")
+                    || policy.blocker_rule.contains("Require signoff")
+            );
+            assert!(policy.stable_error.starts_with("carrier_privacy_security_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_privacy_security_"));
+        }
+
+        for required_area in [
+            "tax field review",
+            "banking and remittance review",
+            "contact redaction review",
+            "fraud, claim, incident, and risk-note review",
+            "rate and document redaction review",
+            "export redaction review",
+            "audit log secret safety",
+            "production security signoff",
+        ] {
+            assert!(checks
+                .iter()
+                .any(|check| check.review_area == required_area));
+        }
+
+        assert!(checks
+            .iter()
+            .all(carrier_privacy_security_check_blocks_release));
+        assert!(checks.iter().all(|check| !check.route_impact.is_empty()));
+        assert!(checks
+            .iter()
+            .any(|check| check.restricted_fields.contains(&"tax_identifier")));
+        assert!(checks
+            .iter()
+            .any(|check| check.restricted_fields.contains(&"bank_account_reference")));
+        assert!(checks
+            .iter()
+            .any(|check| check.restricted_fields.contains(&"private_contact")));
+        assert!(checks
+            .iter()
+            .any(|check| check.restricted_fields.contains(&"fraud_score")));
+        assert!(checks
+            .iter()
+            .any(|check| check.restricted_fields.contains(&"rate_amount")));
+        assert!(checks
+            .iter()
+            .any(|check| check.restricted_fields.contains(&"document_contents")));
+        assert!(checks
+            .iter()
+            .any(|check| check.audit_safety_rule.contains("secrets")
+                || check.audit_safety_rule.contains("raw restricted values")));
+        assert!(checks
+            .iter()
+            .any(|check| check.export_rule.contains("redacted_fields")));
+
+        let rows = carrier_privacy_security_review_rows(checks);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Tax Field Review"
+                && value.contains("tax_identifier")
+                && value.contains("GET /api/carriers/:id/documents")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Banking Remittance Review"
+                && value.contains("bank_account_reference")
+                && value.contains("GET /api/carriers/export")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Audit Log Secret Safety"
+                && value.contains("Verify audit logs do not expose secrets or restricted values")
+                && value.contains("POST /api/carriers/import")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Production Security Signoff"
+                && value.contains("Require signoff before production release")
+                && value.contains("/carriers/:carrier_id/performance")));
+    }
+
+    #[test]
+    fn carrier_operational_acceptance_contract_covers_roles_actions_visible_fields_manual_qa_and_signoff(
+    ) {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_operational_acceptance_policies();
+        let checks = carrier_operational_acceptance_role_checks();
+
+        for required in [
+            "carrier_operational_acceptance_role_matrix",
+            "carrier_operational_acceptance_allowed_actions",
+            "carrier_operational_acceptance_restricted_actions",
+            "carrier_operational_acceptance_visible_fields",
+            "carrier_operational_acceptance_manual_qa_link",
+            "carrier_operational_acceptance_role_signoff",
+            "carrier_operational_acceptance_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierOperationalAcceptancePolicy",
+            "CarrierOperationalAcceptanceRoleCheck",
+            "carrier_operational_acceptance_policies",
+            "carrier_operational_acceptance_role_checks",
+            "carrier_operational_acceptance_rows",
+            "carrier_operational_acceptance_role_blocks_release",
+            "role_key",
+            "operator_role",
+            "allowed_actions",
+            "restricted_actions",
+            "expected_visible_fields",
+            "manual_qa_link",
+            "signoff_required",
+            "production_blocker",
+            "route_impact",
+            "dispatcher",
+            "carrier sales",
+            "compliance",
+            "accounting",
+            "claims",
+            "admin",
+            "read-only",
+            "carrier_operational_acceptance_role_missing",
+            "carrier_operational_acceptance_allowed_actions_missing",
+            "carrier_operational_acceptance_restricted_actions_missing",
+            "carrier_operational_acceptance_visible_fields_missing",
+            "carrier_operational_acceptance_manual_qa_missing",
+            "carrier_operational_acceptance_signoff_missing",
+            "carrier_operational_acceptance_route_impact_missing",
+            "docs/carriers-operational-acceptance-criteria.md",
+            "scripts/carriers-operational-acceptance-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/export",
+            "POST /api/carriers",
+            "GET /api/carriers/:id/contacts",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/claims-incidents",
+            "POST /api/carriers/import/validate",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.role_scope.trim().is_empty());
+            assert!(
+                policy.acceptance_rule.contains("Define")
+                    || policy.acceptance_rule.contains("Include")
+                    || policy.acceptance_rule.contains("Link")
+                    || policy.acceptance_rule.contains("Require")
+                    || policy.acceptance_rule.contains("route impact")
+            );
+            assert!(policy.evidence_rule.contains("evidence"));
+            assert!(policy.blocker_rule.contains("block"));
+            assert!(policy
+                .stable_error
+                .starts_with("carrier_operational_acceptance_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_operational_acceptance_"));
+        }
+
+        for required_role in [
+            "dispatcher",
+            "carrier sales",
+            "compliance",
+            "accounting",
+            "claims",
+            "admin",
+            "read-only",
+        ] {
+            assert!(checks
+                .iter()
+                .any(|check| check.operator_role == required_role));
+        }
+
+        assert!(checks
+            .iter()
+            .all(carrier_operational_acceptance_role_blocks_release));
+        assert!(checks.iter().all(|check| !check.route_impact.is_empty()));
+        assert!(checks
+            .iter()
+            .all(|check| check.manual_qa_link.starts_with("carrier_manual_qa_")));
+        assert!(checks
+            .iter()
+            .all(|check| check.signoff_required.contains("sign off")));
+        assert!(checks
+            .iter()
+            .any(|check| check.allowed_actions.contains(&"create carrier")));
+        assert!(checks
+            .iter()
+            .any(|check| check.allowed_actions.contains(&"edit rates")));
+        assert!(checks
+            .iter()
+            .any(|check| check.restricted_actions.contains(&"export carriers")));
+        assert!(checks
+            .iter()
+            .any(|check| check.restricted_actions.contains(&"bypass company scope")));
+        assert!(checks.iter().any(|check| check
+            .expected_visible_fields
+            .contains(&"redacted restricted fields")));
+
+        let rows = carrier_operational_acceptance_rows(checks);
+        assert!(rows.iter().any(|(key, value)| key == "Dispatcher"
+            && value.contains("create carrier task")
+            && value.contains("GET /api/carriers/:id/tasks")));
+        assert!(rows.iter().any(|(key, value)| key == "Carrier Sales"
+            && value.contains("create carrier")
+            && value.contains("POST /api/carriers")));
+        assert!(rows.iter().any(|(key, value)| key == "Compliance"
+            && value.contains("edit compliance")
+            && value.contains("PUT /api/carriers/:id/compliance")));
+        assert!(rows.iter().any(|(key, value)| key == "Accounting"
+            && value.contains("edit rates")
+            && value.contains("GET /api/carriers/export")));
+        assert!(rows.iter().any(|(key, value)| key == "Claims"
+            && value.contains("update claims and incidents")
+            && value.contains("PUT /api/carriers/:id/claims-incidents")));
+        assert!(rows.iter().any(|(key, value)| key == "Admin"
+            && value.contains("bypass company scope")
+            && value.contains("POST /api/carriers/import/validate")));
+        assert!(rows.iter().any(|(key, value)| key == "Read Only"
+            && value.contains("redacted restricted fields")
+            && value.contains("/carriers/:carrier_id/performance")));
+    }
+
+    #[test]
+    fn carrier_training_support_contract_covers_operator_workflows_failures_escalation_and_rollout_review(
+    ) {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_training_support_policies();
+        let notes = carrier_training_support_notes();
+
+        for required in [
+            "carrier_training_support_operator_workflows",
+            "carrier_training_support_failure_states",
+            "carrier_training_support_escalation_path",
+            "carrier_training_support_terse_notes",
+            "carrier_training_support_rollout_review",
+            "carrier_training_support_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierTrainingSupportPolicy",
+            "CarrierTrainingSupportNote",
+            "carrier_training_support_policies",
+            "carrier_training_support_notes",
+            "carrier_training_support_rows",
+            "carrier_training_support_note_blocks_release",
+            "note_key",
+            "workflow",
+            "operator_note",
+            "common_failure_states",
+            "support_escalation_path",
+            "review_before_rollout",
+            "production_blocker",
+            "route_impact",
+            "Document how operators use directory, filters, inspector, contacts, compliance, insurance, documents, lanes, onboarding, performance, import, and export",
+            "Include common failure states and support escalation path",
+            "Keep notes terse and production-focused",
+            "Review notes before rollout",
+            "carrier_training_support_workflow_missing",
+            "carrier_training_support_failure_states_missing",
+            "carrier_training_support_escalation_missing",
+            "carrier_training_support_notes_too_verbose",
+            "carrier_training_support_rollout_review_missing",
+            "carrier_training_support_route_impact_missing",
+            "docs/carriers-training-support-notes.md",
+            "scripts/carriers-training-support-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/export",
+            "POST /api/carriers/import",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/:id/contacts",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/lanes",
+            "GET /api/carriers/:id/onboarding",
+            "GET /api/carriers/:id/performance",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.workflow_scope.trim().is_empty());
+            assert!(
+                policy.note_rule.contains("Document")
+                    || policy.note_rule.contains("Include")
+                    || policy.note_rule.contains("Keep")
+                    || policy.note_rule.contains("Review")
+                    || policy.note_rule.contains("route impact")
+            );
+            assert!(
+                policy.support_rule.contains("support") || policy.support_rule.contains("notes")
+            );
+            assert!(policy.blocker_rule.contains("block"));
+            assert!(policy.stable_error.starts_with("carrier_training_support_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_training_support_"));
+        }
+
+        for required_workflow in [
+            "directory",
+            "filters",
+            "inspector",
+            "contacts",
+            "compliance",
+            "insurance",
+            "documents",
+            "lanes",
+            "onboarding",
+            "performance",
+            "import",
+            "export",
+        ] {
+            assert!(notes.iter().any(|note| note.workflow == required_workflow));
+        }
+
+        assert!(notes
+            .iter()
+            .all(carrier_training_support_note_blocks_release));
+        assert!(notes.iter().all(|note| !note.route_impact.is_empty()));
+        assert!(notes.iter().all(|note| note.operator_note.len() <= 240));
+        assert!(notes
+            .iter()
+            .all(|note| note.review_before_rollout.contains("before rollout")));
+        assert!(notes
+            .iter()
+            .any(|note| note.common_failure_states.contains(&"permission denied")));
+        assert!(notes.iter().any(|note| note
+            .common_failure_states
+            .contains(&"import validation failed")));
+        assert!(notes.iter().any(|note| note
+            .common_failure_states
+            .contains(&"export permission denied")));
+
+        let rows = carrier_training_support_rows(notes);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Directory Training"
+                && value.contains("carrier directory")
+                && value.contains("GET /api/carriers")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Contacts Training"
+                && value.contains("private or redacted contact")
+                && value.contains("PATCH /api/carriers/:id/contacts/:contact_id")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Compliance Training"
+                && value.contains("compliance")
+                && value.contains("PUT /api/carriers/:id/compliance")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Performance Training"
+                && value.contains("performance")
+                && value.contains("/carriers/:carrier_id/performance")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Import Training"
+                && value.contains("import validation")
+                && value.contains("POST /api/carriers/import/validate")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Export Training"
+                && value.contains("redacted_fields")
+                && value.contains("GET /api/carriers/export")));
+    }
+
+    #[test]
+    fn carrier_stale_data_review_contract_covers_policy_windows_owner_routing_completion_next_review_and_audit(
+    ) {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_stale_data_review_policies();
+        let sections = carrier_stale_data_review_sections();
+
+        for required in [
+            "carrier_stale_data_review_policy_window",
+            "carrier_stale_data_review_owner_routing",
+            "carrier_stale_data_review_completion_tracking",
+            "carrier_stale_data_review_next_review_date",
+            "carrier_stale_data_review_audit_outcomes",
+            "carrier_stale_data_review_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierStaleDataReviewPolicy",
+            "CarrierStaleDataReviewSection",
+            "carrier_stale_data_review_policies",
+            "carrier_stale_data_review_sections",
+            "carrier_stale_data_review_rows",
+            "carrier_stale_data_review_section_blocks_release",
+            "section_key",
+            "carrier_section",
+            "policy_window",
+            "stale_when",
+            "owner_route",
+            "completion_evidence",
+            "next_review_rule",
+            "audit_outcome",
+            "production_blocker",
+            "route_impact",
+            "Flag carriers whose profile, contacts, compliance, insurance, lanes, equipment, payment profile, or onboarding data has not been reviewed within policy",
+            "Route stale data reviews to carrier owners",
+            "Track review completion and next review date",
+            "Audit review outcomes",
+            "carrier_stale_data_review_policy_missing",
+            "carrier_stale_data_review_owner_missing",
+            "carrier_stale_data_review_completion_missing",
+            "carrier_stale_data_review_next_date_missing",
+            "carrier_stale_data_review_audit_missing",
+            "carrier_stale_data_review_route_impact_missing",
+            "docs/carriers-stale-data-review-cycle.md",
+            "scripts/carriers-stale-data-review-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "GET /api/carriers/:id/contacts",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/lanes",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/packet",
+            "GET /api/carriers/:id/onboarding",
+            "GET /api/carriers/:id/tasks",
+            "POST /api/carriers/:id/tasks",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.review_scope.trim().is_empty());
+            assert!(
+                policy.policy_rule.contains("Flag")
+                    || policy.policy_rule.contains("Route")
+                    || policy.policy_rule.contains("Track")
+                    || policy.policy_rule.contains("Audit")
+                    || policy.policy_rule.contains("route impact")
+            );
+            assert!(
+                policy.routing_rule.contains("owner") || policy.routing_rule.contains("review")
+            );
+            assert!(policy.blocker_rule.contains("block"));
+            assert!(policy
+                .stable_error
+                .starts_with("carrier_stale_data_review_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_stale_data_review_"));
+        }
+
+        for required_section in [
+            "profile",
+            "contacts",
+            "compliance",
+            "insurance",
+            "lanes",
+            "equipment",
+            "payment profile",
+            "onboarding",
+        ] {
+            assert!(sections
+                .iter()
+                .any(|section| section.carrier_section == required_section));
+        }
+
+        assert!(sections
+            .iter()
+            .all(carrier_stale_data_review_section_blocks_release));
+        assert!(sections
+            .iter()
+            .all(|section| !section.route_impact.is_empty()));
+        assert!(sections
+            .iter()
+            .all(|section| section.completion_evidence.contains(&"reviewed_at")));
+        assert!(sections
+            .iter()
+            .all(|section| section.completion_evidence.contains(&"next_review_at")));
+        assert!(sections
+            .iter()
+            .any(|section| section.stale_when.contains(&"never reviewed")));
+        assert!(sections
+            .iter()
+            .any(|section| section.owner_route.contains("owner group")));
+
+        let rows = carrier_stale_data_review_rows(sections);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Profile Stale Review"
+                && value.contains("profile")
+                && value.contains("PATCH /api/carriers/:id")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Contacts Stale Review"
+                && value.contains("contacts")
+                && value.contains("PATCH /api/carriers/:id/contacts/:contact_id")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Compliance Stale Review"
+                && value.contains("compliance")
+                && value.contains("PUT /api/carriers/:id/compliance")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Insurance Stale Review"
+                && value.contains("insurance")
+                && value.contains("PUT /api/carriers/:id/insurance")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Lanes Stale Review"
+                && value.contains("lanes")
+                && value.contains("PATCH /api/carriers/:id/lanes/:lane_id")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Payment Profile Stale Review"
+                && value.contains("payment profile")
+                && value.contains("GET /api/carriers/:id/rates")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Onboarding Stale Review"
+                && value.contains("onboarding")
+                && value.contains("POST /api/carriers/:id/onboarding/actions")));
+    }
+
+    #[test]
+    fn carrier_data_ownership_contract_covers_section_labels_routing_inspector_and_audit() {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_data_ownership_label_policies();
+        let labels = carrier_data_ownership_labels();
+
+        for required in [
+            "carrier_data_ownership_section_labels",
+            "carrier_data_ownership_task_routing",
+            "carrier_data_ownership_approval_routing",
+            "carrier_data_ownership_data_quality_routing",
+            "carrier_data_ownership_audit_payload",
+            "carrier_data_ownership_inspector_visibility",
+            "carrier_data_ownership_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierDataOwnershipLabelPolicy",
+            "CarrierDataOwnershipLabel",
+            "carrier_data_ownership_label_policies",
+            "carrier_data_ownership_labels",
+            "carrier_data_ownership_rows",
+            "carrier_data_ownership_label_routes_work",
+            "ownership_key",
+            "carrier_section",
+            "accountable_owner_group",
+            "supporting_owner_groups",
+            "task_queue",
+            "approval_queue",
+            "data_quality_queue",
+            "audit_owner_group",
+            "inspector_surface",
+            "route_impact",
+            "Label each carrier section with accountable owner group",
+            "Use ownership labels in tasks, approvals, data quality issues, and audit",
+            "Show ownership in the inspector",
+            "Add tests for owner routing",
+            "carrier_data_ownership_section_missing",
+            "carrier_data_ownership_owner_missing",
+            "carrier_data_ownership_task_route_missing",
+            "carrier_data_ownership_approval_route_missing",
+            "carrier_data_ownership_data_quality_route_missing",
+            "carrier_data_ownership_audit_missing",
+            "carrier_data_ownership_inspector_missing",
+            "carrier_data_ownership_route_impact_missing",
+            "docs/carriers-data-ownership-labels.md",
+            "scripts/carriers-data-ownership-labels-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/:id",
+            "GET /api/carriers/:id/contacts",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/documents",
+            "GET /api/carriers/:id/lanes",
+            "GET /api/carriers/:id/performance",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/onboarding",
+            "GET /api/carriers/:id/claims-incidents",
+            "GET /api/carriers/:id/tasks",
+            "POST /api/carriers/:id/tasks",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.ownership_scope.trim().is_empty());
+            assert!(
+                policy.routing_rule.contains("Label")
+                    || policy.routing_rule.contains("Use ownership labels")
+                    || policy.routing_rule.contains("owner")
+                    || policy.routing_rule.contains("Add tests")
+            );
+            assert!(
+                policy.inspector_rule.contains("inspector")
+                    || policy.inspector_rule.contains("Show ownership")
+            );
+            assert!(policy.blocker_rule.contains("block"));
+            assert!(policy.stable_error.starts_with("carrier_data_ownership_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_data_ownership_"));
+        }
+
+        for required_section in [
+            "profile",
+            "contacts",
+            "compliance",
+            "insurance",
+            "documents",
+            "lanes",
+            "equipment",
+            "performance",
+            "rates",
+            "payment profile",
+            "onboarding",
+            "claims and incidents",
+        ] {
+            assert!(labels
+                .iter()
+                .any(|label| label.carrier_section == required_section));
+        }
+
+        assert!(labels.iter().all(carrier_data_ownership_label_routes_work));
+        assert!(labels.iter().all(|label| !label.route_impact.is_empty()));
+        assert!(labels
+            .iter()
+            .all(|label| label.inspector_surface.starts_with("Ownership >")));
+        assert!(labels
+            .iter()
+            .any(|label| label.task_queue == "carrier_profile_data_quality"));
+        assert!(labels
+            .iter()
+            .any(|label| label.approval_queue == "carrier_onboarding_approval"));
+        assert!(labels
+            .iter()
+            .any(|label| label.data_quality_queue == "carrier_claims_data_quality"));
+        assert!(labels
+            .iter()
+            .any(|label| label.audit_owner_group == "finance audit owner"));
+
+        let rows = carrier_data_ownership_rows(labels);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Profile Data Owner"
+                && value.contains("carrier operations owner")
+                && value.contains("PATCH /api/carriers/:id")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Contacts Data Owner"
+                && value.contains("carrier_contacts_follow_up")
+                && value.contains("PATCH /api/carriers/:id/contacts/:contact_id")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Compliance Data Owner"
+                && value.contains("carrier_compliance_approval")
+                && value.contains("PUT /api/carriers/:id/compliance")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Payment Profile Data Owner"
+                && value.contains("carrier_payment_data_quality")
+                && value.contains("GET /api/carriers/:id/rates")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Claims Incidents Data Owner"
+                && value.contains("claims audit owner")
+                && value.contains("PUT /api/carriers/:id/claims-incidents")));
+    }
+
+    #[test]
+    fn carrier_test_fixture_strategy_contract_covers_non_demo_scenarios_no_real_data_refresh_and_routes(
+    ) {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_test_fixture_strategy_policies();
+        let scenarios = carrier_test_fixture_scenarios();
+
+        for required in [
+            "carrier_test_fixture_non_demo_realistic_data",
+            "carrier_test_fixture_required_scenarios",
+            "carrier_test_fixture_no_real_data",
+            "carrier_test_fixture_refresh_process",
+            "carrier_test_fixture_local_automated_scope",
+            "carrier_test_fixture_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierTestFixtureStrategyPolicy",
+            "CarrierTestFixtureScenario",
+            "carrier_test_fixture_strategy_policies",
+            "carrier_test_fixture_scenarios",
+            "carrier_test_fixture_rows",
+            "carrier_test_fixture_scenario_is_production_safe",
+            "fixture_key",
+            "scenario",
+            "fixture_scope",
+            "required_records",
+            "sanitized_fields",
+            "forbidden_real_data",
+            "refresh_rule",
+            "automated_test_use",
+            "production_blocker",
+            "route_impact",
+            "Create realistic non-demo fixtures for local and automated tests",
+            "Cover active, onboarding, blocked, compliance hold, insurance hold, do-not-use, preferred, poor tracking, hazmat, factoring, and fraud-review carriers",
+            "Ensure fixtures never use real carrier, contact, banking, credential, or financial data",
+            "Document fixture refresh process",
+            "carrier_test_fixture_non_demo_missing",
+            "carrier_test_fixture_scenario_missing",
+            "carrier_test_fixture_real_data_forbidden",
+            "carrier_test_fixture_refresh_missing",
+            "carrier_test_fixture_scope_missing",
+            "carrier_test_fixture_route_impact_missing",
+            "docs/carriers-test-fixture-strategy.md",
+            "scripts/carriers-test-fixture-strategy-check.ps1",
+            "GET /api/carriers",
+            "GET /api/carriers/export",
+            "POST /api/carriers/import",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/:id",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/lanes",
+            "GET /api/carriers/:id/performance",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/onboarding",
+            "GET /api/carriers/:id/tasks",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.fixture_scope.trim().is_empty());
+            assert!(
+                policy.fixture_rule.contains("Create")
+                    || policy.fixture_rule.contains("Cover")
+                    || policy.fixture_rule.contains("Ensure")
+                    || policy.fixture_rule.contains("Document")
+                    || policy.fixture_rule.contains("fixtures")
+            );
+            assert!(policy.safety_rule.contains("fixture") || policy.safety_rule.contains("real"));
+            assert!(policy.blocker_rule.contains("block"));
+            assert!(policy.stable_error.starts_with("carrier_test_fixture_"));
+            assert!(policy.audit_operation.starts_with("carrier_test_fixture_"));
+        }
+
+        for required_scenario in [
+            "active",
+            "onboarding",
+            "blocked",
+            "compliance hold",
+            "insurance hold",
+            "do-not-use",
+            "preferred",
+            "poor tracking",
+            "hazmat",
+            "factoring",
+            "fraud-review",
+        ] {
+            assert!(scenarios
+                .iter()
+                .any(|scenario| scenario.scenario == required_scenario));
+        }
+
+        assert!(scenarios
+            .iter()
+            .all(carrier_test_fixture_scenario_is_production_safe));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| !scenario.route_impact.is_empty()));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| scenario.fixture_scope.contains("local_test")));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| scenario.fixture_scope.contains("automated_test")));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| scenario.forbidden_real_data.contains(&"real carrier")));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| scenario.forbidden_real_data.contains(&"credential")));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| scenario.forbidden_real_data.contains(&"financial data")));
+
+        let rows = carrier_test_fixture_rows(scenarios);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Fixture Active"
+                && value.contains("active")
+                && value.contains("GET /api/carriers/export")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Fixture Onboarding"
+                && value.contains("onboarding")
+                && value.contains("POST /api/carriers/:id/onboarding/actions")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Fixture Compliance Hold"
+                && value.contains("compliance hold")
+                && value.contains("PUT /api/carriers/:id/compliance")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Fixture Poor Tracking"
+                && value.contains("poor tracking")
+                && value.contains("GET /api/carriers/:id/tender-history")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Fixture Factoring"
+                && value.contains("factoring")
+                && value.contains("GET /api/carriers/:id/rates")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Fixture Fraud Review"
+                && value.contains("fraud-review")
+                && value.contains("POST /api/carriers/:id/duplicate-review")));
+    }
+
+    #[test]
+    fn carrier_task_consolidation_contract_preserves_routes_permissions_audit_testing_and_readiness(
+    ) {
+        let source = include_str!("carriers.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let policies = carrier_task_consolidation_policies();
+        let reviews = carrier_task_consolidation_reviews();
+
+        for required in [
+            "carrier_task_consolidation_duplicate_scope_review",
+            "carrier_task_consolidation_merge_acceptance_criteria",
+            "carrier_task_consolidation_preserve_route_requirements",
+            "carrier_task_consolidation_preserve_permission_audit_testing",
+            "carrier_task_consolidation_preserve_fraud_payment_compliance_readiness",
+            "carrier_task_consolidation_renumbered_list",
+            "carrier_task_consolidation_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for required in [
+            "CarrierTaskConsolidationPolicy",
+            "CarrierTaskConsolidationReview",
+            "carrier_task_consolidation_policies",
+            "carrier_task_consolidation_reviews",
+            "carrier_task_consolidation_review_is_complete",
+            "carrier_task_consolidation_rows",
+            "review_key",
+            "review_area",
+            "reviewed_scope",
+            "merge_decision",
+            "preserved_requirements",
+            "renumbering_rule",
+            "production_blocker",
+            "route_impact",
+            "Review all Carrier tasks for duplicate or overlapping scope",
+            "Merge repeated requirements without losing acceptance criteria",
+            "Preserve route, permission, audit, testing, fraud/payment, compliance, and production-readiness requirements",
+            "Renumber the task list after consolidation",
+            "carrier_task_consolidation_duplicate_scope_unreviewed",
+            "carrier_task_consolidation_acceptance_criteria_lost",
+            "carrier_task_consolidation_route_requirements_lost",
+            "carrier_task_consolidation_permission_audit_testing_lost",
+            "carrier_task_consolidation_readiness_requirement_lost",
+            "carrier_task_consolidation_renumbering_missing",
+            "carrier_task_consolidation_route_impact_missing",
+            "docs/carriers-task-consolidation-review.md",
+            "scripts/carriers-task-consolidation-check.ps1",
+            "/carriers",
+            "/carriers/:carrier_id",
+            "/carriers/:carrier_id/performance",
+            "GET /api/carriers",
+            "GET /api/carriers/export",
+            "POST /api/carriers/import",
+            "POST /api/carriers/import/validate",
+            "GET /api/carriers/:id",
+            "GET /api/carriers/:id/compliance",
+            "GET /api/carriers/:id/insurance",
+            "GET /api/carriers/:id/rates",
+            "GET /api/carriers/:id/tasks",
+        ] {
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.consolidation_scope.trim().is_empty());
+            assert!(
+                policy.review_rule.contains("Review")
+                    || policy.review_rule.contains("Merge")
+                    || policy.review_rule.contains("Preserve")
+                    || policy.review_rule.contains("Renumber")
+                    || policy.review_rule.contains("Document")
+            );
+            assert!(policy.preservation_rule.contains("preserve"));
+            assert!(policy.blocker_rule.contains("block"));
+            assert!(policy
+                .stable_error
+                .starts_with("carrier_task_consolidation_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("carrier_task_consolidation_"));
+        }
+
+        for required_area in [
+            "duplicate and overlapping scope review",
+            "merged repeated requirements",
+            "route requirements preserved",
+            "permission, audit, and testing requirements preserved",
+            "fraud/payment, compliance, and production-readiness requirements preserved",
+            "renumbering review",
+        ] {
+            assert!(reviews
+                .iter()
+                .any(|review| review.review_area == required_area));
+        }
+
+        assert!(reviews
+            .iter()
+            .all(carrier_task_consolidation_review_is_complete));
+        assert!(reviews.iter().all(|review| !review.route_impact.is_empty()));
+        assert!(reviews
+            .iter()
+            .any(|review| review.preserved_requirements.contains(&"permission")));
+        assert!(reviews
+            .iter()
+            .any(|review| review.preserved_requirements.contains(&"audit")));
+        assert!(reviews
+            .iter()
+            .any(|review| review.preserved_requirements.contains(&"testing")));
+        assert!(reviews
+            .iter()
+            .any(|review| review.preserved_requirements.contains(&"fraud/payment")));
+        assert!(reviews
+            .iter()
+            .any(|review| review.preserved_requirements.contains(&"compliance")));
+        assert!(reviews.iter().any(|review| review
+            .preserved_requirements
+            .contains(&"production-readiness")));
+
+        let rows = carrier_task_consolidation_rows(reviews);
+        assert!(rows.iter().any(
+            |(key, value)| key == "Carrier Consolidation Duplicate Scope"
+                && value.contains("duplicate")
+                && value.contains("/carriers")
+        ));
+        assert!(rows.iter().any(
+            |(key, value)| key == "Carrier Consolidation Route Inventory"
+                && value.contains("forty-seven carrier routes")
+                && value.contains("GET /api/carriers/:id/performance")
+        ));
+        assert!(rows.iter().any(|(key, value)| key
+            == "Carrier Consolidation Fraud Payment Compliance Readiness"
+            && value.contains("fraud/payment")
+            && value.contains("PUT /api/carriers/:id/insurance")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Carrier Consolidation Renumbering"
+                && value.contains("no remaining tasks")
+                && value.contains("POST /api/carriers/:id/block")));
     }
 
     #[test]
