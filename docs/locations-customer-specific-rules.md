@@ -1,5 +1,7 @@
 # Location Customer-Specific Rules
 
+Contract document: `docs/locations-customer-specific-rules.md`.
+
 Location Customer-Specific Rules define location rules that apply only when a location is used for a specific customer. This pass exists to Store customer-specific appointment, access, document, geofence, detention, and instruction overrides, Apply rules when the location is used for that customer, Surface conflicts before load creation, and Audit customer-specific rule changes without adding a backend route, browser route, API route, migration, IBM deployment, build step, commit, or push.
 
 ## Controls

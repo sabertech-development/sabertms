@@ -1,5 +1,7 @@
 # Location Facility Safety Requirements
 
+Contract document: `docs/locations-facility-safety-requirements.md`.
+
 Location Facility Safety Requirements define governed safety controls for Location records, load instruction surfaces, and driver-facing workflows. This pass exists to Store PPE requirements, safety training requirements, check-in safety rules, dock safety notes, and incident escalation, Show driver-facing safety requirements where permissioned, Link safety requirements to load instructions, and Audit safety requirement changes without adding a backend route, browser route, API route, migration, IBM deployment, build step, commit, or push.
 
 ## Controls

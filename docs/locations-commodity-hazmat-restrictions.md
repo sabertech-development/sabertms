@@ -1,5 +1,7 @@
 # Location Commodity And Hazmat Restrictions
 
+Contract document: `docs/locations-commodity-hazmat-restrictions.md`.
+
 Location Commodity And Hazmat Restrictions define location rules for commodities and hazardous materials before a load uses the location. This pass exists to Store prohibited commodities, restricted commodities, hazmat classes, handling requirements, and approval requirements, Block or warn during New Load and assignment workflows, Link restrictions to customer and carrier requirements, and Audit restriction decisions without adding a backend route, browser route, API route, migration, IBM deployment, build step, commit, or push.
 
 ## Controls

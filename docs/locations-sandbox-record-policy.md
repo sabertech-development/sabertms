@@ -1,5 +1,7 @@
 # Location Sandbox Record Policy
 
+Contract document: `docs/locations-sandbox-record-policy.md`.
+
 Location Sandbox Record Policy defines how location records are marked as sandbox or test data without letting those records leak into production workflows. This pass exists to Mark sandbox and test location records explicitly, Prevent sandbox locations from production loads, exports, appointment automation, geofence automation, and customer notifications, Hide sandbox records from default production views, and Audit sandbox record creation and use without adding a backend route, browser route, API route, migration, IBM deployment, build step, commit, or push.
 
 ## Controls

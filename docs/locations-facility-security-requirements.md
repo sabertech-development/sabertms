@@ -1,5 +1,7 @@
 # Location Facility Security Requirements
 
+Contract document: `docs/locations-facility-security-requirements.md`.
+
 Location Facility Security Requirements define governed security controls for Location records, guard access, restricted instruction references, and load instruction workflows. This pass exists to Store guard shack process, gate code reference, badge requirement, seal requirement, escort requirement, restricted entrance, and security contact, Permission-gate sensitive security fields, Link security requirements to load instructions, and Audit security requirement changes without adding a backend route, browser route, API route, migration, IBM deployment, build step, commit, or push.
 
 ## Controls

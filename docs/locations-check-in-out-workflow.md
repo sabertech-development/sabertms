@@ -1,5 +1,7 @@
 # Location Facility Check-In And Check-Out Workflow
 
+Contract document: `docs/locations-check-in-out-workflow.md`.
+
 Location Facility Check-In And Check-Out Workflow defines governed facility arrival and departure state for Location records, loads, appointments, Tracking, detention, guard shack processing, dock assignment, and exceptions. This pass exists to Track check-in time, check-out time, driver, load, appointment, guard shack status, dock assignment, and exceptions, Link check-in/out to Tracking and detention, Support manual correction with audit, and Add tests for check-in/out state without adding a backend route, browser route, API route, migration, IBM deployment, build step, commit, or push.
 
 ## Controls

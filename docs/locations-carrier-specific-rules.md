@@ -1,5 +1,7 @@
 # Location Carrier-Specific Rules
 
+Contract document: `docs/locations-carrier-specific-rules.md`.
+
 Location Carrier-Specific Rules define location rules that apply only when a location is used with a specific carrier. This pass exists to Store carrier-specific check-in, access, yard, appointment, parking, and instruction rules, Apply rules when the location is used with that carrier, Surface conflicts before assignment, and Audit carrier-specific rule changes without adding a backend route, browser route, API route, migration, IBM deployment, build step, commit, or push.
 
 ## Controls

@@ -1,5 +1,7 @@
 # Location Rail Ramp-Specific Fields
 
+Contract document: `docs/locations-rail-ramp-specific-fields.md`.
+
 Location Rail Ramp-Specific Fields define governed rail ramp metadata for Location records, intermodal loads, rail handoff, cutoff and grounding rules, chassis and storage planning, appointment workflow, blockers, and audit evidence. This pass exists to Store ramp code, railroad, cutoff rules, grounding rules, chassis requirements, storage rules, and appointment method, Link ramp fields to intermodal loads, Surface ramp-specific blockers, and Audit rail ramp field changes without adding a backend route, browser route, API route, migration, IBM deployment, build step, commit, or push.
 
 ## Controls

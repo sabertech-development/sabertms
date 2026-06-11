@@ -26,6 +26,8 @@ const DEFAULT_SORT: &str = "priority_desc";
 const COMMAND_CENTER_ASSIGN_OWNER_CSRF: &str = "operations.command_center.assign_owner.v1";
 const COMMAND_CENTER_MARK_REVIEWED_CSRF: &str = "operations.command_center.mark_reviewed.v1";
 const COMMAND_CENTER_ESCALATE_CSRF: &str = "operations.command_center.escalate.v1";
+const COMMAND_CENTER_SNOOZE_CSRF: &str = "operations.command_center.snooze.v1";
+const COMMAND_CENTER_REQUEST_UPDATE_CSRF: &str = "operations.command_center.request_update.v1";
 
 #[derive(Clone, Debug, Deserialize)]
 struct CommandCenterResponse {
@@ -93,6 +95,28 @@ struct CommandCenterItem {
     review_reason: Option<String>,
     #[serde(default)]
     review_source_hash: String,
+    #[serde(default)]
+    snooze_state: String,
+    #[serde(default)]
+    snoozed_by: Option<String>,
+    #[serde(default)]
+    snoozed_until: Option<String>,
+    #[serde(default)]
+    snooze_reason: Option<String>,
+    #[serde(default)]
+    update_request_state: String,
+    #[serde(default)]
+    last_update_requested_party: Option<String>,
+    #[serde(default)]
+    last_update_request_channel: Option<String>,
+    #[serde(default)]
+    last_update_request_due_time: Option<String>,
+    #[serde(default)]
+    last_update_request_template: Option<String>,
+    #[serde(default)]
+    last_update_requested_by: Option<String>,
+    #[serde(default)]
+    last_update_requested_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -195,6 +219,53 @@ struct CommandCenterEscalationResponse {
     severity: String,
     next_action: String,
     due_time: String,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct CommandCenterSnoozeRequest {
+    snoozed_until: String,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterSnoozeResponse {
+    item_id: String,
+    record_id: String,
+    module: String,
+    snooze_state: String,
+    snoozed_by: String,
+    snoozed_until: String,
+    reason: String,
+    manager_visible: bool,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct CommandCenterRequestUpdateRequest {
+    channel: String,
+    requested_party: String,
+    due_time: String,
+    message_template: String,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterRequestUpdateResponse {
+    item_id: String,
+    record_id: String,
+    module: String,
+    update_request_state: String,
+    requested_party: String,
+    channel: String,
+    due_time: String,
+    message_template: String,
+    requested_by: String,
+    requested_at: String,
     selection_preserved: bool,
     filters_preserved: bool,
     pagination_preserved: bool,
@@ -1566,9 +1637,66 @@ fn operations_permissions_allow_mark_reviewed(permissions: &[String]) -> bool {
     })
 }
 
+fn operations_permissions_allow_escalation(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "operations.command_center.escalate"
+                | "operations.exceptions.write"
+                | "operations.admin"
+                | "search.admin"
+        )
+    })
+}
+
+fn operations_permissions_allow_snooze(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "operations.command_center.snooze"
+                | "operations.exceptions.write"
+                | "operations.admin"
+                | "search.admin"
+        )
+    })
+}
+
+fn operations_permissions_allow_request_update(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "operations.command_center.request_update"
+                | "operations.exceptions.write"
+                | "operations.admin"
+                | "search.admin"
+        )
+    })
+}
+
 fn command_center_assign_owner_route(item_id: &str) -> String {
     format!(
         "/api/operations/command-center/{}/assign-owner",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_escalate_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/escalate",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_snooze_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/snooze",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_request_update_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/request-update",
         command_center_path_segment(item_id)
     )
 }
@@ -1608,6 +1736,47 @@ fn command_center_mark_reviewed_payload(
     CommandCenterMarkReviewedRequest {
         reason: reason.trim().to_string(),
         expected_source_hash: item.review_source_hash.trim().to_string(),
+    }
+}
+
+fn command_center_escalation_payload(
+    manager_queue: &str,
+    reason_code: &str,
+    reason: &str,
+    severity: &str,
+    next_action: &str,
+    due_time: &str,
+) -> CommandCenterEscalationRequest {
+    CommandCenterEscalationRequest {
+        manager_queue: manager_queue.trim().to_string(),
+        reason_code: reason_code.trim().to_string(),
+        reason: reason.trim().to_string(),
+        severity: severity.trim().to_string(),
+        next_action: next_action.trim().to_string(),
+        due_time: due_time.trim().to_string(),
+    }
+}
+
+fn command_center_snooze_payload(snoozed_until: &str, reason: &str) -> CommandCenterSnoozeRequest {
+    CommandCenterSnoozeRequest {
+        snoozed_until: snoozed_until.trim().to_string(),
+        reason: reason.trim().to_string(),
+    }
+}
+
+fn command_center_request_update_payload(
+    channel: &str,
+    requested_party: &str,
+    due_time: &str,
+    message_template: &str,
+    reason: &str,
+) -> CommandCenterRequestUpdateRequest {
+    CommandCenterRequestUpdateRequest {
+        channel: channel.trim().to_string(),
+        requested_party: requested_party.trim().to_string(),
+        due_time: due_time.trim().to_string(),
+        message_template: message_template.trim().to_string(),
+        reason: reason.trim().to_string(),
     }
 }
 
@@ -1668,6 +1837,96 @@ async fn post_command_center_mark_reviewed(
             .map_err(|_| "operations_command_center_review_response_failed".to_string())
     } else {
         Err(command_center_review_error_code(response.status()))
+    }
+}
+
+async fn post_command_center_escalation(
+    item_id: &str,
+    payload: CommandCenterEscalationRequest,
+) -> Result<CommandCenterEscalationResponse, String> {
+    let request = Request::post(&command_center_escalate_route(item_id))
+        .header("x-sabertms-csrf", COMMAND_CENTER_ESCALATE_CSRF)
+        .header(
+            "idempotency-key",
+            &format!(
+                "command-center-escalate-{}-{}",
+                command_center_path_segment(item_id),
+                js_sys::Date::now() as i64
+            ),
+        )
+        .json(&payload)
+        .map_err(|_| "operations_command_center_escalation_request_failed".to_string())?;
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "operations_command_center_escalation_request_failed".to_string())?;
+    if response.ok() {
+        response
+            .json::<CommandCenterEscalationResponse>()
+            .await
+            .map_err(|_| "operations_command_center_escalation_response_failed".to_string())
+    } else {
+        Err(command_center_escalation_error_code(response.status()))
+    }
+}
+
+async fn post_command_center_snooze(
+    item_id: &str,
+    payload: CommandCenterSnoozeRequest,
+) -> Result<CommandCenterSnoozeResponse, String> {
+    let request = Request::post(&command_center_snooze_route(item_id))
+        .header("x-sabertms-csrf", COMMAND_CENTER_SNOOZE_CSRF)
+        .header(
+            "idempotency-key",
+            &format!(
+                "command-center-snooze-{}-{}",
+                command_center_path_segment(item_id),
+                js_sys::Date::now() as i64
+            ),
+        )
+        .json(&payload)
+        .map_err(|_| "operations_command_center_snooze_request_failed".to_string())?;
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "operations_command_center_snooze_request_failed".to_string())?;
+    if response.ok() {
+        response
+            .json::<CommandCenterSnoozeResponse>()
+            .await
+            .map_err(|_| "operations_command_center_snooze_response_failed".to_string())
+    } else {
+        Err(command_center_snooze_error_code(response.status()))
+    }
+}
+
+async fn post_command_center_request_update(
+    item_id: &str,
+    payload: CommandCenterRequestUpdateRequest,
+) -> Result<CommandCenterRequestUpdateResponse, String> {
+    let request = Request::post(&command_center_request_update_route(item_id))
+        .header("x-sabertms-csrf", COMMAND_CENTER_REQUEST_UPDATE_CSRF)
+        .header(
+            "idempotency-key",
+            &format!(
+                "command-center-request-update-{}-{}",
+                command_center_path_segment(item_id),
+                js_sys::Date::now() as i64
+            ),
+        )
+        .json(&payload)
+        .map_err(|_| "operations_command_center_request_update_request_failed".to_string())?;
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "operations_command_center_request_update_request_failed".to_string())?;
+    if response.ok() {
+        response
+            .json::<CommandCenterRequestUpdateResponse>()
+            .await
+            .map_err(|_| "operations_command_center_request_update_response_failed".to_string())
+    } else {
+        Err(command_center_request_update_error_code(response.status()))
     }
 }
 
@@ -1736,6 +1995,199 @@ fn apply_command_center_review_to_item(
     item.reviewed_at = Some(response.reviewed_at.clone());
     item.review_reason = Some(response.reason.clone());
     item.review_source_hash = response.source_hash.clone();
+}
+
+fn apply_command_center_escalation_response(
+    data: RwSignal<Option<CommandCenterResponse>>,
+    selected_item: RwSignal<Option<CommandCenterItem>>,
+    response: &CommandCenterEscalationResponse,
+) {
+    data.update(|payload| {
+        if let Some(payload) = payload {
+            for item in &mut payload.queue {
+                if item.id == response.item_id || item.record_id == response.record_id {
+                    apply_command_center_escalation_to_item(item, response);
+                }
+            }
+        }
+    });
+    selected_item.update(|selected| {
+        if let Some(item) = selected {
+            if item.id == response.item_id || item.record_id == response.record_id {
+                apply_command_center_escalation_to_item(item, response);
+            }
+        }
+    });
+}
+
+fn apply_command_center_escalation_to_item(
+    item: &mut CommandCenterItem,
+    response: &CommandCenterEscalationResponse,
+) {
+    item.escalation_state = response.escalation_state.clone();
+    item.escalation_owner = response.escalation_owner.clone();
+    item.escalation_reason_code = Some(response.reason_code.clone());
+    item.escalation_reason = Some(response.reason.clone());
+    item.escalation_due_time = Some(response.due_time.clone());
+    item.severity = response.severity.clone();
+    item.next_action = response.next_action.clone();
+}
+
+fn apply_command_center_snooze_response(
+    data: RwSignal<Option<CommandCenterResponse>>,
+    selected_item: RwSignal<Option<CommandCenterItem>>,
+    response: &CommandCenterSnoozeResponse,
+) {
+    data.update(|payload| {
+        if let Some(payload) = payload {
+            for item in &mut payload.queue {
+                if item.id == response.item_id || item.record_id == response.record_id {
+                    apply_command_center_snooze_to_item(item, response);
+                }
+            }
+        }
+    });
+    selected_item.update(|selected| {
+        if let Some(item) = selected {
+            if item.id == response.item_id || item.record_id == response.record_id {
+                apply_command_center_snooze_to_item(item, response);
+            }
+        }
+    });
+}
+
+fn apply_command_center_snooze_to_item(
+    item: &mut CommandCenterItem,
+    response: &CommandCenterSnoozeResponse,
+) {
+    item.snooze_state = response.snooze_state.clone();
+    item.snoozed_by = Some(response.snoozed_by.clone());
+    item.snoozed_until = Some(response.snoozed_until.clone());
+    item.snooze_reason = Some(response.reason.clone());
+}
+
+fn apply_command_center_request_update_response(
+    data: RwSignal<Option<CommandCenterResponse>>,
+    selected_item: RwSignal<Option<CommandCenterItem>>,
+    response: &CommandCenterRequestUpdateResponse,
+) {
+    data.update(|payload| {
+        if let Some(payload) = payload {
+            for item in &mut payload.queue {
+                if item.id == response.item_id || item.record_id == response.record_id {
+                    apply_command_center_request_update_to_item(item, response);
+                }
+            }
+        }
+    });
+    selected_item.update(|selected| {
+        if let Some(item) = selected {
+            if item.id == response.item_id || item.record_id == response.record_id {
+                apply_command_center_request_update_to_item(item, response);
+            }
+        }
+    });
+}
+
+fn apply_command_center_request_update_to_item(
+    item: &mut CommandCenterItem,
+    response: &CommandCenterRequestUpdateResponse,
+) {
+    item.update_request_state = response.update_request_state.clone();
+    item.last_update_requested_party = Some(response.requested_party.clone());
+    item.last_update_request_channel = Some(response.channel.clone());
+    item.last_update_request_due_time = Some(response.due_time.clone());
+    item.last_update_request_template = Some(response.message_template.clone());
+    item.last_update_requested_by = Some(response.requested_by.clone());
+    item.last_update_requested_at = Some(response.requested_at.clone());
+}
+
+fn command_center_snooze_blocked(item: &CommandCenterItem) -> bool {
+    let module = item.module.trim().to_ascii_lowercase();
+    let role = item.responsible_role.trim().to_ascii_lowercase();
+    let blocked_state = item.blocked_state.trim().to_ascii_lowercase();
+    matches!(module.as_str(), "safety" | "compliance" | "security")
+        || item.severity.trim().eq_ignore_ascii_case("critical")
+        || matches!(
+            item.customer_priority.trim().to_ascii_lowercase().as_str(),
+            "critical" | "expedite" | "vip"
+        )
+        || ((module == "billing" || role == "billing")
+            && matches!(
+                blocked_state.as_str(),
+                "ownership_blocked" | "billing_hold" | "hold"
+            ))
+}
+
+fn command_center_snooze_error_code(status: u16) -> String {
+    match status {
+        401 => "authentication_required",
+        403 => "operations_command_center_snooze_not_permitted",
+        404 => "operations_command_center_item_not_found",
+        422 => "operations_command_center_snooze_blocked",
+        _ => "operations_command_center_snooze_failed",
+    }
+    .to_string()
+}
+
+fn command_center_snooze_error_message(code: &str) -> &'static str {
+    match code {
+        "operations_command_center_snooze_blocked" => {
+            "This work cannot be snoozed because policy requires active review."
+        }
+        "operations_command_center_snooze_not_permitted" => "Snooze is not permitted.",
+        "operations_command_center_item_not_found" => "Selected work is no longer available.",
+        _ => "Snooze failed. Retry available.",
+    }
+}
+
+fn command_center_request_update_error_code(status: u16) -> String {
+    match status {
+        401 => "authentication_required",
+        403 => "operations_command_center_request_update_not_permitted",
+        404 => "operations_command_center_item_not_found",
+        429 => "operations_command_center_request_update_rate_limited",
+        _ => "operations_command_center_request_update_failed",
+    }
+    .to_string()
+}
+
+fn command_center_request_update_error_message(code: &str) -> &'static str {
+    match code {
+        "operations_command_center_request_update_rate_limited" => {
+            "An update was already requested recently."
+        }
+        "operations_command_center_request_update_not_permitted" => {
+            "Request update is not permitted."
+        }
+        "operations_command_center_item_not_found" => "Selected work is no longer available.",
+        _ => "Update request failed. Retry available.",
+    }
+}
+
+fn command_center_escalation_error_code(status: u16) -> String {
+    match status {
+        401 => "authentication_required",
+        403 => "operations_command_center_escalation_not_permitted",
+        404 => "operations_command_center_item_not_found",
+        409 => "operations_command_center_escalation_duplicate",
+        _ => "operations_command_center_escalation_failed",
+    }
+    .to_string()
+}
+
+fn command_center_escalation_error_message(code: &str) -> &'static str {
+    match code {
+        "operations_command_center_escalation_duplicate" => {
+            "An active escalation already exists for this work."
+        }
+        "operations_command_center_escalation_not_permitted" => "Escalation is not permitted.",
+        "operations_command_center_item_not_found" => "Selected work is no longer available.",
+        "operations_command_center_escalation_stale" => {
+            "Work changed since selection. Refresh and escalate again."
+        }
+        _ => "Escalation failed. Retry available.",
+    }
 }
 
 fn command_center_review_error_code(status: u16) -> String {
@@ -2040,6 +2492,10 @@ fn operations_large_data_contract_payload(row_count: usize) -> CommandCenterResp
                     "clear"
                 }
                 .to_string(),
+                escalation_owner: None,
+                escalation_reason_code: None,
+                escalation_reason: None,
+                escalation_due_time: None,
                 sla_timer_kind: "operations_deadline".to_string(),
                 sla_timer_state: if index % 3 == 0 {
                     "due_soon"
@@ -2064,6 +2520,17 @@ fn operations_large_data_contract_payload(row_count: usize) -> CommandCenterResp
                 review_reason: None,
                 review_source_hash:
                     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+                snooze_state: "not_snoozed".to_string(),
+                snoozed_by: None,
+                snoozed_until: None,
+                snooze_reason: None,
+                update_request_state: "none".to_string(),
+                last_update_requested_party: None,
+                last_update_request_channel: None,
+                last_update_request_due_time: None,
+                last_update_request_template: None,
+                last_update_requested_by: None,
+                last_update_requested_at: None,
             }
         })
         .collect::<Vec<_>>();
@@ -2340,6 +2807,9 @@ fn operations_inspector(
         );
         let can_assign_owner = operations_permissions_allow_owner_assignment(&permissions.get());
         let can_mark_reviewed = operations_permissions_allow_mark_reviewed(&permissions.get());
+        let can_escalate = operations_permissions_allow_escalation(&permissions.get());
+        let can_snooze = operations_permissions_allow_snooze(&permissions.get());
+        let can_request_update = operations_permissions_allow_request_update(&permissions.get());
         let owner_input = create_rw_signal(item.assigned_owner.clone());
         let reason_input = create_rw_signal(String::new());
         let assignment_pending = create_rw_signal(false);
@@ -2368,6 +2838,102 @@ fn operations_inspector(
         let review_meta = match (&item.reviewed_by, &item.reviewed_at) {
             (Some(by), Some(at)) if !by.trim().is_empty() && !at.trim().is_empty() => {
                 format!("{} / {}", by, compact_datetime(at))
+            }
+            _ => "-".to_string(),
+        };
+        let escalation_manager_input = create_rw_signal(
+            item.escalation_owner
+                .clone()
+                .unwrap_or_else(|| "Operations Manager".to_string()),
+        );
+        let escalation_reason_code_input = create_rw_signal(
+            item.escalation_reason_code
+                .clone()
+                .unwrap_or_else(|| "manager_review".to_string()),
+        );
+        let escalation_reason_input = create_rw_signal(String::new());
+        let escalation_severity_input = create_rw_signal(if item.severity.trim().is_empty() {
+            "high".to_string()
+        } else {
+            item.severity.clone()
+        });
+        let escalation_next_action_input = create_rw_signal(item.next_action.clone());
+        let escalation_due_input = create_rw_signal(String::new());
+        let escalation_pending = create_rw_signal(false);
+        let escalation_item = item.clone();
+        let escalation_disabled = move || {
+            escalation_pending.get()
+                || escalation_manager_input.get().trim().is_empty()
+                || escalation_reason_code_input.get().trim().is_empty()
+                || escalation_reason_input.get().trim().is_empty()
+                || escalation_severity_input.get().trim().is_empty()
+                || escalation_next_action_input.get().trim().is_empty()
+                || escalation_due_input.get().trim().is_empty()
+        };
+        let snooze_until_input = create_rw_signal(String::new());
+        let snooze_reason_input = create_rw_signal(String::new());
+        let snooze_pending = create_rw_signal(false);
+        let snooze_item = item.clone();
+        let snooze_policy_blocked = command_center_snooze_blocked(&item);
+        let snooze_disabled = move || {
+            snooze_pending.get()
+                || snooze_policy_blocked
+                || snooze_until_input.get().trim().is_empty()
+                || snooze_reason_input.get().trim().is_empty()
+        };
+        let snooze_label = if item.snooze_state == "snoozed" {
+            "Snoozed"
+        } else {
+            "Active"
+        };
+        let snooze_meta = match (&item.snoozed_by, &item.snoozed_until) {
+            (Some(by), Some(until)) if !by.trim().is_empty() && !until.trim().is_empty() => {
+                format!("{} until {}", by, compact_datetime(until))
+            }
+            _ => "-".to_string(),
+        };
+        let update_request_party_input = create_rw_signal(
+            item.carrier
+                .clone()
+                .or_else(|| item.customer.clone())
+                .unwrap_or_else(|| item.assigned_owner.clone()),
+        );
+        let update_request_channel_input = create_rw_signal("email".to_string());
+        let update_request_due_input = create_rw_signal(String::new());
+        let update_request_template_input =
+            create_rw_signal("Please send the current status and next action.".to_string());
+        let update_request_reason_input = create_rw_signal(String::new());
+        let update_request_pending = create_rw_signal(false);
+        let update_request_item = item.clone();
+        let update_request_disabled = move || {
+            update_request_pending.get()
+                || update_request_party_input.get().trim().is_empty()
+                || update_request_channel_input.get().trim().is_empty()
+                || update_request_due_input.get().trim().is_empty()
+                || update_request_template_input.get().trim().is_empty()
+                || update_request_reason_input.get().trim().is_empty()
+        };
+        let update_request_label = if item.update_request_state == "requested" {
+            "Requested"
+        } else {
+            "No active request"
+        };
+        let update_request_meta = match (
+            &item.last_update_requested_party,
+            &item.last_update_request_channel,
+            &item.last_update_request_due_time,
+        ) {
+            (Some(party), Some(channel), Some(due))
+                if !party.trim().is_empty()
+                    && !channel.trim().is_empty()
+                    && !due.trim().is_empty() =>
+            {
+                format!(
+                    "{} by {} due {}",
+                    party,
+                    operator_label(channel),
+                    compact_datetime(due)
+                )
             }
             _ => "-".to_string(),
         };
@@ -2524,6 +3090,166 @@ fn operations_inspector(
                     })}
                 </section>
                 <section class="operations-inspector-section">
+                    <h3>"Request Update"</h3>
+                    <dl class="inspector-list">
+                        <div><dt>"State"</dt><dd>{update_request_label}</dd></div>
+                        <div><dt>"Last request"</dt><dd>{update_request_meta}</dd></div>
+                        <div><dt>"Requested by"</dt><dd>{optional_text(item.last_update_requested_by.clone())}</dd></div>
+                        <div><dt>"Template"</dt><dd>{optional_text(item.last_update_request_template.clone())}</dd></div>
+                    </dl>
+                    {can_request_update.then(|| view! {
+                        <form
+                            class="command-center-request-update-action"
+                            data-request-update-route=command_center_request_update_route(&update_request_item.id)
+                            on:submit=move |event| {
+                                event.prevent_default();
+                                if update_request_disabled() {
+                                    return;
+                                }
+                                update_request_pending.set(true);
+                                let item_snapshot = update_request_item.clone();
+                                let payload = command_center_request_update_payload(
+                                    &update_request_channel_input.get(),
+                                    &update_request_party_input.get(),
+                                    &update_request_due_input.get(),
+                                    &update_request_template_input.get(),
+                                    &update_request_reason_input.get(),
+                                );
+                                let selected_item = selected_item;
+                                let data = data;
+                                let operator_feedback = operator_feedback;
+                                spawn_local(async move {
+                                    match post_command_center_request_update(&item_snapshot.id, payload).await {
+                                        Ok(response) => {
+                                            apply_command_center_request_update_response(data, selected_item, &response);
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "saved",
+                                                "Update requested",
+                                                false,
+                                                false,
+                                            )));
+                                        }
+                                        Err(code) => {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "failed",
+                                                command_center_request_update_error_message(&code),
+                                                true,
+                                                code == "operations_command_center_request_update_rate_limited",
+                                            )));
+                                        }
+                                    }
+                                    update_request_pending.set(false);
+                                });
+                            }
+                        >
+                            <select
+                                aria-label="Update channel"
+                                prop:value=move || update_request_channel_input.get()
+                                on:change=move |event| update_request_channel_input.set(event_target_value(&event))
+                            >
+                                <option value="email">"Email"</option>
+                                <option value="phone">"Phone"</option>
+                                <option value="sms">"SMS"</option>
+                                <option value="portal">"Portal"</option>
+                                <option value="edi">"EDI"</option>
+                                <option value="internal">"Internal"</option>
+                            </select>
+                            <input
+                                type="text"
+                                aria-label="Requested party"
+                                prop:value=move || update_request_party_input.get()
+                                on:input=move |event| update_request_party_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Update due time"
+                                placeholder="2026-06-11T15:00:00Z"
+                                prop:value=move || update_request_due_input.get()
+                                on:input=move |event| update_request_due_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Message template"
+                                prop:value=move || update_request_template_input.get()
+                                on:input=move |event| update_request_template_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Request reason"
+                                prop:value=move || update_request_reason_input.get()
+                                on:input=move |event| update_request_reason_input.set(event_target_value(&event))
+                            />
+                            <button type="submit" disabled=update_request_disabled>"Request update"</button>
+                        </form>
+                    })}
+                </section>
+                <section class="operations-inspector-section">
+                    <h3>"Snooze"</h3>
+                    <dl class="inspector-list">
+                        <div><dt>"State"</dt><dd>{snooze_label}</dd></div>
+                        <div><dt>"Until"</dt><dd>{snooze_meta}</dd></div>
+                        <div><dt>"Reason"</dt><dd>{optional_text(item.snooze_reason.clone())}</dd></div>
+                    </dl>
+                    {can_snooze.then(|| view! {
+                        <form
+                            class="command-center-snooze-action"
+                            data-snooze-route=command_center_snooze_route(&snooze_item.id)
+                            on:submit=move |event| {
+                                event.prevent_default();
+                                if snooze_disabled() {
+                                    return;
+                                }
+                                snooze_pending.set(true);
+                                let item_snapshot = snooze_item.clone();
+                                let payload = command_center_snooze_payload(
+                                    &snooze_until_input.get(),
+                                    &snooze_reason_input.get(),
+                                );
+                                let selected_item = selected_item;
+                                let data = data;
+                                let operator_feedback = operator_feedback;
+                                spawn_local(async move {
+                                    match post_command_center_snooze(&item_snapshot.id, payload).await {
+                                        Ok(response) => {
+                                            apply_command_center_snooze_response(data, selected_item, &response);
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "saved",
+                                                "Work snoozed",
+                                                false,
+                                                false,
+                                            )));
+                                        }
+                                        Err(code) => {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "failed",
+                                                command_center_snooze_error_message(&code),
+                                                true,
+                                                code == "operations_command_center_snooze_blocked",
+                                            )));
+                                        }
+                                    }
+                                    snooze_pending.set(false);
+                                });
+                            }
+                        >
+                            <input
+                                type="text"
+                                aria-label="Snooze until"
+                                placeholder="2026-06-11T15:00:00Z"
+                                prop:value=move || snooze_until_input.get()
+                                on:input=move |event| snooze_until_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Snooze reason"
+                                prop:value=move || snooze_reason_input.get()
+                                on:input=move |event| snooze_reason_input.set(event_target_value(&event))
+                            />
+                            <button type="submit" disabled=snooze_disabled>"Snooze"</button>
+                        </form>
+                    })}
+                </section>
+                <section class="operations-inspector-section">
                     <h3>"SLA Timer"</h3>
                     <dl class="inspector-list">
                         <div><dt>"Due"</dt><dd>{compact_datetime(&due)}</dd></div>
@@ -2538,7 +3264,95 @@ fn operations_inspector(
                         <div><dt>"Priority"</dt><dd>{priority}</dd></div>
                         <div><dt>"Blocker"</dt><dd>{blocker}</dd></div>
                         <div><dt>"Escalation"</dt><dd>{escalation}</dd></div>
+                        <div><dt>"Manager"</dt><dd>{optional_text(item.escalation_owner.clone())}</dd></div>
+                        <div><dt>"Due"</dt><dd>{compact_datetime(&optional_text(item.escalation_due_time.clone()))}</dd></div>
                     </dl>
+                    {can_escalate.then(|| view! {
+                        <form
+                            class="command-center-escalation-action"
+                            data-escalation-route=command_center_escalate_route(&escalation_item.id)
+                            on:submit=move |event| {
+                                event.prevent_default();
+                                if escalation_disabled() {
+                                    return;
+                                }
+                                escalation_pending.set(true);
+                                let item_snapshot = escalation_item.clone();
+                                let payload = command_center_escalation_payload(
+                                    &escalation_manager_input.get(),
+                                    &escalation_reason_code_input.get(),
+                                    &escalation_reason_input.get(),
+                                    &escalation_severity_input.get(),
+                                    &escalation_next_action_input.get(),
+                                    &escalation_due_input.get(),
+                                );
+                                let selected_item = selected_item;
+                                let data = data;
+                                let operator_feedback = operator_feedback;
+                                spawn_local(async move {
+                                    match post_command_center_escalation(&item_snapshot.id, payload).await {
+                                        Ok(response) => {
+                                            apply_command_center_escalation_response(data, selected_item, &response);
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "saved",
+                                                "Escalation sent",
+                                                false,
+                                                false,
+                                            )));
+                                        }
+                                        Err(code) => {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "failed",
+                                                command_center_escalation_error_message(&code),
+                                                true,
+                                                code == "operations_command_center_escalation_duplicate",
+                                            )));
+                                        }
+                                    }
+                                    escalation_pending.set(false);
+                                });
+                            }
+                        >
+                            <input
+                                type="text"
+                                aria-label="Manager queue"
+                                prop:value=move || escalation_manager_input.get()
+                                on:input=move |event| escalation_manager_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Escalation reason code"
+                                prop:value=move || escalation_reason_code_input.get()
+                                on:input=move |event| escalation_reason_code_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Escalation reason"
+                                prop:value=move || escalation_reason_input.get()
+                                on:input=move |event| escalation_reason_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Escalation severity"
+                                prop:value=move || escalation_severity_input.get()
+                                on:input=move |event| escalation_severity_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Escalation next action"
+                                prop:value=move || escalation_next_action_input.get()
+                                on:input=move |event| escalation_next_action_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Escalation due time"
+                                placeholder="2026-06-11T15:00:00Z"
+                                prop:value=move || escalation_due_input.get()
+                                on:input=move |event| escalation_due_input.set(event_target_value(&event))
+                            />
+                            <button type="submit" disabled=escalation_disabled>"Escalate"</button>
+                        </form>
+                    })}
                 </section>
                 <section class="operations-inspector-section">
                     <h3>"Related Records"</h3>
@@ -2675,14 +3489,14 @@ mod tests {
             status: "blocked".to_string(),
             urgency: "high".to_string(),
             sla_risk: "due_soon".to_string(),
-            customer_priority: "critical".to_string(),
+            customer_priority: "standard".to_string(),
             revenue_impact: "1200.00".to_string(),
             assigned_owner: "Dispatcher One".to_string(),
             due_time: None,
             blocking_state: "blocked".to_string(),
             customer: Some("Atlas".to_string()),
             carrier: Some("Blue Ridge".to_string()),
-            severity: "critical".to_string(),
+            severity: "normal".to_string(),
             next_action: "Assign owner".to_string(),
             responsible_role: "dispatcher".to_string(),
             assignment_state: "manual_assignment_required".to_string(),
@@ -2692,12 +3506,27 @@ mod tests {
             sla_timer_state: "due_soon".to_string(),
             sla_timer_due_time: None,
             escalation_state: "clear".to_string(),
+            escalation_owner: None,
+            escalation_reason_code: None,
+            escalation_reason: None,
+            escalation_due_time: None,
             review_state: "not_reviewed".to_string(),
             reviewed_by: None,
             reviewed_at: None,
             review_reason: None,
             review_source_hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 .to_string(),
+            snooze_state: "not_snoozed".to_string(),
+            snoozed_by: None,
+            snoozed_until: None,
+            snooze_reason: None,
+            update_request_state: "none".to_string(),
+            last_update_requested_party: None,
+            last_update_request_channel: None,
+            last_update_request_due_time: None,
+            last_update_request_template: None,
+            last_update_requested_by: None,
+            last_update_requested_at: None,
         }
     }
 
@@ -2922,7 +3751,10 @@ mod tests {
         );
         assert_eq!(item.severity, "critical");
         assert_eq!(item.next_action, "Manager to call carrier");
-        assert_eq!(item.escalation_due_time.as_deref(), Some("2026-06-11T15:00:00Z"));
+        assert_eq!(
+            item.escalation_due_time.as_deref(),
+            Some("2026-06-11T15:00:00Z")
+        );
         assert!(response.selection_preserved);
         assert!(response.filters_preserved);
         assert!(response.pagination_preserved);
@@ -2947,6 +3779,168 @@ mod tests {
         assert_eq!(
             command_center_escalation_error_message("unknown"),
             "Escalation failed. Retry available."
+        );
+    }
+
+    #[test]
+    fn command_center_snooze_route_payload_and_permission_are_stable() {
+        let item = command_center_test_item();
+        assert_eq!(
+            command_center_snooze_route(&item.id),
+            "/api/operations/command-center/loads:42/snooze"
+        );
+        assert_eq!(
+            command_center_snooze_route("bad/id?1"),
+            "/api/operations/command-center/bad%2Fid%3F1/snooze"
+        );
+
+        let payload =
+            command_center_snooze_payload("2026-06-11T15:00:00Z", " Waiting for callback ");
+        assert_eq!(payload.snoozed_until, "2026-06-11T15:00:00Z");
+        assert_eq!(payload.reason, "Waiting for callback");
+
+        let read_only = vec!["search.read".to_string()];
+        let snoozer = vec!["operations.command_center.snooze".to_string()];
+        assert!(!operations_permissions_allow_snooze(&read_only));
+        assert!(operations_permissions_allow_snooze(&snoozer));
+        assert!(!command_center_snooze_blocked(&item));
+
+        let mut blocked = item.clone();
+        blocked.customer_priority = "critical".to_string();
+        assert!(command_center_snooze_blocked(&blocked));
+    }
+
+    #[test]
+    fn command_center_snooze_response_updates_selected_row_context() {
+        let mut item = command_center_test_item();
+        let response = CommandCenterSnoozeResponse {
+            item_id: item.id.clone(),
+            record_id: item.record_id.clone(),
+            module: item.module.clone(),
+            snooze_state: "snoozed".to_string(),
+            snoozed_by: "ops@example.com".to_string(),
+            snoozed_until: "2026-06-11T15:00:00Z".to_string(),
+            reason: "Waiting for callback".to_string(),
+            manager_visible: true,
+            selection_preserved: true,
+            filters_preserved: true,
+            pagination_preserved: true,
+        };
+
+        apply_command_center_snooze_to_item(&mut item, &response);
+
+        assert_eq!(item.snooze_state, "snoozed");
+        assert_eq!(item.snoozed_by.as_deref(), Some("ops@example.com"));
+        assert_eq!(item.snooze_reason.as_deref(), Some("Waiting for callback"));
+        assert_eq!(item.snoozed_until.as_deref(), Some("2026-06-11T15:00:00Z"));
+        assert!(response.manager_visible);
+    }
+
+    #[test]
+    fn command_center_snooze_error_copy_is_operator_safe() {
+        assert_eq!(
+            command_center_snooze_error_code(422),
+            "operations_command_center_snooze_blocked"
+        );
+        assert_eq!(
+            command_center_snooze_error_message("operations_command_center_snooze_blocked"),
+            "This work cannot be snoozed because policy requires active review."
+        );
+        assert_eq!(
+            command_center_snooze_error_message("unknown"),
+            "Snooze failed. Retry available."
+        );
+    }
+
+    #[test]
+    fn command_center_request_update_route_payload_and_permission_are_stable() {
+        let item = command_center_test_item();
+        assert_eq!(
+            command_center_request_update_route(&item.id),
+            "/api/operations/command-center/loads:42/request-update"
+        );
+        assert_eq!(
+            command_center_request_update_route("bad/id?1"),
+            "/api/operations/command-center/bad%2Fid%3F1/request-update"
+        );
+
+        let payload = command_center_request_update_payload(
+            " email ",
+            " Carrier dispatch ",
+            "2026-06-11T15:00:00Z",
+            " Please send ETA and location. ",
+            " Tracking is stale. ",
+        );
+        assert_eq!(payload.channel, "email");
+        assert_eq!(payload.requested_party, "Carrier dispatch");
+        assert_eq!(payload.due_time, "2026-06-11T15:00:00Z");
+        assert_eq!(payload.message_template, "Please send ETA and location.");
+        assert_eq!(payload.reason, "Tracking is stale.");
+
+        let read_only = vec!["search.read".to_string()];
+        let requester = vec!["operations.command_center.request_update".to_string()];
+        assert!(!operations_permissions_allow_request_update(&read_only));
+        assert!(operations_permissions_allow_request_update(&requester));
+    }
+
+    #[test]
+    fn command_center_request_update_response_updates_selected_row_context() {
+        let mut item = command_center_test_item();
+        let response = CommandCenterRequestUpdateResponse {
+            item_id: item.id.clone(),
+            record_id: item.record_id.clone(),
+            module: item.module.clone(),
+            update_request_state: "requested".to_string(),
+            requested_party: "Carrier dispatch".to_string(),
+            channel: "email".to_string(),
+            due_time: "2026-06-11T15:00:00Z".to_string(),
+            message_template: "Please send ETA and location.".to_string(),
+            requested_by: "ops@example.com".to_string(),
+            requested_at: "2026-06-11T14:30:00Z".to_string(),
+            selection_preserved: true,
+            filters_preserved: true,
+            pagination_preserved: true,
+        };
+
+        apply_command_center_request_update_to_item(&mut item, &response);
+
+        assert_eq!(item.update_request_state, "requested");
+        assert_eq!(
+            item.last_update_requested_party.as_deref(),
+            Some("Carrier dispatch")
+        );
+        assert_eq!(item.last_update_request_channel.as_deref(), Some("email"));
+        assert_eq!(
+            item.last_update_request_template.as_deref(),
+            Some("Please send ETA and location.")
+        );
+        assert_eq!(
+            item.last_update_request_due_time.as_deref(),
+            Some("2026-06-11T15:00:00Z")
+        );
+    }
+
+    #[test]
+    fn command_center_request_update_error_copy_is_operator_safe() {
+        assert_eq!(
+            command_center_request_update_error_code(429),
+            "operations_command_center_request_update_rate_limited"
+        );
+        assert_eq!(
+            command_center_request_update_error_message(
+                "operations_command_center_request_update_rate_limited"
+            ),
+            "An update was already requested recently."
+        );
+        assert_eq!(
+            command_center_request_update_error_message(
+                "operations_command_center_request_update_not_permitted"
+            ),
+            "Request update is not permitted."
+        );
+        assert_eq!(
+            command_center_request_update_error_message("unknown"),
+            "Update request failed. Retry available."
         );
     }
 

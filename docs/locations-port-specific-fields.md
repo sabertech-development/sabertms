@@ -1,5 +1,7 @@
 # Location Port-Specific Fields
 
+Contract document: `docs/locations-port-specific-fields.md`.
+
 Location Port-Specific Fields define governed marine port and terminal metadata for Location records, drayage loads, intermodal loads, appointment planning, container and chassis rules, demurrage review, credential references, and audit evidence. This pass exists to Store port code, terminal code, appointment system, cutoff rules, container rules, chassis rules, demurrage notes, and required credentials reference, Link port fields to drayage and intermodal loads, Permission-gate credential references, and Audit port field changes without adding a backend route, browser route, API route, migration, IBM deployment, build step, commit, or push.
 
 ## Controls

@@ -1,5 +1,7 @@
 # Location Yard And Terminal Spot Management
 
+Contract document: `docs/locations-yard-terminal-spot-management.md`.
+
 Location Yard And Terminal Spot Management defines governed yard, terminal, parking, dock, trailer, asset, load, geofence, conflict, move history, and audit state for Location operations. This pass exists to Track yard zones, parking spots, dock doors, trailer positions, spot status, and yard move history, Link spots to assets, loads, and geofence events, Prevent conflicting spot assignments, and Audit spot changes without adding a backend route, browser route, API route, migration, IBM deployment, build step, commit, or push.
 
 ## Controls

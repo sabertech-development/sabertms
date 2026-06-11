@@ -9,27 +9,6 @@ This file is planning scope for the Saber TMS Operations tab. Items are not impl
    - Add frontend and backend tests for success, unauthorized, stale row, and audit behavior.
    - Record every new or changed route in `apiroutes.md`.
 
-3. [ ] Add Command Center escalation action.
-   - Add a permission-gated action to escalate selected blockers to the correct manager or owner queue.
-   - Require escalation reason, severity, next action, and due time.
-   - Prevent duplicate active escalations for the same source record and reason.
-   - Add tests for duplicate blocking, owner resolution, permission denial, and audit.
-   - Record every new or changed route in `apiroutes.md`.
-
-4. [ ] Add Command Center snooze action.
-   - Add a permission-gated action to snooze non-critical selected work until a specific time.
-   - Block snooze for safety, compliance, security, billing hold, and customer-priority blockers where policy forbids it.
-   - Show snoozed state in the queue and inspector without hiding the record from managers.
-   - Add tests for blocked snooze categories, expiration, filtering, and audit.
-   - Record every new or changed route in `apiroutes.md`.
-
-5. [ ] Add Command Center request-update action.
-   - Add a permission-gated action to request an update from the owner, carrier, document owner, tracking owner, or billing owner.
-   - Store channel, requested party, due time, message template, and linked source record.
-   - Rate-limit duplicate requests and show the last request in the inspector.
-   - Add tests for rate limit, permissions, redaction, and audit.
-   - Record every new or changed route in `apiroutes.md`.
-
 6. [ ] Add Command Center resolve-exception action.
    - Add a permission-gated action to resolve selected exception rows with reason, resolution note, and evidence link.
    - Prevent resolution while required blockers remain open.
