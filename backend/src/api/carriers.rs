@@ -21792,7 +21792,7 @@ mod tests {
         let summary = carrier_insurance_summary_from_policies(
             Uuid::from_u128(100),
             vec![
-                carrier_test_insurance_policy("cargo", "verified", "2026-06-10", true),
+                carrier_test_insurance_policy("cargo", "verified", "2026-06-25", true),
                 carrier_test_insurance_policy("auto_liability", "verified", "2026-05-20", true),
                 carrier_test_insurance_policy("general_liability", "verified", "2027-01-01", true),
                 carrier_test_insurance_policy("workers_comp", "waived", "2027-01-01", false),
@@ -21823,7 +21823,7 @@ mod tests {
         let before = carrier_insurance_summary_from_policies(
             Uuid::from_u128(100),
             vec![
-                carrier_test_insurance_policy("cargo", "pending", "2026-06-10", true),
+                carrier_test_insurance_policy("cargo", "pending", "2026-06-25", true),
                 carrier_test_insurance_policy("auto_liability", "verified", "2027-06-10", true),
                 carrier_test_insurance_policy("general_liability", "verified", "2027-06-10", true),
             ],

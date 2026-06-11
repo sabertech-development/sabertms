@@ -117,6 +117,127 @@ struct ShipperReleasePhase {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperOwnerLabelPolicy {
+    control_key: &'static str,
+    supported_groups: &'static str,
+    task_accountability: &'static str,
+    route_accountability: &'static str,
+    signoff_rule: &'static str,
+    change_history_rule: &'static str,
+    route_impact_rule: &'static str,
+    stable_error: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperOwnerLabel {
+    owner_key: &'static str,
+    accountable_owner: &'static str,
+    supporting_owners: &'static [&'static str],
+    task_scope: &'static str,
+    route_scope: &'static [&'static str],
+    signoff_required: bool,
+    change_history: &'static str,
+    route_impact: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperRiskLabelPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    risk_fields: &'static str,
+    classification_rule: &'static str,
+    verification_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperRiskLabel {
+    risk_key: &'static str,
+    risk_label: &'static str,
+    risk_category: &'static str,
+    severity: &'static str,
+    task_scope: &'static [&'static str],
+    route_scope: &'static [&'static str],
+    extra_verification: &'static [&'static str],
+    release_blocker_rule: &'static str,
+    risk_acceptance: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperDependencyLabelPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    dependency_fields: &'static str,
+    sequencing_rule: &'static str,
+    blocker_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperDependencyLabel {
+    dependency_key: &'static str,
+    dependency_label: &'static str,
+    dependency_category: &'static str,
+    prerequisite_scope: &'static [&'static str],
+    dependent_scope: &'static [&'static str],
+    blocked_when: &'static str,
+    sequencing_rule: &'static str,
+    owner_label: &'static str,
+    review_trigger: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperProductionSignoffPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    signoff_fields: &'static str,
+    evidence_rule: &'static str,
+    release_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperProductionSignoffChecklistItem {
+    signoff_key: &'static str,
+    signoff_role: &'static str,
+    accountable_owner: &'static str,
+    required_when: &'static str,
+    required_evidence: &'static [&'static str],
+    stores_evidence: &'static str,
+    release_blocker: &'static str,
+    route_impact: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperManualQaPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    qa_fields: &'static str,
+    coverage_rule: &'static str,
+    release_rule: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipperManualQaScenario {
+    scenario_key: &'static str,
+    workflow: &'static str,
+    viewport_scope: &'static [&'static str],
+    role_scope: &'static [&'static str],
+    steps: &'static [&'static str],
+    expected_result: &'static str,
+    negative_checks: &'static [&'static str],
+    evidence_required: &'static [&'static str],
+    route_impact: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ShipperAcceptanceCriterion {
     area: &'static str,
     done_criteria: &'static str,
@@ -642,6 +763,11 @@ const SHIPPER_API_SUBSCRIPTIONS_CONTRACT_NOTE: &str = "Support shipper event sub
 const SHIPPER_WEBHOOK_DELIVERY_HISTORY_CONTRACT_NOTE: &str = "Track webhook delivery attempts, status, response code, retry count, and failure reason; Link failed deliveries to Tasks; Redact payloads unless permissioned; Add retry and suppression controls; ShipperWebhookDeliveryPolicy; ShipperWebhookDelivery; shipper_webhook_delivery_policies; shipper_webhook_delivery_rows; shipper_webhook_delivery_payload_display; shipper_webhook_delivery_retry_eligible; delivery_key; attempt_number; delivery_status; response_code; retry_count; failure_reason; task_id; payload_hash; payload_redacted; suppression_state; next_retry_at; audit_state; shipper_webhook_deliveries_query_failed; shipper_webhook_delivery_task_link_missing; shipper_webhook_delivery_payload_forbidden; shipper_webhook_delivery_retry_failed; shipper_webhook_delivery_suppression_failed; shipper_webhook_delivery_audit_failed; docs/shippers-webhook-delivery-history.md; scripts/shippers-webhook-delivery-history-check.ps1; Shippers webhook delivery history contract passed.";
 const SHIPPER_MIGRATION_RISK_CLASSIFICATION_CONTRACT_NOTE: &str = "Classify shipper migrations as low, medium, or high risk; Identify destructive changes, backfills, tenant isolation risk, data-loss risk, and rollback or forward-fix path; Require extra verification for high-risk migrations; Document route impact; ShipperMigrationRiskClassificationPolicy; ShipperMigrationRiskClassification; shipper_migration_risk_classification_policies; shipper_migration_risk_classification_rows; shipper_migration_high_risk_requires_extra_verification; migration_key; risk_level; destructive_changes; backfill_required; tenant_isolation_risk; data_loss_risk; rollback_or_forward_fix_path; extra_verification_required; route_impact; audit_state; shipper_migration_risk_level_invalid; shipper_migration_destructive_change_review_required; shipper_migration_backfill_tenant_data_loss_review_required; shipper_migration_high_risk_verification_required; shipper_migration_route_impact_missing; docs/shippers-migration-risk-classification.md; scripts/shippers-migration-risk-classification-check.ps1; Shippers migration risk classification contract passed.";
 const SHIPPER_RELEASE_PHASING_CONTRACT_NOTE: &str = "Define v1 required scope, v1 blockers, later hardening, and deferred scope; Identify which shipper features must ship before production; Link release phases to task numbers; Review release phase before implementation batches; ShipperReleasePhasePolicy; ShipperReleasePhase; shipper_release_phase_policies; shipper_release_phases; shipper_release_phase_rows; shipper_release_phase_blocks_production; phase_key; phase_label; scope_type; required_features; blocker_criteria; task_numbers; review_gate; route_impact; shipper_release_phase_missing; shipper_release_phase_blocker_unresolved; shipper_release_phase_hardening_misclassified; shipper_release_phase_deferred_scope_unapproved; shipper_release_phase_task_link_missing; shipper_release_phase_batch_review_missing; shipper_release_phase_route_impact_missing; docs/shippers-release-phasing.md; scripts/shippers-release-phasing-check.ps1; Shippers release phasing contract passed.";
+const SHIPPER_OWNER_LABELS_CONTRACT_NOTE: &str = "Label each task and route by frontend, backend, middleware, database, docs, QA, DevOps, dispatch, customer operations, carrier operations, compliance, or warehouse operations owner; Use owner labels for signoff; Keep one accountable owner per production route; Document owner changes; ShipperOwnerLabelPolicy; ShipperOwnerLabel; shipper_owner_label_policies; shipper_owner_labels; shipper_owner_label_rows; shipper_owner_label_has_single_accountable_owner; owner_key; accountable_owner; supporting_owners; task_scope; route_scope; signoff_required; change_history; route_impact; shipper_owner_label_missing; shipper_owner_label_multiple_accountable_owners; shipper_owner_label_signoff_missing; shipper_owner_label_change_history_missing; shipper_owner_label_route_impact_missing; docs/shippers-owner-labels.md; scripts/shippers-owner-labels-check.ps1; Shippers owner labels contract passed.";
+const SHIPPER_RISK_LABELS_CONTRACT_NOTE: &str = "Label tasks with security, migration, performance, external dependency, production deploy, compliance, pickup rules, EDI/API mapping, data quality, and restricted instruction risk; Require extra verification for high-risk labels; Use labels in release blockers; Document risk acceptance; ShipperRiskLabelPolicy; ShipperRiskLabel; shipper_risk_label_policies; shipper_risk_labels; shipper_risk_label_rows; shipper_risk_label_requires_extra_verification; risk_key; risk_label; risk_category; severity; task_scope; route_scope; extra_verification; release_blocker_rule; risk_acceptance; route_impact; risk: security; risk: migration; risk: performance; risk: external dependency; risk: production deploy; risk: compliance; risk: pickup rules; risk: EDI/API mapping; risk: data quality; risk: restricted instruction; shipper_risk_label_missing; shipper_risk_label_high_risk_verification_missing; shipper_risk_label_release_blocker_missing; shipper_risk_label_acceptance_missing; shipper_risk_label_route_impact_missing; docs/shippers-risk-labels.md; scripts/shippers-risk-labels-check.ps1; Shippers risk labels contract passed.";
+const SHIPPER_DEPENDENCY_LABELS_CONTRACT_NOTE: &str = "Record dependencies between migrations, API routes, frontend views, pickup rules, access rules, document requirements, load defaults, EDI/API mapping, permissions, and monitoring; Block tasks whose prerequisites are incomplete; Use labels during implementation sequencing; Keep dependency map current; ShipperDependencyLabelPolicy; ShipperDependencyLabel; shipper_dependency_label_policies; shipper_dependency_labels; shipper_dependency_label_rows; shipper_dependency_label_blocks_completion; dependency_key; dependency_label; dependency_category; prerequisite_scope; dependent_scope; blocked_when; sequencing_rule; owner_label; review_trigger; route_impact; depends on: shipper migrations; depends on: shipper API routes; depends on: shipper frontend views; depends on: pickup rules; depends on: access rules; depends on: document requirements; depends on: load defaults; depends on: EDI/API mapping; depends on: shipper permissions; depends on: shipper monitoring; shipper_dependency_label_missing; shipper_dependency_prerequisite_incomplete; shipper_dependency_sequence_violation; shipper_dependency_map_stale; shipper_dependency_route_impact_missing; docs/shippers-dependency-labels.md; scripts/shippers-dependency-labels-check.ps1; Shippers dependency labels contract passed.";
+const SHIPPER_PRODUCTION_SIGNOFF_CONTRACT_NOTE: &str = "Require engineering, dispatch, customer operations, carrier operations, warehouse operations, compliance, QA, and DevOps signoff where applicable; Include tests, route docs, migrations, smoke checks, monitoring, audit, permissions, EDI/API mapping, and rollback readiness; Store signoff evidence; Block release when signoff is incomplete; ShipperProductionSignoffPolicy; ShipperProductionSignoffChecklistItem; shipper_production_signoff_policies; shipper_production_signoff_checklist; shipper_production_signoff_rows; shipper_production_signoff_blocks_release; signoff_key; signoff_role; accountable_owner; required_when; required_evidence; stores_evidence; release_blocker; route_impact; engineering signoff; dispatch signoff; customer operations signoff; carrier operations signoff; warehouse operations signoff; compliance signoff; QA signoff; DevOps signoff; tests; route docs; migrations; smoke checks; monitoring; audit; permissions; EDI/API mapping; rollback readiness; shipper_production_signoff_missing; shipper_production_signoff_evidence_missing; shipper_production_signoff_store_missing; shipper_production_signoff_incomplete; shipper_production_signoff_route_impact_missing; docs/shippers-production-signoff-checklist.md; scripts/shippers-production-signoff-check.ps1; Shippers production signoff contract passed.";
+const SHIPPER_MANUAL_QA_CONTRACT_NOTE: &str = "Cover list, filters, sort, selection, inspector, create, edit, linked customers, pickup locations, contacts, pickup rules, access rules, commodity rules, documents, load defaults, import, export, and permissions; Include negative tests for unauthorized fields and cross-company access; Include mobile and desktop checks; Document expected results; ShipperManualQaPolicy; ShipperManualQaScenario; shipper_manual_qa_policies; shipper_manual_qa_scenarios; shipper_manual_qa_rows; shipper_manual_qa_scenario_has_negative_coverage; scenario_key; workflow; viewport_scope; role_scope; steps; expected_result; negative_checks; evidence_required; route_impact; list, filters, sort, selection; inspector; create, edit, linked customers; pickup locations, contacts, pickup rules; access rules, commodity rules, documents; load defaults, import, export; permissions, unauthorized, cross-company; desktop; mobile; unauthorized; cross-company; shipper_manual_qa_workflow_missing; shipper_manual_qa_negative_test_missing; shipper_manual_qa_viewport_missing; shipper_manual_qa_expected_result_missing; shipper_manual_qa_route_impact_missing; docs/shippers-manual-qa-script.md; scripts/shippers-manual-qa-check.ps1; Shippers manual QA contract passed.";
 
 fn shipper_route_documentation_entries() -> Vec<ShipperRouteDocumentationEntry> {
     [
@@ -2595,6 +2721,1352 @@ fn shipper_release_phase_rows(phases: &[ShipperReleasePhase]) -> Vec<(String, St
                     Some(phase.task_numbers.to_string()),
                     Some(phase.review_gate.to_string()),
                     Some(phase.route_impact.to_string()),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn shipper_owner_label_policies() -> &'static [ShipperOwnerLabelPolicy] {
+    &[
+        ShipperOwnerLabelPolicy {
+            control_key: "shipper_owner_label_supported_groups",
+            supported_groups: "frontend owner, backend owner, middleware owner, database owner, docs owner, QA owner, DevOps owner, dispatch owner, customer operations owner, carrier operations owner, compliance owner, warehouse operations owner",
+            task_accountability: "Label each task and route by frontend, backend, middleware, database, docs, QA, DevOps, dispatch, customer operations, carrier operations, compliance, or warehouse operations owner",
+            route_accountability: "Keep one accountable owner per production route",
+            signoff_rule: "Use owner labels for signoff",
+            change_history_rule: "Document owner changes",
+            route_impact_rule: "Document route impact before release",
+            stable_error: "shipper_owner_label_missing",
+        },
+        ShipperOwnerLabelPolicy {
+            control_key: "shipper_owner_label_task_accountability",
+            supported_groups: "task owners",
+            task_accountability: "Every Shipper production task has one accountable owner and supporting owners where needed",
+            route_accountability: "Task owners must name affected route families",
+            signoff_rule: "Task owner signoff required before release",
+            change_history_rule: "Task owner changes are documented",
+            route_impact_rule: "Task route impact is documented",
+            stable_error: "shipper_owner_label_missing",
+        },
+        ShipperOwnerLabelPolicy {
+            control_key: "shipper_owner_label_route_accountability",
+            supported_groups: "route owners",
+            task_accountability: "Route owner participates in task review",
+            route_accountability: "Every route has one accountable owner",
+            signoff_rule: "Route owner signoff required",
+            change_history_rule: "Route owner changes are documented",
+            route_impact_rule: "Route impact is documented",
+            stable_error: "shipper_owner_label_multiple_accountable_owners",
+        },
+        ShipperOwnerLabelPolicy {
+            control_key: "shipper_owner_label_signoff",
+            supported_groups: "release signoff",
+            task_accountability: "Owner labels drive release checklist",
+            route_accountability: "Route owners approve route changes",
+            signoff_rule: "Use owner labels for signoff",
+            change_history_rule: "Signoff changes are documented",
+            route_impact_rule: "Signoff includes route impact",
+            stable_error: "shipper_owner_label_signoff_missing",
+        },
+        ShipperOwnerLabelPolicy {
+            control_key: "shipper_owner_label_change_history",
+            supported_groups: "change governance",
+            task_accountability: "Task owner changes are retained",
+            route_accountability: "Route owner changes are retained",
+            signoff_rule: "Signoff reflects current owner",
+            change_history_rule: "Document owner changes",
+            route_impact_rule: "Change history includes route impact",
+            stable_error: "shipper_owner_label_change_history_missing",
+        },
+        ShipperOwnerLabelPolicy {
+            control_key: "shipper_owner_label_route_impact",
+            supported_groups: "route impact",
+            task_accountability: "Task owner records affected routes",
+            route_accountability: "Route owner confirms impact",
+            signoff_rule: "Signoff includes route impact",
+            change_history_rule: "Owner changes include route impact",
+            route_impact_rule: "Document route impact before release",
+            stable_error: "shipper_owner_label_route_impact_missing",
+        },
+    ]
+}
+
+fn shipper_owner_labels() -> &'static [ShipperOwnerLabel] {
+    &[
+        ShipperOwnerLabel {
+            owner_key: "shipper_frontend_owner",
+            accountable_owner: "frontend owner",
+            supporting_owners: &["QA owner", "docs owner"],
+            task_scope: "Shippers UI, filters, forms, inspector, exports, and error states",
+            route_scope: &["/shippers"],
+            signoff_required: true,
+            change_history: "frontend owner changes documented",
+            route_impact: "route impact recorded for Shippers browser surfaces",
+        },
+        ShipperOwnerLabel {
+            owner_key: "shipper_backend_owner",
+            accountable_owner: "backend owner",
+            supporting_owners: &["middleware owner", "database owner", "QA owner"],
+            task_scope: "Shippers API, validation, permissions, stable errors, and audit",
+            route_scope: &[
+                "GET /api/shippers",
+                "POST /api/shippers",
+                "GET /api/shippers/:id",
+                "PATCH /api/shippers/:id",
+                "POST /api/shippers/import",
+                "POST /api/shippers/import/validate",
+            ],
+            signoff_required: true,
+            change_history: "backend owner changes documented",
+            route_impact: "route impact recorded for Shippers API mutations and reads",
+        },
+        ShipperOwnerLabel {
+            owner_key: "shipper_middleware_owner",
+            accountable_owner: "middleware owner",
+            supporting_owners: &["backend owner"],
+            task_scope: "Authentication, CSRF, idempotency, company scope, and request policy",
+            route_scope: &["all Shipper API routes"],
+            signoff_required: true,
+            change_history: "middleware owner changes documented",
+            route_impact: "route impact recorded for protected Shippers routes",
+        },
+        ShipperOwnerLabel {
+            owner_key: "shipper_database_owner",
+            accountable_owner: "database owner",
+            supporting_owners: &["backend owner", "DevOps owner"],
+            task_scope: "Shippers migrations, indexes, constraints, data retention, and rollback",
+            route_scope: &["all Shipper persistence-backed routes"],
+            signoff_required: true,
+            change_history: "database owner changes documented",
+            route_impact: "route impact recorded for Shippers persistence",
+        },
+        ShipperOwnerLabel {
+            owner_key: "shipper_docs_owner",
+            accountable_owner: "docs owner",
+            supporting_owners: &["frontend owner", "backend owner"],
+            task_scope: "shippers.md, apiroutes.md, release notes, operator docs, and owner docs",
+            route_scope: &["apiroutes.md Shipper route inventory"],
+            signoff_required: true,
+            change_history: "docs owner changes documented",
+            route_impact: "route impact recorded in docs",
+        },
+        ShipperOwnerLabel {
+            owner_key: "shipper_qa_owner",
+            accountable_owner: "QA owner",
+            supporting_owners: &["frontend owner", "backend owner"],
+            task_scope: "Contract, regression, smoke, export, and permission tests",
+            route_scope: &["all Shipper browser and API routes"],
+            signoff_required: true,
+            change_history: "QA owner changes documented",
+            route_impact: "route impact recorded for test coverage",
+        },
+        ShipperOwnerLabel {
+            owner_key: "shipper_devops_owner",
+            accountable_owner: "DevOps owner",
+            supporting_owners: &["backend owner", "database owner"],
+            task_scope: "Deployment, monitoring, smoke, and rollback checks",
+            route_scope: &["all Shipper production readiness routes"],
+            signoff_required: true,
+            change_history: "DevOps owner changes documented",
+            route_impact: "route impact recorded for deployment readiness",
+        },
+        ShipperOwnerLabel {
+            owner_key: "shipper_dispatch_owner",
+            accountable_owner: "dispatch owner",
+            supporting_owners: &["customer operations owner", "carrier operations owner"],
+            task_scope: "Pickup rules, appointment rules, access rules, and pickup execution",
+            route_scope: &[
+                "GET /api/shippers/:id/tasks",
+                "POST /api/shippers/:id/tasks",
+                "GET /api/shippers/:id/pickup-rules",
+                "PUT /api/shippers/:id/pickup-rules",
+            ],
+            signoff_required: true,
+            change_history: "dispatch owner changes documented",
+            route_impact: "route impact recorded for dispatch workflows",
+        },
+        ShipperOwnerLabel {
+            owner_key: "shipper_customer_operations_owner",
+            accountable_owner: "customer operations owner",
+            supporting_owners: &["dispatch owner"],
+            task_scope: "Customer-linked shipper rules, contacts, and service exceptions",
+            route_scope: &[
+                "GET /api/shippers/:id/contacts",
+                "POST /api/shippers/:id/contacts",
+                "PATCH /api/shippers/:id/contacts/:contact_id",
+            ],
+            signoff_required: true,
+            change_history: "customer operations owner changes documented",
+            route_impact: "route impact recorded for customer operations",
+        },
+        ShipperOwnerLabel {
+            owner_key: "shipper_carrier_operations_owner",
+            accountable_owner: "carrier operations owner",
+            supporting_owners: &["dispatch owner"],
+            task_scope: "Carrier-facing pickup constraints and tender intake rules",
+            route_scope: &[
+                "GET /api/shippers/:id/open-loads",
+                "GET /api/shippers/:id/performance",
+                "GET /api/shippers/:id/access-rules",
+            ],
+            signoff_required: true,
+            change_history: "carrier operations owner changes documented",
+            route_impact: "route impact recorded for carrier operations",
+        },
+        ShipperOwnerLabel {
+            owner_key: "shipper_compliance_owner",
+            accountable_owner: "compliance owner",
+            supporting_owners: &["docs owner"],
+            task_scope: "Restricted instructions, commodity rules, documents, archive, retention, and privacy",
+            route_scope: &[
+                "GET /api/shippers/:id/restricted-instructions",
+                "PUT /api/shippers/:id/restricted-instructions",
+                "GET /api/shippers/:id/document-requirements",
+                "PUT /api/shippers/:id/document-requirements",
+            ],
+            signoff_required: true,
+            change_history: "compliance owner changes documented",
+            route_impact: "route impact recorded for compliance controls",
+        },
+        ShipperOwnerLabel {
+            owner_key: "shipper_warehouse_operations_owner",
+            accountable_owner: "warehouse operations owner",
+            supporting_owners: &["dispatch owner"],
+            task_scope: "Facility access, dock restrictions, packaging, geofence, and check-in flows",
+            route_scope: &[
+                "GET /api/shippers/:id/locations",
+                "POST /api/shippers/:id/locations",
+                "PATCH /api/shippers/:id/locations/:location_id",
+                "GET /api/shippers/:id/geofences",
+                "PUT /api/shippers/:id/geofences",
+            ],
+            signoff_required: true,
+            change_history: "warehouse operations owner changes documented",
+            route_impact: "route impact recorded for warehouse operations",
+        },
+    ]
+}
+
+fn shipper_owner_label_has_single_accountable_owner(label: &ShipperOwnerLabel) -> bool {
+    !label.accountable_owner.trim().is_empty()
+        && !label.accountable_owner.contains(',')
+        && !label
+            .supporting_owners
+            .iter()
+            .any(|owner| owner.trim() == label.accountable_owner.trim())
+}
+
+fn shipper_owner_label_rows(labels: &[ShipperOwnerLabel]) -> Vec<(String, String)> {
+    if labels.is_empty() {
+        return vec![(
+            "Owner Labels".to_string(),
+            "No shipper owner labels".to_string(),
+        )];
+    }
+
+    labels
+        .iter()
+        .map(|label| {
+            (
+                label.owner_key.to_string(),
+                shipper_compact_parts([
+                    Some(label.accountable_owner.to_string()),
+                    (!label.supporting_owners.is_empty())
+                        .then(|| format!("supporting {}", label.supporting_owners.join(", "))),
+                    Some(format!("tasks {}", label.task_scope)),
+                    (!label.route_scope.is_empty())
+                        .then(|| format!("routes {}", label.route_scope.join(", "))),
+                    label
+                        .signoff_required
+                        .then(|| "signoff required".to_string()),
+                    Some(label.change_history.to_string()),
+                    Some(label.route_impact.to_string()),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn shipper_risk_label_policies() -> &'static [ShipperRiskLabelPolicy] {
+    &[
+        ShipperRiskLabelPolicy {
+            control_key: "shipper_risk_label_supported_categories",
+            route_family: "shippers.md tasks, Shipper release blockers, migration risk, owner labels, dependency labels, production signoff, and route documentation",
+            risk_fields: "risk: security, risk: migration, risk: performance, risk: external dependency, risk: production deploy, risk: compliance, risk: pickup rules, risk: EDI/API mapping, risk: data quality, and risk: restricted instruction",
+            classification_rule: "Label tasks with security, migration, performance, external dependency, production deploy, compliance, pickup rules, EDI/API mapping, data quality, and restricted instruction risk",
+            verification_rule: "supported risk labels define verification requirements and release blocker behavior",
+            stable_error: "shipper_risk_label_missing",
+            audit_operation: "shipper_risk_label_supported_categories_reviewed",
+        },
+        ShipperRiskLabelPolicy {
+            control_key: "shipper_risk_label_task_classification",
+            route_family: "implementation tasks, release phasing, owner labels, dependency labels, migration risk, manual QA, observability, rollback validation, privacy review, and production signoff",
+            risk_fields: "risk_key, risk_label, risk_category, severity, task_scope, route_scope, route_impact",
+            classification_rule: "every Shipper task records applicable risk labels before completion evidence is accepted",
+            verification_rule: "task classification verification is reviewed when scope, owner, dependency, route impact, or acceptance evidence changes",
+            stable_error: "shipper_risk_label_missing",
+            audit_operation: "shipper_risk_label_task_classified",
+        },
+        ShipperRiskLabelPolicy {
+            control_key: "shipper_risk_label_high_risk_verification",
+            route_family: "security, migration, production deploy, compliance, external dependency, pickup rules, EDI/API mapping, data quality, and restricted instruction high-risk Shipper work",
+            risk_fields: "severity, extra_verification, risk_acceptance, release_blocker_rule, route_impact",
+            classification_rule: "high severity risk labels require extra verification before production readiness",
+            verification_rule: "Require extra verification for high-risk labels",
+            stable_error: "shipper_risk_label_high_risk_verification_missing",
+            audit_operation: "shipper_risk_label_high_risk_verified",
+        },
+        ShipperRiskLabelPolicy {
+            control_key: "shipper_risk_label_release_blockers",
+            route_family: "release blockers, production signoff, migration risk, owner labels, route docs, manual QA, smoke checks, monitoring, and rollback validation",
+            risk_fields: "risk release_blocker_rule, severity, route_scope, route_impact, extra_verification",
+            classification_rule: "Use labels in release blockers",
+            verification_rule: "release blockers remain open while high-risk verification or risk acceptance is missing",
+            stable_error: "shipper_risk_label_release_blocker_missing",
+            audit_operation: "shipper_risk_label_release_blocker_recorded",
+        },
+        ShipperRiskLabelPolicy {
+            control_key: "shipper_risk_label_acceptance",
+            route_family: "risk acceptance, release phasing, production signoff, deferred scope, hardening, route impact, and owner evidence",
+            risk_fields: "risk_acceptance, accountable owner, reviewer, accepted risk, compensating control, revisit date, route_impact",
+            classification_rule: "Document risk acceptance",
+            verification_rule: "accepted risk verification must name owner, route impact, compensating control, expiration or revisit date, and production signoff evidence",
+            stable_error: "shipper_risk_label_acceptance_missing",
+            audit_operation: "shipper_risk_label_acceptance_documented",
+        },
+        ShipperRiskLabelPolicy {
+            control_key: "shipper_risk_label_route_impact",
+            route_family: "complete Shipper browser and API route inventory, release blockers, dependency labels, production signoff, observability, rollback validation, and manual QA",
+            risk_fields: "route_scope, route_impact, risk_category, severity, extra_verification",
+            classification_rule: "route impact lists every production route affected by each risk label",
+            verification_rule: "route impact verification must be listed in apiroutes.md before production signoff",
+            stable_error: "shipper_risk_label_route_impact_missing",
+            audit_operation: "shipper_risk_label_route_impact_documented",
+        },
+    ]
+}
+
+fn shipper_risk_labels() -> &'static [ShipperRiskLabel] {
+    &[
+        ShipperRiskLabel {
+            risk_key: "shipper_security_risk",
+            risk_label: "risk: security",
+            risk_category: "security",
+            severity: "high",
+            task_scope: &["auth", "permissions", "redaction", "restricted fields"],
+            route_scope: &["all shipper reads", "all shipper mutations", "export"],
+            extra_verification: &["permission matrix", "redaction check", "negative auth test"],
+            release_blocker_rule: "blocks release when auth, permission, or redaction evidence is missing",
+            risk_acceptance: "security risk requires compliance owner and release owner acceptance",
+            route_impact: &["GET /api/shippers", "GET /api/shippers/:id", "GET /api/shippers/export"],
+        },
+        ShipperRiskLabel {
+            risk_key: "shipper_migration_risk",
+            risk_label: "risk: migration",
+            risk_category: "migration",
+            severity: "high",
+            task_scope: &["migrations", "backfills", "tenant isolation", "rollback"],
+            route_scope: &["shipper schema", "shipper imports", "shipper exports"],
+            extra_verification: &["migration manifest", "rollback classification", "tenant isolation proof"],
+            release_blocker_rule: "blocks release when migration verification or rollback path is missing",
+            risk_acceptance: "migration risk requires database owner acceptance",
+            route_impact: &["POST /api/shippers/import", "POST /api/shippers/import/validate"],
+        },
+        ShipperRiskLabel {
+            risk_key: "shipper_performance_risk",
+            risk_label: "risk: performance",
+            risk_category: "performance",
+            severity: "medium",
+            task_scope: &["list", "detail", "export", "performance"],
+            route_scope: &["GET /api/shippers", "GET /api/shippers/:id/performance", "GET /api/shippers/export"],
+            extra_verification: &["query plan", "row limit check", "export volume check"],
+            release_blocker_rule: "blocks release when list/detail/export latency breaches production budget",
+            risk_acceptance: "performance risk requires engineering owner acceptance",
+            route_impact: &["GET /api/shippers", "GET /api/shippers/:id/performance"],
+        },
+        ShipperRiskLabel {
+            risk_key: "shipper_external_dependency_risk",
+            risk_label: "risk: external dependency",
+            risk_category: "external dependency",
+            severity: "high",
+            task_scope: &["appointment provider", "EDI/API sender", "webhook receiver", "credential reference"],
+            route_scope: &["appointment scheduling", "EDI/API mapping", "webhook delivery", "API subscriptions"],
+            extra_verification: &["provider unavailable fixture", "timeout fixture", "retry/suppression check"],
+            release_blocker_rule: "blocks release when provider failure behavior is undocumented or unsafe",
+            risk_acceptance: "external dependency risk requires integration owner acceptance",
+            route_impact: &["GET /api/shippers/:id/appointment-rules", "PUT /api/shippers/:id/appointment-rules"],
+        },
+        ShipperRiskLabel {
+            risk_key: "shipper_production_deploy_risk",
+            risk_label: "risk: production deploy",
+            risk_category: "production deploy",
+            severity: "high",
+            task_scope: &["Code Engine", "smoke", "rollback", "monitoring"],
+            route_scope: &["post-deploy smoke routes", "rollback validation routes"],
+            extra_verification: &["post-deploy smoke", "rollback readiness", "monitoring owner"],
+            release_blocker_rule: "blocks release when smoke, monitoring, or rollback readiness is missing",
+            risk_acceptance: "production deploy risk requires DevOps owner acceptance",
+            route_impact: &["/shippers", "GET /api/shippers", "GET /api/shippers/:id"],
+        },
+        ShipperRiskLabel {
+            risk_key: "shipper_compliance_risk",
+            risk_label: "risk: compliance",
+            risk_category: "compliance",
+            severity: "high",
+            task_scope: &["documents", "restricted instructions", "privacy", "retention"],
+            route_scope: &["document routes", "restricted instruction routes", "export"],
+            extra_verification: &["restricted field negative test", "export redaction check", "retention policy check"],
+            release_blocker_rule: "blocks release when compliance or privacy controls can be bypassed",
+            risk_acceptance: "compliance risk requires compliance owner acceptance",
+            route_impact: &["GET /api/shippers/:id/document-requirements", "GET /api/shippers/:id/restricted-instructions"],
+        },
+        ShipperRiskLabel {
+            risk_key: "shipper_pickup_rules_risk",
+            risk_label: "risk: pickup rules",
+            risk_category: "pickup rules",
+            severity: "high",
+            task_scope: &["pickup rules", "appointment rules", "access rules", "load defaults"],
+            route_scope: &["pickup rules", "appointment rules", "access rules", "load defaults"],
+            extra_verification: &["dispatch workflow fixture", "blocked pickup negative test", "load default regression"],
+            release_blocker_rule: "blocks release when pickup, appointment, access, or load default rules can create unsafe loads",
+            risk_acceptance: "pickup rules risk requires dispatch owner acceptance",
+            route_impact: &["GET /api/shippers/:id/pickup-rules", "PUT /api/shippers/:id/pickup-rules"],
+        },
+        ShipperRiskLabel {
+            risk_key: "shipper_edi_api_mapping_risk",
+            risk_label: "risk: EDI/API mapping",
+            risk_category: "EDI/API mapping",
+            severity: "high",
+            task_scope: &["EDI/API tender intake", "unknown shipper matching", "sandbox tender fixture"],
+            route_scope: &["import validation", "EDI/API tender intake mapping", "data quality"],
+            extra_verification: &["sandbox tender fixture", "unknown shipper fixture", "cross-company mapping negative test"],
+            release_blocker_rule: "blocks release when inbound tender mappings can create wrong-company loads or bypass review",
+            risk_acceptance: "EDI/API mapping risk requires customer operations owner and engineering owner acceptance",
+            route_impact: &["POST /api/shippers/import/validate", "GET /api/shippers/:id/data-quality"],
+        },
+        ShipperRiskLabel {
+            risk_key: "shipper_data_quality_risk",
+            risk_label: "risk: data quality",
+            risk_category: "data quality",
+            severity: "medium",
+            task_scope: &["required fields", "duplicates", "imports", "setup completeness"],
+            route_scope: &["list", "detail", "import validation", "duplicate review", "merge"],
+            extra_verification: &["required field check", "duplicate fixture", "import validation check"],
+            release_blocker_rule: "blocks release when bad data can create unsafe pickup, customer, or load defaults",
+            risk_acceptance: "data quality risk requires customer operations owner acceptance",
+            route_impact: &["POST /api/shippers/import/validate", "GET /api/shippers/:id/duplicate-candidates", "POST /api/shippers/:id/merge"],
+        },
+        ShipperRiskLabel {
+            risk_key: "shipper_restricted_instruction_risk",
+            risk_label: "risk: restricted instruction",
+            risk_category: "restricted instruction",
+            severity: "high",
+            task_scope: &["restricted instructions", "gate/security fields", "internal notes", "export redaction"],
+            route_scope: &["restricted instructions", "facility security", "exports", "audit"],
+            extra_verification: &["redaction check", "permission matrix", "audit log leak check"],
+            release_blocker_rule: "blocks release when restricted values can leak to unauthorized users or exports",
+            risk_acceptance: "restricted instruction risk requires compliance owner acceptance",
+            route_impact: &["GET /api/shippers/:id/restricted-instructions", "PUT /api/shippers/:id/restricted-instructions", "GET /api/shippers/export"],
+        },
+    ]
+}
+
+fn shipper_risk_label_requires_extra_verification(label: &ShipperRiskLabel) -> bool {
+    label.severity == "high" || !label.extra_verification.is_empty()
+}
+
+fn shipper_risk_label_rows(labels: &[ShipperRiskLabel]) -> Vec<(String, String)> {
+    if labels.is_empty() {
+        return vec![(
+            "Risk Labels".to_string(),
+            "No shipper risk labels".to_string(),
+        )];
+    }
+
+    labels
+        .iter()
+        .map(|label| {
+            let row_label = match label.risk_key {
+                "shipper_edi_api_mapping_risk" => "Shipper EDI/API Mapping Risk".to_string(),
+                _ => shipper_label(label.risk_key),
+            };
+            (
+                row_label,
+                shipper_compact_parts([
+                    Some(label.risk_label.to_string()),
+                    Some(format!("Category {}", shipper_label(label.risk_category))),
+                    Some(format!("Severity {}", shipper_label(label.severity))),
+                    Some(format!("Tasks {}", label.task_scope.join(", "))),
+                    Some(format!("Routes {}", label.route_scope.join(", "))),
+                    Some(format!(
+                        "Extra verification {}",
+                        label.extra_verification.join(", ")
+                    )),
+                    Some(format!("Release blocker {}", label.release_blocker_rule)),
+                    Some(format!("Risk acceptance {}", label.risk_acceptance)),
+                    Some(format!("Route impact {}", label.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn shipper_dependency_label_policies() -> &'static [ShipperDependencyLabelPolicy] {
+    &[
+        ShipperDependencyLabelPolicy {
+            control_key: "shipper_dependency_label_map",
+            route_family: "shipper migrations, API route contracts, frontend views, pickup rules, access rules, document requirements, load defaults, EDI/API mapping, permissions, monitoring, owner labels, risk labels, release phasing, and production signoff",
+            dependency_fields: "dependency_key, dependency_label, dependency_category, prerequisite_scope, dependent_scope, blocked_when, sequencing_rule, owner_label, review_trigger, and route_impact",
+            sequencing_rule: "Record dependencies between migrations, API routes, frontend views, pickup rules, access rules, document requirements, load defaults, EDI/API mapping, permissions, and monitoring",
+            blocker_rule: "tasks with unresolved prerequisites remain blocked from completion and production signoff",
+            stable_error: "shipper_dependency_label_missing",
+            audit_operation: "shipper_dependency_label_map_reviewed",
+        },
+        ShipperDependencyLabelPolicy {
+            control_key: "shipper_dependency_label_prerequisite_block",
+            route_family: "implementation tasks, route contracts, migrations, verification evidence, permission checks, monitoring checks, and production signoff",
+            dependency_fields: "dependency blocked_when, prerequisite_scope, dependent_scope, sequencing_rule, owner_label, review_trigger",
+            sequencing_rule: "Block tasks whose prerequisites are incomplete",
+            blocker_rule: "blocked tasks cannot close until prerequisite evidence, route documentation, owner evidence, and audit evidence are current",
+            stable_error: "shipper_dependency_prerequisite_incomplete",
+            audit_operation: "shipper_dependency_prerequisite_block_recorded",
+        },
+        ShipperDependencyLabelPolicy {
+            control_key: "shipper_dependency_label_implementation_sequence",
+            route_family: "migrations before route use, API contracts before UI hydration, permissions before restricted reads or writes, pickup/access/document/load-default rules before load creation, monitoring before production signoff",
+            dependency_fields: "dependency_category, prerequisite_scope, dependent_scope, sequencing_rule, route_impact",
+            sequencing_rule: "Use labels during implementation sequencing",
+            blocker_rule: "implementation batches are blocked and must not mark dependent UI, route, pickup, access, document, load default, EDI/API mapping, permission, or monitoring work production ready ahead of prerequisites",
+            stable_error: "shipper_dependency_sequence_violation",
+            audit_operation: "shipper_dependency_sequence_reviewed",
+        },
+        ShipperDependencyLabelPolicy {
+            control_key: "shipper_dependency_label_map_current",
+            route_family: "shippers.md renumbering, apiroutes.md route inventory, owner labels, risk labels, release phase changes, route additions, migrations, and production signoff updates",
+            dependency_fields: "dependency review_trigger, route_impact, owner_label, dependent_scope, prerequisite_scope",
+            sequencing_rule: "Keep dependency map current",
+            blocker_rule: "dependency map review is blocked until route inventory, task scope, owner label, risk label, migration scope, or production readiness evidence changes are reviewed",
+            stable_error: "shipper_dependency_map_stale",
+            audit_operation: "shipper_dependency_map_updated",
+        },
+        ShipperDependencyLabelPolicy {
+            control_key: "shipper_dependency_label_route_impact",
+            route_family: "complete Shipper browser and API route inventory, apiroutes.md, route documentation, manual QA, monitoring, rollback validation, and production signoff",
+            dependency_fields: "route_impact, dependency_category, prerequisite_scope, dependent_scope, blocker_rule",
+            sequencing_rule: "route impact lists every production route governed by dependency labels",
+            blocker_rule: "production signoff is blocked when any affected Shipper route is absent from dependency docs or apiroutes.md",
+            stable_error: "shipper_dependency_route_impact_missing",
+            audit_operation: "shipper_dependency_route_impact_documented",
+        },
+    ]
+}
+
+fn shipper_dependency_labels() -> &'static [ShipperDependencyLabel] {
+    &[
+        ShipperDependencyLabel {
+            dependency_key: "shipper_migration_dependency",
+            dependency_label: "depends on: shipper migrations",
+            dependency_category: "migrations",
+            prerequisite_scope: &["shipper schema", "indexes", "backfills", "tenant isolation", "rollback or forward-fix notes"],
+            dependent_scope: &["API reads", "API mutations", "imports", "exports", "frontend hydration"],
+            blocked_when: "schema, index, backfill, tenant isolation, migration risk, or rollback evidence is incomplete",
+            sequencing_rule: "migrations and rollback notes must be production-reviewed before route code depends on schema-backed Shipper state",
+            owner_label: "database owner",
+            review_trigger: "migration added, field added, index changed, import/export volume changed, or rollback classification changed",
+            route_impact: &["GET /api/shippers", "POST /api/shippers", "GET /api/shippers/:id", "PATCH /api/shippers/:id", "POST /api/shippers/import", "POST /api/shippers/import/validate", "GET /api/shippers/export"],
+        },
+        ShipperDependencyLabel {
+            dependency_key: "shipper_api_route_dependency",
+            dependency_label: "depends on: shipper API routes",
+            dependency_category: "API routes",
+            prerequisite_scope: &["route contract", "stable errors", "audit operations", "idempotency", "pagination and bounds"],
+            dependent_scope: &["frontend list", "frontend detail", "inspector sections", "mutations", "manual QA"],
+            blocked_when: "API route contract, stable error, audit, permission, CSRF, idempotency, or route documentation evidence is missing",
+            sequencing_rule: "frontend views and QA scripts must not depend on browser-invented Shipper data ahead of route contracts",
+            owner_label: "backend owner",
+            review_trigger: "route added, route changed, stable error changed, audit operation changed, or UI consumes new route data",
+            route_impact: &["GET /api/shippers", "GET /api/shippers/:id", "PATCH /api/shippers/:id", "GET /api/shippers/:id/locations", "GET /api/shippers/:id/contacts", "GET /api/shippers/:id/performance"],
+        },
+        ShipperDependencyLabel {
+            dependency_key: "shipper_frontend_view_dependency",
+            dependency_label: "depends on: shipper frontend views",
+            dependency_category: "frontend views",
+            prerequisite_scope: &["browser route shell", "empty state", "loading state", "error state", "permission denied state", "selection and inspector state"],
+            dependent_scope: &["manual QA", "operator acceptance", "training notes", "production signoff"],
+            blocked_when: "frontend route states, inspector hydration, responsive layout, or permission-gated controls are incomplete",
+            sequencing_rule: "manual QA, training, and production signoff run only after list and detail views render route-owned states",
+            owner_label: "frontend owner",
+            review_trigger: "view layout changed, inspector section added, route data changed, permission state changed, or mobile behavior changed",
+            route_impact: &["/shippers"],
+        },
+        ShipperDependencyLabel {
+            dependency_key: "shipper_pickup_rules_dependency",
+            dependency_label: "depends on: pickup rules",
+            dependency_category: "pickup rules",
+            prerequisite_scope: &["pickup windows", "appointment behavior", "check-in rules", "dispatch workflow", "blocked pickup negative tests"],
+            dependent_scope: &["load creation", "dispatch workflow", "manual QA", "production signoff"],
+            blocked_when: "pickup rule contract, dispatch workflow evidence, load default interaction, or negative test evidence is missing",
+            sequencing_rule: "dispatch-facing work cannot close until pickup rule prerequisites and route contracts are verified",
+            owner_label: "dispatch owner",
+            review_trigger: "pickup rule changed, appointment behavior changed, dispatch workflow changed, or load creation dependency changed",
+            route_impact: &["GET /api/shippers/:id/pickup-rules", "PUT /api/shippers/:id/pickup-rules", "GET /api/shippers/:id/appointment-rules", "PUT /api/shippers/:id/appointment-rules"],
+        },
+        ShipperDependencyLabel {
+            dependency_key: "shipper_access_rules_dependency",
+            dependency_label: "depends on: access rules",
+            dependency_category: "access rules",
+            prerequisite_scope: &["facility access", "geofences", "restricted entrances", "carrier handoff"],
+            dependent_scope: &["warehouse workflow", "carrier operations", "pickup execution", "manual QA"],
+            blocked_when: "access rule, geofence, restricted entrance, or carrier handoff evidence is missing",
+            sequencing_rule: "warehouse and carrier-facing work cannot close until access rule contracts are verified",
+            owner_label: "warehouse operations owner",
+            review_trigger: "access rule changed, geofence changed, restricted entrance changed, or carrier handoff changed",
+            route_impact: &["GET /api/shippers/:id/access-rules", "PUT /api/shippers/:id/access-rules", "GET /api/shippers/:id/geofences", "PUT /api/shippers/:id/geofences"],
+        },
+        ShipperDependencyLabel {
+            dependency_key: "shipper_document_requirements_dependency",
+            dependency_label: "depends on: document requirements",
+            dependency_category: "document requirements",
+            prerequisite_scope: &["document metadata", "requirement rules", "restricted document permission", "document audit"],
+            dependent_scope: &["pickup readiness", "compliance review", "manual QA", "production signoff"],
+            blocked_when: "document requirement contract, permission, audit, or restricted document evidence is missing",
+            sequencing_rule: "document-backed compliance and pickup work cannot close before document contracts are verified",
+            owner_label: "compliance owner",
+            review_trigger: "document type added, permission changed, upload behavior changed, or restricted document field changed",
+            route_impact: &["GET /api/shippers/:id/document-requirements", "PUT /api/shippers/:id/document-requirements", "GET /api/shippers/:id/documents", "PUT /api/shippers/:id/documents"],
+        },
+        ShipperDependencyLabel {
+            dependency_key: "shipper_load_defaults_dependency",
+            dependency_label: "depends on: load defaults",
+            dependency_category: "load defaults",
+            prerequisite_scope: &["equipment defaults", "commodity defaults", "reference rules", "load creation behavior"],
+            dependent_scope: &["new load", "EDI/API tender intake", "dispatch workflow", "manual QA"],
+            blocked_when: "load default contract, reference rule, pickup rule interaction, or load creation evidence is missing",
+            sequencing_rule: "load creation and tender mapping work cannot close before load defaults are verified",
+            owner_label: "dispatch owner",
+            review_trigger: "load default changed, reference rule changed, commodity rule changed, or new-load behavior changed",
+            route_impact: &["GET /api/shippers/:id/load-defaults", "PUT /api/shippers/:id/load-defaults", "GET /api/shippers/:id/required-reference-rules", "PUT /api/shippers/:id/required-reference-rules"],
+        },
+        ShipperDependencyLabel {
+            dependency_key: "shipper_edi_api_mapping_dependency",
+            dependency_label: "depends on: EDI/API mapping",
+            dependency_category: "EDI/API mapping",
+            prerequisite_scope: &["sandbox tender fixture", "unknown shipper matching", "cross-company mapping", "review routing"],
+            dependent_scope: &["tender intake", "import validation", "load creation", "data quality review"],
+            blocked_when: "mapping contract, sandbox tender fixture, cross-company mapping negative test, or review routing evidence is missing",
+            sequencing_rule: "EDI/API tender intake and load creation cannot close before mapping prerequisites are verified",
+            owner_label: "customer operations owner",
+            review_trigger: "mapping rule changed, import field changed, tender intake changed, or review route changed",
+            route_impact: &["POST /api/shippers/import/validate", "POST /api/shippers/import", "GET /api/shippers/:id/data-quality"],
+        },
+        ShipperDependencyLabel {
+            dependency_key: "shipper_permissions_dependency",
+            dependency_label: "depends on: shipper permissions",
+            dependency_category: "permissions",
+            prerequisite_scope: &["auth session", "company scope", "permission matrix", "CSRF", "idempotency", "field redaction"],
+            dependent_scope: &["all shipper reads", "all shipper mutations", "exports", "imports", "restricted instruction sections"],
+            blocked_when: "permission matrix, cross-company denial, restricted field redaction, CSRF, idempotency, or audit evidence is missing",
+            sequencing_rule: "restricted routes and UI controls cannot be production-ready until permission gates and negative tests are complete",
+            owner_label: "middleware owner",
+            review_trigger: "permission added, role changed, restricted field changed, mutation added, export changed, or import changed",
+            route_impact: &["GET /api/shippers", "GET /api/shippers/export", "POST /api/shippers", "POST /api/shippers/import", "GET /api/shippers/:id", "PATCH /api/shippers/:id"],
+        },
+        ShipperDependencyLabel {
+            dependency_key: "shipper_monitoring_dependency",
+            dependency_label: "depends on: shipper monitoring",
+            dependency_category: "monitoring",
+            prerequisite_scope: &["structured logs", "metrics", "alerts", "slow route panels", "failure panels", "runbook links"],
+            dependent_scope: &["production signoff", "rollback validation", "manual QA evidence", "post-deploy smoke"],
+            blocked_when: "monitoring dashboard, alert owner, threshold, runbook link, slow route signal, or mutation failure signal is missing",
+            sequencing_rule: "production signoff cannot close before monitoring and alert evidence covers the Shipper route inventory",
+            owner_label: "DevOps owner",
+            review_trigger: "route added, route latency budget changed, mutation added, import/export changed, or release phase changed",
+            route_impact: &["/shippers", "GET /api/shippers", "GET /api/shippers/:id", "GET /api/shippers/:id/performance", "POST /api/shippers/import", "POST /api/shippers/import/validate", "GET /api/shippers/export"],
+        },
+    ]
+}
+
+fn shipper_dependency_label_blocks_completion(label: &ShipperDependencyLabel) -> bool {
+    !label.blocked_when.trim().is_empty()
+        && !label.prerequisite_scope.is_empty()
+        && !label.dependent_scope.is_empty()
+}
+
+fn shipper_dependency_label_rows(labels: &[ShipperDependencyLabel]) -> Vec<(String, String)> {
+    if labels.is_empty() {
+        return vec![(
+            "Dependency Labels".to_string(),
+            "No shipper dependency labels".to_string(),
+        )];
+    }
+
+    labels
+        .iter()
+        .map(|label| {
+            let row_label = match label.dependency_key {
+                "shipper_edi_api_mapping_dependency" => {
+                    "Shipper EDI/API Mapping Dependency".to_string()
+                }
+                _ => shipper_label(label.dependency_key),
+            };
+            (
+                row_label,
+                shipper_compact_parts([
+                    Some(label.dependency_label.to_string()),
+                    Some(format!(
+                        "Category {}",
+                        shipper_label(label.dependency_category)
+                    )),
+                    Some(format!(
+                        "Prerequisites {}",
+                        label.prerequisite_scope.join(", ")
+                    )),
+                    Some(format!("Dependents {}", label.dependent_scope.join(", "))),
+                    Some(format!("Blocked when {}", label.blocked_when)),
+                    Some(format!("Sequence {}", label.sequencing_rule)),
+                    Some(format!("Owner {}", label.owner_label)),
+                    Some(format!("Review {}", label.review_trigger)),
+                    Some(format!("Route impact {}", label.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn shipper_production_signoff_policies() -> &'static [ShipperProductionSignoffPolicy] {
+    &[
+        ShipperProductionSignoffPolicy {
+            control_key: "shipper_production_signoff_required_roles",
+            route_family: "engineering, dispatch, customer operations, carrier operations, warehouse operations, compliance, QA, and DevOps production approvals for the complete Shipper route inventory",
+            signoff_fields: "signoff_key, signoff_role, accountable_owner, required_when, required_evidence, stores_evidence, release_blocker, and route_impact",
+            evidence_rule: "Require engineering, dispatch, customer operations, carrier operations, warehouse operations, compliance, QA, and DevOps signoff where applicable",
+            release_rule: "production release is blocked until all applicable signoff roles record current evidence",
+            stable_error: "shipper_production_signoff_missing",
+            audit_operation: "shipper_production_signoff_roles_reviewed",
+        },
+        ShipperProductionSignoffPolicy {
+            control_key: "shipper_production_signoff_evidence_packet",
+            route_family: "tests, route docs, migrations, smoke checks, monitoring, audit, permissions, EDI/API mapping, rollback readiness, owner labels, risk labels, dependency labels, release phasing, and release blockers",
+            signoff_fields: "signoff required_evidence, stores_evidence, route_impact, accountable_owner, release_blocker",
+            evidence_rule: "Include signoff evidence for tests, route docs, migrations, smoke checks, monitoring, audit, permissions, EDI/API mapping, and rollback readiness",
+            release_rule: "evidence packets are blocked until they include route evidence, command output or manual evidence, owner, reviewed date, accepted risk, and blocker disposition",
+            stable_error: "shipper_production_signoff_evidence_missing",
+            audit_operation: "shipper_production_signoff_evidence_recorded",
+        },
+        ShipperProductionSignoffPolicy {
+            control_key: "shipper_production_signoff_evidence_store",
+            route_family: "release documentation, production readiness tracker, route inventory, audit evidence, smoke evidence, rollback evidence, monitoring evidence, EDI/API mapping evidence, and accepted residual risk",
+            signoff_fields: "stores_evidence, signoff_key, accountable_owner, required_evidence, route_impact",
+            evidence_rule: "Store signoff evidence",
+            release_rule: "signoff records must be stored with owner, date, environment, route coverage, evidence links, blocker status, EDI/API mapping status, and accepted risk before release",
+            stable_error: "shipper_production_signoff_store_missing",
+            audit_operation: "shipper_production_signoff_evidence_stored",
+        },
+        ShipperProductionSignoffPolicy {
+            control_key: "shipper_production_signoff_release_block",
+            route_family: "release blockers, final production-ready definition, rollback validation, observability, manual QA, route docs, EDI/API mapping, pickup/access/document/load-default rules, and owner approvals",
+            signoff_fields: "signoff release_blocker, required_when, required_evidence, route_impact",
+            evidence_rule: "Block release when signoff is incomplete",
+            release_rule: "release is blocked when any required signoff is missing, stale, lacks route evidence, lacks rollback readiness, lacks monitoring evidence, lacks EDI/API mapping evidence, or has unresolved blockers",
+            stable_error: "shipper_production_signoff_incomplete",
+            audit_operation: "shipper_production_signoff_release_blocked",
+        },
+        ShipperProductionSignoffPolicy {
+            control_key: "shipper_production_signoff_route_impact",
+            route_family: "complete Shipper browser and API route inventory, apiroutes.md, route documentation, smoke checks, manual QA, monitoring, rollback validation, and production signoff",
+            signoff_fields: "route_impact, signoff_role, accountable_owner, required_evidence, release_blocker",
+            evidence_rule: "Document route impact for every production signoff role",
+            release_rule: "production signoff is blocked and invalid when any affected Shipper route is absent from signoff docs or apiroutes.md",
+            stable_error: "shipper_production_signoff_route_impact_missing",
+            audit_operation: "shipper_production_signoff_route_impact_documented",
+        },
+    ]
+}
+
+fn shipper_production_signoff_checklist() -> &'static [ShipperProductionSignoffChecklistItem] {
+    &[
+        ShipperProductionSignoffChecklistItem {
+            signoff_key: "shipper_engineering_signoff",
+            signoff_role: "engineering signoff",
+            accountable_owner: "engineering owner",
+            required_when: "required for all Shipper production releases and every route, migration, route documentation, permission, audit, EDI/API mapping, source contract, or frontend workflow change",
+            required_evidence: &[
+                "tests",
+                "route docs",
+                "migrations",
+                "permissions",
+                "audit",
+                "EDI/API mapping",
+                "rollback readiness",
+            ],
+            stores_evidence: "engineering signoff record stores command output, route coverage, migration manifest, rollback or forward-fix notes, permission and audit evidence, EDI/API mapping evidence, unresolved risks, owner, reviewed_at, and decision",
+            release_blocker: "blocks release when tests, route docs, migration safety, permission coverage, audit evidence, EDI/API mapping evidence, or rollback readiness is missing",
+            route_impact: &[
+                "/shippers",
+                "GET /api/shippers",
+                "POST /api/shippers",
+                "GET /api/shippers/:id",
+                "PATCH /api/shippers/:id",
+                "GET /api/shippers/export",
+                "POST /api/shippers/import/validate",
+            ],
+        },
+        ShipperProductionSignoffChecklistItem {
+            signoff_key: "shipper_dispatch_signoff",
+            signoff_role: "dispatch signoff",
+            accountable_owner: "dispatch owner",
+            required_when: "required when pickup rules, appointment rules, load defaults, required references, open loads, missed pickups, detention analytics, dispatch workflow, or load creation dependencies change",
+            required_evidence: &[
+                "pickup rules",
+                "load defaults",
+                "smoke checks",
+                "manual workflow evidence",
+                "route docs",
+                "audit",
+                "rollback readiness",
+            ],
+            stores_evidence: "dispatch signoff record stores pickup/load-default workflow evidence, affected route list, smoke result, manual QA evidence, blocker disposition, reviewed_at, and decision",
+            release_blocker: "blocks release when pickup rules, appointment rules, load defaults, reference rules, dispatch workflow, route docs, audit, or rollback evidence is incomplete",
+            route_impact: &[
+                "GET /api/shippers/:id/pickup-rules",
+                "PUT /api/shippers/:id/pickup-rules",
+                "GET /api/shippers/:id/appointment-rules",
+                "PUT /api/shippers/:id/appointment-rules",
+                "GET /api/shippers/:id/load-defaults",
+                "PUT /api/shippers/:id/load-defaults",
+                "GET /api/shippers/:id/required-reference-rules",
+                "PUT /api/shippers/:id/required-reference-rules",
+            ],
+        },
+        ShipperProductionSignoffChecklistItem {
+            signoff_key: "shipper_customer_operations_signoff",
+            signoff_role: "customer operations signoff",
+            accountable_owner: "customer operations owner",
+            required_when: "required when shipper profile, linked customers, contacts, import, export, data quality, needs-review, duplicate review, merge, EDI/API mapping, or customer-facing workflow changes",
+            required_evidence: &[
+                "workflow evidence",
+                "EDI/API mapping",
+                "route docs",
+                "permissions",
+                "audit",
+                "smoke checks",
+                "rollback readiness",
+            ],
+            stores_evidence: "customer operations signoff stores profile/contact/import/export workflow evidence, EDI/API mapping evidence, duplicate and merge review evidence, affected routes, reviewed_at, and decision",
+            release_blocker: "blocks release when customer operations workflows, EDI/API mapping, import validation, export evidence, duplicate review, merge, audit, permission, or rollback evidence is incomplete",
+            route_impact: &[
+                "POST /api/shippers/import",
+                "POST /api/shippers/import/validate",
+                "GET /api/shippers/export",
+                "GET /api/shippers/:id/contacts",
+                "POST /api/shippers/:id/contacts",
+                "PATCH /api/shippers/:id/contacts/:contact_id",
+                "GET /api/shippers/:id/data-quality",
+                "POST /api/shippers/:id/merge",
+            ],
+        },
+        ShipperProductionSignoffChecklistItem {
+            signoff_key: "shipper_carrier_operations_signoff",
+            signoff_role: "carrier operations signoff",
+            accountable_owner: "carrier operations owner",
+            required_when: "required when facility handoff, access rules, restricted instructions, carrier-facing pickup behavior, geofences, check-ins, or pickup execution evidence changes",
+            required_evidence: &[
+                "access rules",
+                "restricted instructions",
+                "check-in workflow evidence",
+                "permissions",
+                "audit",
+                "route docs",
+                "rollback readiness",
+            ],
+            stores_evidence: "carrier operations signoff stores facility handoff evidence, access and restricted-instruction evidence, check-in workflow evidence, permission state, reviewed_at, and decision",
+            release_blocker: "blocks release when carrier-facing access rules, restricted instructions, geofences, check-ins, permission gates, audit, or rollback evidence is incomplete",
+            route_impact: &[
+                "GET /api/shippers/:id/access-rules",
+                "PUT /api/shippers/:id/access-rules",
+                "GET /api/shippers/:id/restricted-instructions",
+                "PUT /api/shippers/:id/restricted-instructions",
+                "GET /api/shippers/:id/check-ins",
+                "POST /api/shippers/:id/check-ins",
+                "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            ],
+        },
+        ShipperProductionSignoffChecklistItem {
+            signoff_key: "shipper_warehouse_operations_signoff",
+            signoff_role: "warehouse operations signoff",
+            accountable_owner: "warehouse operations owner",
+            required_when: "required when pickup locations, geofences, access rules, commodity rules, packaging rules, document requirements, dock restrictions, or warehouse-facing workflow changes",
+            required_evidence: &[
+                "warehouse workflow evidence",
+                "access rules",
+                "document requirements",
+                "route docs",
+                "audit",
+                "permissions",
+                "rollback readiness",
+            ],
+            stores_evidence: "warehouse operations signoff stores location/access/document workflow evidence, commodity and packaging rule evidence, affected routes, reviewed_at, and decision",
+            release_blocker: "blocks release when warehouse access, pickup location, geofence, commodity, packaging, document requirement, permission, audit, or rollback evidence is incomplete",
+            route_impact: &[
+                "GET /api/shippers/:id/locations",
+                "POST /api/shippers/:id/locations",
+                "PATCH /api/shippers/:id/locations/:location_id",
+                "GET /api/shippers/:id/geofences",
+                "PUT /api/shippers/:id/geofences",
+                "GET /api/shippers/:id/commodity-rules",
+                "PUT /api/shippers/:id/commodity-rules",
+                "GET /api/shippers/:id/packaging-rules",
+                "PUT /api/shippers/:id/packaging-rules",
+            ],
+        },
+        ShipperProductionSignoffChecklistItem {
+            signoff_key: "shipper_compliance_signoff",
+            signoff_role: "compliance signoff",
+            accountable_owner: "compliance owner",
+            required_when: "required when document requirements, documents, restricted instructions, commodity restrictions, block/restore, archive/restore, privacy-sensitive fields, or compliance evidence changes",
+            required_evidence: &[
+                "document requirements",
+                "document evidence",
+                "restricted field redaction",
+                "permissions",
+                "audit",
+                "route docs",
+                "rollback readiness",
+            ],
+            stores_evidence: "compliance signoff stores document requirement evidence, redaction evidence, restricted field checks, permission matrix row, audit evidence, reviewed_at, and decision",
+            release_blocker: "blocks release when document requirements, restricted instructions, redaction, block/restore, archive/restore, audit, permission, or rollback evidence is incomplete",
+            route_impact: &[
+                "GET /api/shippers/:id/document-requirements",
+                "PUT /api/shippers/:id/document-requirements",
+                "GET /api/shippers/:id/documents",
+                "PUT /api/shippers/:id/documents",
+                "GET /api/shippers/:id/block",
+                "POST /api/shippers/:id/block",
+                "POST /api/shippers/:id/block/restore",
+                "GET /api/shippers/:id/archive",
+                "POST /api/shippers/:id/archive",
+                "POST /api/shippers/:id/archive/restore",
+            ],
+        },
+        ShipperProductionSignoffChecklistItem {
+            signoff_key: "shipper_qa_signoff",
+            signoff_role: "QA signoff",
+            accountable_owner: "QA owner",
+            required_when: "required for every Shipper production release and every browser, API, import, export, permission, smoke, regression, manual QA, route documentation, or no-demo-data change",
+            required_evidence: &[
+                "tests",
+                "manual QA",
+                "smoke checks",
+                "route docs",
+                "permissions",
+                "negative tests",
+                "no demo data evidence",
+            ],
+            stores_evidence: "QA signoff stores test output, manual QA result, smoke result, failed or deferred checks, route inventory count, no-demo evidence, reviewed_at, and decision",
+            release_blocker: "blocks release when tests, manual QA, smoke checks, permission negatives, route inventory, no-demo evidence, or unresolved defects are incomplete",
+            route_impact: &[
+                "/shippers",
+                "GET /api/shippers",
+                "GET /api/shippers/:id",
+                "GET /api/shippers/export",
+                "POST /api/shippers/import/validate",
+                "GET /api/shippers/:id/tasks",
+                "POST /api/shippers/:id/tasks",
+            ],
+        },
+        ShipperProductionSignoffChecklistItem {
+            signoff_key: "shipper_devops_signoff",
+            signoff_role: "DevOps signoff",
+            accountable_owner: "DevOps owner",
+            required_when: "required when deployment readiness, smoke checks, monitoring, alerting, rollback validation, runtime configuration, route latency, import/export volume, or production incident response changes",
+            required_evidence: &[
+                "smoke checks",
+                "monitoring",
+                "alert owners",
+                "rollback readiness",
+                "route docs",
+                "runtime configuration evidence",
+            ],
+            stores_evidence: "DevOps signoff stores smoke evidence, monitoring dashboard links, alert owner and threshold evidence, rollback or forward-fix plan, runtime configuration checklist, reviewed_at, and decision",
+            release_blocker: "blocks release when smoke checks, monitoring, alert ownership, rollback readiness, runtime configuration, or incident escalation evidence is incomplete",
+            route_impact: &[
+                "/shippers",
+                "GET /api/shippers",
+                "GET /api/shippers/:id",
+                "GET /api/shippers/:id/performance",
+                "GET /api/shippers/:id/detention-analytics",
+                "GET /api/shippers/:id/missed-pickups",
+                "POST /api/shippers/import",
+                "POST /api/shippers/import/validate",
+                "GET /api/shippers/export",
+            ],
+        },
+    ]
+}
+
+fn shipper_production_signoff_blocks_release(item: &ShipperProductionSignoffChecklistItem) -> bool {
+    !item.required_evidence.is_empty()
+        && !item.stores_evidence.trim().is_empty()
+        && !item.release_blocker.trim().is_empty()
+        && !item.route_impact.is_empty()
+}
+
+fn shipper_production_signoff_rows(
+    items: &[ShipperProductionSignoffChecklistItem],
+) -> Vec<(String, String)> {
+    items
+        .iter()
+        .map(|item| {
+            (
+                shipper_label(item.signoff_key),
+                shipper_compact_parts([
+                    Some(item.signoff_role.to_string()),
+                    Some(format!("Owner {}", item.accountable_owner)),
+                    Some(format!("Required when {}", item.required_when)),
+                    Some(format!("Evidence {}", item.required_evidence.join(", "))),
+                    Some(format!("Store {}", item.stores_evidence)),
+                    Some(format!("Release blocker {}", item.release_blocker)),
+                    Some(format!("Route impact {}", item.route_impact.join(", "))),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn shipper_manual_qa_policies() -> &'static [ShipperManualQaPolicy] {
+    &[
+        ShipperManualQaPolicy {
+            control_key: "shipper_manual_qa_workflow_coverage",
+            route_family: "shipper list, filters, sort, selection, inspector, create, edit, linked customers, pickup locations, contacts, pickup rules, access rules, commodity rules, documents, load defaults, import, export, permissions, manual QA, production signoff, and route documentation",
+            qa_fields: "scenario_key, workflow, viewport_scope, role_scope, steps, expected_result, negative_checks, evidence_required, and route_impact",
+            coverage_rule: "Cover list, filters, sort, selection, inspector, create, edit, linked customers, pickup locations, contacts, pickup rules, access rules, commodity rules, documents, load defaults, import, export, and permissions",
+            release_rule: "manual QA is incomplete until every required Shipper workflow has expected results, route evidence, and pass/fail evidence",
+            stable_error: "shipper_manual_qa_workflow_missing",
+            audit_operation: "shipper_manual_qa_workflows_reviewed",
+        },
+        ShipperManualQaPolicy {
+            control_key: "shipper_manual_qa_negative_tests",
+            route_family: "restricted shipper fields, unauthorized actions, cross-company access, permissions, redaction, imports, exports, merge, block, restore, access rules, pickup rules, documents, and load defaults",
+            qa_fields: "scenario negative_checks, role_scope, expected_result, evidence_required, route_impact",
+            coverage_rule: "Include negative tests for unauthorized fields and cross-company access",
+            release_rule: "release is blocked when unauthorized fields are visible, forbidden actions execute, cross-company records hydrate, or stable denial evidence is missing",
+            stable_error: "shipper_manual_qa_negative_test_missing",
+            audit_operation: "shipper_manual_qa_negative_tests_recorded",
+        },
+        ShipperManualQaPolicy {
+            control_key: "shipper_manual_qa_viewport_matrix",
+            route_family: "desktop and mobile Shipper browser routes, tables, filters, inspector, forms, modals, tabs, import/export controls, and permission-denied states",
+            qa_fields: "scenario viewport_scope, workflow, steps, expected_result, evidence_required",
+            coverage_rule: "Include mobile and desktop checks",
+            release_rule: "manual QA is blocked when desktop or mobile viewport evidence is missing for visible Shipper workflows",
+            stable_error: "shipper_manual_qa_viewport_missing",
+            audit_operation: "shipper_manual_qa_viewport_evidence_recorded",
+        },
+        ShipperManualQaPolicy {
+            control_key: "shipper_manual_qa_expected_results",
+            route_family: "manual QA evidence packet, production signoff, release blockers, route docs, smoke checks, owner labels, and final production-ready definition",
+            qa_fields: "expected_result, evidence_required, route_impact, scenario_key, workflow",
+            coverage_rule: "Document expected results",
+            release_rule: "manual QA evidence is incomplete until it records expected result, actual result, pass/fail status, route, viewport, role, defect link when applicable, and reviewer",
+            stable_error: "shipper_manual_qa_expected_result_missing",
+            audit_operation: "shipper_manual_qa_expected_results_documented",
+        },
+        ShipperManualQaPolicy {
+            control_key: "shipper_manual_qa_route_impact",
+            route_family: "complete Shipper browser and API route inventory, apiroutes.md, route documentation, manual QA, smoke checks, production signoff, monitoring, and rollback validation",
+            qa_fields: "route_impact, scenario_key, workflow, expected_result, negative_checks",
+            coverage_rule: "List every Shipper route touched by manual QA scenarios",
+            release_rule: "manual QA is invalid when an affected Shipper route is absent from manual QA docs or apiroutes.md",
+            stable_error: "shipper_manual_qa_route_impact_missing",
+            audit_operation: "shipper_manual_qa_route_impact_documented",
+        },
+    ]
+}
+
+fn shipper_manual_qa_scenarios() -> &'static [ShipperManualQaScenario] {
+    &[
+        ShipperManualQaScenario {
+            scenario_key: "shipper_directory_list_filters_sort_selection",
+            workflow: "list, filters, sort, selection",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["shipper read", "read-only"],
+            steps: &[
+                "open /shippers with an authenticated company-scoped operator",
+                "apply text, status, appointment, flag, owner, and customer filters",
+                "sort directory columns and select a Shipper row",
+                "clear filters and verify selection remains route-owned",
+            ],
+            expected_result: "directory renders company-scoped rows or safe empty state, filters update visible rows, sort order is stable, selected Shipper is highlighted, no demo rows appear, and pagination remains bounded",
+            negative_checks: &[
+                "cross-company Shipper rows do not appear in list results",
+                "unauthorized export control is hidden or disabled",
+            ],
+            evidence_required: &[
+                "viewport",
+                "role",
+                "route",
+                "filters",
+                "sort",
+                "row count",
+                "selected shipper",
+                "pass/fail",
+            ],
+            route_impact: &["/shippers", "GET /api/shippers", "GET /api/shippers/:id"],
+        },
+        ShipperManualQaScenario {
+            scenario_key: "shipper_inspector",
+            workflow: "inspector",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["shipper read", "dispatch", "compliance", "read-only"],
+            steps: &[
+                "select an in-company Shipper from /shippers",
+                "review profile, linked customers, pickup locations, contacts, pickup rules, access rules, commodity rules, documents, load defaults, performance, risk, and data quality sections",
+                "verify loading, empty, error, and permission-denied section states stay readable",
+            ],
+            expected_result: "inspector hydrates route-backed sections, restricted instructions and document requirements are redacted without permission, section counts match API evidence, and no browser-invented fallback rows appear",
+            negative_checks: &[
+                "guessed cross-company Shipper id returns stable not_found or forbidden behavior",
+                "unauthorized role cannot view restricted instructions or protected document requirements",
+            ],
+            evidence_required: &[
+                "viewport",
+                "role",
+                "selected shipper",
+                "section names",
+                "redaction state",
+                "stable error",
+                "pass/fail",
+            ],
+            route_impact: &[
+                "/shippers",
+                "GET /api/shippers/:id",
+                "GET /api/shippers/:id/locations",
+                "GET /api/shippers/:id/contacts",
+                "GET /api/shippers/:id/pickup-rules",
+                "GET /api/shippers/:id/access-rules",
+                "GET /api/shippers/:id/document-requirements",
+                "GET /api/shippers/:id/documents",
+                "GET /api/shippers/:id/load-defaults",
+                "GET /api/shippers/:id/performance",
+            ],
+        },
+        ShipperManualQaScenario {
+            scenario_key: "shipper_create_edit_linked_customers",
+            workflow: "create, edit, linked customers",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["shipper create", "shipper update", "read-only"],
+            steps: &[
+                "open Shipper create workflow and submit required fields",
+                "edit profile fields including status, owner, linked customer, and primary contact summary",
+                "retry create and edit as read-only or unauthorized role",
+            ],
+            expected_result: "authorized create and edit show validation, CSRF/idempotency behavior, audit-safe success state, linked customer evidence, and refreshed route-backed data; unauthorized roles cannot mutate fields",
+            negative_checks: &[
+                "read-only role cannot create Shipper",
+                "unauthorized role cannot edit linked customer or protected fields",
+                "cross-company Shipper profile mutation is rejected",
+            ],
+            evidence_required: &[
+                "viewport",
+                "role",
+                "validation result",
+                "mutation status",
+                "stable error",
+                "audit evidence",
+                "pass/fail",
+            ],
+            route_impact: &["/shippers", "POST /api/shippers", "GET /api/shippers/:id", "PATCH /api/shippers/:id"],
+        },
+        ShipperManualQaScenario {
+            scenario_key: "shipper_pickup_locations_contacts_pickup_rules",
+            workflow: "pickup locations, contacts, pickup rules",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["dispatch", "shipper update", "read-only"],
+            steps: &[
+                "add and edit pickup locations",
+                "add and edit Shipper contacts",
+                "review and update pickup rules and appointment rules",
+                "verify unauthorized roles see read-only or denied states",
+            ],
+            expected_result: "pickup locations, contacts, pickup rules, and appointment rules are route-backed, bounded, audited where mutable, and visible in the inspector without layout overlap",
+            negative_checks: &[
+                "unauthorized role cannot mutate pickup rules",
+                "unauthorized role cannot add pickup location or contact",
+                "cross-company location, contact, or pickup rule id is rejected",
+            ],
+            evidence_required: &[
+                "viewport",
+                "role",
+                "section count",
+                "mutation status",
+                "stable error",
+                "audit evidence",
+                "pass/fail",
+            ],
+            route_impact: &[
+                "GET /api/shippers/:id/locations",
+                "POST /api/shippers/:id/locations",
+                "PATCH /api/shippers/:id/locations/:location_id",
+                "GET /api/shippers/:id/contacts",
+                "POST /api/shippers/:id/contacts",
+                "PATCH /api/shippers/:id/contacts/:contact_id",
+                "GET /api/shippers/:id/pickup-rules",
+                "PUT /api/shippers/:id/pickup-rules",
+                "GET /api/shippers/:id/appointment-rules",
+                "PUT /api/shippers/:id/appointment-rules",
+            ],
+        },
+        ShipperManualQaScenario {
+            scenario_key: "shipper_access_rules_commodity_rules_documents",
+            workflow: "access rules, commodity rules, documents",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["warehouse operations", "compliance", "documents", "read-only"],
+            steps: &[
+                "review and update access rules, geofences, and restricted instructions",
+                "review and update commodity and packaging rules",
+                "review document requirements and document metadata",
+                "verify unauthorized roles see read-only or redacted states",
+            ],
+            expected_result: "access, commodity, packaging, document requirement, and document workflows are route-backed, permission-gated, audited where mutable, and redacted for restricted values",
+            negative_checks: &[
+                "unauthorized role cannot mutate access rules or commodity rules",
+                "unauthorized role cannot view restricted instructions",
+                "cross-company document or rule id is rejected",
+            ],
+            evidence_required: &[
+                "viewport",
+                "role",
+                "rule state",
+                "document state",
+                "redaction state",
+                "stable error",
+                "pass/fail",
+            ],
+            route_impact: &[
+                "GET /api/shippers/:id/access-rules",
+                "PUT /api/shippers/:id/access-rules",
+                "GET /api/shippers/:id/geofences",
+                "PUT /api/shippers/:id/geofences",
+                "GET /api/shippers/:id/restricted-instructions",
+                "PUT /api/shippers/:id/restricted-instructions",
+                "GET /api/shippers/:id/commodity-rules",
+                "PUT /api/shippers/:id/commodity-rules",
+                "GET /api/shippers/:id/packaging-rules",
+                "PUT /api/shippers/:id/packaging-rules",
+                "GET /api/shippers/:id/document-requirements",
+                "PUT /api/shippers/:id/document-requirements",
+                "GET /api/shippers/:id/documents",
+                "PUT /api/shippers/:id/documents",
+            ],
+        },
+        ShipperManualQaScenario {
+            scenario_key: "shipper_load_defaults_import_export",
+            workflow: "load defaults, import, export",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["dispatch", "customer operations", "export", "read-only"],
+            steps: &[
+                "review and update load defaults and required reference rules",
+                "run import validation with valid and invalid rows",
+                "run import with permitted role",
+                "run export with permitted role and verify redaction",
+            ],
+            expected_result: "load defaults and reference rules are permission-gated, import validation does not create records, import is audited, export is scoped and redacted, and expected errors are stable",
+            negative_checks: &[
+                "unauthorized role cannot mutate load defaults",
+                "unauthorized role cannot export restricted values",
+                "cross-company import or export data is rejected or absent",
+            ],
+            evidence_required: &[
+                "viewport",
+                "role",
+                "load default state",
+                "import validation result",
+                "export row count",
+                "redaction state",
+                "pass/fail",
+            ],
+            route_impact: &[
+                "GET /api/shippers/:id/load-defaults",
+                "PUT /api/shippers/:id/load-defaults",
+                "GET /api/shippers/:id/required-reference-rules",
+                "PUT /api/shippers/:id/required-reference-rules",
+                "POST /api/shippers/import",
+                "POST /api/shippers/import/validate",
+                "GET /api/shippers/export",
+            ],
+        },
+        ShipperManualQaScenario {
+            scenario_key: "shipper_permissions_unauthorized_cross_company",
+            workflow: "permissions, unauthorized, cross-company",
+            viewport_scope: &["desktop", "mobile"],
+            role_scope: &["admin", "dispatch", "compliance", "read-only"],
+            steps: &[
+                "verify permissioned controls for block, restore, needs-review, archive, duplicate review, merge, and tasks",
+                "attempt unauthorized mutations for protected Shipper workflows",
+                "attempt cross-company reads and writes with guessed ids",
+                "verify stable errors, redaction, and audit evidence",
+            ],
+            expected_result: "permissioned workflows use route-backed data, destructive actions require permission and confirmation, unauthorized requests return stable denial, and cross-company rows never hydrate",
+            negative_checks: &[
+                "unauthorized role cannot block, archive, merge, or create tasks",
+                "cross-company Shipper detail, task, duplicate, block, archive, or merge id is rejected",
+            ],
+            evidence_required: &[
+                "viewport",
+                "role",
+                "route status",
+                "confirmation state",
+                "stable error",
+                "audit evidence",
+                "pass/fail",
+            ],
+            route_impact: &[
+                "GET /api/shippers/:id/block",
+                "POST /api/shippers/:id/block",
+                "POST /api/shippers/:id/block/restore",
+                "GET /api/shippers/:id/needs-review",
+                "POST /api/shippers/:id/needs-review",
+                "POST /api/shippers/:id/needs-review/complete",
+                "GET /api/shippers/:id/archive",
+                "POST /api/shippers/:id/archive",
+                "POST /api/shippers/:id/archive/restore",
+                "GET /api/shippers/:id/duplicate-candidates",
+                "POST /api/shippers/:id/duplicate-review",
+                "POST /api/shippers/:id/merge",
+                "GET /api/shippers/:id/tasks",
+                "POST /api/shippers/:id/tasks",
+            ],
+        },
+    ]
+}
+
+fn shipper_manual_qa_scenario_has_negative_coverage(scenario: &ShipperManualQaScenario) -> bool {
+    !scenario.negative_checks.is_empty()
+        && scenario
+            .negative_checks
+            .iter()
+            .any(|check| check.contains("unauthorized") || check.contains("cross-company"))
+}
+
+fn shipper_manual_qa_rows(scenarios: &[ShipperManualQaScenario]) -> Vec<(String, String)> {
+    scenarios
+        .iter()
+        .map(|scenario| {
+            (
+                shipper_label(scenario.scenario_key),
+                shipper_compact_parts([
+                    Some(format!("Workflow {}", scenario.workflow)),
+                    Some(format!("Viewports {}", scenario.viewport_scope.join(", "))),
+                    Some(format!("Roles {}", scenario.role_scope.join(", "))),
+                    Some(format!("Steps {}", scenario.steps.join(", "))),
+                    Some(format!("Expected {}", scenario.expected_result)),
+                    Some(format!("Negative {}", scenario.negative_checks.join(", "))),
+                    Some(format!(
+                        "Evidence {}",
+                        scenario.evidence_required.join(", ")
+                    )),
+                    Some(format!("Route impact {}", scenario.route_impact.join(", "))),
                 ]),
             )
         })
@@ -10649,6 +12121,1016 @@ mod tests {
                 "No shipper release phases".to_string()
             )
         );
+    }
+
+    #[test]
+    fn shipper_owner_labels_contract_maps_tasks_routes_signoff_and_changes() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(repo_root.join("docs/shippers-owner-labels.md"))
+            .expect("read shippers owner labels docs");
+        let script =
+            std::fs::read_to_string(repo_root.join("scripts/shippers-owner-labels-check.ps1"))
+                .expect("read shippers owner labels script");
+        let policies = shipper_owner_label_policies();
+        let labels = shipper_owner_labels();
+
+        for required in [
+            "shipper_owner_label_supported_groups",
+            "shipper_owner_label_task_accountability",
+            "shipper_owner_label_route_accountability",
+            "shipper_owner_label_signoff",
+            "shipper_owner_label_change_history",
+            "shipper_owner_label_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper owner label control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperOwnerLabelPolicy",
+            "ShipperOwnerLabel",
+            "shipper_owner_label_policies",
+            "shipper_owner_labels",
+            "shipper_owner_label_rows",
+            "shipper_owner_label_has_single_accountable_owner",
+            "owner_key",
+            "accountable_owner",
+            "supporting_owners",
+            "task_scope",
+            "route_scope",
+            "signoff_required",
+            "change_history",
+            "route_impact",
+            "Label each task and route by frontend, backend, middleware, database, docs, QA, DevOps, dispatch, customer operations, carrier operations, compliance, or warehouse operations owner",
+            "Use owner labels for signoff",
+            "Keep one accountable owner per production route",
+            "Document owner changes",
+            "shipper_owner_label_missing",
+            "shipper_owner_label_multiple_accountable_owners",
+            "shipper_owner_label_signoff_missing",
+            "shipper_owner_label_change_history_missing",
+            "shipper_owner_label_route_impact_missing",
+            "docs/shippers-owner-labels.md",
+            "scripts/shippers-owner-labels-check.ps1",
+            "Shippers owner labels contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper owner labels contract {required}"
+            );
+        }
+
+        for owner in [
+            "frontend owner",
+            "backend owner",
+            "middleware owner",
+            "database owner",
+            "docs owner",
+            "QA owner",
+            "DevOps owner",
+            "dispatch owner",
+            "customer operations owner",
+            "carrier operations owner",
+            "compliance owner",
+            "warehouse operations owner",
+        ] {
+            assert!(labels.iter().any(|label| label.accountable_owner == owner));
+        }
+
+        assert!(labels
+            .iter()
+            .all(shipper_owner_label_has_single_accountable_owner));
+        let backend = labels
+            .iter()
+            .find(|label| label.owner_key == "shipper_backend_owner")
+            .expect("backend owner label");
+        assert!(backend.signoff_required);
+        assert!(backend.route_scope.contains(&"GET /api/shippers"));
+        assert!(backend.route_scope.contains(&"PATCH /api/shippers/:id"));
+
+        let rows = shipper_owner_label_rows(labels);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "shipper_backend_owner"
+                && value.contains("backend owner")
+                && value.contains("GET /api/shippers")
+                && value.contains("signoff required")
+                && value.contains("route impact")));
+        assert_eq!(
+            shipper_owner_label_rows(&[])[0],
+            (
+                "Owner Labels".to_string(),
+                "No shipper owner labels".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn shipper_risk_labels_contract_maps_high_risk_release_blockers_and_acceptance() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(repo_root.join("docs/shippers-risk-labels.md"))
+            .expect("read shippers risk labels docs");
+        let script =
+            std::fs::read_to_string(repo_root.join("scripts/shippers-risk-labels-check.ps1"))
+                .expect("read shippers risk labels script");
+        let policies = shipper_risk_label_policies();
+        let labels = shipper_risk_labels();
+
+        for required in [
+            "shipper_risk_label_supported_categories",
+            "shipper_risk_label_task_classification",
+            "shipper_risk_label_high_risk_verification",
+            "shipper_risk_label_release_blockers",
+            "shipper_risk_label_acceptance",
+            "shipper_risk_label_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper risk label control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperRiskLabelPolicy",
+            "ShipperRiskLabel",
+            "shipper_risk_label_policies",
+            "shipper_risk_labels",
+            "shipper_risk_label_rows",
+            "shipper_risk_label_requires_extra_verification",
+            "risk_key",
+            "risk_label",
+            "risk_category",
+            "severity",
+            "task_scope",
+            "route_scope",
+            "extra_verification",
+            "release_blocker_rule",
+            "risk_acceptance",
+            "route_impact",
+            "Label tasks with security, migration, performance, external dependency, production deploy, compliance, pickup rules, EDI/API mapping, data quality, and restricted instruction risk",
+            "Require extra verification for high-risk labels",
+            "Use labels in release blockers",
+            "Document risk acceptance",
+            "risk: security",
+            "risk: migration",
+            "risk: performance",
+            "risk: external dependency",
+            "risk: production deploy",
+            "risk: compliance",
+            "risk: pickup rules",
+            "risk: EDI/API mapping",
+            "risk: data quality",
+            "risk: restricted instruction",
+            "shipper_risk_label_missing",
+            "shipper_risk_label_high_risk_verification_missing",
+            "shipper_risk_label_release_blocker_missing",
+            "shipper_risk_label_acceptance_missing",
+            "shipper_risk_label_route_impact_missing",
+            "docs/shippers-risk-labels.md",
+            "scripts/shippers-risk-labels-check.ps1",
+            "Shippers risk labels contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper risk labels contract {required}"
+            );
+        }
+
+        for required_label in [
+            "risk: security",
+            "risk: migration",
+            "risk: performance",
+            "risk: external dependency",
+            "risk: production deploy",
+            "risk: compliance",
+            "risk: pickup rules",
+            "risk: EDI/API mapping",
+            "risk: data quality",
+            "risk: restricted instruction",
+        ] {
+            assert!(labels
+                .iter()
+                .any(|label| label.risk_label == required_label));
+        }
+
+        assert!(labels
+            .iter()
+            .filter(|label| label.severity == "high")
+            .all(shipper_risk_label_requires_extra_verification));
+        assert!(labels
+            .iter()
+            .all(|label| !label.release_blocker_rule.is_empty()));
+        assert!(labels.iter().all(|label| !label.risk_acceptance.is_empty()));
+        assert!(labels.iter().all(|label| !label.route_impact.is_empty()));
+
+        let rows = shipper_risk_label_rows(labels);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Shipper Security Risk"
+                && value.contains("risk: security")
+                && value.contains("permission matrix")
+                && value.contains("GET /api/shippers/export")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Shipper EDI/API Mapping Risk"
+                && value.contains("risk: EDI/API mapping")
+                && value.contains("sandbox tender fixture")
+                && value.contains("POST /api/shippers/import/validate")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Shipper Restricted Instruction Risk"
+                && value.contains("risk: restricted instruction")
+                && value.contains("redaction check")
+                && value.contains("GET /api/shippers/:id/restricted-instructions")));
+        assert_eq!(
+            shipper_risk_label_rows(&[])[0],
+            (
+                "Risk Labels".to_string(),
+                "No shipper risk labels".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn shipper_dependency_labels_contract_blocks_incomplete_prerequisites_and_sequences_work() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(repo_root.join("docs/shippers-dependency-labels.md"))
+            .expect("read shippers dependency labels docs");
+        let script =
+            std::fs::read_to_string(repo_root.join("scripts/shippers-dependency-labels-check.ps1"))
+                .expect("read shippers dependency labels script");
+        let policies = shipper_dependency_label_policies();
+        let labels = shipper_dependency_labels();
+
+        for required in [
+            "shipper_dependency_label_map",
+            "shipper_dependency_label_prerequisite_block",
+            "shipper_dependency_label_implementation_sequence",
+            "shipper_dependency_label_map_current",
+            "shipper_dependency_label_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper dependency label control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperDependencyLabelPolicy",
+            "ShipperDependencyLabel",
+            "shipper_dependency_label_policies",
+            "shipper_dependency_labels",
+            "shipper_dependency_label_rows",
+            "shipper_dependency_label_blocks_completion",
+            "dependency_key",
+            "dependency_label",
+            "dependency_category",
+            "prerequisite_scope",
+            "dependent_scope",
+            "blocked_when",
+            "sequencing_rule",
+            "owner_label",
+            "review_trigger",
+            "route_impact",
+            "Record dependencies between migrations, API routes, frontend views, pickup rules, access rules, document requirements, load defaults, EDI/API mapping, permissions, and monitoring",
+            "Block tasks whose prerequisites are incomplete",
+            "Use labels during implementation sequencing",
+            "Keep dependency map current",
+            "depends on: shipper migrations",
+            "depends on: shipper API routes",
+            "depends on: shipper frontend views",
+            "depends on: pickup rules",
+            "depends on: access rules",
+            "depends on: document requirements",
+            "depends on: load defaults",
+            "depends on: EDI/API mapping",
+            "depends on: shipper permissions",
+            "depends on: shipper monitoring",
+            "shipper_dependency_label_missing",
+            "shipper_dependency_prerequisite_incomplete",
+            "shipper_dependency_sequence_violation",
+            "shipper_dependency_map_stale",
+            "shipper_dependency_route_impact_missing",
+            "docs/shippers-dependency-labels.md",
+            "scripts/shippers-dependency-labels-check.ps1",
+            "Shippers dependency labels contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper dependency labels contract {required}"
+            );
+        }
+
+        assert!(labels
+            .iter()
+            .all(shipper_dependency_label_blocks_completion));
+        assert!(labels.iter().all(|label| !label.owner_label.is_empty()));
+        assert!(labels.iter().all(|label| !label.review_trigger.is_empty()));
+        assert!(labels.iter().all(|label| !label.route_impact.is_empty()));
+
+        let rows = shipper_dependency_label_rows(labels);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Shipper Migration Dependency"
+                && value.contains("depends on: shipper migrations")
+                && value.contains("database owner")
+                && value.contains("POST /api/shippers/import/validate")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Shipper Pickup Rules Dependency"
+                && value.contains("depends on: pickup rules")
+                && value.contains("dispatch workflow")
+                && value.contains("GET /api/shippers/:id/pickup-rules")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Shipper EDI/API Mapping Dependency"
+                && value.contains("depends on: EDI/API mapping")
+                && value.contains("cross-company mapping")
+                && value.contains("POST /api/shippers/import/validate")));
+        assert_eq!(
+            shipper_dependency_label_rows(&[])[0],
+            (
+                "Dependency Labels".to_string(),
+                "No shipper dependency labels".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn shipper_production_signoff_contract_requires_roles_evidence_storage_and_release_block() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(
+            repo_root.join("docs/shippers-production-signoff-checklist.md"),
+        )
+        .expect("read shippers production signoff docs");
+        let script = std::fs::read_to_string(
+            repo_root.join("scripts/shippers-production-signoff-check.ps1"),
+        )
+        .expect("read shippers production signoff script");
+        let policies = shipper_production_signoff_policies();
+        let checklist = shipper_production_signoff_checklist();
+
+        for required in [
+            "shipper_production_signoff_required_roles",
+            "shipper_production_signoff_evidence_packet",
+            "shipper_production_signoff_evidence_store",
+            "shipper_production_signoff_release_block",
+            "shipper_production_signoff_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper production signoff control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperProductionSignoffPolicy",
+            "ShipperProductionSignoffChecklistItem",
+            "shipper_production_signoff_policies",
+            "shipper_production_signoff_checklist",
+            "shipper_production_signoff_blocks_release",
+            "shipper_production_signoff_rows",
+            "signoff_key",
+            "signoff_role",
+            "accountable_owner",
+            "required_when",
+            "required_evidence",
+            "stores_evidence",
+            "release_blocker",
+            "route_impact",
+            "engineering signoff",
+            "dispatch signoff",
+            "customer operations signoff",
+            "carrier operations signoff",
+            "warehouse operations signoff",
+            "compliance signoff",
+            "QA signoff",
+            "DevOps signoff",
+            "tests",
+            "route docs",
+            "migrations",
+            "smoke checks",
+            "monitoring",
+            "audit",
+            "permissions",
+            "EDI/API mapping",
+            "rollback readiness",
+            "shipper_production_signoff_missing",
+            "shipper_production_signoff_evidence_missing",
+            "shipper_production_signoff_store_missing",
+            "shipper_production_signoff_incomplete",
+            "shipper_production_signoff_route_impact_missing",
+            "docs/shippers-production-signoff-checklist.md",
+            "scripts/shippers-production-signoff-check.ps1",
+            "Shippers production signoff contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper production signoff contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.signoff_fields.contains("signoff"));
+            assert!(
+                policy.evidence_rule.contains("signoff")
+                    || policy.evidence_rule.contains("evidence")
+                    || policy.evidence_rule.contains("Store")
+                    || policy.evidence_rule.contains("Block release")
+            );
+            assert!(
+                policy.release_rule.contains("blocked") || policy.release_rule.contains("stored")
+            );
+            assert!(policy
+                .stable_error
+                .starts_with("shipper_production_signoff_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("shipper_production_signoff_"));
+        }
+
+        for required_role in [
+            "engineering signoff",
+            "dispatch signoff",
+            "customer operations signoff",
+            "carrier operations signoff",
+            "warehouse operations signoff",
+            "compliance signoff",
+            "QA signoff",
+            "DevOps signoff",
+        ] {
+            assert!(checklist
+                .iter()
+                .any(|item| item.signoff_role == required_role));
+        }
+
+        assert!(checklist
+            .iter()
+            .all(shipper_production_signoff_blocks_release));
+        assert!(checklist
+            .iter()
+            .all(|item| item.stores_evidence.contains("reviewed_at")));
+        assert!(checklist
+            .iter()
+            .all(|item| item.release_blocker.contains("blocks release")));
+        assert!(checklist.iter().all(|item| !item.route_impact.is_empty()));
+
+        let rows = shipper_production_signoff_rows(checklist);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Shipper Engineering Signoff"
+                && value.contains("engineering signoff")
+                && value.contains("migrations")
+                && value.contains("GET /api/shippers/export")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Shipper Dispatch Signoff"
+                && value.contains("dispatch signoff")
+                && value.contains("pickup rules")
+                && value.contains("GET /api/shippers/:id/pickup-rules")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Shipper Customer Operations Signoff"
+                && value.contains("customer operations signoff")
+                && value.contains("EDI/API mapping")
+                && value.contains("POST /api/shippers/import/validate")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Shipper Devops Signoff"
+                && value.contains("DevOps signoff")
+                && value.contains("monitoring")
+                && value.contains("GET /api/shippers/:id/performance")));
+    }
+
+    #[test]
+    fn shipper_manual_qa_contract_covers_workflows_negative_mobile_desktop_and_expected_results() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("frontend has repo parent");
+        let source = std::fs::read_to_string(manifest_dir.join("src/pages/shippers.rs"))
+            .expect("read shippers.rs");
+        let route_docs =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read apiroutes.md");
+        let docs = std::fs::read_to_string(repo_root.join("docs/shippers-manual-qa-script.md"))
+            .expect("read shippers manual QA docs");
+        let script =
+            std::fs::read_to_string(repo_root.join("scripts/shippers-manual-qa-check.ps1"))
+                .expect("read shippers manual QA script");
+        let policies = shipper_manual_qa_policies();
+        let scenarios = shipper_manual_qa_scenarios();
+
+        for required in [
+            "shipper_manual_qa_workflow_coverage",
+            "shipper_manual_qa_negative_tests",
+            "shipper_manual_qa_viewport_matrix",
+            "shipper_manual_qa_expected_results",
+            "shipper_manual_qa_route_impact",
+        ] {
+            assert!(policies.iter().any(|policy| policy.control_key == required));
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper manual QA control {required}"
+            );
+        }
+
+        let shipper_routes = [
+            "GET /api/shippers",
+            "POST /api/shippers",
+            "GET /api/shippers/export",
+            "POST /api/shippers/import",
+            "POST /api/shippers/import/validate",
+            "GET /api/shippers/:id",
+            "PATCH /api/shippers/:id",
+            "GET /api/shippers/:id/locations",
+            "POST /api/shippers/:id/locations",
+            "PATCH /api/shippers/:id/locations/:location_id",
+            "GET /api/shippers/:id/geofences",
+            "PUT /api/shippers/:id/geofences",
+            "GET /api/shippers/:id/check-ins",
+            "POST /api/shippers/:id/check-ins",
+            "PATCH /api/shippers/:id/check-ins/:check_in_id",
+            "GET /api/shippers/:id/load-history",
+            "GET /api/shippers/:id/open-loads",
+            "GET /api/shippers/:id/performance",
+            "GET /api/shippers/:id/detention-analytics",
+            "GET /api/shippers/:id/missed-pickups",
+            "GET /api/shippers/:id/risk-flags",
+            "GET /api/shippers/:id/data-quality",
+            "GET /api/shippers/:id/block",
+            "POST /api/shippers/:id/block",
+            "POST /api/shippers/:id/block/restore",
+            "GET /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review",
+            "POST /api/shippers/:id/needs-review/complete",
+            "GET /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive",
+            "POST /api/shippers/:id/archive/restore",
+            "GET /api/shippers/:id/duplicate-candidates",
+            "POST /api/shippers/:id/duplicate-review",
+            "POST /api/shippers/:id/merge",
+            "GET /api/shippers/:id/tasks",
+            "POST /api/shippers/:id/tasks",
+            "GET /api/shippers/:id/pickup-rules",
+            "PUT /api/shippers/:id/pickup-rules",
+            "GET /api/shippers/:id/appointment-rules",
+            "PUT /api/shippers/:id/appointment-rules",
+            "GET /api/shippers/:id/access-rules",
+            "PUT /api/shippers/:id/access-rules",
+            "GET /api/shippers/:id/restricted-instructions",
+            "PUT /api/shippers/:id/restricted-instructions",
+            "GET /api/shippers/:id/commodity-rules",
+            "PUT /api/shippers/:id/commodity-rules",
+            "GET /api/shippers/:id/packaging-rules",
+            "PUT /api/shippers/:id/packaging-rules",
+            "GET /api/shippers/:id/document-requirements",
+            "PUT /api/shippers/:id/document-requirements",
+            "GET /api/shippers/:id/documents",
+            "PUT /api/shippers/:id/documents",
+            "GET /api/shippers/:id/load-defaults",
+            "PUT /api/shippers/:id/load-defaults",
+            "GET /api/shippers/:id/required-reference-rules",
+            "PUT /api/shippers/:id/required-reference-rules",
+            "GET /api/shippers/:id/contacts",
+            "POST /api/shippers/:id/contacts",
+            "PATCH /api/shippers/:id/contacts/:contact_id",
+        ];
+        assert_eq!(shipper_routes.len(), 59);
+        for route in shipper_routes {
+            assert!(route_docs.contains(route) && docs.contains(route) && script.contains(route));
+        }
+
+        for required in [
+            "ShipperManualQaPolicy",
+            "ShipperManualQaScenario",
+            "shipper_manual_qa_policies",
+            "shipper_manual_qa_scenarios",
+            "shipper_manual_qa_rows",
+            "shipper_manual_qa_scenario_has_negative_coverage",
+            "scenario_key",
+            "workflow",
+            "viewport_scope",
+            "role_scope",
+            "steps",
+            "expected_result",
+            "negative_checks",
+            "evidence_required",
+            "route_impact",
+            "list, filters, sort, selection",
+            "inspector",
+            "create, edit, linked customers",
+            "pickup locations, contacts, pickup rules",
+            "access rules, commodity rules, documents",
+            "load defaults, import, export",
+            "permissions, unauthorized, cross-company",
+            "desktop",
+            "mobile",
+            "unauthorized",
+            "cross-company",
+            "shipper_manual_qa_workflow_missing",
+            "shipper_manual_qa_negative_test_missing",
+            "shipper_manual_qa_viewport_missing",
+            "shipper_manual_qa_expected_result_missing",
+            "shipper_manual_qa_route_impact_missing",
+            "docs/shippers-manual-qa-script.md",
+            "scripts/shippers-manual-qa-check.ps1",
+            "Shippers manual QA contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && script.contains(required),
+                "missing Shipper manual QA contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(policy.qa_fields.contains("scenario"));
+            assert!(
+                policy.coverage_rule.contains("Cover")
+                    || policy.coverage_rule.contains("negative")
+                    || policy.coverage_rule.contains("mobile")
+                    || policy.coverage_rule.contains("expected")
+                    || policy.coverage_rule.contains("route")
+            );
+            assert!(
+                policy.release_rule.contains("blocked")
+                    || policy.release_rule.contains("incomplete")
+                    || policy.release_rule.contains("invalid")
+            );
+            assert!(policy.stable_error.starts_with("shipper_manual_qa_"));
+            assert!(policy.audit_operation.starts_with("shipper_manual_qa_"));
+        }
+
+        for required_workflow in [
+            "list, filters, sort, selection",
+            "inspector",
+            "create, edit, linked customers",
+            "pickup locations, contacts, pickup rules",
+            "access rules, commodity rules, documents",
+            "load defaults, import, export",
+            "permissions, unauthorized, cross-company",
+        ] {
+            assert!(scenarios
+                .iter()
+                .any(|scenario| scenario.workflow == required_workflow));
+        }
+
+        assert!(scenarios
+            .iter()
+            .all(shipper_manual_qa_scenario_has_negative_coverage));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| scenario.viewport_scope.contains(&"desktop")));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| scenario.viewport_scope.contains(&"mobile")));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| !scenario.expected_result.is_empty()));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| !scenario.evidence_required.is_empty()));
+        assert!(scenarios
+            .iter()
+            .all(|scenario| !scenario.route_impact.is_empty()));
+
+        let rows = shipper_manual_qa_rows(scenarios);
+        assert!(rows.iter().any(|(key, value)| key
+            == "Shipper Directory List Filters Sort Selection"
+            && value.contains("list, filters, sort, selection")
+            && value.contains("desktop, mobile")
+            && value.contains("GET /api/shippers")));
+        assert!(rows.iter().any(|(key, value)| key == "Shipper Inspector"
+            && value.contains("restricted instructions")
+            && value.contains("GET /api/shippers/:id/document-requirements")));
+        assert!(rows.iter().any(|(key, value)| key
+            == "Shipper Pickup Locations Contacts Pickup Rules"
+            && value.contains("unauthorized role cannot mutate pickup rules")
+            && value.contains("GET /api/shippers/:id/pickup-rules")));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Shipper Load Defaults Import Export"
+                && value.contains("import validation")
+                && value.contains("GET /api/shippers/export")));
     }
 
     #[test]

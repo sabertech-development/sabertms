@@ -166,6 +166,7 @@ const LOCATION_INSPECTOR_SECTION_TITLES: &[&str] = &[
     "Documents",
     "Tasks",
     "Activity",
+    "Change History",
     "Audit",
 ];
 
@@ -226,6 +227,8 @@ struct LocationDetailResponse {
     data_quality: Vec<String>,
     #[serde(default, deserialize_with = "location_default_vec")]
     audit_summary: Vec<LocationActivityRecord>,
+    #[serde(default, deserialize_with = "location_default_vec")]
+    field_change_history: Vec<LocationFieldChangeHistoryRecord>,
     #[serde(default, deserialize_with = "location_default_vec")]
     activity: Vec<LocationActivityRecord>,
     #[serde(default)]
@@ -589,6 +592,30 @@ struct LocationActivityRecord {
     operation: Option<String>,
     #[serde(default)]
     created_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[allow(dead_code)]
+struct LocationFieldChangeHistoryRecord {
+    field_name: String,
+    #[serde(default)]
+    previous_value: Option<String>,
+    #[serde(default)]
+    new_value: Option<String>,
+    #[serde(default)]
+    actor: Option<String>,
+    #[serde(default)]
+    timestamp: Option<String>,
+    #[serde(default)]
+    route: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    value_redacted: bool,
+    #[serde(default)]
+    correlation_id: Option<String>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1220,6 +1247,7 @@ pub fn LocationDetailPage() -> impl IntoView {
                         ("Postal".to_string(), optional_value(record.location.postal_code)),
                         ("Country".to_string(), record.location.country),
                         ("Updated".to_string(), compact_date(&record.location.updated_at)),
+                        ("Change History".to_string(), location_field_change_history_summary(&record.field_change_history)),
                         ("ID".to_string(), record.location.id),
                     ]),
                 )}
@@ -1308,6 +1336,22 @@ fn optional_or(value: Option<String>, fallback: &str) -> String {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| fallback.to_string())
+}
+
+fn compact_parts(parts: impl IntoIterator<Item = Option<String>>) -> String {
+    let value = parts
+        .into_iter()
+        .flatten()
+        .map(|part| part.trim().to_string())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+
+    if value.is_empty() {
+        "-".to_string()
+    } else {
+        value
+    }
 }
 
 fn compact_date(value: &str) -> String {
@@ -1769,6 +1813,11 @@ fn location_inspector_sections(
             links: link_for("Restricted"),
         },
         LocationInspectorSection {
+            title: "Change History",
+            rows: location_field_change_history_rows(&[]),
+            links: Vec::new(),
+        },
+        LocationInspectorSection {
             title: "Audit",
             rows: vec![
                 (
@@ -1783,6 +1832,79 @@ fn location_inspector_sections(
             links: link_for("Audit"),
         },
     ]
+}
+
+fn location_field_change_history_rows(
+    records: &[LocationFieldChangeHistoryRecord],
+) -> Vec<(String, String)> {
+    if records.is_empty() {
+        return vec![(
+            "Change History".to_string(),
+            "No field-level location change history".to_string(),
+        )];
+    }
+
+    records
+        .iter()
+        .take(8)
+        .map(|record| {
+            (
+                location_field_label(&record.field_name),
+                compact_parts([
+                    Some(format!(
+                        "{} -> {}",
+                        location_change_history_value(
+                            record.previous_value.as_deref(),
+                            record.value_redacted,
+                        ),
+                        location_change_history_value(
+                            record.new_value.as_deref(),
+                            record.value_redacted,
+                        )
+                    )),
+                    record.actor.clone(),
+                    record.timestamp.clone().map(|value| compact_date(&value)),
+                    record.route.clone(),
+                    record.reason.clone(),
+                ]),
+            )
+        })
+        .collect()
+}
+
+fn location_change_history_value(value: Option<&str>, value_redacted: bool) -> String {
+    if value_redacted {
+        "Restricted".to_string()
+    } else {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Empty")
+            .to_string()
+    }
+}
+
+fn location_field_change_history_summary(records: &[LocationFieldChangeHistoryRecord]) -> String {
+    if records.is_empty() {
+        "No field-level location change history".to_string()
+    } else {
+        format!("{} recent field changes", records.len().min(50))
+    }
+}
+
+fn location_field_label(value: &str) -> String {
+    value
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn location_profile_address(location: &LocationRow) -> String {
@@ -3124,6 +3246,62 @@ mod tests {
             .links
             .iter()
             .any(|(label, _)| label == "Restricted"));
+    }
+
+    #[test]
+    fn location_field_change_history_contract_renders_redacted_history_in_inspector() {
+        let source = include_str!("locations.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "LocationFieldChangeHistoryRecord",
+            "field_change_history: Vec<LocationFieldChangeHistoryRecord>",
+            "title: \"Change History\"",
+            "location_field_change_history_rows",
+            "location_change_history_value",
+            "No field-level location change history",
+            "docs/locations-field-change-history.md",
+            "scripts/locations-field-change-history-check.ps1",
+            "location_change_history_query_failed",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Location field change history frontend term {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing Location field change history route term {required}"
+            );
+        }
+
+        let redacted = LocationFieldChangeHistoryRecord {
+            field_name: "restricted_instructions".to_string(),
+            previous_value: Some("Gate code 1234".to_string()),
+            new_value: Some("Gate code 5678".to_string()),
+            actor: Some("ops@saber.test".to_string()),
+            timestamp: Some("2026-06-10T12:00:00Z".to_string()),
+            route: Some("PUT /api/locations/:id/restricted-instructions".to_string()),
+            reason: Some("security rotation".to_string()),
+            value_redacted: true,
+            correlation_id: Some("corr-location-change-1".to_string()),
+            idempotency_key: Some("idem-location-change-1".to_string()),
+        };
+        let rows = location_field_change_history_rows(&[redacted]);
+        assert_eq!(rows[0].0, "Restricted Instructions");
+        assert!(rows[0].1.contains("Restricted -> Restricted"));
+        assert!(!rows[0].1.contains("Gate code 1234"));
+        assert!(!rows[0].1.contains("Gate code 5678"));
+        assert_eq!(
+            location_change_history_value(Some("visible"), false),
+            "visible"
+        );
+        assert_eq!(location_change_history_value(None, false), "Empty");
+        assert_eq!(
+            location_change_history_value(Some("secret"), true),
+            "Restricted"
+        );
     }
 
     #[test]

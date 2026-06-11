@@ -2913,6 +2913,7 @@ pub struct LocationDetailResponse {
     pub risk_summary: LocationRiskFlagsResponse,
     pub data_quality: LocationDataQualityResponse,
     pub audit_summary: LocationAuditSummaryResponse,
+    pub field_change_history: Vec<LocationFieldChangeHistoryRecord>,
     pub permissions: LocationDetailPermissions,
     pub section_limits: serde_json::Value,
 }
@@ -2947,6 +2948,22 @@ pub struct LocationAuditSummaryRecord {
 pub struct LocationAuditSummaryResponse {
     pub events: Vec<LocationAuditSummaryRecord>,
     pub limit: i64,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, PartialEq)]
+pub struct LocationFieldChangeHistoryRecord {
+    pub id: Uuid,
+    pub field_name: String,
+    pub previous_value: Option<String>,
+    pub new_value: Option<String>,
+    pub value_redacted: bool,
+    pub actor: Option<String>,
+    pub timestamp: DateTime<Utc>,
+    pub route: Option<String>,
+    pub operation: Option<String>,
+    pub reason: Option<String>,
+    pub correlation_id: Option<String>,
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -11148,6 +11165,18 @@ async fn get_location(
         }
     };
 
+    let field_change_history =
+        match fetch_location_field_change_history(db, company_name, id, 50).await {
+            Ok(changes) => redact_location_field_change_history(changes, &user),
+            Err(_) => {
+                return location_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "location_change_history_query_failed",
+                )
+            }
+        };
+
     Json(LocationDetailResponse {
         location,
         geocode: location_geocode_response(&geocode, &user),
@@ -11169,6 +11198,7 @@ async fn get_location(
         risk_summary,
         data_quality,
         audit_summary,
+        field_change_history,
         permissions: LocationDetailPermissions {
             can_read: true,
             can_update: location_has_permission(&user, LOCATIONS_UPDATE),
@@ -11278,6 +11308,52 @@ async fn fetch_location_audit_summary(
     .bind(company_name)
     .bind(location_id)
     .bind(limit.clamp(1, 10))
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_location_field_change_history(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    location_id: Uuid,
+    limit: i64,
+) -> Result<Vec<LocationFieldChangeHistoryRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LocationFieldChangeHistoryRecord>(
+        r#"
+        select audit.id,
+               change.key as field_name,
+               nullif(change.value->>'before', '') as previous_value,
+               nullif(change.value->>'after', '') as new_value,
+               coalesce(change.value->>'before', '') = '[redacted]'
+                   or coalesce(change.value->>'after', '') = '[redacted]' as value_redacted,
+               audit.filters->>'actor_email' as actor,
+               audit.created_at as timestamp,
+               audit.route,
+               audit.operation,
+               coalesce(
+                   audit.filters->>'reason',
+                   audit.filters->>'restricted_instructions_reason',
+                   audit.filters->>'last_update_reason'
+               ) as reason,
+               audit.correlation_id,
+               audit.filters->>'idempotency_key' as idempotency_key
+        from search_audit_log audit
+        cross join lateral jsonb_each(coalesce(audit.filters->'changes', '{}'::jsonb)) as change(key, value)
+        where audit.company_name = $1
+          and audit.scope = 'locations'
+          and (
+              audit.record_id = $2::text
+              or audit.filters->>'location_id' = $2::text
+              or audit.filters->>'id' = $2::text
+              or audit.filters->>'result_id' = $2::text
+          )
+        order by audit.created_at desc, audit.id desc, change.key
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(location_id)
+    .bind(limit.clamp(1, 50))
     .fetch_all(db)
     .await
 }
@@ -19722,6 +19798,71 @@ fn location_change_audit_map(changes: &[LocationFieldChange]) -> serde_json::Val
     serde_json::Value::Object(values)
 }
 
+fn redact_location_field_change_history(
+    changes: Vec<LocationFieldChangeHistoryRecord>,
+    user: &AuthUser,
+) -> Vec<LocationFieldChangeHistoryRecord> {
+    changes
+        .into_iter()
+        .map(|mut change| {
+            let sensitive = location_change_history_field_sensitive(&change.field_name);
+            if sensitive && !location_change_history_field_visible(&change.field_name, user) {
+                change.previous_value = change
+                    .previous_value
+                    .as_ref()
+                    .map(|_| "Restricted".to_string());
+                change.new_value = change.new_value.as_ref().map(|_| "Restricted".to_string());
+                change.value_redacted = true;
+            }
+            change
+        })
+        .collect()
+}
+
+fn location_change_history_field_sensitive(field_name: &str) -> bool {
+    matches!(
+        field_name,
+        "restricted_instructions"
+            | "gate_code"
+            | "security_instructions"
+            | "restricted_routing_notes"
+            | "sensitive_facility_instructions"
+            | "credentials_reference"
+            | "latitude"
+            | "longitude"
+            | "center_latitude"
+            | "center_longitude"
+            | "email"
+            | "phone"
+            | "internal_dispatch_instructions"
+            | "driver_facing_instructions"
+    )
+}
+
+fn location_change_history_field_visible(field_name: &str, user: &AuthUser) -> bool {
+    match field_name {
+        "latitude" | "longitude" | "center_latitude" | "center_longitude" => {
+            location_can_view_precise_coordinates(user)
+        }
+        "email" | "phone" => {
+            location_has_permission(user, LOCATIONS_CONTACT)
+                || location_has_permission(user, "locations.contacts.sensitive")
+        }
+        "credentials_reference" => {
+            location_has_permission(user, LOCATIONS_APPOINTMENT)
+                && location_has_permission(user, "locations.appointment.credentials")
+        }
+        "restricted_instructions"
+        | "gate_code"
+        | "security_instructions"
+        | "restricted_routing_notes"
+        | "sensitive_facility_instructions"
+        | "internal_dispatch_instructions"
+        | "driver_facing_instructions" => location_restricted_instructions_allowed(user),
+        _ => true,
+    }
+}
+
 fn location_instructions_audit_snapshot(row: &LocationInstructionsRow) -> serde_json::Value {
     json!({
         "id": row.id,
@@ -20752,6 +20893,590 @@ pub(crate) struct LocationTypeClassification {
     pub access_profile: &'static str,
     pub geofence_profile: &'static str,
     pub load_workflow: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationCanonicalStatusTypeGlossaryEntry {
+    glossary_key: &'static str,
+    machine_code: &'static str,
+    operator_label: &'static str,
+    category: &'static str,
+    allowed_transition: &'static str,
+}
+
+fn location_canonical_status_type_glossary_entries(
+) -> &'static [LocationCanonicalStatusTypeGlossaryEntry] {
+    &[
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "status_active",
+            machine_code: "active",
+            operator_label: "Active",
+            category: "lifecycle",
+            allowed_transition: "inactive; blocked; needs_review; archived; geocode_review",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "status_inactive",
+            machine_code: "inactive",
+            operator_label: "Inactive",
+            category: "lifecycle",
+            allowed_transition: "restored; archived",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "status_blocked",
+            machine_code: "blocked",
+            operator_label: "Blocked",
+            category: "lifecycle",
+            allowed_transition: "restored",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "status_needs_review",
+            machine_code: "needs_review",
+            operator_label: "Needs Review",
+            category: "lifecycle",
+            allowed_transition: "active; archived",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "status_archived",
+            machine_code: "archived",
+            operator_label: "Archived",
+            category: "lifecycle",
+            allowed_transition: "restored",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "status_geocode_review",
+            machine_code: "geocode_review",
+            operator_label: "Geocode Review",
+            category: "lifecycle",
+            allowed_transition: "restored; active",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "status_restored",
+            machine_code: "restored",
+            operator_label: "Restored",
+            category: "lifecycle",
+            allowed_transition: "active; inactive",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "type_shipper",
+            machine_code: "shipper",
+            operator_label: "Shipper",
+            category: "location type",
+            allowed_transition: "none",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "type_receiver",
+            machine_code: "receiver",
+            operator_label: "Receiver",
+            category: "location type",
+            allowed_transition: "none",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "type_yard",
+            machine_code: "yard",
+            operator_label: "Yard",
+            category: "location type",
+            allowed_transition: "none",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "type_terminal",
+            machine_code: "terminal",
+            operator_label: "Terminal",
+            category: "location type",
+            allowed_transition: "none",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "type_port",
+            machine_code: "port",
+            operator_label: "Port",
+            category: "location type",
+            allowed_transition: "none",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "type_rail_ramp",
+            machine_code: "rail_ramp",
+            operator_label: "Rail ramp",
+            category: "location type",
+            allowed_transition: "none",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "type_warehouse",
+            machine_code: "warehouse",
+            operator_label: "Warehouse",
+            category: "location type",
+            allowed_transition: "none",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "type_cross_dock",
+            machine_code: "cross_dock",
+            operator_label: "Cross-dock",
+            category: "location type",
+            allowed_transition: "none",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "type_shop",
+            machine_code: "shop",
+            operator_label: "Shop",
+            category: "location type",
+            allowed_transition: "none",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "type_customer_facility",
+            machine_code: "customer_facility",
+            operator_label: "Customer facility",
+            category: "location type",
+            allowed_transition: "none",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "type_carrier_facility",
+            machine_code: "carrier_facility",
+            operator_label: "Carrier facility",
+            category: "location type",
+            allowed_transition: "none",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "type_other",
+            machine_code: "other",
+            operator_label: "Other",
+            category: "location type",
+            allowed_transition: "none",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "geocode_missing",
+            machine_code: "missing",
+            operator_label: "Missing",
+            category: "geocode",
+            allowed_transition: "low_confidence; verified; geocode_review",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "geocode_low_confidence",
+            machine_code: "low_confidence",
+            operator_label: "Low Confidence",
+            category: "geocode",
+            allowed_transition: "verified; geocode_review",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "geocode_verified",
+            machine_code: "verified",
+            operator_label: "Verified",
+            category: "geocode",
+            allowed_transition: "geocode_review",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "appointment_required",
+            machine_code: "appointment_required",
+            operator_label: "Appointment Required",
+            category: "appointment",
+            allowed_transition: "appointment_optional; appointment_portal",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "appointment_optional",
+            machine_code: "appointment_optional",
+            operator_label: "Appointment Optional",
+            category: "appointment",
+            allowed_transition: "appointment_required",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "appointment_portal",
+            machine_code: "appointment_portal",
+            operator_label: "Appointment Portal",
+            category: "appointment",
+            allowed_transition: "appointment_required; appointment_optional",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "access_driver_check_in",
+            machine_code: "driver_check_in",
+            operator_label: "Driver Check In",
+            category: "access",
+            allowed_transition: "credentialed_gate; yard_check_in; manual_access",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "access_credentialed_gate",
+            machine_code: "credentialed_gate",
+            operator_label: "Credentialed Gate",
+            category: "access",
+            allowed_transition: "driver_check_in; manual_access",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "access_yard_check_in",
+            machine_code: "yard_check_in",
+            operator_label: "Yard Check In",
+            category: "access",
+            allowed_transition: "driver_check_in; manual_access",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "access_manual",
+            machine_code: "manual_access",
+            operator_label: "Manual Access",
+            category: "access",
+            allowed_transition: "driver_check_in; credentialed_gate; yard_check_in",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "geofence_enabled",
+            machine_code: "geofence_enabled",
+            operator_label: "Geofence Enabled",
+            category: "geofence",
+            allowed_transition: "geofence_disabled; geofence_override",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "geofence_disabled",
+            machine_code: "geofence_disabled",
+            operator_label: "Geofence Disabled",
+            category: "geofence",
+            allowed_transition: "geofence_enabled; geofence_missing",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "geofence_missing",
+            machine_code: "geofence_missing",
+            operator_label: "Geofence Missing",
+            category: "geofence",
+            allowed_transition: "geofence_enabled",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "geofence_override",
+            machine_code: "geofence_override",
+            operator_label: "Geofence Override",
+            category: "geofence",
+            allowed_transition: "geofence_enabled; geofence_disabled",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "risk_low",
+            machine_code: "low",
+            operator_label: "Low",
+            category: "risk",
+            allowed_transition: "medium; high",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "risk_medium",
+            machine_code: "medium",
+            operator_label: "Medium",
+            category: "risk",
+            allowed_transition: "low; high; critical",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "risk_high",
+            machine_code: "high",
+            operator_label: "High",
+            category: "risk",
+            allowed_transition: "medium; critical",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "risk_critical",
+            machine_code: "critical",
+            operator_label: "Critical",
+            category: "risk",
+            allowed_transition: "high",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "review_open",
+            machine_code: "review_open",
+            operator_label: "Review Open",
+            category: "review",
+            allowed_transition: "review_completed; review_overdue",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "review_completed",
+            machine_code: "review_completed",
+            operator_label: "Review Completed",
+            category: "review",
+            allowed_transition: "review_open",
+        },
+        LocationCanonicalStatusTypeGlossaryEntry {
+            glossary_key: "review_overdue",
+            machine_code: "review_overdue",
+            operator_label: "Review Overdue",
+            category: "review",
+            allowed_transition: "review_completed",
+        },
+    ]
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationReferenceDataPolicy {
+    reference_category: &'static str,
+    allowed_values: &'static str,
+    production_source: &'static str,
+    fixture_boundary: &'static str,
+    demo_data_guard: &'static str,
+    data_owner: &'static str,
+    stable_error: &'static str,
+}
+
+fn location_seed_reference_data_policies() -> &'static [LocationReferenceDataPolicy] {
+    &[
+        LocationReferenceDataPolicy {
+            reference_category: "location_types",
+            allowed_values: "shipper; receiver; yard; terminal; port; rail_ramp; warehouse; cross_dock; shop; customer_facility; carrier_facility; other",
+            production_source: "location type reference data registry",
+            fixture_boundary: "location type fixtures stay in local seed files and must set fixture_scope=local_test",
+            demo_data_guard: "reject demo location type seeds in production create, import, update, and fixture hydration workflows",
+            data_owner: "location operations owner",
+            stable_error: "location_reference_data_invalid_value",
+        },
+        LocationReferenceDataPolicy {
+            reference_category: "status_codes",
+            allowed_values: "active; inactive; blocked; needs_review; archived; geocode_review; restored",
+            production_source: "location lifecycle status reference data registry",
+            fixture_boundary: "status fixtures cannot promote local blocked, restored, or review examples into production directories",
+            demo_data_guard: "reject demo status seeds and placeholder lifecycle states in production mutations",
+            data_owner: "location operations owner",
+            stable_error: "location_reference_data_invalid_value",
+        },
+        LocationReferenceDataPolicy {
+            reference_category: "access_rule_codes",
+            allowed_values: "driver_check_in; credentialed_gate; yard_check_in; terminal_check_in; shop_check_in; customer_access; carrier_access; manual_access",
+            production_source: "location access rule reference data registry",
+            fixture_boundary: "access fixtures must not expose real gate, credential, dock, restricted-instruction, or driver check-in values",
+            demo_data_guard: "reject demo access rules, fake gate credentials, and placeholder guard procedures in production",
+            data_owner: "facility access owner",
+            stable_error: "location_reference_data_demo_seed_forbidden",
+        },
+        LocationReferenceDataPolicy {
+            reference_category: "appointment_method_codes",
+            allowed_values: "appointment_required; appointment_optional; appointment_portal; phone; email; api; fcfs; manual",
+            production_source: "location appointment method reference data registry",
+            fixture_boundary: "appointment fixtures may validate local scheduling behavior but cannot satisfy production appointment setup",
+            demo_data_guard: "reject demo appointment methods, fake portal links, and placeholder scheduling contacts in production",
+            data_owner: "dispatch owner",
+            stable_error: "location_reference_data_demo_seed_forbidden",
+        },
+        LocationReferenceDataPolicy {
+            reference_category: "risk_codes",
+            allowed_values: "low; medium; high; critical; missing_geocode; missing_hours; duplicate_candidate; restricted_instruction",
+            production_source: "location risk reference data registry",
+            fixture_boundary: "risk fixtures may exercise local queues but cannot create production risk, geocode, duplicate, or restricted-instruction decisions",
+            demo_data_guard: "reject demo risk decisions, sample duplicate outcomes, and placeholder restricted-instruction risk flags in production",
+            data_owner: "data quality owner",
+            stable_error: "location_reference_data_owner_required",
+        },
+        LocationReferenceDataPolicy {
+            reference_category: "review_reason_codes",
+            allowed_values: "data_quality; duplicate_review; geocode_review; blocked_review; archive_restore; customer_link_review; carrier_link_review; compliance_review",
+            production_source: "location review reason reference data registry",
+            fixture_boundary: "review reason fixtures may exercise local review queues but cannot create production review blockers",
+            demo_data_guard: "reject demo review reasons, sample compliance reviews, and placeholder customer or carrier link decisions in production",
+            data_owner: "data stewardship owner",
+            stable_error: "location_reference_data_owner_required",
+        },
+        LocationReferenceDataPolicy {
+            reference_category: "geofence_codes",
+            allowed_values: "geofence_enabled; geofence_disabled; geofence_missing; geofence_override",
+            production_source: "location geofence reference data registry",
+            fixture_boundary: "geofence fixtures must use synthetic coordinates and cannot satisfy production coordinate, radius, or confidence evidence",
+            demo_data_guard: "reject demo geofence states, sample coordinates, and placeholder geofence overrides in production",
+            data_owner: "geospatial owner",
+            stable_error: "location_reference_data_invalid_value",
+        },
+        LocationReferenceDataPolicy {
+            reference_category: "import_export_codes",
+            allowed_values: "validation_only; approved_import; redacted_export; fixture_rejected",
+            production_source: "location import export reference data registry",
+            fixture_boundary: "import and export fixtures stay local and cannot hydrate production import approvals or export evidence",
+            demo_data_guard: "reject demo import approvals, fake export evidence, and fixture-scoped records in production",
+            data_owner: "integration owner",
+            stable_error: "location_reference_data_fixture_scope_required",
+        },
+    ]
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationRoleMatrixEntry {
+    role_key: &'static str,
+    operator_role: &'static str,
+    default_permissions: &'static str,
+    restricted_fields: &'static str,
+    allowed_actions: &'static str,
+    denied_actions: &'static str,
+    stable_error: &'static str,
+}
+
+fn location_role_matrix_entries() -> &'static [LocationRoleMatrixEntry] {
+    &[
+        LocationRoleMatrixEntry {
+            role_key: "dispatcher",
+            operator_role: "dispatcher",
+            default_permissions: "locations.read; locations.update; locations.contact; locations.appointment; locations.access; locations.tasks",
+            restricted_fields: "precise_coordinates; gate_code; security_instructions; restricted_routing_notes; sensitive_facility_instructions; appointment_credentials; internal_notes",
+            allowed_actions: "read directory, view safe profile fields, update operational setup, manage safe contacts, view appointment and access setup, create location tasks",
+            denied_actions: "create location, import, export, merge, block, archive, restore, view precise coordinates, view restricted instructions, admin",
+            stable_error: "location_role_matrix_permission_denied",
+        },
+        LocationRoleMatrixEntry {
+            role_key: "customer_operations",
+            operator_role: "customer operations",
+            default_permissions: "locations.read; locations.create; locations.update; locations.contact; locations.hours; locations.appointment; locations.export",
+            restricted_fields: "precise_coordinates; gate_code; security_instructions; restricted_routing_notes; sensitive_facility_instructions; appointment_credentials; private_contact; internal_notes",
+            allowed_actions: "read directory, create locations, update profile and customer links, manage contacts, manage hours and appointment setup, export non-sensitive location data",
+            denied_actions: "view restricted instructions, view precise coordinates, manage carrier-only links, merge, block, archive, restore, admin",
+            stable_error: "location_role_matrix_permission_denied",
+        },
+        LocationRoleMatrixEntry {
+            role_key: "carrier_operations",
+            operator_role: "carrier operations",
+            default_permissions: "locations.read; locations.update; locations.contact; locations.appointment; locations.access; locations.geofence; locations.tasks",
+            restricted_fields: "precise_coordinates; gate_code; security_instructions; restricted_routing_notes; sensitive_facility_instructions; appointment_credentials; private_contact; internal_notes",
+            allowed_actions: "read directory, update carrier-facing setup, manage safe contacts, view access and appointment setup, view geofence status, create carrier-facing location tasks",
+            denied_actions: "create location, import, export sensitive fields, view restricted instructions, view precise coordinates, merge, block, archive, restore, admin",
+            stable_error: "location_role_matrix_permission_denied",
+        },
+        LocationRoleMatrixEntry {
+            role_key: "compliance",
+            operator_role: "compliance",
+            default_permissions: "locations.read; locations.update; locations.access; locations.geofence; locations.coordinates; locations.restricted_instructions; locations.archive; locations.export",
+            restricted_fields: "private_contact; appointment_credentials; internal_notes",
+            allowed_actions: "read directory, review risk and data quality, update compliance-sensitive access setup, view precise coordinates, manage restricted instructions, archive with evidence, export compliance fields",
+            denied_actions: "create routine location records, import bulk records, merge without admin approval, manage customer or carrier operational links outside compliance review, admin",
+            stable_error: "location_role_matrix_permission_denied",
+        },
+        LocationRoleMatrixEntry {
+            role_key: "yard_user",
+            operator_role: "yard user",
+            default_permissions: "locations.read; locations.contact; locations.hours; locations.appointment; locations.access; locations.geofence",
+            restricted_fields: "precise_coordinates; gate_code; security_instructions; restricted_routing_notes; sensitive_facility_instructions; appointment_credentials; private_contact; internal_notes",
+            allowed_actions: "read yard and facility setup, view safe contacts, view hours, view appointment setup, view access setup, view geofence status",
+            denied_actions: "create, update profile identity, import, export, merge, block, archive, restore, view restricted instructions, view precise coordinates, admin",
+            stable_error: "location_role_matrix_permission_denied",
+        },
+        LocationRoleMatrixEntry {
+            role_key: "admin",
+            operator_role: "admin",
+            default_permissions: "locations.admin; locations.read; locations.create; locations.update; locations.contact; locations.contacts.sensitive; locations.hours; locations.appointment; locations.appointment.credentials; locations.access; locations.geofence; locations.coordinates; locations.restricted_instructions; locations.instructions; locations.export; locations.export.sensitive; locations.merge; locations.archive; locations.tasks",
+            restricted_fields: "none",
+            allowed_actions: "all location read, create, update, import, export, contact, hours, calendar, appointment, access, geofence, coordinate, restricted-instruction, merge, block, archive, restore, task, and admin actions",
+            denied_actions: "none",
+            stable_error: "location_role_matrix_permission_denied",
+        },
+        LocationRoleMatrixEntry {
+            role_key: "read_only",
+            operator_role: "read-only",
+            default_permissions: "locations.read",
+            restricted_fields: "precise_coordinates; gate_code; security_instructions; restricted_routing_notes; sensitive_facility_instructions; appointment_credentials; private_contact; internal_notes",
+            allowed_actions: "read directory, read safe profile fields, read safe status, read safe setup state",
+            denied_actions: "create, update, import, export, contact mutation, hours mutation, appointment mutation, access mutation, geofence mutation, coordinate view, restricted-instruction view, merge, block, archive, restore, task creation, admin",
+            stable_error: "location_role_matrix_permission_denied",
+        },
+    ]
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationDataRetentionPolicy {
+    data_domain: &'static str,
+    retention_period: &'static str,
+    retention_trigger: &'static str,
+    legal_hold_override: &'static str,
+    purge_eligibility: &'static str,
+    data_owner: &'static str,
+    stable_error: &'static str,
+}
+
+fn location_data_retention_policies() -> &'static [LocationDataRetentionPolicy] {
+    &[
+        LocationDataRetentionPolicy {
+            data_domain: "profile",
+            retention_period: "7 years after archived or inactive with no open operational references",
+            retention_trigger: "location lifecycle reaches archived or inactive and no open load, review, merge, block, archive, customer link, carrier link, or geocode review remains",
+            legal_hold_override: "retain while legal hold, customer dispute, carrier dispute, billing dispute, safety review, audit, or litigation matter is active",
+            purge_eligibility: "eligible after retention period expires, no legal hold exists, and no active load, customer, carrier, review, geocode, or audit reference remains",
+            data_owner: "location operations owner",
+            stable_error: "location_data_retention_policy_required",
+        },
+        LocationDataRetentionPolicy {
+            data_domain: "contacts",
+            retention_period: "5 years after last active location relationship or contact removal",
+            retention_trigger: "contact is removed, inactivated, replaced, or the linked location/customer/carrier relationship closes",
+            legal_hold_override: "retain while legal hold, communication evidence, customer dispute, carrier dispute, safety issue, or audit review requires contact custody",
+            purge_eligibility: "eligible after retention period expires and no load, communication, dispute, contact, or audit evidence depends on the contact",
+            data_owner: "customer operations owner",
+            stable_error: "location_data_retention_policy_required",
+        },
+        LocationDataRetentionPolicy {
+            data_domain: "hours",
+            retention_period: "5 years after operating hours are superseded or location archived",
+            retention_trigger: "operating hours are replaced, deactivated, imported over, or location lifecycle closes",
+            legal_hold_override: "retain while legal hold, detention dispute, missed appointment review, customer dispute, carrier dispute, or audit references the hours",
+            purge_eligibility: "eligible after retention period expires and no load, appointment, detention, missed pickup, dispute, or audit dependency remains",
+            data_owner: "dispatch owner",
+            stable_error: "location_data_retention_purge_blocked",
+        },
+        LocationDataRetentionPolicy {
+            data_domain: "calendars",
+            retention_period: "5 years after calendar exception expires or location archived",
+            retention_trigger: "holiday, closure, appointment blackout, or exception calendar period expires or is superseded",
+            legal_hold_override: "retain while legal hold, service dispute, detention dispute, appointment review, or audit references the calendar",
+            purge_eligibility: "eligible after retention period expires and no appointment, load, service dispute, detention, or audit dependency remains",
+            data_owner: "dispatch owner",
+            stable_error: "location_data_retention_purge_blocked",
+        },
+        LocationDataRetentionPolicy {
+            data_domain: "appointment_rules",
+            retention_period: "7 years after appointment rule superseded or location archived",
+            retention_trigger: "appointment method, scheduling window, portal reference, or credential rule is superseded or removed",
+            legal_hold_override: "retain while legal hold, detention dispute, missed appointment review, customer dispute, carrier dispute, or audit references the rule",
+            purge_eligibility: "eligible after retention period expires, no legal hold exists, and sensitive appointment credentials are rotated or redacted",
+            data_owner: "dispatch owner",
+            stable_error: "location_data_retention_legal_hold_active",
+        },
+        LocationDataRetentionPolicy {
+            data_domain: "access_rules",
+            retention_period: "7 years after access rule superseded; sensitive gate values purge at 1 year when no legal hold",
+            retention_trigger: "gate, check-in, security, dock, credential, route note, or restricted access behavior is superseded or removed",
+            legal_hold_override: "retain while legal hold, security review, safety issue, access dispute, carrier dispute, customer dispute, or audit requires the evidence",
+            purge_eligibility: "eligible after retention period expires, no legal hold exists, and sensitive access values are rotated or redacted",
+            data_owner: "facility access owner",
+            stable_error: "location_data_retention_legal_hold_active",
+        },
+        LocationDataRetentionPolicy {
+            data_domain: "geofence_events",
+            retention_period: "3 years after geofence event, 7 years when tied to dispute or claim",
+            retention_trigger: "geofence entry, exit, confidence update, radius change, coordinate source change, or override event is recorded",
+            legal_hold_override: "retain while legal hold, claim, detention dispute, service dispute, safety review, coordinate dispute, or audit references the event",
+            purge_eligibility: "eligible after retention period expires and no load, tracking, geofence, claim, dispute, legal hold, or audit dependency remains",
+            data_owner: "geospatial owner",
+            stable_error: "location_data_retention_purge_blocked",
+        },
+        LocationDataRetentionPolicy {
+            data_domain: "documents",
+            retention_period: "7 years after document superseded or linked record closes",
+            retention_trigger: "document is superseded, expired, deleted, unlinked, or linked location lifecycle closes",
+            legal_hold_override: "retain while legal hold, document hold, claim, audit, billing dispute, customer dispute, carrier dispute, or regulatory review is active",
+            purge_eligibility: "eligible after linked document retention is satisfied, no legal hold exists, and storage references are safe to purge",
+            data_owner: "document owner",
+            stable_error: "location_data_retention_legal_hold_active",
+        },
+        LocationDataRetentionPolicy {
+            data_domain: "links",
+            retention_period: "7 years after customer, carrier, document, load, or task link closes",
+            retention_trigger: "linked customer, carrier, document, load, open-load, task, duplicate, merge, or workflow relationship closes",
+            legal_hold_override: "retain while legal hold, customer dispute, carrier dispute, billing dispute, claim, merge review, or audit references the link",
+            purge_eligibility: "eligible after retention period expires and no active linked record, open load, task, dispute, merge review, or audit dependency remains",
+            data_owner: "data stewardship owner",
+            stable_error: "location_data_retention_purge_blocked",
+        },
+        LocationDataRetentionPolicy {
+            data_domain: "notes",
+            retention_period: "3 years after note closure or location archived",
+            retention_trigger: "operational note, internal note, review note, or task-linked note is closed, replaced, or location lifecycle closes",
+            legal_hold_override: "retain while legal hold, customer dispute, carrier dispute, safety issue, access issue, audit, or review requires note evidence",
+            purge_eligibility: "eligible after retention period expires and no open task, review, dispute, legal hold, or audit dependency remains",
+            data_owner: "location operations owner",
+            stable_error: "location_data_retention_policy_required",
+        },
+        LocationDataRetentionPolicy {
+            data_domain: "audit",
+            retention_period: "10 years after audit event creation",
+            retention_trigger: "location audit, import, export, mutation, approval, block, merge, archive, restore, purge, or retention event is written",
+            legal_hold_override: "retain while any legal hold, regulatory retention hold, audit hold, security investigation, dispute, claim, or litigation matter is active",
+            purge_eligibility: "eligible only through reviewed audit retention cleanup after legal hold checks and compliance approval",
+            data_owner: "audit owner",
+            stable_error: "location_data_retention_legal_hold_active",
+        },
+    ]
+}
+
+fn location_canonical_status_type_label(machine_code: &str) -> Option<&'static str> {
+    location_canonical_status_type_glossary_entries()
+        .iter()
+        .find(|entry| entry.machine_code == machine_code)
+        .map(|entry| entry.operator_label)
 }
 
 fn normalize_location_type(value: Option<&str>) -> Option<String> {
@@ -22924,6 +23649,905 @@ mod tests {
             assert!(
                 checker.contains(required),
                 "missing Location master data governance checker term {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_field_change_history_contract_stores_route_actor_reason_and_redacts_values() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-field-change-history.md");
+        let checker = include_str!("../../../scripts/locations-field-change-history-check.ps1");
+        let source = include_str!("locations.rs");
+
+        for required in [
+            "LocationFieldChangeHistoryRecord",
+            "field_change_history: Vec<LocationFieldChangeHistoryRecord>",
+            "fetch_location_field_change_history",
+            "redact_location_field_change_history",
+            "location_change_history_field_sensitive",
+            "location_change_history_field_visible",
+            "search_audit_log",
+            "filters->'changes'",
+            "location_change_history_query_failed",
+            "field_name",
+            "previous_value",
+            "new_value",
+            "actor",
+            "timestamp",
+            "route",
+            "operation",
+            "reason",
+            "value_redacted",
+            "correlation_id",
+            "idempotency_key",
+            "docs/locations-field-change-history.md",
+            "scripts/locations-field-change-history-check.ps1",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Location field change history source term {required}"
+            );
+        }
+
+        for required in [
+            "previous value",
+            "new value",
+            "actor",
+            "timestamp",
+            "route",
+            "reason",
+            "Redact sensitive previous and new values",
+            "Show change history in the location inspector",
+            "value_redacted",
+            "location_change_history_query_failed",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing Location field change history docs term {required}"
+            );
+        }
+
+        for required in [
+            "Location field-level change history is documented in `docs/locations-field-change-history.md`",
+            "scripts/locations-field-change-history-check.ps1",
+            "LocationFieldChangeHistoryRecord",
+            "field_change_history",
+            "Show change history in the location inspector",
+            "Redact sensitive previous and new values",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "PUT /api/locations/:id/hours",
+            "PUT /api/locations/:id/calendar",
+            "PUT /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/geofence",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                route_docs.contains(required) && checker.contains(required),
+                "missing Location field change history route/checker term {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_field_change_history_redacts_sensitive_previous_and_new_values() {
+        let restricted = AuthUser {
+            id: Uuid::from_u128(821),
+            email: "ops@saber.test".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec![SEARCH_NETWORK.to_string()],
+        };
+        let allowed = AuthUser {
+            permissions: vec![
+                SEARCH_NETWORK.to_string(),
+                LOCATIONS_RESTRICTED_INSTRUCTIONS.to_string(),
+                "locations.coordinates".to_string(),
+                "locations.contacts.sensitive".to_string(),
+            ],
+            ..restricted.clone()
+        };
+        let changes = vec![
+            LocationFieldChangeHistoryRecord {
+                id: Uuid::from_u128(822),
+                field_name: "restricted_instructions".to_string(),
+                previous_value: Some("Gate code 1234".to_string()),
+                new_value: Some("Gate code 5678".to_string()),
+                value_redacted: false,
+                actor: Some("ops@saber.test".to_string()),
+                timestamp: chrono::Utc.with_ymd_and_hms(2026, 6, 10, 1, 0, 0).unwrap(),
+                route: Some("PUT /api/locations/:id/restricted-instructions".to_string()),
+                operation: Some("location_restricted_instructions_update".to_string()),
+                reason: Some("security rotation".to_string()),
+                correlation_id: Some("corr-location-change-1".to_string()),
+                idempotency_key: Some("idem-location-change-1".to_string()),
+            },
+            LocationFieldChangeHistoryRecord {
+                id: Uuid::from_u128(823),
+                field_name: "facility_name".to_string(),
+                previous_value: Some("Old Dock".to_string()),
+                new_value: Some("New Dock".to_string()),
+                value_redacted: false,
+                actor: Some("ops@saber.test".to_string()),
+                timestamp: chrono::Utc.with_ymd_and_hms(2026, 6, 10, 1, 1, 0).unwrap(),
+                route: Some("PATCH /api/locations/:id".to_string()),
+                operation: Some("location_update".to_string()),
+                reason: Some("rename".to_string()),
+                correlation_id: Some("corr-location-change-2".to_string()),
+                idempotency_key: Some("idem-location-change-2".to_string()),
+            },
+        ];
+
+        let redacted = redact_location_field_change_history(changes.clone(), &restricted);
+        assert_eq!(redacted[0].previous_value.as_deref(), Some("Restricted"));
+        assert_eq!(redacted[0].new_value.as_deref(), Some("Restricted"));
+        assert!(redacted[0].value_redacted);
+        assert_eq!(redacted[1].previous_value.as_deref(), Some("Old Dock"));
+        assert_eq!(redacted[1].new_value.as_deref(), Some("New Dock"));
+
+        let visible = redact_location_field_change_history(changes, &allowed);
+        assert_eq!(visible[0].previous_value.as_deref(), Some("Gate code 1234"));
+        assert_eq!(visible[0].new_value.as_deref(), Some("Gate code 5678"));
+        assert!(!visible[0].value_redacted);
+    }
+
+    #[test]
+    fn location_canonical_status_type_glossary_contract_maps_labels_and_transitions() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-canonical-status-type-glossary.md");
+        let checker =
+            include_str!("../../../scripts/locations-canonical-status-type-glossary-check.ps1");
+        let source = include_str!("locations.rs");
+        let entries = super::location_canonical_status_type_glossary_entries();
+        let keys = entries
+            .iter()
+            .map(|entry| entry.glossary_key)
+            .collect::<Vec<_>>();
+
+        assert_eq!(entries.len(), 40);
+
+        for required in [
+            "status_active",
+            "status_inactive",
+            "status_blocked",
+            "status_needs_review",
+            "status_archived",
+            "status_geocode_review",
+            "status_restored",
+            "type_shipper",
+            "type_receiver",
+            "type_yard",
+            "type_terminal",
+            "type_port",
+            "type_rail_ramp",
+            "type_warehouse",
+            "type_cross_dock",
+            "type_shop",
+            "type_customer_facility",
+            "type_carrier_facility",
+            "type_other",
+            "geocode_missing",
+            "geocode_low_confidence",
+            "geocode_verified",
+            "appointment_required",
+            "appointment_optional",
+            "appointment_portal",
+            "access_driver_check_in",
+            "access_credentialed_gate",
+            "access_yard_check_in",
+            "access_manual",
+            "geofence_enabled",
+            "geofence_disabled",
+            "geofence_missing",
+            "geofence_override",
+            "risk_low",
+            "risk_medium",
+            "risk_high",
+            "risk_critical",
+            "review_open",
+            "review_completed",
+            "review_overdue",
+        ] {
+            assert!(keys.contains(&required), "missing glossary key {required}");
+            assert!(
+                docs.contains(required)
+                    && route_docs.contains(required)
+                    && checker.contains(required),
+                "missing Location canonical glossary contract key {required}"
+            );
+        }
+
+        for category in [
+            "lifecycle",
+            "location type",
+            "geocode",
+            "appointment",
+            "access",
+            "geofence",
+            "risk",
+            "review",
+        ] {
+            assert!(
+                entries.iter().any(|entry| entry.category == category),
+                "missing Location canonical glossary category {category}"
+            );
+            assert!(
+                docs.contains(category) && route_docs.contains(category),
+                "missing Location canonical glossary docs category {category}"
+            );
+        }
+
+        for entry in entries {
+            assert!(!entry.machine_code.trim().is_empty());
+            assert!(!entry.operator_label.trim().is_empty());
+            assert!(!entry.allowed_transition.trim().is_empty());
+        }
+
+        assert_eq!(
+            location_canonical_status_type_label("needs_review"),
+            Some("Needs Review")
+        );
+        assert_eq!(
+            location_canonical_status_type_label("rail_ramp"),
+            Some("Rail ramp")
+        );
+        assert_eq!(
+            location_canonical_status_type_label("geofence_override"),
+            Some("Geofence Override")
+        );
+        assert_eq!(location_type_label("crossdock"), "Cross-dock");
+        assert_eq!(
+            normalize_location_status(Some("Geocode Review")).as_deref(),
+            Some("geocode_review")
+        );
+        assert_eq!(
+            normalize_location_type(Some("Rail ramp")).as_deref(),
+            Some("rail_ramp")
+        );
+        assert!(location_status_requires_reason("blocked"));
+        assert!(location_status_requires_reason("needs_review"));
+        assert!(location_status_requires_reason("archived"));
+
+        for required in [
+            "LocationCanonicalStatusTypeGlossaryEntry",
+            "location_canonical_status_type_glossary_entries",
+            "location_canonical_status_type_label",
+            "glossary_key",
+            "machine_code",
+            "operator_label",
+            "category",
+            "allowed_transition",
+            "location_canonical_status_type_glossary_contract_maps_labels_and_transitions",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Location canonical glossary source term {required}"
+            );
+        }
+
+        for required in [
+            "Location canonical status and type glossary is documented in `docs/locations-canonical-status-type-glossary.md`",
+            "scripts/locations-canonical-status-type-glossary-check.ps1",
+            "machine status, machine type, operator-facing label, lifecycle, geocode, appointment, access, geofence, risk, review state, and allowed transition",
+            "Define every machine status, machine type, and operator-facing label",
+            "Include lifecycle, geocode, appointment, access, geofence, risk, and review states",
+            "Document allowed transitions where applicable",
+            "Add tests for label mapping",
+            "Locations canonical status and type glossary contract passed.",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Location canonical glossary route term {required}"
+            );
+        }
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location canonical glossary route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_seed_reference_data_policy_contract_defines_allowed_values_ownership_and_demo_guards(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-seed-reference-data-policy.md");
+        let checker =
+            include_str!("../../../scripts/locations-seed-reference-data-policy-check.ps1");
+        let source = include_str!("locations.rs");
+        let policies = super::location_seed_reference_data_policies();
+        let categories = policies
+            .iter()
+            .map(|policy| policy.reference_category)
+            .collect::<Vec<_>>();
+
+        assert_eq!(policies.len(), 8);
+
+        for required in [
+            "location_types",
+            "status_codes",
+            "access_rule_codes",
+            "appointment_method_codes",
+            "risk_codes",
+            "review_reason_codes",
+            "geofence_codes",
+            "import_export_codes",
+        ] {
+            assert!(
+                categories.contains(&required),
+                "missing category {required}"
+            );
+            assert!(
+                docs.contains(required)
+                    && route_docs.contains(required)
+                    && checker.contains(required),
+                "missing Location reference data category {required}"
+            );
+        }
+
+        for required in [
+            "shipper",
+            "receiver",
+            "yard",
+            "terminal",
+            "port",
+            "rail_ramp",
+            "warehouse",
+            "cross_dock",
+            "shop",
+            "customer_facility",
+            "carrier_facility",
+            "other",
+            "active",
+            "inactive",
+            "blocked",
+            "needs_review",
+            "archived",
+            "geocode_review",
+            "restored",
+            "driver_check_in",
+            "credentialed_gate",
+            "yard_check_in",
+            "terminal_check_in",
+            "shop_check_in",
+            "customer_access",
+            "carrier_access",
+            "manual_access",
+            "appointment_required",
+            "appointment_optional",
+            "appointment_portal",
+            "phone",
+            "email",
+            "api",
+            "fcfs",
+            "manual",
+            "low",
+            "medium",
+            "high",
+            "critical",
+            "missing_geocode",
+            "missing_hours",
+            "duplicate_candidate",
+            "restricted_instruction",
+            "data_quality",
+            "duplicate_review",
+            "blocked_review",
+            "archive_restore",
+            "customer_link_review",
+            "carrier_link_review",
+            "compliance_review",
+        ] {
+            assert!(
+                docs.contains(required) && source.contains(required),
+                "missing Location reference data value {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.allowed_values.trim().is_empty());
+            assert!(!policy.production_source.trim().is_empty());
+            assert!(policy.fixture_boundary.contains("fixture"));
+            assert!(policy.demo_data_guard.contains("demo"));
+            assert!(policy.data_owner.contains("owner"));
+            assert!(
+                policy.stable_error.starts_with("location_reference_data_"),
+                "policy stable error must be namespaced: {}",
+                policy.stable_error
+            );
+        }
+
+        for required in [
+            "LocationReferenceDataPolicy",
+            "location_seed_reference_data_policies",
+            "reference_category",
+            "allowed_values",
+            "production_source",
+            "fixture_boundary",
+            "demo_data_guard",
+            "data_owner",
+            "stable_error",
+            "location_seed_reference_data_policy_contract_defines_allowed_values_ownership_and_demo_guards",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Location reference data source term {required}"
+            );
+        }
+
+        for required in [
+            "Location seed and reference data policy is documented in `docs/locations-seed-reference-data-policy.md`",
+            "scripts/locations-seed-reference-data-policy-check.ps1",
+            "LocationReferenceDataPolicy",
+            "location_seed_reference_data_policies",
+            "Define allowed location types, status codes, access rule codes, appointment method codes, risk codes, and review reason codes",
+            "Separate production reference data from local test fixtures",
+            "Prevent demo seed data from appearing in production",
+            "Document reference data ownership",
+            "Locations seed and reference data policy contract passed.",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Location reference data route term {required}"
+            );
+        }
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location reference data route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_role_matrix_contract_maps_roles_permissions_restricted_fields_and_routes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-role-matrix.md");
+        let checker = include_str!("../../../scripts/locations-role-matrix-check.ps1");
+        let source = include_str!("locations.rs");
+        let entries = super::location_role_matrix_entries();
+        let roles = entries
+            .iter()
+            .map(|entry| entry.role_key)
+            .collect::<Vec<_>>();
+
+        assert_eq!(entries.len(), 7);
+
+        for required in [
+            "dispatcher",
+            "customer_operations",
+            "carrier_operations",
+            "compliance",
+            "yard_user",
+            "admin",
+            "read_only",
+        ] {
+            assert!(roles.contains(&required), "missing role {required}");
+            assert!(
+                docs.contains(required)
+                    && route_docs.contains(required)
+                    && checker.contains(required),
+                "missing Location role matrix role {required}"
+            );
+        }
+
+        for permission in [
+            "locations.read",
+            "locations.create",
+            "locations.update",
+            "locations.contact",
+            "locations.hours",
+            "locations.appointment",
+            "locations.access",
+            "locations.geofence",
+            "locations.coordinates",
+            "locations.restricted_instructions",
+            "locations.export",
+            "locations.merge",
+            "locations.archive",
+            "locations.tasks",
+            "locations.admin",
+        ] {
+            assert!(
+                docs.contains(permission) && source.contains(permission),
+                "missing Location role matrix permission {permission}"
+            );
+        }
+
+        for field in [
+            "precise_coordinates",
+            "gate_code",
+            "security_instructions",
+            "restricted_routing_notes",
+            "sensitive_facility_instructions",
+            "appointment_credentials",
+            "private_contact",
+            "internal_notes",
+        ] {
+            assert!(
+                docs.contains(field) && source.contains(field),
+                "missing Location role matrix restricted field {field}"
+            );
+        }
+
+        for entry in entries {
+            assert!(!entry.operator_role.trim().is_empty());
+            assert!(!entry.default_permissions.trim().is_empty());
+            assert!(!entry.allowed_actions.trim().is_empty());
+            assert!(!entry.denied_actions.trim().is_empty());
+            assert_eq!(
+                entry.stable_error, "location_role_matrix_permission_denied",
+                "role matrix stable error must be consistent"
+            );
+        }
+
+        assert!(entries
+            .iter()
+            .find(|entry| entry.role_key == "admin")
+            .expect("admin role matrix entry")
+            .default_permissions
+            .contains("locations.admin"));
+        assert_eq!(
+            entries
+                .iter()
+                .find(|entry| entry.role_key == "read_only")
+                .expect("read-only role matrix entry")
+                .default_permissions,
+            "locations.read"
+        );
+
+        for required in [
+            "LocationRoleMatrixEntry",
+            "location_role_matrix_entries",
+            "role_key",
+            "operator_role",
+            "default_permissions",
+            "restricted_fields",
+            "allowed_actions",
+            "denied_actions",
+            "stable_error",
+            "location_role_matrix_contract_maps_roles_permissions_restricted_fields_and_routes",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Location role matrix source term {required}"
+            );
+        }
+
+        for required in [
+            "Location role matrix is documented in `docs/locations-role-matrix.md`",
+            "scripts/locations-role-matrix-check.ps1",
+            "LocationRoleMatrixEntry",
+            "location_role_matrix_entries",
+            "dispatcher, customer operations, carrier operations, compliance, yard user, admin, and read-only users",
+            "Map each role to location permissions",
+            "Document restricted fields by role",
+            "Add permission matrix tests",
+            "Locations role matrix contract passed.",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Location role matrix route term {required}"
+            );
+        }
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location role matrix route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_data_retention_policy_contract_classifies_retention_holds_and_purge_eligibility() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-data-retention-policy.md");
+        let checker = include_str!("../../../scripts/locations-data-retention-policy-check.ps1");
+        let source = include_str!("locations.rs");
+        let policies = super::location_data_retention_policies();
+        let domains = policies
+            .iter()
+            .map(|policy| policy.data_domain)
+            .collect::<Vec<_>>();
+
+        assert_eq!(policies.len(), 11);
+
+        for required in [
+            "profile",
+            "contacts",
+            "hours",
+            "calendars",
+            "appointment_rules",
+            "access_rules",
+            "geofence_events",
+            "documents",
+            "links",
+            "notes",
+            "audit",
+        ] {
+            assert!(
+                domains.contains(&required),
+                "missing retention domain {required}"
+            );
+            assert!(
+                docs.contains(required)
+                    && route_docs.contains(required)
+                    && checker.contains(required),
+                "missing Location retention domain {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.retention_period.trim().is_empty());
+            assert!(!policy.retention_trigger.trim().is_empty());
+            assert!(policy.legal_hold_override.contains("legal hold"));
+            assert!(policy.purge_eligibility.contains("eligible"));
+            assert!(policy.data_owner.contains("owner"));
+            assert!(
+                policy.stable_error.starts_with("location_data_retention_"),
+                "retention stable error must be namespaced: {}",
+                policy.stable_error
+            );
+        }
+
+        for required in [
+            "LocationDataRetentionPolicy",
+            "location_data_retention_policies",
+            "data_domain",
+            "retention_period",
+            "retention_trigger",
+            "legal_hold_override",
+            "purge_eligibility",
+            "data_owner",
+            "stable_error",
+            "location_data_retention_policy_contract_classifies_retention_holds_and_purge_eligibility",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Location retention source term {required}"
+            );
+        }
+
+        for required in [
+            "Location data retention policy is documented in `docs/locations-data-retention-policy.md`",
+            "scripts/locations-data-retention-policy-check.ps1",
+            "LocationDataRetentionPolicy",
+            "location_data_retention_policies",
+            "profile, contacts, hours, calendars, appointment rules, access rules, geofence events, documents, links, notes, and audit",
+            "Define retention periods for profile, contacts, hours, calendars, appointment rules, access rules, geofence events, documents, links, notes, and audit",
+            "Respect legal hold overrides",
+            "Document purge eligibility",
+            "Add tests for retention classification",
+            "location_data_retention_legal_hold_active",
+            "location_data_retention_purge_blocked",
+            "location_data_retention_policy_required",
+            "Locations data retention policy contract passed.",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Location retention route term {required}"
+            );
+        }
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location retention route {route}"
             );
         }
     }
