@@ -45,6 +45,11 @@ const LOCATION_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay"
 const LOCATION_IDEMPOTENCY_TTL_HOURS: i32 = 24;
 const LOCATION_CSRF_HEADER: &str = "x-sabertms-csrf";
 const LOCATION_CSRF_TOKEN: &str = "locations.v1";
+const LOCATION_API_CONTRACT_VERSION: &str = "locations.v1";
+
+fn location_default_contract_version() -> String {
+    LOCATION_API_CONTRACT_VERSION.to_string()
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct LocationValidationErrorSpec {
@@ -21472,6 +21477,2081 @@ fn location_data_retention_policies() -> &'static [LocationDataRetentionPolicy] 
     ]
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationPurgeWorkflowStep {
+    step_key: &'static str,
+    required_permission: &'static str,
+    required_evidence: &'static str,
+    blocked_when: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+fn location_purge_workflow_steps() -> &'static [LocationPurgeWorkflowStep] {
+    &[
+        LocationPurgeWorkflowStep {
+            step_key: "admin_permission_gate",
+            required_permission: "locations.admin",
+            required_evidence: "authenticated company-scoped admin session, purge reason, CSRF token, idempotency key, and correlation id",
+            blocked_when: "actor lacks locations.admin or search.admin, or company scope is missing",
+            stable_error: "location_purge_permission_denied",
+            audit_operation: "location_purge_denied",
+        },
+        LocationPurgeWorkflowStep {
+            step_key: "retention_eligibility_check",
+            required_permission: "locations.admin",
+            required_evidence: "expired location_data_retention_policies classification, archived or inactive lifecycle, no retained geofence, document, link, note, contact, hours, calendar, appointment, access, or audit dependency",
+            blocked_when: "retention period is not satisfied or required retention classification is missing",
+            stable_error: "location_purge_retention_not_eligible",
+            audit_operation: "location_purge_eligibility_checked",
+        },
+        LocationPurgeWorkflowStep {
+            step_key: "affected_records_preview",
+            required_permission: "locations.admin",
+            required_evidence: "preview counts for profile, contacts, hours, calendars, appointment rules, access rules, geofence events, documents, customer links, carrier links, load links, tasks, duplicate reviews, merge records, notes, restricted instructions, imports, exports, block/archive/restore records, and audit",
+            blocked_when: "preview is stale, missing, unacknowledged, or no longer matches the location purge candidate",
+            stable_error: "location_purge_preview_required",
+            audit_operation: "location_purge_previewed",
+        },
+        LocationPurgeWorkflowStep {
+            step_key: "legal_hold_block",
+            required_permission: "locations.admin",
+            required_evidence: "legal hold, regulatory hold, audit hold, customer dispute hold, carrier dispute hold, billing hold, safety hold, access hold, geofence hold, document hold, and litigation hold check",
+            blocked_when: "any legal hold, regulatory retention hold, audit hold, document hold, or dispute hold is active",
+            stable_error: "location_purge_legal_hold_active",
+            audit_operation: "location_purge_blocked",
+        },
+        LocationPurgeWorkflowStep {
+            step_key: "active_operational_reference_block",
+            required_permission: "locations.admin",
+            required_evidence: "open loads, active tenders, appointments, geofence events, open tasks, documents, linked customers, linked carriers, active access rules, duplicate reviews, merge dependencies, claims, disputes, and STLoads reconciliation check",
+            blocked_when: "active operational references exist",
+            stable_error: "location_purge_active_reference_exists",
+            audit_operation: "location_purge_blocked",
+        },
+        LocationPurgeWorkflowStep {
+            step_key: "purge_confirmation",
+            required_permission: "locations.admin",
+            required_evidence: "confirm=true, approved preview id, final reason, retention decision, legal hold clear result, active reference clear result, redaction plan, and final approver",
+            blocked_when: "confirmation, reason, preview acknowledgement, retention eligibility, legal hold result, active-reference result, or final approver evidence is missing",
+            stable_error: "location_purge_confirmation_required",
+            audit_operation: "location_purge_confirmed",
+        },
+        LocationPurgeWorkflowStep {
+            step_key: "audit_decision",
+            required_permission: "locations.admin",
+            required_evidence: "actor, company, location id, affected record counts, before purge state, after purge state, reason, route, operation, idempotency key, correlation id, retention eligibility, legal hold state, active reference state, and redaction state",
+            blocked_when: "purge decision audit cannot be written",
+            stable_error: "location_purge_audit_failed",
+            audit_operation: "location_purge_decision",
+        },
+    ]
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationLegalHoldWorkflowStep {
+    step_key: &'static str,
+    required_permission: &'static str,
+    required_evidence: &'static str,
+    blocked_actions: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationApiVersionContract {
+    contract_key: &'static str,
+    route_family: &'static str,
+    contract_version: &'static str,
+    supported_fields: &'static str,
+    deprecated_fields: &'static str,
+    backward_compatibility: &'static str,
+    stable_error: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationSandboxRecordPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    marker_fields: &'static str,
+    production_blocked_actions: &'static str,
+    default_view_behavior: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationSandboxSummary {
+    sandbox_record: bool,
+    test_record: bool,
+    sandbox_reason: Option<String>,
+    sandbox_owner: Option<String>,
+    sandbox_created_at: Option<String>,
+    sandbox_created_by: Option<String>,
+    production_blocked_actions: Vec<String>,
+    audit_state: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationCustomerSpecificRulePolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    matching_rule: &'static str,
+    load_conflict_surface: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationCustomerSpecificRule {
+    customer_id: String,
+    customer_name: Option<String>,
+    appointment_overrides: Option<String>,
+    access_overrides: Option<String>,
+    document_overrides: Option<String>,
+    geofence_overrides: Option<String>,
+    detention_overrides: Option<String>,
+    instruction_overrides: Option<String>,
+    conflict_state: Option<String>,
+    conflict_messages: Vec<String>,
+    audit_state: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationCarrierSpecificRulePolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    assignment_evaluation: &'static str,
+    loads_surface: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationCarrierSpecificRule {
+    carrier_id: String,
+    carrier_name: Option<String>,
+    check_in_rules: Option<String>,
+    access_rules: Option<String>,
+    yard_rules: Option<String>,
+    appointment_rules: Option<String>,
+    parking_rules: Option<String>,
+    instruction_rules: Option<String>,
+    blocked_carrier: bool,
+    preferred_carrier: bool,
+    assignment_blockers: Vec<String>,
+    audit_state: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationCommodityHazmatRestrictionPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    workflow_behavior: &'static str,
+    requirement_linkage: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationCommodityHazmatRestriction {
+    restriction_key: String,
+    prohibited_commodities: Vec<String>,
+    restricted_commodities: Vec<String>,
+    hazmat_classes: Vec<String>,
+    handling_requirements: Vec<String>,
+    approval_requirements: Vec<String>,
+    customer_requirement_links: Vec<String>,
+    carrier_requirement_links: Vec<String>,
+    restriction_decisions: Vec<String>,
+    block_load: bool,
+    warn_assignment: bool,
+    audit_state: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationFacilitySafetyRequirementPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    driver_visibility: &'static str,
+    load_instruction_linkage: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationFacilitySafetyRequirement {
+    requirement_key: String,
+    ppe_requirements: Vec<String>,
+    safety_training_requirements: Vec<String>,
+    check_in_safety_rules: Vec<String>,
+    dock_safety_notes: Vec<String>,
+    incident_escalation: Vec<String>,
+    driver_facing_safety_requirements: Vec<String>,
+    load_instruction_link: Option<String>,
+    audit_state: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationFacilitySecurityRequirementPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    sensitive_visibility: &'static str,
+    load_instruction_linkage: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationFacilitySecurityRequirement {
+    requirement_key: String,
+    guard_shack_process: Option<String>,
+    gate_code_reference: Option<String>,
+    badge_requirement: Option<String>,
+    seal_requirement: Option<String>,
+    escort_requirement: Option<String>,
+    restricted_entrance: Option<String>,
+    security_contact: Option<String>,
+    load_instruction_link: Option<String>,
+    audit_state: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationCheckInOutWorkflowPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    tracked_fields: &'static str,
+    workflow_linkage: &'static str,
+    manual_correction: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationCheckInOutState {
+    workflow_key: String,
+    check_in_time: Option<String>,
+    check_out_time: Option<String>,
+    driver_id: Option<String>,
+    load_id: Option<String>,
+    appointment_id: Option<String>,
+    guard_shack_status: Option<String>,
+    dock_assignment: Option<String>,
+    exceptions: Vec<String>,
+    tracking_event_link: Option<String>,
+    detention_event_link: Option<String>,
+    manual_correction_reason: Option<String>,
+    audit_state: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationYardTerminalSpotPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    tracked_fields: &'static str,
+    linkage: &'static str,
+    conflict_prevention: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationYardTerminalSpotState {
+    spot_key: String,
+    yard_zone: Option<String>,
+    parking_spot: Option<String>,
+    dock_door: Option<String>,
+    trailer_position: Option<String>,
+    spot_status: Option<String>,
+    yard_move_history: Vec<String>,
+    asset_id: Option<String>,
+    load_id: Option<String>,
+    geofence_event_link: Option<String>,
+    conflict_reason: Option<String>,
+    audit_state: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationPortSpecificFieldPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    workflow_linkage: &'static str,
+    permission_behavior: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationPortSpecificFields {
+    port_key: String,
+    port_code: Option<String>,
+    terminal_code: Option<String>,
+    appointment_system: Option<String>,
+    cutoff_rules: Vec<String>,
+    container_rules: Vec<String>,
+    chassis_rules: Vec<String>,
+    demurrage_notes: Option<String>,
+    required_credentials_reference: Option<String>,
+    drayage_link: Option<String>,
+    intermodal_link: Option<String>,
+    audit_state: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationRailRampSpecificFieldPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    workflow_linkage: &'static str,
+    blocker_behavior: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationRailRampSpecificFields {
+    ramp_key: String,
+    ramp_code: Option<String>,
+    railroad: Option<String>,
+    cutoff_rules: Vec<String>,
+    grounding_rules: Vec<String>,
+    chassis_requirements: Vec<String>,
+    storage_rules: Vec<String>,
+    appointment_method: Option<String>,
+    intermodal_link: Option<String>,
+    ramp_blockers: Vec<String>,
+    audit_state: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationLegalHoldSummary {
+    legal_hold_state: String,
+    hold_reason: Option<String>,
+    hold_owner: Option<String>,
+    effective_at: Option<String>,
+    release_approval: Option<String>,
+    release_reason: Option<String>,
+    released_at: Option<String>,
+    blocked_actions: Vec<String>,
+    audit_state: Option<String>,
+}
+
+fn location_legal_hold_workflow_steps() -> &'static [LocationLegalHoldWorkflowStep] {
+    &[
+        LocationLegalHoldWorkflowStep {
+            step_key: "legal_hold_read_state",
+            required_permission: "locations.read",
+            required_evidence: "current legal_hold_state, hold_reason, hold_owner, effective_at, release_approval, release_reason, released_at, blocked_actions, and audit state",
+            blocked_actions: "read-only; no destructive Location mutation is performed",
+            stable_error: "location_legal_hold_query_failed",
+            audit_operation: "location_legal_hold_read",
+        },
+        LocationLegalHoldWorkflowStep {
+            step_key: "legal_hold_place",
+            required_permission: "locations.admin",
+            required_evidence: "legal_hold_state=active, reason, owner, effective date, CSRF token, idempotency key, and correlation id",
+            blocked_actions: "place hold is rejected when reason, owner, effective date, or company-scoped permission is missing",
+            stable_error: "location_legal_hold_reason_required",
+            audit_operation: "location_legal_hold_placed",
+        },
+        LocationLegalHoldWorkflowStep {
+            step_key: "legal_hold_active_blockers",
+            required_permission: "route owner",
+            required_evidence: "active hold state and blocked actions before purge, merge, archive, block restore, destructive profile edits, address correction, geofence deletion, customer link deletion, carrier link deletion, document deletion, contact deletion, hours deletion, calendar deletion, appointment rule deletion, access rule deletion, restricted instruction deletion, or task cleanup",
+            blocked_actions: "purge, merge, archive, block restore, destructive profile edits, address correction, geofence deletion, customer link deletion, carrier link deletion, document deletion, contact deletion, hours deletion, calendar deletion, appointment rule deletion, access rule deletion, restricted instruction deletion, and task cleanup",
+            stable_error: "location_legal_hold_active",
+            audit_operation: "location_legal_hold_blocked_action",
+        },
+        LocationLegalHoldWorkflowStep {
+            step_key: "legal_hold_release_approval",
+            required_permission: "locations.admin",
+            required_evidence: "release approval, release reason, released by, released at, CSRF token, idempotency key, and correlation id",
+            blocked_actions: "release is rejected until legal approval and release reason are present",
+            stable_error: "location_legal_hold_release_approval_required",
+            audit_operation: "location_legal_hold_released",
+        },
+        LocationLegalHoldWorkflowStep {
+            step_key: "legal_hold_audit",
+            required_permission: "locations.admin",
+            required_evidence: "before and after state, actor, route, operation, idempotency key, correlation id, and stable blocked error",
+            blocked_actions: "legal hold mutation is rejected if the audit event cannot be written",
+            stable_error: "location_legal_hold_audit_failed",
+            audit_operation: "location_legal_hold_update",
+        },
+    ]
+}
+
+fn location_api_version_contracts() -> &'static [LocationApiVersionContract] {
+    &[
+        LocationApiVersionContract {
+            contract_key: "location_list_response_v1",
+            route_family: "GET /api/locations?q={query}&limit={limit}",
+            contract_version: LOCATION_API_CONTRACT_VERSION,
+            supported_fields: "contract_version, locations, limit, cursor, next_cursor, sort, filters, permissions, data quality summary, and additive Location row fields",
+            deprecated_fields: "none; legacy payloads may omit contract_version and contract metadata while locations.v1 remains active",
+            backward_compatibility: "missing contract_version defaults to locations.v1; unknown additive fields are ignored by supported clients",
+            stable_error: "location_contract_version_unsupported",
+        },
+        LocationApiVersionContract {
+            contract_key: "location_detail_response_v1",
+            route_family: "GET /api/locations/:id",
+            contract_version: LOCATION_API_CONTRACT_VERSION,
+            supported_fields: "contract_version, location profile fields, geocode, contacts, hours, calendar, appointment rules, access rules, geofence, linked customers, linked carriers, load history, open loads, documents, tasks, risk flags, data quality, legal hold, and audit summary",
+            deprecated_fields: "top-level profile aliases are not preferred; nested location remains the canonical Location detail envelope",
+            backward_compatibility: "legacy detail payloads without contract_version continue to hydrate through the nested location envelope and default optional sections",
+            stable_error: "location_contract_version_unsupported",
+        },
+        LocationApiVersionContract {
+            contract_key: "location_export_response_v1",
+            route_family: "GET /api/locations/export",
+            contract_version: LOCATION_API_CONTRACT_VERSION,
+            supported_fields: "x-sabertms-contract-version, export column allowlist, filters, selected ids, redaction state, generated timestamp, and audit correlation",
+            deprecated_fields: "unversioned export metadata is deprecated but accepted while locations.v1 is the only active Location contract",
+            backward_compatibility: "CSV exports keep existing columns additive-only, preserve active integrations, and surface locations.v1 through response metadata",
+            stable_error: "location_contract_version_missing",
+        },
+        LocationApiVersionContract {
+            contract_key: "location_section_response_v1",
+            route_family: "Location section GET routes",
+            contract_version: LOCATION_API_CONTRACT_VERSION,
+            supported_fields: "contract_version plus contacts, hours, calendar, appointment rules, access rules, geofence, instructions, restricted instructions, linked customers, linked carriers, load history, open loads, documents, tasks, duplicate candidates, risk flags, data quality, block, review, archive, legal hold, and audit fields",
+            deprecated_fields: "none; omitted optional section arrays default to empty collections",
+            backward_compatibility: "older section clients may omit optional arrays and contract_version metadata; frontend defaults preserve empty sections",
+            stable_error: "location_contract_version_unsupported",
+        },
+        LocationApiVersionContract {
+            contract_key: "location_mutation_response_v1",
+            route_family: "Location POST, PATCH, PUT, restore, review, archive, block, duplicate review, merge, import, and task routes",
+            contract_version: LOCATION_API_CONTRACT_VERSION,
+            supported_fields: "contract_version, location id, mutation state, updated_at, changed fields, stable error, correlation id, idempotency key, and route-owned audit operation",
+            deprecated_fields: "unversioned mutation success envelopes are deprecated for new integrations",
+            backward_compatibility: "active integrations may keep reading existing top-level mutation fields while ignoring contract_version",
+            stable_error: "location_contract_version_missing",
+        },
+        LocationApiVersionContract {
+            contract_key: "location_legacy_compatibility_v1",
+            route_family: "all Location API routes",
+            contract_version: LOCATION_API_CONTRACT_VERSION,
+            supported_fields: "contract_version is additive and never removes existing v1 fields without a new documented Location contract",
+            deprecated_fields: "removed fields are not allowed inside locations.v1; deprecated fields must remain readable until a new contract version ships",
+            backward_compatibility: "missing contract_version is treated as locations.v1 for active integrations",
+            stable_error: "location_contract_version_unsupported",
+        },
+    ]
+}
+
+fn location_sandbox_record_policies() -> &'static [LocationSandboxRecordPolicy] {
+    &[
+        LocationSandboxRecordPolicy {
+            control_key: "location_sandbox_mark_record",
+            route_family: "POST /api/locations and PATCH /api/locations/:id",
+            marker_fields: "sandbox_record, test_record, sandbox_reason, sandbox_owner, sandbox_created_at, sandbox_created_by",
+            production_blocked_actions: "record marking requires company scope, reason, actor, CSRF token, idempotency key, and correlation id",
+            default_view_behavior: "sandbox and test location records must show explicit inspector markers when opened from non-default views",
+            stable_error: "location_sandbox_reason_required",
+            audit_operation: "location_sandbox_record_policy_update",
+        },
+        LocationSandboxRecordPolicy {
+            control_key: "location_sandbox_default_production_view",
+            route_family: "GET /api/locations?q={query}&limit={limit}",
+            marker_fields: "sandbox_record and test_record",
+            production_blocked_actions: "default production list, dashboard, export preview, appointment automation, geofence automation, load creation, and notification recipient views exclude sandbox locations",
+            default_view_behavior: "location_default_production_view_allows_record returns false when sandbox_record or test_record is true",
+            stable_error: "location_sandbox_default_excludes_record",
+            audit_operation: "location_sandbox_default_view_filtered",
+        },
+        LocationSandboxRecordPolicy {
+            control_key: "location_sandbox_production_load_block",
+            route_family: "load creation, dispatch, open loads, load history, and location assignment reads",
+            marker_fields: "sandbox_record, test_record, production_blocked_actions",
+            production_blocked_actions: "prevent sandbox locations from production loads, load creation, dispatch, assignment, tender intake, route planning, and STLoads handoff",
+            default_view_behavior: "production load workflows hide sandbox locations unless an explicit sandbox context is active",
+            stable_error: "location_sandbox_record_blocked",
+            audit_operation: "location_sandbox_production_load_blocked",
+        },
+        LocationSandboxRecordPolicy {
+            control_key: "location_sandbox_export_block",
+            route_family: "GET /api/locations/export",
+            marker_fields: "sandbox_record, test_record, sandbox_reason",
+            production_blocked_actions: "prevent sandbox locations from production exports unless an explicit sandbox export scope is requested and audited",
+            default_view_behavior: "default production exports exclude sandbox and test location rows",
+            stable_error: "location_sandbox_record_blocked",
+            audit_operation: "location_sandbox_export_blocked",
+        },
+        LocationSandboxRecordPolicy {
+            control_key: "location_sandbox_appointment_automation_block",
+            route_family: "appointment rules, hours, calendar, check-in, and scheduling automation workflows",
+            marker_fields: "sandbox_record, test_record, appointment rules, hours, calendar, and production_blocked_actions",
+            production_blocked_actions: "prevent sandbox locations from appointment automation, scheduling automation, check-in automation, detention timers, and appointment notifications",
+            default_view_behavior: "appointment automation queues exclude sandbox locations by default",
+            stable_error: "location_sandbox_record_blocked",
+            audit_operation: "location_sandbox_appointment_automation_blocked",
+        },
+        LocationSandboxRecordPolicy {
+            control_key: "location_sandbox_geofence_automation_block",
+            route_family: "geocode, timezone, geofence, tracking, and geofence automation workflows",
+            marker_fields: "sandbox_record, test_record, geofence state, coordinate source, and production_blocked_actions",
+            production_blocked_actions: "prevent sandbox locations from geofence automation, tracking alerts, arrival/departure automation, yard event automation, and customer-facing geofence notifications",
+            default_view_behavior: "geofence automation queues exclude sandbox locations by default",
+            stable_error: "location_sandbox_record_blocked",
+            audit_operation: "location_sandbox_geofence_automation_blocked",
+        },
+        LocationSandboxRecordPolicy {
+            control_key: "location_sandbox_customer_notification_block",
+            route_family: "customer notification workflows, linked customers, documents, instructions, appointments, and tracking events",
+            marker_fields: "sandbox_record, test_record, communication history, notification recipients, linked customers, and production_blocked_actions",
+            production_blocked_actions: "prevent sandbox locations from customer-facing appointment, status, exception, document, tracking, and service notifications",
+            default_view_behavior: "customer notification recipient selection excludes sandbox locations by default",
+            stable_error: "location_sandbox_record_blocked",
+            audit_operation: "location_sandbox_customer_notification_blocked",
+        },
+        LocationSandboxRecordPolicy {
+            control_key: "location_sandbox_audit",
+            route_family: "all Location sandbox policy reads and writes",
+            marker_fields: "sandbox_record, test_record, sandbox_reason, sandbox_owner, sandbox_created_at, sandbox_created_by, production_blocked_actions",
+            production_blocked_actions: "write audit evidence before allowing sandbox marker changes or blocked production-use decisions to complete",
+            default_view_behavior: "audit rows remain company-scoped and visible in the location inspector audit context",
+            stable_error: "location_sandbox_audit_failed",
+            audit_operation: "location_sandbox_record_policy_update",
+        },
+    ]
+}
+
+fn location_is_sandbox_record(sandbox_record: bool, test_record: bool) -> bool {
+    sandbox_record || test_record
+}
+
+fn location_default_production_view_allows_record(sandbox_record: bool, test_record: bool) -> bool {
+    !location_is_sandbox_record(sandbox_record, test_record)
+}
+
+fn location_sandbox_rows(summary: Option<&LocationSandboxSummary>) -> Vec<(String, String)> {
+    let Some(summary) = summary else {
+        return vec![("Sandbox".to_string(), "Production record".to_string())];
+    };
+
+    if !location_is_sandbox_record(summary.sandbox_record, summary.test_record) {
+        return vec![("Sandbox".to_string(), "Production record".to_string())];
+    }
+
+    vec![
+        (
+            "Record type".to_string(),
+            if summary.test_record {
+                "Test record".to_string()
+            } else {
+                "Sandbox record".to_string()
+            },
+        ),
+        (
+            "Reason".to_string(),
+            summary
+                .sandbox_reason
+                .clone()
+                .unwrap_or_else(|| "Not provided".to_string()),
+        ),
+        (
+            "Owner".to_string(),
+            summary
+                .sandbox_owner
+                .clone()
+                .unwrap_or_else(|| "Not assigned".to_string()),
+        ),
+        (
+            "Created".to_string(),
+            summary
+                .sandbox_created_at
+                .clone()
+                .unwrap_or_else(|| "Not recorded".to_string()),
+        ),
+        (
+            "Created by".to_string(),
+            summary
+                .sandbox_created_by
+                .clone()
+                .unwrap_or_else(|| "Not recorded".to_string()),
+        ),
+        (
+            "Blocked actions".to_string(),
+            if summary.production_blocked_actions.is_empty() {
+                "Production loads, exports, appointment automation, geofence automation, and customer notifications".to_string()
+            } else {
+                summary.production_blocked_actions.join(", ")
+            },
+        ),
+        (
+            "Audit".to_string(),
+            summary
+                .audit_state
+                .clone()
+                .unwrap_or_else(|| "location_sandbox_record_policy_update".to_string()),
+        ),
+    ]
+}
+
+fn location_customer_specific_rule_policies() -> &'static [LocationCustomerSpecificRulePolicy] {
+    &[
+        LocationCustomerSpecificRulePolicy {
+            control_key: "location_customer_rule_store",
+            route_family: "GET /api/locations/:id, PATCH /api/locations/:id, customer links, appointment rules, access rules, documents, geofence, detention, and instruction reads",
+            stored_fields: "customer_id, customer_name, appointment_overrides, access_overrides, document_overrides, geofence_overrides, detention_overrides, instruction_overrides, conflict_state, conflict_messages, and audit_state",
+            matching_rule: "rule records are scoped to one location and one customer and never apply when customer_id does not match the load customer",
+            load_conflict_surface: "Loads and New Load receive customer-specific location rule context before load creation commits",
+            stable_error: "location_customer_rule_conflict",
+            audit_operation: "location_customer_rule_update",
+        },
+        LocationCustomerSpecificRulePolicy {
+            control_key: "location_customer_rule_matching",
+            route_family: "load creation, tender intake, customer assignment, and location detail reads",
+            stored_fields: "location_id, customer_id, appointment_overrides, access_overrides, document_overrides, geofence_overrides, detention_overrides, and instruction_overrides",
+            matching_rule: "location_customer_rule_matches requires the rule customer_id to equal the load customer id before applying any location rule override",
+            load_conflict_surface: "non-matching customer-specific location rules are ignored instead of leaking rules across customers",
+            stable_error: "location_customer_rule_customer_mismatch",
+            audit_operation: "location_customer_rule_match_evaluated",
+        },
+        LocationCustomerSpecificRulePolicy {
+            control_key: "location_customer_rule_load_creation_conflict",
+            route_family: "Loads load creation and existing load location edits",
+            stored_fields: "customer_id, conflict_state, conflict_messages, appointment_overrides, access_overrides, document_overrides, geofence_overrides, detention_overrides, and instruction_overrides",
+            matching_rule: "only matching customer and location rule rows can produce load creation blockers",
+            load_conflict_surface: "load creation shows customer-specific appointment, access, document, geofence, detention, and instruction conflicts before save",
+            stable_error: "location_customer_rule_load_conflict",
+            audit_operation: "location_customer_rule_load_conflict",
+        },
+        LocationCustomerSpecificRulePolicy {
+            control_key: "location_customer_rule_new_load_conflict",
+            route_family: "New Load quote, tender, schedule, document, geofence, detention, instruction, and save workflows",
+            stored_fields: "customer_id, conflict_state, conflict_messages, appointment_overrides, access_overrides, geofence_overrides, detention_overrides, and instruction_overrides",
+            matching_rule: "New Load evaluates matching customer-specific location rules before quote, tender, schedule, geofence setup, detention policy, instruction visibility, save, or notification setup",
+            load_conflict_surface: "New Load displays blocker and warning copy with the customer name, overridden rule area, and audit state",
+            stable_error: "location_customer_rule_load_conflict",
+            audit_operation: "location_customer_rule_new_load_conflict",
+        },
+        LocationCustomerSpecificRulePolicy {
+            control_key: "location_customer_rule_audit",
+            route_family: "all customer-specific location rule reads, writes, evaluations, and blocked load attempts",
+            stored_fields: "customer_id, location_id, before state, after state, actor, route, reason, idempotency key, correlation id, conflict_state, and conflict_messages",
+            matching_rule: "rule reads and decisions must preserve company scope and matching customer evidence",
+            load_conflict_surface: "load blocker decisions link back to route-owned audit evidence for supervisor review",
+            stable_error: "location_customer_rule_audit_failed",
+            audit_operation: "location_customer_rule_audit",
+        },
+    ]
+}
+
+fn location_customer_rule_matches(rule: &LocationCustomerSpecificRule, customer_id: &str) -> bool {
+    !customer_id.trim().is_empty() && rule.customer_id.eq_ignore_ascii_case(customer_id.trim())
+}
+
+fn location_customer_rule_conflicts(
+    rules: &[LocationCustomerSpecificRule],
+    customer_id: &str,
+) -> bool {
+    rules.iter().any(|rule| {
+        location_customer_rule_matches(rule, customer_id)
+            && (matches!(
+                rule.conflict_state
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "blocked" | "conflict" | "warning" | "approval_required"
+            ) || !rule.conflict_messages.is_empty())
+    })
+}
+
+fn location_customer_specific_rule_rows(
+    rules: &[LocationCustomerSpecificRule],
+) -> Vec<(String, String)> {
+    if rules.is_empty() {
+        return vec![(
+            "Customer Rules".to_string(),
+            "No customer-specific location rules".to_string(),
+        )];
+    }
+
+    rules
+        .iter()
+        .take(6)
+        .map(|rule| {
+            let conflicts = if rule.conflict_messages.is_empty() {
+                rule.conflict_state
+                    .clone()
+                    .unwrap_or_else(|| "No load creation conflicts".to_string())
+            } else {
+                rule.conflict_messages
+                    .iter()
+                    .take(4)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+
+            let value = [
+                rule.appointment_overrides.clone(),
+                rule.access_overrides.clone(),
+                rule.document_overrides.clone(),
+                rule.geofence_overrides.clone(),
+                rule.detention_overrides.clone(),
+                rule.instruction_overrides.clone(),
+                Some(conflicts),
+                rule.audit_state.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+
+            (
+                rule.customer_name
+                    .clone()
+                    .unwrap_or_else(|| rule.customer_id.clone()),
+                value,
+            )
+        })
+        .collect()
+}
+
+fn location_carrier_specific_rule_policies() -> &'static [LocationCarrierSpecificRulePolicy] {
+    &[
+        LocationCarrierSpecificRulePolicy {
+            control_key: "location_carrier_rule_store",
+            route_family: "GET /api/locations/:id, PATCH /api/locations/:id, carrier links, check-in, access, yard, appointment, parking, and instruction reads",
+            stored_fields: "carrier_id, carrier_name, check_in_rules, access_rules, yard_rules, appointment_rules, parking_rules, instruction_rules, blocked_carrier, preferred_carrier, assignment_blockers, and audit_state",
+            assignment_evaluation: "carrier-specific location rules are scoped to one location and carrier before assignment eligibility is accepted",
+            loads_surface: "Loads and New Load receive carrier-specific location rule details with stable location and carrier identifiers",
+            stable_error: "location_carrier_rule_blocked",
+            audit_operation: "location_carrier_rule_update",
+        },
+        LocationCarrierSpecificRulePolicy {
+            control_key: "location_carrier_rule_assignment_evaluation",
+            route_family: "carrier assignment, tender acceptance, dispatch, yard planning, appointment scheduling, and capacity search",
+            stored_fields: "carrier_id, blocked_carrier, preferred_carrier, check_in_rules, access_rules, yard_rules, appointment_rules, parking_rules, instruction_rules, and assignment_blockers",
+            assignment_evaluation: "blocked carrier rows deny assignment; preferred carrier rows provide context without bypassing access, appointment, sandbox, legal hold, or customer-specific blockers",
+            loads_surface: "assignment evaluation returns actionable blocker or preferred-carrier copy before the carrier is committed",
+            stable_error: "location_carrier_rule_assignment_blocked",
+            audit_operation: "location_carrier_rule_assignment_evaluated",
+        },
+        LocationCarrierSpecificRulePolicy {
+            control_key: "location_carrier_rule_loads_blocker",
+            route_family: "Loads carrier assignment and existing load carrier edits",
+            stored_fields: "carrier_id, check_in_rules, access_rules, yard_rules, appointment_rules, parking_rules, instruction_rules, blocked_carrier, and assignment_blockers",
+            assignment_evaluation: "Loads cannot assign a blocked carrier to the location until carrier-specific blockers are cleared",
+            loads_surface: "Loads shows blocker source, carrier name, check-in, access, yard, appointment, parking, instruction rules, and audit state",
+            stable_error: "location_carrier_rule_assignment_blocked",
+            audit_operation: "location_carrier_rule_load_blocked",
+        },
+        LocationCarrierSpecificRulePolicy {
+            control_key: "location_carrier_rule_new_load_blocker",
+            route_family: "New Load carrier search, quote, tender, schedule, yard, parking, and save workflows",
+            stored_fields: "carrier_id, preferred_carrier, blocked_carrier, appointment_rules, parking_rules, instruction_rules, and assignment_blockers",
+            assignment_evaluation: "New Load evaluates carrier-specific location rules before quote, tender, schedule, yard planning, parking, save, or dispatch actions can use the carrier",
+            loads_surface: "New Load shows blocked carrier and preferred carrier context before selection is committed",
+            stable_error: "location_carrier_rule_preferred_context_missing",
+            audit_operation: "location_carrier_rule_new_load_blocked",
+        },
+        LocationCarrierSpecificRulePolicy {
+            control_key: "location_carrier_rule_audit",
+            route_family: "all carrier-specific location rule reads, writes, evaluations, and blocked assignment attempts",
+            stored_fields: "carrier_id, location_id, before state, after state, actor, route, reason, idempotency key, correlation id, and assignment_blockers",
+            assignment_evaluation: "assignment decisions write audit evidence before a block, warning, or preferred-carrier context is final",
+            loads_surface: "Loads and New Load blocker decisions link to route-owned audit evidence",
+            stable_error: "location_carrier_rule_audit_failed",
+            audit_operation: "location_carrier_rule_audit",
+        },
+    ]
+}
+
+fn location_carrier_rules_block_assignment(
+    rules: &[LocationCarrierSpecificRule],
+    carrier_id: &str,
+) -> bool {
+    rules.iter().any(|rule| {
+        rule.carrier_id.eq_ignore_ascii_case(carrier_id.trim())
+            && (rule.blocked_carrier || !rule.assignment_blockers.is_empty())
+    })
+}
+
+fn location_carrier_specific_rule_rows(
+    rules: &[LocationCarrierSpecificRule],
+) -> Vec<(String, String)> {
+    if rules.is_empty() {
+        return vec![(
+            "Carrier Rules".to_string(),
+            "No carrier-specific location rules".to_string(),
+        )];
+    }
+
+    rules
+        .iter()
+        .take(6)
+        .map(|rule| {
+            let blockers = if rule.assignment_blockers.is_empty() {
+                if rule.blocked_carrier {
+                    "Blocked carrier".to_string()
+                } else if rule.preferred_carrier {
+                    "Preferred carrier context".to_string()
+                } else {
+                    "No assignment blockers".to_string()
+                }
+            } else {
+                rule.assignment_blockers
+                    .iter()
+                    .take(4)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+
+            let value = [
+                rule.check_in_rules.clone(),
+                rule.access_rules.clone(),
+                rule.yard_rules.clone(),
+                rule.appointment_rules.clone(),
+                rule.parking_rules.clone(),
+                rule.instruction_rules.clone(),
+                Some(blockers),
+                rule.audit_state.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+
+            (
+                rule.carrier_name
+                    .clone()
+                    .unwrap_or_else(|| rule.carrier_id.clone()),
+                value,
+            )
+        })
+        .collect()
+}
+
+fn location_commodity_hazmat_restriction_policies(
+) -> &'static [LocationCommodityHazmatRestrictionPolicy] {
+    &[
+        LocationCommodityHazmatRestrictionPolicy {
+            control_key: "location_commodity_restriction_store",
+            route_family: "GET /api/locations/:id, PATCH /api/locations/:id, customer links, carrier links, documents, instructions, appointment rules, access rules, geofence, and New Load reads",
+            stored_fields: "prohibited_commodities, restricted_commodities, hazmat_classes, handling_requirements, approval_requirements, customer_requirement_links, carrier_requirement_links, restriction_decisions, block_load, warn_assignment, and audit_state",
+            workflow_behavior: "store governed commodity and hazmat restrictions with explicit blocker, warning, approval, handling, customer, and carrier context",
+            requirement_linkage: "restrictions link to customer and carrier requirements before load creation, assignment, document, instruction, and geofence decisions are accepted",
+            stable_error: "location_commodity_restriction_blocked",
+            audit_operation: "location_commodity_restriction_update",
+        },
+        LocationCommodityHazmatRestrictionPolicy {
+            control_key: "location_commodity_hazmat_match",
+            route_family: "commodity matching, hazmat class matching, New Load, assignment, and compliance evaluation",
+            stored_fields: "prohibited_commodities, restricted_commodities, hazmat_classes, handling_requirements, and approval_requirements",
+            workflow_behavior: "matching compares load commodity, hazmat class, customer requirements, and carrier requirements against location restrictions before use",
+            requirement_linkage: "customer and carrier requirement links explain why a restriction applies and whether an approval can override it",
+            stable_error: "location_hazmat_class_blocked",
+            audit_operation: "location_commodity_hazmat_match_evaluated",
+        },
+        LocationCommodityHazmatRestrictionPolicy {
+            control_key: "location_commodity_new_load_blocker",
+            route_family: "New Load quote, tender, assignment, schedule, document, geofence, instruction, and save workflows",
+            stored_fields: "restriction_decisions, block_load, prohibited_commodities, hazmat_classes, approval_requirements, customer_requirement_links, and carrier_requirement_links",
+            workflow_behavior: "location_commodity_restrictions_block_load blocks New Load when prohibited commodities, blocked hazmat classes, missing approvals, or required handling gaps exist",
+            requirement_linkage: "New Load shows customer and carrier requirement links beside the blocker before save or tender",
+            stable_error: "location_commodity_restriction_blocked",
+            audit_operation: "location_commodity_new_load_blocked",
+        },
+        LocationCommodityHazmatRestrictionPolicy {
+            control_key: "location_commodity_assignment_warning",
+            route_family: "Loads assignment, carrier assignment, dispatch, appointment, yard, document, and instruction workflows",
+            stored_fields: "restriction_decisions, warn_assignment, restricted_commodities, handling_requirements, approval_requirements, customer_requirement_links, and carrier_requirement_links",
+            workflow_behavior: "location_commodity_restrictions_warn_assignment warns before assignment when restrictions need review but do not hard-block the load",
+            requirement_linkage: "warnings preserve customer and carrier requirement context so dispatch cannot treat commodity restrictions as generic notes",
+            stable_error: "location_commodity_restriction_warning",
+            audit_operation: "location_commodity_assignment_warned",
+        },
+        LocationCommodityHazmatRestrictionPolicy {
+            control_key: "location_commodity_customer_carrier_linkage",
+            route_family: "customer links, carrier links, load creation, assignment, and compliance approval workflows",
+            stored_fields: "customer_requirement_links, carrier_requirement_links, approval_requirements, handling_requirements, and restriction_decisions",
+            workflow_behavior: "restriction decisions must name the customer or carrier requirement source when a linked requirement contributes to a block, warning, or approval",
+            requirement_linkage: "link restrictions to customer and carrier requirements before approval or override decisions are allowed",
+            stable_error: "location_commodity_approval_required",
+            audit_operation: "location_commodity_requirement_linked",
+        },
+        LocationCommodityHazmatRestrictionPolicy {
+            control_key: "location_commodity_restriction_audit",
+            route_family: "all commodity and hazmat restriction reads, writes, evaluations, approvals, warnings, and blocked attempts",
+            stored_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, restriction_decisions, customer_requirement_links, and carrier_requirement_links",
+            workflow_behavior: "audit restriction decisions before a block, warning, approval, or override is final",
+            requirement_linkage: "audit evidence includes customer and carrier requirement links without exposing private notes or raw restricted instructions",
+            stable_error: "location_commodity_restriction_audit_failed",
+            audit_operation: "location_commodity_restriction_audit",
+        },
+    ]
+}
+
+fn location_commodity_restrictions_block_load(
+    restrictions: &[LocationCommodityHazmatRestriction],
+    commodity: &str,
+    hazmat_class: Option<&str>,
+) -> bool {
+    let commodity = commodity.trim();
+    let hazmat_class = hazmat_class.unwrap_or("").trim();
+
+    restrictions.iter().any(|restriction| {
+        restriction.block_load
+            || restriction
+                .prohibited_commodities
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(commodity))
+            || (!hazmat_class.is_empty()
+                && restriction
+                    .hazmat_classes
+                    .iter()
+                    .any(|class| class.eq_ignore_ascii_case(hazmat_class)))
+    })
+}
+
+fn location_commodity_restrictions_warn_assignment(
+    restrictions: &[LocationCommodityHazmatRestriction],
+    commodity: &str,
+) -> bool {
+    let commodity = commodity.trim();
+    restrictions.iter().any(|restriction| {
+        restriction.warn_assignment
+            || restriction
+                .restricted_commodities
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(commodity))
+            || !restriction.handling_requirements.is_empty()
+            || !restriction.approval_requirements.is_empty()
+    })
+}
+
+fn location_commodity_hazmat_restriction_rows(
+    restrictions: &[LocationCommodityHazmatRestriction],
+) -> Vec<(String, String)> {
+    if restrictions.is_empty() {
+        return vec![(
+            "Commodity Restrictions".to_string(),
+            "No commodity or hazmat restrictions".to_string(),
+        )];
+    }
+
+    restrictions
+        .iter()
+        .take(6)
+        .map(|restriction| {
+            let value = [
+                (!restriction.prohibited_commodities.is_empty()).then(|| {
+                    format!(
+                        "Prohibited: {}",
+                        restriction.prohibited_commodities.join(", ")
+                    )
+                }),
+                (!restriction.restricted_commodities.is_empty()).then(|| {
+                    format!(
+                        "Restricted: {}",
+                        restriction.restricted_commodities.join(", ")
+                    )
+                }),
+                (!restriction.hazmat_classes.is_empty())
+                    .then(|| format!("Hazmat: {}", restriction.hazmat_classes.join(", "))),
+                (!restriction.handling_requirements.is_empty())
+                    .then(|| format!("Handling: {}", restriction.handling_requirements.join(", "))),
+                (!restriction.approval_requirements.is_empty()).then(|| {
+                    format!(
+                        "Approvals: {}",
+                        restriction.approval_requirements.join(", ")
+                    )
+                }),
+                (!restriction.customer_requirement_links.is_empty()).then(|| {
+                    format!(
+                        "Customer requirements: {}",
+                        restriction.customer_requirement_links.join(", ")
+                    )
+                }),
+                (!restriction.carrier_requirement_links.is_empty()).then(|| {
+                    format!(
+                        "Carrier requirements: {}",
+                        restriction.carrier_requirement_links.join(", ")
+                    )
+                }),
+                (!restriction.restriction_decisions.is_empty()).then(|| {
+                    format!(
+                        "Decisions: {}",
+                        restriction.restriction_decisions.join(", ")
+                    )
+                }),
+                restriction.audit_state.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+
+            (restriction.restriction_key.clone(), value)
+        })
+        .collect()
+}
+
+fn location_facility_safety_requirement_policies(
+) -> &'static [LocationFacilitySafetyRequirementPolicy] {
+    &[
+        LocationFacilitySafetyRequirementPolicy {
+            control_key: "location_facility_safety_store",
+            route_family: "GET /api/locations/:id, PATCH /api/locations/:id, instructions, restricted instructions, access rules, appointment rules, check-in, dock, tasks, risk flags, and New Load reads",
+            stored_fields: "ppe_requirements, safety_training_requirements, check_in_safety_rules, dock_safety_notes, incident_escalation, driver_facing_safety_requirements, load_instruction_link, and audit_state",
+            driver_visibility: "driver-facing safety fields remain restricted unless the actor has permission for Location safety or restricted instruction surfaces",
+            load_instruction_linkage: "facility safety requirements link to load instructions before they are surfaced in dispatch, driver, New Load, appointment, check-in, or dock workflows",
+            stable_error: "location_facility_safety_requirement_missing",
+            audit_operation: "location_facility_safety_update",
+        },
+        LocationFacilitySafetyRequirementPolicy {
+            control_key: "location_facility_safety_driver_facing_permission",
+            route_family: "GET /api/locations/:id/instructions, PUT /api/locations/:id/instructions, GET /api/locations/:id/restricted-instructions, PUT /api/locations/:id/restricted-instructions, and driver-facing load instruction reads",
+            stored_fields: "driver_facing_safety_requirements, permission redaction state, ppe_requirements, check_in_safety_rules, and load_instruction_link",
+            driver_visibility: "location_facility_safety_driver_value returns Restricted when the actor lacks permission and shows driver-facing safety requirements where permissioned",
+            load_instruction_linkage: "permissioned driver copy is derived from linked load instruction evidence instead of unscoped facility notes",
+            stable_error: "location_facility_safety_permission_required",
+            audit_operation: "location_facility_safety_driver_viewed",
+        },
+        LocationFacilitySafetyRequirementPolicy {
+            control_key: "location_facility_safety_load_instruction_link",
+            route_family: "GET /api/locations/:id/instructions, PUT /api/locations/:id/instructions, New Load, load assignment, dispatch, appointment, and tracking instruction workflows",
+            stored_fields: "load_instruction_link, driver_facing_safety_requirements, ppe_requirements, safety_training_requirements, check_in_safety_rules, and incident_escalation",
+            driver_visibility: "linked safety requirements can be surfaced to drivers only through permissioned load instruction routes",
+            load_instruction_linkage: "location_facility_safety_linked_to_load_instructions requires at least one non-empty load instruction link before production readiness",
+            stable_error: "location_facility_safety_instruction_link_required",
+            audit_operation: "location_facility_safety_load_instruction_linked",
+        },
+        LocationFacilitySafetyRequirementPolicy {
+            control_key: "location_facility_safety_check_in_dock_rules",
+            route_family: "check-in, access rules, dock assignment, appointment, detention, yard, and task workflows",
+            stored_fields: "check_in_safety_rules, dock_safety_notes, ppe_requirements, safety_training_requirements, load_instruction_link, and audit_state",
+            driver_visibility: "check-in and dock safety copy is permission-gated when it contains restricted operational notes",
+            load_instruction_linkage: "check-in safety rules and dock safety notes remain tied to load instructions so drivers receive the same safety state as dispatch",
+            stable_error: "location_facility_safety_check_in_blocked",
+            audit_operation: "location_facility_safety_check_in_reviewed",
+        },
+        LocationFacilitySafetyRequirementPolicy {
+            control_key: "location_facility_safety_incident_escalation",
+            route_family: "incident, check-in exception, detention, risk flag, task, claims, and safety escalation workflows",
+            stored_fields: "incident_escalation, dock_safety_notes, check_in_safety_rules, safety_training_requirements, load_instruction_link, and audit_state",
+            driver_visibility: "incident escalation copy is restricted unless explicitly marked driver-facing and permissioned",
+            load_instruction_linkage: "incident escalation references the linked load instruction record and task routing before safety exceptions are closed",
+            stable_error: "location_facility_safety_incident_escalation_required",
+            audit_operation: "location_facility_safety_incident_escalated",
+        },
+        LocationFacilitySafetyRequirementPolicy {
+            control_key: "location_facility_safety_audit",
+            route_family: "all facility safety requirement reads, writes, permission decisions, load instruction linkage decisions, check-in decisions, dock decisions, and incident escalation decisions",
+            stored_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, ppe_requirements, safety_training_requirements, check_in_safety_rules, dock_safety_notes, incident_escalation, load_instruction_link, and audit_state",
+            driver_visibility: "permissioned and redacted facility safety views are audit-safe",
+            load_instruction_linkage: "audit evidence preserves linked load instruction state without exposing private restricted instruction details",
+            stable_error: "location_facility_safety_audit_failed",
+            audit_operation: "location_facility_safety_audit",
+        },
+    ]
+}
+
+fn location_facility_safety_driver_value(
+    requirement: &LocationFacilitySafetyRequirement,
+    has_permission: bool,
+) -> String {
+    if !has_permission {
+        return "Restricted".to_string();
+    }
+
+    if requirement.driver_facing_safety_requirements.is_empty() {
+        "No driver-facing safety requirements".to_string()
+    } else {
+        requirement.driver_facing_safety_requirements.join("; ")
+    }
+}
+
+fn location_facility_safety_linked_to_load_instructions(
+    requirement: &LocationFacilitySafetyRequirement,
+) -> bool {
+    requirement
+        .load_instruction_link
+        .as_deref()
+        .map(|link| !link.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn location_facility_safety_requirement_rows(
+    requirements: &[LocationFacilitySafetyRequirement],
+) -> Vec<(String, String)> {
+    if requirements.is_empty() {
+        return vec![(
+            "Facility Safety".to_string(),
+            "No facility safety requirements".to_string(),
+        )];
+    }
+
+    requirements
+        .iter()
+        .take(6)
+        .map(|requirement| {
+            let value = [
+                (!requirement.ppe_requirements.is_empty())
+                    .then(|| format!("PPE: {}", requirement.ppe_requirements.join(", "))),
+                (!requirement.safety_training_requirements.is_empty()).then(|| {
+                    format!(
+                        "Training: {}",
+                        requirement.safety_training_requirements.join(", ")
+                    )
+                }),
+                (!requirement.check_in_safety_rules.is_empty())
+                    .then(|| format!("Check-in: {}", requirement.check_in_safety_rules.join(", "))),
+                (!requirement.dock_safety_notes.is_empty())
+                    .then(|| format!("Dock: {}", requirement.dock_safety_notes.join(", "))),
+                (!requirement.incident_escalation.is_empty()).then(|| {
+                    format!(
+                        "Incident escalation: {}",
+                        requirement.incident_escalation.join(", ")
+                    )
+                }),
+                (!requirement.driver_facing_safety_requirements.is_empty()).then(|| {
+                    format!(
+                        "Driver-facing: {}",
+                        requirement.driver_facing_safety_requirements.join(", ")
+                    )
+                }),
+                requirement
+                    .load_instruction_link
+                    .as_ref()
+                    .map(|link| format!("Load instruction link: {link}")),
+                requirement.audit_state.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+
+            (requirement.requirement_key.clone(), value)
+        })
+        .collect()
+}
+
+fn location_facility_security_requirement_policies(
+) -> &'static [LocationFacilitySecurityRequirementPolicy] {
+    &[
+        LocationFacilitySecurityRequirementPolicy {
+            control_key: "location_facility_security_store",
+            route_family: "GET /api/locations/:id, PATCH /api/locations/:id, access rules, restricted instructions, instructions, geofence, hours, appointment rules, check-in, tasks, and New Load reads",
+            stored_fields: "guard_shack_process, gate_code_reference, badge_requirement, seal_requirement, escort_requirement, restricted_entrance, security_contact, load_instruction_link, and audit_state",
+            sensitive_visibility: "gate code references, restricted entrances, and security contacts remain restricted unless permissioned",
+            load_instruction_linkage: "facility security requirements link to load instructions before dispatch, driver, New Load, appointment, access, check-in, geofence, or dock workflows can use them",
+            stable_error: "location_facility_security_update",
+            audit_operation: "location_facility_security_update",
+        },
+        LocationFacilitySecurityRequirementPolicy {
+            control_key: "location_facility_security_sensitive_permission",
+            route_family: "GET /api/locations/:id/restricted-instructions, PUT /api/locations/:id/restricted-instructions, GET /api/locations/:id/instructions, PUT /api/locations/:id/instructions, access rule reads, and driver-facing load instruction reads",
+            stored_fields: "gate_code_reference, restricted_entrance, security_contact, guard_shack_process, and permission redaction state",
+            sensitive_visibility: "location_facility_security_sensitive_value returns Restricted when permission is missing and permission-gates sensitive security fields",
+            load_instruction_linkage: "sensitive security fields are referenced by load instructions without leaking to unpermissioned rows",
+            stable_error: "location_facility_security_permission_required",
+            audit_operation: "location_facility_security_sensitive_viewed",
+        },
+        LocationFacilitySecurityRequirementPolicy {
+            control_key: "location_facility_security_load_instruction_link",
+            route_family: "GET /api/locations/:id/instructions, PUT /api/locations/:id/instructions, GET /api/locations/:id/restricted-instructions, PUT /api/locations/:id/restricted-instructions, New Load, dispatch, appointment, and tracking instruction workflows",
+            stored_fields: "load_instruction_link, guard_shack_process, restricted_entrance, badge_requirement, seal_requirement, escort_requirement, gate_code_reference, and security_contact",
+            sensitive_visibility: "linked security content stays permission-gated when it includes gate code, restricted entrance, or security contact data",
+            load_instruction_linkage: "location_facility_security_linked_to_load_instructions requires at least one non-empty load instruction link before production readiness",
+            stable_error: "location_facility_security_instruction_link_required",
+            audit_operation: "location_facility_security_load_instruction_linked",
+        },
+        LocationFacilitySecurityRequirementPolicy {
+            control_key: "location_facility_security_access_enforcement",
+            route_family: "access rules, geofence, check-in, restricted instruction, dock, yard, appointment, dispatch, and driver arrival workflows",
+            stored_fields: "restricted_entrance, badge_requirement, seal_requirement, escort_requirement, guard_shack_process, gate_code_reference, security_contact, and load_instruction_link",
+            sensitive_visibility: "access enforcement decisions never expose gate codes or security contacts in unpermissioned workflows",
+            load_instruction_linkage: "access enforcement references load instructions and restricted instruction routes before dispatch, arrival, or check-in use",
+            stable_error: "location_facility_security_access_required",
+            audit_operation: "location_facility_security_access_enforced",
+        },
+        LocationFacilitySecurityRequirementPolicy {
+            control_key: "location_facility_security_audit",
+            route_family: "all facility security requirement reads, writes, permission decisions, load instruction linkage decisions, and access enforcement decisions",
+            stored_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, guard_shack_process, gate_code_reference, badge_requirement, seal_requirement, escort_requirement, restricted_entrance, security_contact, load_instruction_link, and audit_state",
+            sensitive_visibility: "permissioned and redacted security views are audit-safe and never write raw gate codes into audit details",
+            load_instruction_linkage: "audit evidence preserves linked load instruction state without exposing private restricted instruction details",
+            stable_error: "location_facility_security_audit_failed",
+            audit_operation: "location_facility_security_audit",
+        },
+    ]
+}
+
+fn location_facility_security_sensitive_value(value: Option<&str>, has_permission: bool) -> String {
+    match (value, has_permission) {
+        (Some(value), true) if !value.trim().is_empty() => value.to_string(),
+        (Some(_), false) => "Restricted".to_string(),
+        _ => "Not provided".to_string(),
+    }
+}
+
+fn location_facility_security_linked_to_load_instructions(
+    requirement: &LocationFacilitySecurityRequirement,
+) -> bool {
+    requirement
+        .load_instruction_link
+        .as_deref()
+        .map(|link| !link.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn location_facility_security_requirement_rows(
+    security: Option<&LocationFacilitySecurityRequirement>,
+    has_permission: bool,
+) -> Vec<(String, String)> {
+    let Some(security) = security else {
+        return vec![(
+            "Facility Security".to_string(),
+            "No facility security requirements".to_string(),
+        )];
+    };
+
+    vec![
+        (
+            "Guard shack".to_string(),
+            security
+                .guard_shack_process
+                .clone()
+                .unwrap_or_else(|| "Not provided".to_string()),
+        ),
+        (
+            "Gate code reference".to_string(),
+            location_facility_security_sensitive_value(
+                security.gate_code_reference.as_deref(),
+                has_permission,
+            ),
+        ),
+        (
+            "Badge requirement".to_string(),
+            security
+                .badge_requirement
+                .clone()
+                .unwrap_or_else(|| "Not provided".to_string()),
+        ),
+        (
+            "Seal requirement".to_string(),
+            security
+                .seal_requirement
+                .clone()
+                .unwrap_or_else(|| "Not provided".to_string()),
+        ),
+        (
+            "Escort requirement".to_string(),
+            security
+                .escort_requirement
+                .clone()
+                .unwrap_or_else(|| "Not provided".to_string()),
+        ),
+        (
+            "Restricted entrance".to_string(),
+            location_facility_security_sensitive_value(
+                security.restricted_entrance.as_deref(),
+                has_permission,
+            ),
+        ),
+        (
+            "Security contact".to_string(),
+            location_facility_security_sensitive_value(
+                security.security_contact.as_deref(),
+                has_permission,
+            ),
+        ),
+        (
+            "Load instruction link".to_string(),
+            security
+                .load_instruction_link
+                .clone()
+                .unwrap_or_else(|| "Missing".to_string()),
+        ),
+        (
+            "Audit".to_string(),
+            security
+                .audit_state
+                .clone()
+                .unwrap_or_else(|| "location_facility_security_update".to_string()),
+        ),
+    ]
+}
+
+fn location_check_in_out_workflow_policies() -> &'static [LocationCheckInOutWorkflowPolicy] {
+    &[
+        LocationCheckInOutWorkflowPolicy {
+            control_key: "location_check_in_out_store",
+            route_family: "GET /api/locations/:id, PATCH /api/locations/:id, open loads, load history, appointment rules, access rules, tasks, risk flags, and Tracking reads",
+            tracked_fields: "check_in_time, check_out_time, driver_id, load_id, appointment_id, guard_shack_status, dock_assignment, exceptions, tracking_event_link, detention_event_link, manual_correction_reason, and audit_state",
+            workflow_linkage: "state is keyed by Location, driver, load, appointment, guard shack status, dock assignment, tracking event, and detention event",
+            manual_correction: "manual correction is rejected unless a reason, actor, route, idempotency key, correlation id, before state, after state, and audit outcome are recorded",
+            stable_error: "location_check_in_out_update",
+            audit_operation: "location_check_in_out_update",
+        },
+        LocationCheckInOutWorkflowPolicy {
+            control_key: "location_check_in_out_state_transition",
+            route_family: "check-in, check-out, guard shack, dock assignment, appointment arrival, appointment departure, and exception workflows",
+            tracked_fields: "check_in_time, check_out_time, guard_shack_status, dock_assignment, exceptions, driver_id, load_id, and appointment_id",
+            workflow_linkage: "location_check_in_out_is_checked_in and location_check_in_out_is_checked_out validate the state before downstream Tracking or detention updates",
+            manual_correction: "invalid or reversed timestamps require manual correction audit before the state is accepted",
+            stable_error: "location_check_in_out_invalid_state",
+            audit_operation: "location_check_in_out_state_transitioned",
+        },
+        LocationCheckInOutWorkflowPolicy {
+            control_key: "location_check_in_out_tracking_link",
+            route_family: "Tracking arrival, departure, geofence, exception, status, notification, and load event workflows",
+            tracked_fields: "tracking_event_link, check_in_time, check_out_time, driver_id, load_id, appointment_id, and exceptions",
+            workflow_linkage: "check-in/out state links to Tracking before arrival, departure, geofence, notification, and exception evidence is final",
+            manual_correction: "manual Tracking relinks require before and after tracking_event_link evidence",
+            stable_error: "location_check_in_out_tracking_link_required",
+            audit_operation: "location_check_in_out_tracking_linked",
+        },
+        LocationCheckInOutWorkflowPolicy {
+            control_key: "location_check_in_out_detention_link",
+            route_family: "detention timer, dwell, billing handoff, load history, open loads, risk flag, and accounting evidence workflows",
+            tracked_fields: "detention_event_link, check_in_time, check_out_time, load_id, appointment_id, driver_id, and exceptions",
+            workflow_linkage: "check-in/out state links to detention so dwell, free time, billing evidence, risk flags, and disputes share the same timestamps",
+            manual_correction: "manual detention relinks require before and after detention_event_link evidence",
+            stable_error: "location_check_in_out_detention_link_required",
+            audit_operation: "location_check_in_out_detention_linked",
+        },
+        LocationCheckInOutWorkflowPolicy {
+            control_key: "location_check_in_out_manual_correction_audit",
+            route_family: "manual correction, supervisor override, detention dispute, Tracking correction, appointment correction, and dock correction workflows",
+            tracked_fields: "manual_correction_reason, before state, after state, check_in_time, check_out_time, tracking_event_link, detention_event_link, exceptions, actor, route, idempotency key, and correlation id",
+            workflow_linkage: "manual corrections preserve Tracking and detention linkage before corrected state can affect load history or billing",
+            manual_correction: "location_check_in_out_requires_manual_correction_audit requires a non-empty manual_correction_reason whenever check-in/out state is corrected",
+            stable_error: "location_check_in_out_manual_correction_reason_required",
+            audit_operation: "location_check_in_out_manual_correction_audit",
+        },
+        LocationCheckInOutWorkflowPolicy {
+            control_key: "location_check_in_out_exception_management",
+            route_family: "exception, needs-review, task, risk flag, guard shack, dock, appointment, Tracking, detention, and load instruction workflows",
+            tracked_fields: "exceptions, guard_shack_status, dock_assignment, tracking_event_link, detention_event_link, manual_correction_reason, and audit_state",
+            workflow_linkage: "exceptions remain linked to check-in/out state, Tracking, detention, tasks, and needs-review so operational blockers do not become unowned notes",
+            manual_correction: "exception corrections require route-owned audit evidence before closure",
+            stable_error: "location_check_in_out_audit_failed",
+            audit_operation: "location_check_in_out_exception_audit",
+        },
+    ]
+}
+
+fn location_check_in_out_is_checked_in(state: &LocationCheckInOutState) -> bool {
+    state
+        .check_in_time
+        .as_deref()
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+        && state
+            .load_id
+            .as_deref()
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+        && state
+            .driver_id
+            .as_deref()
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+}
+
+fn location_check_in_out_is_checked_out(state: &LocationCheckInOutState) -> bool {
+    location_check_in_out_is_checked_in(state)
+        && state
+            .check_out_time
+            .as_deref()
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+}
+
+fn location_check_in_out_requires_manual_correction_audit(
+    before: &LocationCheckInOutState,
+    after: &LocationCheckInOutState,
+) -> bool {
+    before.check_in_time != after.check_in_time
+        || before.check_out_time != after.check_out_time
+        || before.tracking_event_link != after.tracking_event_link
+        || before.detention_event_link != after.detention_event_link
+        || before.guard_shack_status != after.guard_shack_status
+        || before.dock_assignment != after.dock_assignment
+}
+
+fn location_check_in_out_state_rows(
+    state: Option<&LocationCheckInOutState>,
+) -> Vec<(String, String)> {
+    let Some(state) = state else {
+        return vec![(
+            "Check-in/out".to_string(),
+            "No check-in/out state".to_string(),
+        )];
+    };
+
+    vec![
+        ("Workflow".to_string(), state.workflow_key.clone()),
+        (
+            "Check-in time".to_string(),
+            state
+                .check_in_time
+                .clone()
+                .unwrap_or_else(|| "Not checked in".to_string()),
+        ),
+        (
+            "Check-out time".to_string(),
+            state
+                .check_out_time
+                .clone()
+                .unwrap_or_else(|| "Not checked out".to_string()),
+        ),
+        (
+            "Driver".to_string(),
+            state
+                .driver_id
+                .clone()
+                .unwrap_or_else(|| "Missing driver".to_string()),
+        ),
+        (
+            "Load".to_string(),
+            state
+                .load_id
+                .clone()
+                .unwrap_or_else(|| "Missing load".to_string()),
+        ),
+        (
+            "Appointment".to_string(),
+            state
+                .appointment_id
+                .clone()
+                .unwrap_or_else(|| "Missing appointment".to_string()),
+        ),
+        (
+            "Guard shack".to_string(),
+            state
+                .guard_shack_status
+                .clone()
+                .unwrap_or_else(|| "Not recorded".to_string()),
+        ),
+        (
+            "Dock assignment".to_string(),
+            state
+                .dock_assignment
+                .clone()
+                .unwrap_or_else(|| "Not assigned".to_string()),
+        ),
+        (
+            "Exceptions".to_string(),
+            if state.exceptions.is_empty() {
+                "No exceptions".to_string()
+            } else {
+                state.exceptions.join(", ")
+            },
+        ),
+        (
+            "Tracking link".to_string(),
+            state
+                .tracking_event_link
+                .clone()
+                .unwrap_or_else(|| "Missing tracking link".to_string()),
+        ),
+        (
+            "Detention link".to_string(),
+            state
+                .detention_event_link
+                .clone()
+                .unwrap_or_else(|| "Missing detention link".to_string()),
+        ),
+        (
+            "Manual correction".to_string(),
+            state
+                .manual_correction_reason
+                .clone()
+                .unwrap_or_else(|| "No manual correction".to_string()),
+        ),
+        (
+            "Audit".to_string(),
+            state
+                .audit_state
+                .clone()
+                .unwrap_or_else(|| "location_check_in_out_update".to_string()),
+        ),
+    ]
+}
+
+fn location_yard_terminal_spot_policies() -> &'static [LocationYardTerminalSpotPolicy] {
+    &[
+        LocationYardTerminalSpotPolicy {
+            control_key: "location_yard_terminal_spot_store",
+            route_family: "GET /api/locations/:id, PATCH /api/locations/:id, access rules, geofence, open loads, load history, documents, tasks, risk flags, check-in/out, and asset yard reads",
+            tracked_fields: "yard_zone, parking_spot, dock_door, trailer_position, spot_status, yard_move_history, asset_id, load_id, geofence_event_link, conflict_reason, and audit_state",
+            linkage: "spot state is keyed by Location and connects yard zones, parking spots, dock doors, trailer positions, assets, loads, and geofence events",
+            conflict_prevention: "occupied, reserved, blocked, loading, unloading, and in_use spot states prevent another asset or load from taking the same yard zone, parking spot, or dock door",
+            stable_error: "location_yard_terminal_spot_update",
+            audit_operation: "location_yard_terminal_spot_update",
+        },
+        LocationYardTerminalSpotPolicy {
+            control_key: "location_yard_terminal_spot_asset_load_link",
+            route_family: "asset yard state, load assignment, open loads, load history, check-in/out, dispatch, and terminal planning workflows",
+            tracked_fields: "asset_id, load_id, trailer_position, spot_status, yard_move_history, yard_zone, parking_spot, and dock_door",
+            linkage: "spots link to assets and loads before the yard assignment can drive availability, load history, dispatch, or terminal planning state",
+            conflict_prevention: "missing asset or load linkage prevents occupied spot assignment from becoming production-ready",
+            stable_error: "location_yard_terminal_spot_asset_link_required",
+            audit_operation: "location_yard_terminal_spot_asset_load_linked",
+        },
+        LocationYardTerminalSpotPolicy {
+            control_key: "location_yard_terminal_spot_geofence_link",
+            route_family: "geofence events, Tracking, check-in/out, yard arrival, yard departure, risk flags, and task workflows",
+            tracked_fields: "geofence_event_link, yard_zone, parking_spot, dock_door, trailer_position, spot_status, asset_id, and load_id",
+            linkage: "spots link to geofence events before yard arrivals, departures, dock movements, risk flags, or task evidence is final",
+            conflict_prevention: "geofence-linked moves still run spot conflict prevention before changing occupied or reserved state",
+            stable_error: "location_yard_terminal_spot_geofence_link_required",
+            audit_operation: "location_yard_terminal_spot_geofence_linked",
+        },
+        LocationYardTerminalSpotPolicy {
+            control_key: "location_yard_terminal_spot_conflict_prevention",
+            route_family: "yard move, dock assignment, parking assignment, trailer positioning, check-in/out, dispatch, and asset availability workflows",
+            tracked_fields: "yard_zone, parking_spot, dock_door, trailer_position, spot_status, asset_id, load_id, conflict_reason, and yard_move_history",
+            linkage: "location_yard_terminal_spot_has_conflict compares occupied spot keys before saving yard, dock, trailer, load, or asset moves",
+            conflict_prevention: "conflicting spot assignments return location_yard_terminal_spot_conflict with the existing asset, load, zone, spot, and dock context",
+            stable_error: "location_yard_terminal_spot_conflict",
+            audit_operation: "location_yard_terminal_spot_conflict_detected",
+        },
+        LocationYardTerminalSpotPolicy {
+            control_key: "location_yard_terminal_spot_move_history",
+            route_family: "yard move history, terminal planning, asset yard history, load history, geofence, check-in/out, and audit review workflows",
+            tracked_fields: "yard_move_history, trailer_position, spot_status, asset_id, load_id, geofence_event_link, yard_zone, parking_spot, and dock_door",
+            linkage: "yard move history preserves asset, load, geofence, and spot context for every terminal move",
+            conflict_prevention: "move history records rejected conflict attempts without replacing the current occupied spot",
+            stable_error: "location_yard_terminal_spot_load_link_required",
+            audit_operation: "location_yard_terminal_spot_move_recorded",
+        },
+        LocationYardTerminalSpotPolicy {
+            control_key: "location_yard_terminal_spot_audit",
+            route_family: "all yard zone, parking spot, dock door, trailer position, spot status, conflict, geofence linkage, asset linkage, load linkage, and move history workflows",
+            tracked_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, yard_zone, parking_spot, dock_door, trailer_position, spot_status, yard_move_history, asset_id, load_id, geofence_event_link, conflict_reason, and audit_state",
+            linkage: "audit evidence preserves linked asset, load, geofence, yard move history, and conflict context",
+            conflict_prevention: "spot changes are rejected if conflict prevention or audit evidence cannot be recorded",
+            stable_error: "location_yard_terminal_spot_audit_failed",
+            audit_operation: "location_yard_terminal_spot_audit",
+        },
+    ]
+}
+
+fn location_yard_terminal_spot_is_occupied(state: &LocationYardTerminalSpotState) -> bool {
+    matches!(
+        state
+            .spot_status
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "occupied" | "reserved" | "blocked" | "loading" | "unloading" | "in_use"
+    )
+}
+
+fn location_yard_terminal_spot_has_conflict(
+    existing: &[LocationYardTerminalSpotState],
+    candidate: &LocationYardTerminalSpotState,
+) -> bool {
+    if !location_yard_terminal_spot_is_occupied(candidate) {
+        return false;
+    }
+
+    existing.iter().any(|state| {
+        state.spot_key != candidate.spot_key
+            && location_yard_terminal_spot_is_occupied(state)
+            && state.yard_zone == candidate.yard_zone
+            && state.parking_spot == candidate.parking_spot
+            && state.dock_door == candidate.dock_door
+    })
+}
+
+fn location_yard_terminal_spot_rows(
+    states: &[LocationYardTerminalSpotState],
+) -> Vec<(String, String)> {
+    if states.is_empty() {
+        return vec![(
+            "Yard and terminal spots".to_string(),
+            "No yard or terminal spot assignments".to_string(),
+        )];
+    }
+
+    states
+        .iter()
+        .take(6)
+        .map(|state| {
+            let value = [
+                state
+                    .yard_zone
+                    .as_ref()
+                    .map(|value| format!("Zone: {value}")),
+                state
+                    .parking_spot
+                    .as_ref()
+                    .map(|value| format!("Parking spot: {value}")),
+                state
+                    .dock_door
+                    .as_ref()
+                    .map(|value| format!("Dock door: {value}")),
+                state
+                    .trailer_position
+                    .as_ref()
+                    .map(|value| format!("Trailer position: {value}")),
+                state
+                    .spot_status
+                    .as_ref()
+                    .map(|value| format!("Status: {value}")),
+                state
+                    .asset_id
+                    .as_ref()
+                    .map(|value| format!("Asset: {value}")),
+                state.load_id.as_ref().map(|value| format!("Load: {value}")),
+                state
+                    .geofence_event_link
+                    .as_ref()
+                    .map(|value| format!("Geofence event: {value}")),
+                (!state.yard_move_history.is_empty())
+                    .then(|| format!("Move history: {}", state.yard_move_history.join(", "))),
+                state
+                    .conflict_reason
+                    .as_ref()
+                    .map(|value| format!("Conflict: {value}")),
+                state.audit_state.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+
+            (state.spot_key.clone(), value)
+        })
+        .collect()
+}
+
+fn location_port_specific_field_policies() -> &'static [LocationPortSpecificFieldPolicy] {
+    &[
+        LocationPortSpecificFieldPolicy {
+            control_key: "location_port_fields_store",
+            route_family: "GET /api/locations/:id, PATCH /api/locations/:id, appointment rules, access rules, instructions, restricted instructions, open loads, load history, and New Load reads",
+            stored_fields: "port_code, terminal_code, appointment_system, cutoff_rules, container_rules, chassis_rules, demurrage_notes, required_credentials_reference, drayage_link, intermodal_link, and audit_state",
+            workflow_linkage: "port fields are keyed by Location and surfaced only when the Location represents a port, marine terminal, drayage terminal, or intermodal terminal",
+            permission_behavior: "required credential references remain redacted unless the actor has restricted-instruction or port credential permission",
+            stable_error: "location_port_fields_update",
+            audit_operation: "location_port_fields_update",
+        },
+        LocationPortSpecificFieldPolicy {
+            control_key: "location_port_drayage_intermodal_link",
+            route_family: "drayage loads, intermodal loads, New Load, open loads, load history, appointment planning, dispatch, and Tracking workflows",
+            stored_fields: "drayage_link, intermodal_link, port_code, terminal_code, appointment_system, cutoff_rules, container_rules, chassis_rules, and demurrage_notes",
+            workflow_linkage: "location_port_fields_linked_to_drayage_intermodal requires drayage and intermodal links before port rules are treated as production-ready",
+            permission_behavior: "credential references stay redacted when port links are shown to unpermissioned dispatch views",
+            stable_error: "location_port_fields_drayage_link_required",
+            audit_operation: "location_port_fields_drayage_intermodal_linked",
+        },
+        LocationPortSpecificFieldPolicy {
+            control_key: "location_port_credentials_permission",
+            route_family: "restricted instructions, instructions, appointment portal, drayage dispatch, intermodal dispatch, customer/carrier documents, and export workflows",
+            stored_fields: "required_credentials_reference, appointment_system, terminal_code, port_code, and permission redaction state",
+            workflow_linkage: "required credentials references point to restricted instruction or credential vault evidence instead of raw secrets",
+            permission_behavior: "location_port_credentials_value returns Restricted when permission is missing and never writes raw credentials into route docs or audit details",
+            stable_error: "location_port_credentials_permission_required",
+            audit_operation: "location_port_credentials_viewed",
+        },
+        LocationPortSpecificFieldPolicy {
+            control_key: "location_port_cutoff_container_chassis_rules",
+            route_family: "New Load, drayage planning, intermodal planning, appointment, dispatch, equipment, document, and terminal arrival workflows",
+            stored_fields: "cutoff_rules, container_rules, chassis_rules, appointment_system, port_code, terminal_code, drayage_link, and intermodal_link",
+            workflow_linkage: "cutoff, container, and chassis rules attach to drayage and intermodal load instructions before dispatch commits the move",
+            permission_behavior: "rules can be shown without credential references unless a specific credential field is requested",
+            stable_error: "location_port_rules_missing",
+            audit_operation: "location_port_rules_evaluated",
+        },
+        LocationPortSpecificFieldPolicy {
+            control_key: "location_port_demurrage_notes",
+            route_family: "demurrage, detention, accounting, appointment, risk flag, task, document, load history, and open load workflows",
+            stored_fields: "demurrage_notes, cutoff_rules, container_rules, chassis_rules, drayage_link, intermodal_link, port_code, and terminal_code",
+            workflow_linkage: "demurrage notes link to drayage and intermodal load evidence so billing, risk, and dispute workflows use the same port state",
+            permission_behavior: "demurrage notes remain visible only through permitted operational and accounting contexts when they include restricted instructions",
+            stable_error: "location_port_fields_intermodal_link_required",
+            audit_operation: "location_port_demurrage_reviewed",
+        },
+        LocationPortSpecificFieldPolicy {
+            control_key: "location_port_fields_audit",
+            route_family: "all port field reads, writes, drayage/intermodal link decisions, credential permission decisions, cutoff/container/chassis evaluations, demurrage reviews, and exports",
+            stored_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, port_code, terminal_code, appointment_system, cutoff_rules, container_rules, chassis_rules, demurrage_notes, required_credentials_reference redaction state, drayage_link, intermodal_link, and audit_state",
+            workflow_linkage: "audit evidence preserves drayage and intermodal linkage without exposing raw credential references",
+            permission_behavior: "credential references are represented by redaction markers in audit evidence",
+            stable_error: "location_port_fields_audit_failed",
+            audit_operation: "location_port_fields_audit",
+        },
+    ]
+}
+
+fn location_port_credentials_value(value: Option<&str>, has_permission: bool) -> String {
+    match (value, has_permission) {
+        (Some(value), true) if !value.trim().is_empty() => value.to_string(),
+        (Some(_), false) => "Restricted".to_string(),
+        _ => "Not provided".to_string(),
+    }
+}
+
+fn location_port_fields_linked_to_drayage_intermodal(fields: &LocationPortSpecificFields) -> bool {
+    fields
+        .drayage_link
+        .as_deref()
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+        && fields
+            .intermodal_link
+            .as_deref()
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+}
+
+fn location_port_specific_field_rows(
+    fields: Option<&LocationPortSpecificFields>,
+    has_credential_permission: bool,
+) -> Vec<(String, String)> {
+    let Some(fields) = fields else {
+        return vec![(
+            "Port fields".to_string(),
+            "No port-specific fields".to_string(),
+        )];
+    };
+
+    vec![
+        ("Port".to_string(), fields.port_key.clone()),
+        (
+            "Port code".to_string(),
+            fields
+                .port_code
+                .clone()
+                .unwrap_or_else(|| "Missing port code".to_string()),
+        ),
+        (
+            "Terminal code".to_string(),
+            fields
+                .terminal_code
+                .clone()
+                .unwrap_or_else(|| "Missing terminal code".to_string()),
+        ),
+        (
+            "Appointment system".to_string(),
+            fields
+                .appointment_system
+                .clone()
+                .unwrap_or_else(|| "Not configured".to_string()),
+        ),
+        (
+            "Cutoff rules".to_string(),
+            if fields.cutoff_rules.is_empty() {
+                "No cutoff rules".to_string()
+            } else {
+                fields.cutoff_rules.join(", ")
+            },
+        ),
+        (
+            "Container rules".to_string(),
+            if fields.container_rules.is_empty() {
+                "No container rules".to_string()
+            } else {
+                fields.container_rules.join(", ")
+            },
+        ),
+        (
+            "Chassis rules".to_string(),
+            if fields.chassis_rules.is_empty() {
+                "No chassis rules".to_string()
+            } else {
+                fields.chassis_rules.join(", ")
+            },
+        ),
+        (
+            "Demurrage notes".to_string(),
+            fields
+                .demurrage_notes
+                .clone()
+                .unwrap_or_else(|| "No demurrage notes".to_string()),
+        ),
+        (
+            "Credentials reference".to_string(),
+            location_port_credentials_value(
+                fields.required_credentials_reference.as_deref(),
+                has_credential_permission,
+            ),
+        ),
+        (
+            "Drayage link".to_string(),
+            fields
+                .drayage_link
+                .clone()
+                .unwrap_or_else(|| "Missing drayage link".to_string()),
+        ),
+        (
+            "Intermodal link".to_string(),
+            fields
+                .intermodal_link
+                .clone()
+                .unwrap_or_else(|| "Missing intermodal link".to_string()),
+        ),
+        (
+            "Audit".to_string(),
+            fields
+                .audit_state
+                .clone()
+                .unwrap_or_else(|| "location_port_fields_update".to_string()),
+        ),
+    ]
+}
+
+fn location_rail_ramp_specific_field_policies() -> &'static [LocationRailRampSpecificFieldPolicy] {
+    &[
+        LocationRailRampSpecificFieldPolicy {
+            control_key: "location_rail_ramp_fields_store",
+            route_family: "GET /api/locations/:id, PATCH /api/locations/:id, appointment rules, access rules, instructions, open loads, load history, geofence, and New Load reads",
+            stored_fields: "ramp_code, railroad, cutoff_rules, grounding_rules, chassis_requirements, storage_rules, appointment_method, intermodal_link, ramp_blockers, and audit_state",
+            workflow_linkage: "rail ramp fields are keyed by Location and surfaced only when the Location represents a rail ramp or intermodal terminal",
+            blocker_behavior: "ramp-specific blockers are visible before intermodal load planning, dispatch, appointment, or terminal arrival commits",
+            stable_error: "location_rail_ramp_fields_update",
+            audit_operation: "location_rail_ramp_fields_update",
+        },
+        LocationRailRampSpecificFieldPolicy {
+            control_key: "location_rail_ramp_intermodal_link",
+            route_family: "intermodal loads, New Load, open loads, load history, appointment planning, dispatch, rail handoff, and Tracking workflows",
+            stored_fields: "intermodal_link, ramp_code, railroad, cutoff_rules, grounding_rules, chassis_requirements, storage_rules, and appointment_method",
+            workflow_linkage: "location_rail_ramp_fields_linked_to_intermodal requires an intermodal link before ramp rules are treated as production-ready",
+            blocker_behavior: "missing intermodal linkage blocks ramp-specific readiness",
+            stable_error: "location_rail_ramp_intermodal_link_required",
+            audit_operation: "location_rail_ramp_intermodal_linked",
+        },
+        LocationRailRampSpecificFieldPolicy {
+            control_key: "location_rail_ramp_blocker_surface",
+            route_family: "intermodal planning, dispatch, appointment, terminal arrival, equipment, documents, risk flag, task, and exception workflows",
+            stored_fields: "ramp_blockers, cutoff_rules, grounding_rules, chassis_requirements, storage_rules, appointment_method, ramp_code, and railroad",
+            workflow_linkage: "ramp blockers surface beside intermodal load evidence so dispatch cannot miss rail-specific blockers",
+            blocker_behavior: "location_rail_ramp_has_blockers returns true when ramp_blockers are present",
+            stable_error: "location_rail_ramp_blocker_required",
+            audit_operation: "location_rail_ramp_blocker_surfaced",
+        },
+        LocationRailRampSpecificFieldPolicy {
+            control_key: "location_rail_ramp_cutoff_grounding_rules",
+            route_family: "cutoff, grounding, appointment, terminal arrival, dispatch, intermodal planning, document, and Tracking workflows",
+            stored_fields: "cutoff_rules, grounding_rules, appointment_method, ramp_code, railroad, and intermodal_link",
+            workflow_linkage: "cutoff and grounding rules attach to intermodal load instructions before dispatch commits rail ramp movement",
+            blocker_behavior: "missing cutoff or grounding rules surface as location_rail_ramp_rules_missing",
+            stable_error: "location_rail_ramp_rules_missing",
+            audit_operation: "location_rail_ramp_rules_evaluated",
+        },
+        LocationRailRampSpecificFieldPolicy {
+            control_key: "location_rail_ramp_chassis_storage_rules",
+            route_family: "chassis, storage, equipment, demurrage, detention, appointment, dispatch, and intermodal terminal workflows",
+            stored_fields: "chassis_requirements, storage_rules, ramp_code, railroad, appointment_method, intermodal_link, and ramp_blockers",
+            workflow_linkage: "chassis and storage rules link to intermodal load and equipment context before terminal planning completes",
+            blocker_behavior: "missing chassis or storage rules surface as location_rail_ramp_chassis_storage_missing",
+            stable_error: "location_rail_ramp_chassis_storage_missing",
+            audit_operation: "location_rail_ramp_chassis_storage_reviewed",
+        },
+        LocationRailRampSpecificFieldPolicy {
+            control_key: "location_rail_ramp_fields_audit",
+            route_family: "all rail ramp field reads, writes, intermodal link decisions, blocker surfaces, cutoff/grounding evaluations, chassis/storage reviews, and exports",
+            stored_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, ramp_code, railroad, cutoff_rules, grounding_rules, chassis_requirements, storage_rules, appointment_method, intermodal_link, ramp_blockers, and audit_state",
+            workflow_linkage: "audit evidence preserves intermodal linkage and blocker state without exposing private restricted instruction details",
+            blocker_behavior: "rail ramp field changes are rejected if blocker or audit evidence cannot be recorded",
+            stable_error: "location_rail_ramp_fields_audit_failed",
+            audit_operation: "location_rail_ramp_fields_audit",
+        },
+    ]
+}
+
+fn location_rail_ramp_fields_linked_to_intermodal(fields: &LocationRailRampSpecificFields) -> bool {
+    fields
+        .intermodal_link
+        .as_deref()
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn location_rail_ramp_has_blockers(fields: &LocationRailRampSpecificFields) -> bool {
+    !fields.ramp_blockers.is_empty()
+}
+
+fn location_rail_ramp_specific_field_rows(
+    fields: Option<&LocationRailRampSpecificFields>,
+) -> Vec<(String, String)> {
+    let Some(fields) = fields else {
+        return vec![(
+            "Rail ramp fields".to_string(),
+            "No rail ramp-specific fields".to_string(),
+        )];
+    };
+
+    vec![
+        ("Ramp".to_string(), fields.ramp_key.clone()),
+        (
+            "Ramp code".to_string(),
+            fields
+                .ramp_code
+                .clone()
+                .unwrap_or_else(|| "Missing ramp code".to_string()),
+        ),
+        (
+            "Railroad".to_string(),
+            fields
+                .railroad
+                .clone()
+                .unwrap_or_else(|| "Missing railroad".to_string()),
+        ),
+        (
+            "Cutoff rules".to_string(),
+            if fields.cutoff_rules.is_empty() {
+                "No cutoff rules".to_string()
+            } else {
+                fields.cutoff_rules.join(", ")
+            },
+        ),
+        (
+            "Grounding rules".to_string(),
+            if fields.grounding_rules.is_empty() {
+                "No grounding rules".to_string()
+            } else {
+                fields.grounding_rules.join(", ")
+            },
+        ),
+        (
+            "Chassis requirements".to_string(),
+            if fields.chassis_requirements.is_empty() {
+                "No chassis requirements".to_string()
+            } else {
+                fields.chassis_requirements.join(", ")
+            },
+        ),
+        (
+            "Storage rules".to_string(),
+            if fields.storage_rules.is_empty() {
+                "No storage rules".to_string()
+            } else {
+                fields.storage_rules.join(", ")
+            },
+        ),
+        (
+            "Appointment method".to_string(),
+            fields
+                .appointment_method
+                .clone()
+                .unwrap_or_else(|| "Not configured".to_string()),
+        ),
+        (
+            "Intermodal link".to_string(),
+            fields
+                .intermodal_link
+                .clone()
+                .unwrap_or_else(|| "Missing intermodal link".to_string()),
+        ),
+        (
+            "Ramp blockers".to_string(),
+            if fields.ramp_blockers.is_empty() {
+                "No ramp blockers".to_string()
+            } else {
+                fields.ramp_blockers.join(", ")
+            },
+        ),
+        (
+            "Audit".to_string(),
+            fields
+                .audit_state
+                .clone()
+                .unwrap_or_else(|| "location_rail_ramp_fields_update".to_string()),
+        ),
+    ]
+}
+
+fn location_legal_hold_rows(summary: Option<&LocationLegalHoldSummary>) -> Vec<(String, String)> {
+    let Some(summary) = summary else {
+        return vec![("Legal Hold".to_string(), "No legal hold".to_string())];
+    };
+
+    vec![
+        (
+            "State".to_string(),
+            if summary.legal_hold_state.trim().is_empty() {
+                "unknown".to_string()
+            } else {
+                summary.legal_hold_state.clone()
+            },
+        ),
+        (
+            "Reason".to_string(),
+            summary
+                .hold_reason
+                .clone()
+                .unwrap_or_else(|| "Not provided".to_string()),
+        ),
+        (
+            "Owner".to_string(),
+            summary
+                .hold_owner
+                .clone()
+                .unwrap_or_else(|| "Not assigned".to_string()),
+        ),
+        (
+            "Effective".to_string(),
+            summary
+                .effective_at
+                .clone()
+                .unwrap_or_else(|| "Not set".to_string()),
+        ),
+        (
+            "Release Approval".to_string(),
+            summary
+                .release_approval
+                .clone()
+                .unwrap_or_else(|| "Required".to_string()),
+        ),
+        (
+            "Release Reason".to_string(),
+            summary
+                .release_reason
+                .clone()
+                .unwrap_or_else(|| "Not released".to_string()),
+        ),
+        (
+            "Released".to_string(),
+            summary
+                .released_at
+                .clone()
+                .unwrap_or_else(|| "Not released".to_string()),
+        ),
+        (
+            "Blocked Actions".to_string(),
+            if summary.blocked_actions.is_empty() {
+                "None".to_string()
+            } else {
+                summary.blocked_actions.join(", ")
+            },
+        ),
+        (
+            "Audit".to_string(),
+            summary
+                .audit_state
+                .clone()
+                .unwrap_or_else(|| "Pending".to_string()),
+        ),
+    ]
+}
+
 fn location_canonical_status_type_label(machine_code: &str) -> Option<&'static str> {
     location_canonical_status_type_glossary_entries()
         .iter()
@@ -24548,6 +26628,2464 @@ mod tests {
             assert!(
                 docs.contains(route) && route_docs.contains(route) && checker.contains(route),
                 "missing Location retention route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_purge_workflow_contract_requires_admin_preview_blockers_and_audit() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-purge-workflow.md");
+        let checker = include_str!("../../../scripts/locations-purge-workflow-check.ps1");
+        let source = include_str!("locations.rs");
+        let steps = super::location_purge_workflow_steps();
+        let step_keys = steps.iter().map(|step| step.step_key).collect::<Vec<_>>();
+
+        assert_eq!(steps.len(), 7);
+
+        for required in [
+            "admin_permission_gate",
+            "retention_eligibility_check",
+            "affected_records_preview",
+            "legal_hold_block",
+            "active_operational_reference_block",
+            "purge_confirmation",
+            "audit_decision",
+        ] {
+            assert!(
+                step_keys.contains(&required),
+                "missing purge step {required}"
+            );
+            assert!(
+                docs.contains(required)
+                    && route_docs.contains(required)
+                    && checker.contains(required),
+                "missing Location purge workflow step {required}"
+            );
+        }
+
+        for step in steps {
+            assert_eq!(step.required_permission, "locations.admin");
+            assert!(!step.required_evidence.trim().is_empty());
+            assert!(!step.blocked_when.trim().is_empty());
+            assert!(
+                step.stable_error.starts_with("location_purge_"),
+                "purge stable error must be namespaced: {}",
+                step.stable_error
+            );
+            assert!(
+                step.audit_operation.starts_with("location_purge_"),
+                "purge audit operation must be namespaced: {}",
+                step.audit_operation
+            );
+        }
+
+        for required in [
+            "LocationPurgeWorkflowStep",
+            "location_purge_workflow_steps",
+            "step_key",
+            "required_permission",
+            "required_evidence",
+            "blocked_when",
+            "stable_error",
+            "audit_operation",
+            "location_purge_workflow_contract_requires_admin_preview_blockers_and_audit",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Location purge workflow source term {required}"
+            );
+        }
+
+        for required in [
+            "Location purge workflow is documented in `docs/locations-purge-workflow.md`",
+            "scripts/locations-purge-workflow-check.ps1",
+            "LocationPurgeWorkflowStep",
+            "location_purge_workflow_steps",
+            "Require admin permission and retention eligibility",
+            "Preview affected records before purge",
+            "Block purge when legal hold or active operational references exist",
+            "Audit purge decisions",
+            "location_data_retention_policies",
+            "location_purge_permission_denied",
+            "location_purge_retention_not_eligible",
+            "location_purge_preview_required",
+            "location_purge_legal_hold_active",
+            "location_purge_active_reference_exists",
+            "location_purge_confirmation_required",
+            "location_purge_audit_failed",
+            "location_purge_decision",
+            "Locations purge workflow contract passed.",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Location purge workflow route term {required}"
+            );
+        }
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location purge workflow route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_legal_hold_contract_tracks_state_blocks_destructive_actions_and_audits() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-legal-hold.md");
+        let checker = include_str!("../../../scripts/locations-legal-hold-check.ps1");
+        let source = include_str!("locations.rs");
+        let steps = super::location_legal_hold_workflow_steps();
+        let step_keys = steps.iter().map(|step| step.step_key).collect::<Vec<_>>();
+
+        assert_eq!(steps.len(), 5);
+
+        for required in [
+            "legal_hold_read_state",
+            "legal_hold_place",
+            "legal_hold_active_blockers",
+            "legal_hold_release_approval",
+            "legal_hold_audit",
+        ] {
+            assert!(
+                step_keys.contains(&required),
+                "missing legal hold step {required}"
+            );
+            assert!(
+                docs.contains(required)
+                    && route_docs.contains(required)
+                    && checker.contains(required),
+                "missing Location legal hold step {required}"
+            );
+        }
+
+        for required in [
+            "LocationLegalHoldWorkflowStep",
+            "LocationLegalHoldSummary",
+            "location_legal_hold_workflow_steps",
+            "location_legal_hold_rows",
+            "legal_hold_state",
+            "hold_reason",
+            "hold_owner",
+            "effective_at",
+            "release_approval",
+            "release_reason",
+            "released_at",
+            "blocked_actions",
+            "stable_error",
+            "audit_operation",
+            "location_legal_hold_contract_tracks_state_blocks_destructive_actions_and_audits",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Location legal hold source term {required}"
+            );
+        }
+
+        for required in [
+            "Support legal hold state, reason, owner, effective date, and release approval",
+            "Block purge and destructive edits while legal hold is active",
+            "Surface legal hold in the inspector",
+            "Audit legal hold changes",
+            "location_legal_hold_query_failed",
+            "location_legal_hold_reason_required",
+            "location_legal_hold_owner_required",
+            "location_legal_hold_active",
+            "location_legal_hold_release_approval_required",
+            "location_legal_hold_audit_failed",
+            "location_legal_hold_placed",
+            "location_legal_hold_released",
+            "location_legal_hold_blocked_action",
+            "location_legal_hold_update",
+            "Locations legal hold contract passed.",
+        ] {
+            assert!(
+                docs.contains(required) && checker.contains(required),
+                "missing Location legal hold documentation term {required}"
+            );
+        }
+
+        for required in [
+            "Location legal hold is documented in `docs/locations-legal-hold.md`",
+            "scripts/locations-legal-hold-check.ps1",
+            "LocationLegalHoldWorkflowStep",
+            "location_legal_hold_workflow_steps",
+            "legal hold state, reason, owner, effective date, and release approval",
+            "Support legal hold state, reason, owner, effective date, and release approval",
+            "Block purge and destructive edits while legal hold is active",
+            "Surface legal hold in the inspector",
+            "Audit legal hold changes",
+            "location_legal_hold_query_failed",
+            "location_legal_hold_reason_required",
+            "location_legal_hold_owner_required",
+            "location_legal_hold_active",
+            "location_legal_hold_release_approval_required",
+            "location_legal_hold_audit_failed",
+            "location_legal_hold_placed",
+            "location_legal_hold_released",
+            "location_legal_hold_blocked_action",
+            "location_legal_hold_update",
+            "Locations legal hold contract passed.",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Location legal hold route term {required}"
+            );
+        }
+
+        for step in steps {
+            assert!(!step.required_permission.trim().is_empty());
+            assert!(!step.required_evidence.trim().is_empty());
+            assert!(!step.blocked_actions.trim().is_empty());
+            assert!(step.stable_error.starts_with("location_legal_hold_"));
+            assert!(step.audit_operation.starts_with("location_legal_hold_"));
+        }
+
+        let summary = LocationLegalHoldSummary {
+            legal_hold_state: "active".to_string(),
+            hold_reason: Some("litigation hold".to_string()),
+            hold_owner: Some("legal owner".to_string()),
+            effective_at: Some("2026-06-11".to_string()),
+            release_approval: Some("general counsel approval required".to_string()),
+            release_reason: None,
+            released_at: None,
+            blocked_actions: vec!["purge".to_string(), "archive".to_string()],
+            audit_state: Some("location_legal_hold_placed".to_string()),
+        };
+        let rows = location_legal_hold_rows(Some(&summary));
+        assert!(rows.iter().any(|(_, value)| value == "active"));
+        assert!(rows.iter().any(|(_, value)| value.contains("purge")));
+        assert_eq!(
+            location_legal_hold_rows(None)[0],
+            ("Legal Hold".to_string(), "No legal hold".to_string())
+        );
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location legal hold route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_api_versioning_contract_preserves_v1_and_legacy_payloads() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-api-versioning.md");
+        let checker = include_str!("../../../scripts/locations-api-versioning-check.ps1");
+        let source = include_str!("locations.rs");
+        let contracts = super::location_api_version_contracts();
+
+        assert_eq!(
+            location_default_contract_version(),
+            LOCATION_API_CONTRACT_VERSION
+        );
+        assert_eq!(contracts.len(), 6);
+
+        for required in [
+            "location_list_response_v1",
+            "location_detail_response_v1",
+            "location_export_response_v1",
+            "location_section_response_v1",
+            "location_mutation_response_v1",
+            "location_legacy_compatibility_v1",
+        ] {
+            assert!(
+                contracts
+                    .iter()
+                    .any(|contract| contract.contract_key == required),
+                "missing Location API version contract {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+            assert!(checker.contains(required));
+        }
+
+        for required in [
+            "LOCATION_API_CONTRACT_VERSION",
+            "locations.v1",
+            "LocationApiVersionContract",
+            "location_api_version_contracts",
+            "location_default_contract_version",
+            "contract_version",
+            "supported_fields",
+            "deprecated_fields",
+            "backward_compatibility",
+            "stable_error",
+            "Version location API response contracts",
+            "Document supported and deprecated fields",
+            "Preserve backward compatibility for active integrations",
+            "Add contract tests for versioned responses",
+            "location_contract_version_missing",
+            "location_contract_version_unsupported",
+            "docs/locations-api-versioning.md",
+            "scripts/locations-api-versioning-check.ps1",
+            "Locations API versioning contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && checker.contains(required),
+                "missing Location API versioning contract {required}"
+            );
+        }
+
+        for contract in contracts {
+            assert_eq!(contract.contract_version, LOCATION_API_CONTRACT_VERSION);
+            assert!(!contract.route_family.trim().is_empty());
+            assert!(!contract.supported_fields.trim().is_empty());
+            assert!(!contract.deprecated_fields.trim().is_empty());
+            assert!(
+                contract.backward_compatibility.contains("contract_version")
+                    || contract
+                        .backward_compatibility
+                        .contains("active integrations")
+            );
+            assert!(contract
+                .stable_error
+                .starts_with("location_contract_version_"));
+        }
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location API versioning route {route}"
+            );
+        }
+
+        let legacy_contract = contracts
+            .iter()
+            .find(|contract| contract.contract_key == "location_legacy_compatibility_v1")
+            .expect("legacy compatibility contract exists");
+        assert!(legacy_contract
+            .backward_compatibility
+            .contains("missing contract_version is treated as locations.v1"));
+        assert!(legacy_contract
+            .supported_fields
+            .contains("never removes existing v1 fields"));
+    }
+
+    #[test]
+    fn location_sandbox_record_policy_contract_marks_blocks_hides_and_audits() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-sandbox-record-policy.md");
+        let checker = include_str!("../../../scripts/locations-sandbox-record-policy-check.ps1");
+        let source = include_str!("locations.rs");
+        let policies = super::location_sandbox_record_policies();
+
+        assert_eq!(policies.len(), 8);
+
+        for required in [
+            "location_sandbox_mark_record",
+            "location_sandbox_default_production_view",
+            "location_sandbox_production_load_block",
+            "location_sandbox_export_block",
+            "location_sandbox_appointment_automation_block",
+            "location_sandbox_geofence_automation_block",
+            "location_sandbox_customer_notification_block",
+            "location_sandbox_audit",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing Location sandbox policy control {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+            assert!(checker.contains(required));
+        }
+
+        for required in [
+            "LocationSandboxRecordPolicy",
+            "LocationSandboxSummary",
+            "location_sandbox_record_policies",
+            "location_is_sandbox_record",
+            "location_default_production_view_allows_record",
+            "location_sandbox_rows",
+            "sandbox_record",
+            "test_record",
+            "sandbox_reason",
+            "sandbox_owner",
+            "sandbox_created_at",
+            "sandbox_created_by",
+            "production_blocked_actions",
+            "stable_error",
+            "audit_operation",
+            "Mark sandbox and test location records explicitly",
+            "Prevent sandbox locations from production loads, exports, appointment automation, geofence automation, and customer notifications",
+            "Hide sandbox records from default production views",
+            "Audit sandbox record creation and use",
+            "location_sandbox_reason_required",
+            "location_sandbox_record_blocked",
+            "location_sandbox_default_excludes_record",
+            "location_sandbox_audit_failed",
+            "location_sandbox_record_policy_update",
+            "docs/locations-sandbox-record-policy.md",
+            "scripts/locations-sandbox-record-policy-check.ps1",
+            "Locations sandbox record policy contract passed",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && checker.contains(required),
+                "missing Location sandbox policy contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(policy.marker_fields.contains("sandbox_record"));
+            assert!(policy.marker_fields.contains("test_record"));
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.production_blocked_actions.trim().is_empty());
+            assert!(!policy.default_view_behavior.trim().is_empty());
+            assert!(policy.stable_error.starts_with("location_sandbox_"));
+            assert!(policy.audit_operation.starts_with("location_sandbox_"));
+        }
+
+        assert!(location_default_production_view_allows_record(false, false));
+        assert!(!location_default_production_view_allows_record(true, false));
+        assert!(!location_default_production_view_allows_record(false, true));
+
+        let summary = LocationSandboxSummary {
+            sandbox_record: true,
+            test_record: false,
+            sandbox_reason: Some("integration test lane".to_string()),
+            sandbox_owner: Some("data stewardship".to_string()),
+            sandbox_created_at: Some("2026-06-11T12:00:00Z".to_string()),
+            sandbox_created_by: Some("qa@saber.test".to_string()),
+            production_blocked_actions: vec![
+                "production loads".to_string(),
+                "exports".to_string(),
+                "appointment automation".to_string(),
+                "geofence automation".to_string(),
+                "customer notifications".to_string(),
+            ],
+            audit_state: Some("location_sandbox_record_policy_update".to_string()),
+        };
+        let rows = location_sandbox_rows(Some(&summary));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Record type" && value == "Sandbox record"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Reason" && value == "integration test lane"));
+        assert!(rows.iter().any(|(key, value)| key == "Blocked actions"
+            && value.contains("production loads")
+            && value.contains("appointment automation")
+            && value.contains("geofence automation")
+            && value.contains("customer notifications")));
+        assert!(
+            rows.iter()
+                .any(|(key, value)| key == "Audit"
+                    && value == "location_sandbox_record_policy_update")
+        );
+        assert_eq!(
+            location_sandbox_rows(None)[0],
+            ("Sandbox".to_string(), "Production record".to_string())
+        );
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location sandbox policy route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_customer_specific_rules_contract_stores_matches_surfaces_and_audits() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-customer-specific-rules.md");
+        let checker = include_str!("../../../scripts/locations-customer-specific-rules-check.ps1");
+        let source = include_str!("locations.rs");
+        let policies = super::location_customer_specific_rule_policies();
+
+        assert_eq!(policies.len(), 5);
+
+        for required in [
+            "location_customer_rule_store",
+            "location_customer_rule_matching",
+            "location_customer_rule_load_creation_conflict",
+            "location_customer_rule_new_load_conflict",
+            "location_customer_rule_audit",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing Location customer-specific rule control {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+            assert!(checker.contains(required));
+        }
+
+        for required in [
+            "LocationCustomerSpecificRulePolicy",
+            "LocationCustomerSpecificRule",
+            "location_customer_specific_rule_policies",
+            "location_customer_rule_matches",
+            "location_customer_rule_conflicts",
+            "location_customer_specific_rule_rows",
+            "customer_id",
+            "customer_name",
+            "appointment_overrides",
+            "access_overrides",
+            "document_overrides",
+            "geofence_overrides",
+            "detention_overrides",
+            "instruction_overrides",
+            "conflict_state",
+            "conflict_messages",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "Store customer-specific appointment, access, document, geofence, detention, and instruction overrides",
+            "Apply rules when the location is used for that customer",
+            "Surface conflicts before load creation",
+            "Audit customer-specific rule changes",
+            "location_customer_rule_conflict",
+            "location_customer_rule_customer_mismatch",
+            "location_customer_rule_load_conflict",
+            "location_customer_rule_audit_failed",
+            "location_customer_rule_update",
+            "docs/locations-customer-specific-rules.md",
+            "scripts/locations-customer-specific-rules-check.ps1",
+            "Locations customer-specific rules contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && checker.contains(required),
+                "missing Location customer-specific rule contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(policy.stored_fields.contains("customer_id"));
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.matching_rule.trim().is_empty());
+            assert!(!policy.load_conflict_surface.trim().is_empty());
+            assert!(policy.stable_error.starts_with("location_customer_rule_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("location_customer_rule_"));
+        }
+
+        let matching_rule = LocationCustomerSpecificRule {
+            customer_id: "customer-1".to_string(),
+            customer_name: Some("Northwind".to_string()),
+            appointment_overrides: Some("appointment window requires 48h notice".to_string()),
+            access_overrides: Some("driver must use gate B".to_string()),
+            document_overrides: Some("signed POD required before departure".to_string()),
+            geofence_overrides: Some("customer-specific geofence radius 500m".to_string()),
+            detention_overrides: Some("detention grace period 90 minutes".to_string()),
+            instruction_overrides: Some("call receiving desk before arrival".to_string()),
+            conflict_state: Some("blocked".to_string()),
+            conflict_messages: vec![
+                "Customer requires appointment override before load creation".to_string(),
+            ],
+            audit_state: Some("location_customer_rule_update".to_string()),
+        };
+        let non_matching_rule = LocationCustomerSpecificRule {
+            customer_id: "customer-2".to_string(),
+            customer_name: Some("Contoso".to_string()),
+            appointment_overrides: None,
+            access_overrides: None,
+            document_overrides: None,
+            geofence_overrides: None,
+            detention_overrides: None,
+            instruction_overrides: None,
+            conflict_state: None,
+            conflict_messages: vec![],
+            audit_state: None,
+        };
+        let rules = vec![matching_rule.clone(), non_matching_rule];
+
+        assert!(location_customer_rule_matches(&matching_rule, "CUSTOMER-1"));
+        assert!(!location_customer_rule_matches(
+            &matching_rule,
+            "customer-2"
+        ));
+        assert!(location_customer_rule_conflicts(&rules, "customer-1"));
+        assert!(!location_customer_rule_conflicts(&rules, "customer-2"));
+
+        let rows = location_customer_specific_rule_rows(&rules);
+        assert!(rows.iter().any(|(key, value)| key == "Northwind"
+            && value.contains("appointment window requires 48h notice")
+            && value.contains("driver must use gate B")
+            && value.contains("signed POD required")
+            && value.contains("customer-specific geofence")
+            && value.contains("detention grace period")
+            && value.contains("call receiving desk")
+            && value.contains("location_customer_rule_update")));
+        assert_eq!(
+            location_customer_specific_rule_rows(&[])[0],
+            (
+                "Customer Rules".to_string(),
+                "No customer-specific location rules".to_string()
+            )
+        );
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location customer-specific rule route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_carrier_specific_rules_contract_stores_blocks_surfaces_and_audits() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-carrier-specific-rules.md");
+        let checker = include_str!("../../../scripts/locations-carrier-specific-rules-check.ps1");
+        let source = include_str!("locations.rs");
+        let policies = super::location_carrier_specific_rule_policies();
+
+        assert_eq!(policies.len(), 5);
+
+        for required in [
+            "location_carrier_rule_store",
+            "location_carrier_rule_assignment_evaluation",
+            "location_carrier_rule_loads_blocker",
+            "location_carrier_rule_new_load_blocker",
+            "location_carrier_rule_audit",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing Location carrier-specific rule control {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+            assert!(checker.contains(required));
+        }
+
+        for required in [
+            "LocationCarrierSpecificRulePolicy",
+            "LocationCarrierSpecificRule",
+            "location_carrier_specific_rule_policies",
+            "location_carrier_rules_block_assignment",
+            "location_carrier_specific_rule_rows",
+            "carrier_id",
+            "carrier_name",
+            "check_in_rules",
+            "access_rules",
+            "yard_rules",
+            "appointment_rules",
+            "parking_rules",
+            "instruction_rules",
+            "assignment_blockers",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "Store carrier-specific check-in, access, yard, appointment, parking, and instruction rules",
+            "Apply rules when the location is used with that carrier",
+            "Surface conflicts before assignment",
+            "Audit carrier-specific rule changes",
+            "location_carrier_rule_blocked",
+            "location_carrier_rule_assignment_blocked",
+            "location_carrier_rule_preferred_context_missing",
+            "location_carrier_rule_audit_failed",
+            "location_carrier_rule_update",
+            "docs/locations-carrier-specific-rules.md",
+            "scripts/locations-carrier-specific-rules-check.ps1",
+            "Locations carrier-specific rules contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && checker.contains(required),
+                "missing Location carrier-specific rule contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(policy.stored_fields.contains("carrier_id"));
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.assignment_evaluation.trim().is_empty());
+            assert!(!policy.loads_surface.trim().is_empty());
+            assert!(policy.stable_error.starts_with("location_carrier_rule_"));
+            assert!(policy.audit_operation.starts_with("location_carrier_rule_"));
+        }
+
+        let rules = vec![LocationCarrierSpecificRule {
+            carrier_id: "carrier-1".to_string(),
+            carrier_name: Some("Blue Line".to_string()),
+            check_in_rules: Some("driver must check in at gate B".to_string()),
+            access_rules: Some("no west entrance access".to_string()),
+            yard_rules: Some("drop trailer in yard zone 4".to_string()),
+            appointment_rules: Some("appointment must be confirmed by dispatch".to_string()),
+            parking_rules: Some("overnight parking prohibited".to_string()),
+            instruction_rules: Some("call yard coordinator before arrival".to_string()),
+            blocked_carrier: true,
+            preferred_carrier: false,
+            assignment_blockers: vec![
+                "Carrier lacks location access approval".to_string(),
+                "Carrier parking rule conflict".to_string(),
+            ],
+            audit_state: Some("location_carrier_rule_update".to_string()),
+        }];
+
+        assert!(location_carrier_rules_block_assignment(&rules, "CARRIER-1"));
+        assert!(!location_carrier_rules_block_assignment(
+            &rules,
+            "carrier-2"
+        ));
+
+        let rows = location_carrier_specific_rule_rows(&rules);
+        assert!(rows.iter().any(|(key, value)| key == "Blue Line"
+            && value.contains("driver must check in")
+            && value.contains("no west entrance")
+            && value.contains("yard zone 4")
+            && value.contains("appointment must be confirmed")
+            && value.contains("overnight parking prohibited")
+            && value.contains("call yard coordinator")
+            && value.contains("Carrier lacks location access approval")
+            && value.contains("location_carrier_rule_update")));
+        assert_eq!(
+            location_carrier_specific_rule_rows(&[])[0],
+            (
+                "Carrier Rules".to_string(),
+                "No carrier-specific location rules".to_string()
+            )
+        );
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location carrier-specific rule route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_commodity_hazmat_restrictions_contract_blocks_warns_links_and_audits() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-commodity-hazmat-restrictions.md");
+        let checker =
+            include_str!("../../../scripts/locations-commodity-hazmat-restrictions-check.ps1");
+        let source = include_str!("locations.rs");
+        let policies = super::location_commodity_hazmat_restriction_policies();
+
+        assert_eq!(policies.len(), 6);
+
+        for required in [
+            "location_commodity_restriction_store",
+            "location_commodity_hazmat_match",
+            "location_commodity_new_load_blocker",
+            "location_commodity_assignment_warning",
+            "location_commodity_customer_carrier_linkage",
+            "location_commodity_restriction_audit",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing Location commodity hazmat control {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+            assert!(checker.contains(required));
+        }
+
+        for required in [
+            "LocationCommodityHazmatRestrictionPolicy",
+            "LocationCommodityHazmatRestriction",
+            "location_commodity_hazmat_restriction_policies",
+            "location_commodity_restrictions_block_load",
+            "location_commodity_restrictions_warn_assignment",
+            "location_commodity_hazmat_restriction_rows",
+            "prohibited_commodities",
+            "restricted_commodities",
+            "hazmat_classes",
+            "handling_requirements",
+            "approval_requirements",
+            "customer_requirement_links",
+            "carrier_requirement_links",
+            "restriction_decisions",
+            "stable_error",
+            "audit_operation",
+            "Store prohibited commodities, restricted commodities, hazmat classes, handling requirements, and approval requirements",
+            "Block or warn during New Load and assignment workflows",
+            "Link restrictions to customer and carrier requirements",
+            "Audit restriction decisions",
+            "location_commodity_restriction_blocked",
+            "location_commodity_restriction_warning",
+            "location_hazmat_class_blocked",
+            "location_commodity_approval_required",
+            "location_commodity_restriction_audit_failed",
+            "location_commodity_restriction_update",
+            "docs/locations-commodity-hazmat-restrictions.md",
+            "scripts/locations-commodity-hazmat-restrictions-check.ps1",
+            "Locations commodity and hazmat restrictions contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && checker.contains(required),
+                "missing Location commodity hazmat contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.stored_fields.trim().is_empty());
+            assert!(!policy.workflow_behavior.trim().is_empty());
+            assert!(!policy.requirement_linkage.trim().is_empty());
+            assert!(
+                policy.stable_error.starts_with("location_commodity_")
+                    || policy.stable_error.starts_with("location_hazmat_")
+            );
+            assert!(policy.audit_operation.starts_with("location_commodity_"));
+        }
+
+        let restrictions = vec![LocationCommodityHazmatRestriction {
+            restriction_key: "food-grade-hazmat".to_string(),
+            prohibited_commodities: vec!["explosives".to_string()],
+            restricted_commodities: vec!["frozen food".to_string()],
+            hazmat_classes: vec!["class_3".to_string()],
+            handling_requirements: vec!["segregated dock".to_string()],
+            approval_requirements: vec!["compliance approval".to_string()],
+            customer_requirement_links: vec!["customer:acme-food-grade".to_string()],
+            carrier_requirement_links: vec!["carrier:hazmat-certified".to_string()],
+            restriction_decisions: vec!["block New Load for explosives".to_string()],
+            block_load: false,
+            warn_assignment: false,
+            audit_state: Some("location_commodity_restriction_update".to_string()),
+        }];
+
+        assert!(location_commodity_restrictions_block_load(
+            &restrictions,
+            "EXPLOSIVES",
+            None
+        ));
+        assert!(location_commodity_restrictions_block_load(
+            &restrictions,
+            "paper",
+            Some("CLASS_3")
+        ));
+        assert!(!location_commodity_restrictions_block_load(
+            &restrictions,
+            "paper",
+            Some("class_9")
+        ));
+        assert!(location_commodity_restrictions_warn_assignment(
+            &restrictions,
+            "frozen food"
+        ));
+
+        let rows = location_commodity_hazmat_restriction_rows(&restrictions);
+        assert!(rows.iter().any(|(key, value)| key == "food-grade-hazmat"
+            && value.contains("Prohibited: explosives")
+            && value.contains("Restricted: frozen food")
+            && value.contains("Hazmat: class_3")
+            && value.contains("Handling: segregated dock")
+            && value.contains("Approvals: compliance approval")
+            && value.contains("Customer requirements: customer:acme-food-grade")
+            && value.contains("Carrier requirements: carrier:hazmat-certified")
+            && value.contains("location_commodity_restriction_update")));
+        assert_eq!(
+            location_commodity_hazmat_restriction_rows(&[])[0],
+            (
+                "Commodity Restrictions".to_string(),
+                "No commodity or hazmat restrictions".to_string()
+            )
+        );
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location commodity hazmat route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_facility_safety_requirements_contract_stores_surfaces_links_and_audits() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-facility-safety-requirements.md");
+        let checker =
+            include_str!("../../../scripts/locations-facility-safety-requirements-check.ps1");
+        let source = include_str!("locations.rs");
+        let policies = super::location_facility_safety_requirement_policies();
+
+        assert_eq!(policies.len(), 6);
+
+        for required in [
+            "location_facility_safety_store",
+            "location_facility_safety_driver_facing_permission",
+            "location_facility_safety_load_instruction_link",
+            "location_facility_safety_check_in_dock_rules",
+            "location_facility_safety_incident_escalation",
+            "location_facility_safety_audit",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing Location facility safety control {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+            assert!(checker.contains(required));
+        }
+
+        for required in [
+            "LocationFacilitySafetyRequirementPolicy",
+            "LocationFacilitySafetyRequirement",
+            "location_facility_safety_requirement_policies",
+            "location_facility_safety_requirement_rows",
+            "location_facility_safety_driver_value",
+            "location_facility_safety_linked_to_load_instructions",
+            "ppe_requirements",
+            "safety_training_requirements",
+            "check_in_safety_rules",
+            "dock_safety_notes",
+            "incident_escalation",
+            "driver_facing_safety_requirements",
+            "load_instruction_link",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "Store PPE requirements, safety training requirements, check-in safety rules, dock safety notes, and incident escalation",
+            "Show driver-facing safety requirements where permissioned",
+            "Link safety requirements to load instructions",
+            "Audit safety requirement changes",
+            "location_facility_safety_requirement_missing",
+            "location_facility_safety_permission_required",
+            "location_facility_safety_instruction_link_required",
+            "location_facility_safety_check_in_blocked",
+            "location_facility_safety_incident_escalation_required",
+            "location_facility_safety_audit_failed",
+            "location_facility_safety_update",
+            "docs/locations-facility-safety-requirements.md",
+            "scripts/locations-facility-safety-requirements-check.ps1",
+            "Locations facility safety requirements contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && checker.contains(required),
+                "missing Location facility safety contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.stored_fields.trim().is_empty());
+            assert!(!policy.driver_visibility.trim().is_empty());
+            assert!(!policy.load_instruction_linkage.trim().is_empty());
+            assert!(policy.stable_error.starts_with("location_facility_safety_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("location_facility_safety_"));
+        }
+
+        let requirements = vec![LocationFacilitySafetyRequirement {
+            requirement_key: "north-dock-safety".to_string(),
+            ppe_requirements: vec!["vest".to_string(), "safety shoes".to_string()],
+            safety_training_requirements: vec!["site orientation".to_string()],
+            check_in_safety_rules: vec!["stop at guard shack".to_string()],
+            dock_safety_notes: vec!["chock wheels before unload".to_string()],
+            incident_escalation: vec!["call safety desk".to_string()],
+            driver_facing_safety_requirements: vec!["Wear vest at all times".to_string()],
+            load_instruction_link: Some("load-instruction:safety-north-dock".to_string()),
+            audit_state: Some("location_facility_safety_update".to_string()),
+        }];
+
+        assert_eq!(
+            location_facility_safety_driver_value(&requirements[0], false),
+            "Restricted".to_string()
+        );
+        assert_eq!(
+            location_facility_safety_driver_value(&requirements[0], true),
+            "Wear vest at all times".to_string()
+        );
+        assert!(location_facility_safety_linked_to_load_instructions(
+            &requirements[0]
+        ));
+
+        let rows = location_facility_safety_requirement_rows(&requirements);
+        assert!(rows.iter().any(|(key, value)| key == "north-dock-safety"
+            && value.contains("PPE: vest, safety shoes")
+            && value.contains("Training: site orientation")
+            && value.contains("Check-in: stop at guard shack")
+            && value.contains("Dock: chock wheels before unload")
+            && value.contains("Incident escalation: call safety desk")
+            && value.contains("Driver-facing: Wear vest at all times")
+            && value.contains("Load instruction link: load-instruction:safety-north-dock")
+            && value.contains("location_facility_safety_update")));
+        assert_eq!(
+            location_facility_safety_requirement_rows(&[])[0],
+            (
+                "Facility Safety".to_string(),
+                "No facility safety requirements".to_string()
+            )
+        );
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location facility safety route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_facility_security_requirements_contract_stores_gates_links_and_audits() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-facility-security-requirements.md");
+        let checker =
+            include_str!("../../../scripts/locations-facility-security-requirements-check.ps1");
+        let source = include_str!("locations.rs");
+        let policies = super::location_facility_security_requirement_policies();
+
+        assert_eq!(policies.len(), 5);
+
+        for required in [
+            "location_facility_security_store",
+            "location_facility_security_sensitive_permission",
+            "location_facility_security_load_instruction_link",
+            "location_facility_security_access_enforcement",
+            "location_facility_security_audit",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing Location facility security control {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+            assert!(checker.contains(required));
+        }
+
+        for required in [
+            "LocationFacilitySecurityRequirementPolicy",
+            "LocationFacilitySecurityRequirement",
+            "location_facility_security_requirement_policies",
+            "location_facility_security_requirement_rows",
+            "location_facility_security_sensitive_value",
+            "location_facility_security_linked_to_load_instructions",
+            "guard_shack_process",
+            "gate_code_reference",
+            "badge_requirement",
+            "seal_requirement",
+            "escort_requirement",
+            "restricted_entrance",
+            "security_contact",
+            "load_instruction_link",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "Store guard shack process, gate code reference, badge requirement, seal requirement, escort requirement, restricted entrance, and security contact",
+            "Permission-gate sensitive security fields",
+            "Link security requirements to load instructions",
+            "Audit security requirement changes",
+            "location_facility_security_update",
+            "location_facility_security_permission_required",
+            "location_facility_security_instruction_link_required",
+            "location_facility_security_access_required",
+            "location_facility_security_audit_failed",
+            "docs/locations-facility-security-requirements.md",
+            "scripts/locations-facility-security-requirements-check.ps1",
+            "Locations facility security requirements contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && checker.contains(required),
+                "missing Location facility security contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.stored_fields.trim().is_empty());
+            assert!(!policy.sensitive_visibility.trim().is_empty());
+            assert!(!policy.load_instruction_linkage.trim().is_empty());
+            assert!(policy
+                .stable_error
+                .starts_with("location_facility_security_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("location_facility_security_"));
+        }
+
+        let security = LocationFacilitySecurityRequirement {
+            requirement_key: "north-gate-security".to_string(),
+            guard_shack_process: Some("stop at guard shack".to_string()),
+            gate_code_reference: Some("restricted-instruction:gate-code".to_string()),
+            badge_requirement: Some("photo badge required".to_string()),
+            seal_requirement: Some("seal verified before departure".to_string()),
+            escort_requirement: Some("escort required after 18:00".to_string()),
+            restricted_entrance: Some("north secure gate".to_string()),
+            security_contact: Some("security desk".to_string()),
+            load_instruction_link: Some("load-instruction:security-north-gate".to_string()),
+            audit_state: Some("location_facility_security_update".to_string()),
+        };
+
+        assert_eq!(
+            location_facility_security_sensitive_value(
+                security.gate_code_reference.as_deref(),
+                false
+            ),
+            "Restricted".to_string()
+        );
+        assert_eq!(
+            location_facility_security_sensitive_value(
+                security.gate_code_reference.as_deref(),
+                true
+            ),
+            "restricted-instruction:gate-code".to_string()
+        );
+        assert!(location_facility_security_linked_to_load_instructions(
+            &security
+        ));
+
+        let redacted_rows = location_facility_security_requirement_rows(Some(&security), false);
+        assert!(redacted_rows
+            .iter()
+            .any(|(key, value)| key == "Gate code reference" && value == "Restricted"));
+        assert!(redacted_rows
+            .iter()
+            .any(|(key, value)| key == "Restricted entrance" && value == "Restricted"));
+        assert!(redacted_rows
+            .iter()
+            .any(|(key, value)| key == "Security contact" && value == "Restricted"));
+
+        let permissioned_rows = location_facility_security_requirement_rows(Some(&security), true);
+        assert!(permissioned_rows
+            .iter()
+            .any(|(key, value)| key == "Guard shack" && value == "stop at guard shack"));
+        assert!(permissioned_rows
+            .iter()
+            .any(|(key, value)| key == "Badge requirement" && value == "photo badge required"));
+        assert!(permissioned_rows
+            .iter()
+            .any(|(key, value)| key == "Seal requirement"
+                && value == "seal verified before departure"));
+        assert!(permissioned_rows
+            .iter()
+            .any(|(key, value)| key == "Escort requirement"
+                && value == "escort required after 18:00"));
+        assert!(permissioned_rows
+            .iter()
+            .any(|(key, value)| key == "Load instruction link"
+                && value == "load-instruction:security-north-gate"));
+        assert_eq!(
+            location_facility_security_requirement_rows(None, true)[0],
+            (
+                "Facility Security".to_string(),
+                "No facility security requirements".to_string()
+            )
+        );
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location facility security route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_check_in_out_workflow_contract_tracks_links_corrects_and_tests_state() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-check-in-out-workflow.md");
+        let checker = include_str!("../../../scripts/locations-check-in-out-workflow-check.ps1");
+        let source = include_str!("locations.rs");
+        let policies = super::location_check_in_out_workflow_policies();
+
+        assert_eq!(policies.len(), 6);
+
+        for required in [
+            "location_check_in_out_store",
+            "location_check_in_out_state_transition",
+            "location_check_in_out_tracking_link",
+            "location_check_in_out_detention_link",
+            "location_check_in_out_manual_correction_audit",
+            "location_check_in_out_exception_management",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing Location check-in/out control {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+            assert!(checker.contains(required));
+        }
+
+        for required in [
+            "LocationCheckInOutWorkflowPolicy",
+            "LocationCheckInOutState",
+            "location_check_in_out_workflow_policies",
+            "location_check_in_out_state_rows",
+            "location_check_in_out_is_checked_in",
+            "location_check_in_out_is_checked_out",
+            "location_check_in_out_requires_manual_correction_audit",
+            "check_in_time",
+            "check_out_time",
+            "driver_id",
+            "load_id",
+            "appointment_id",
+            "guard_shack_status",
+            "dock_assignment",
+            "exceptions",
+            "tracking_event_link",
+            "detention_event_link",
+            "manual_correction_reason",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "Track check-in time, check-out time, driver, load, appointment, guard shack status, dock assignment, and exceptions",
+            "Link check-in/out to Tracking and detention",
+            "Support manual correction with audit",
+            "Add tests for check-in/out state",
+            "location_check_in_out_update",
+            "location_check_in_out_invalid_state",
+            "location_check_in_out_tracking_link_required",
+            "location_check_in_out_detention_link_required",
+            "location_check_in_out_manual_correction_reason_required",
+            "location_check_in_out_audit_failed",
+            "docs/locations-check-in-out-workflow.md",
+            "scripts/locations-check-in-out-workflow-check.ps1",
+            "Locations check-in/out workflow contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && checker.contains(required),
+                "missing Location check-in/out contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.tracked_fields.trim().is_empty());
+            assert!(!policy.workflow_linkage.trim().is_empty());
+            assert!(!policy.manual_correction.trim().is_empty());
+            assert!(policy.stable_error.starts_with("location_check_in_out_"));
+            assert!(policy.audit_operation.starts_with("location_check_in_out_"));
+        }
+
+        let checked_in = LocationCheckInOutState {
+            workflow_key: "load-100-stop-1".to_string(),
+            check_in_time: Some("2026-06-11T14:00:00Z".to_string()),
+            check_out_time: None,
+            driver_id: Some("driver-7".to_string()),
+            load_id: Some("load-100".to_string()),
+            appointment_id: Some("appointment-9".to_string()),
+            guard_shack_status: Some("cleared".to_string()),
+            dock_assignment: Some("dock-4".to_string()),
+            exceptions: vec!["seal photo pending".to_string()],
+            tracking_event_link: Some("tracking:event:arrival".to_string()),
+            detention_event_link: Some("detention:event:dwell-start".to_string()),
+            manual_correction_reason: None,
+            audit_state: Some("location_check_in_out_update".to_string()),
+        };
+
+        let checked_out = LocationCheckInOutState {
+            check_out_time: Some("2026-06-11T16:00:00Z".to_string()),
+            manual_correction_reason: Some("corrected departure from driver message".to_string()),
+            audit_state: Some("location_check_in_out_manual_correction_audit".to_string()),
+            ..checked_in.clone()
+        };
+
+        assert!(location_check_in_out_is_checked_in(&checked_in));
+        assert!(!location_check_in_out_is_checked_out(&checked_in));
+        assert!(location_check_in_out_is_checked_out(&checked_out));
+        assert!(location_check_in_out_requires_manual_correction_audit(
+            &checked_in,
+            &checked_out
+        ));
+
+        let rows = location_check_in_out_state_rows(Some(&checked_out));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Check-in time" && value == "2026-06-11T14:00:00Z"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Check-out time" && value == "2026-06-11T16:00:00Z"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Driver" && value == "driver-7"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Load" && value == "load-100"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Appointment" && value == "appointment-9"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Guard shack" && value == "cleared"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Dock assignment" && value == "dock-4"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Exceptions" && value == "seal photo pending"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Tracking link" && value == "tracking:event:arrival"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Detention link" && value == "detention:event:dwell-start"));
+        assert!(rows.iter().any(|(key, value)| key == "Manual correction"
+            && value == "corrected departure from driver message"));
+        assert_eq!(
+            location_check_in_out_state_rows(None)[0],
+            (
+                "Check-in/out".to_string(),
+                "No check-in/out state".to_string()
+            )
+        );
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location check-in/out route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_yard_terminal_spot_management_contract_tracks_links_prevents_conflicts_and_audits()
+    {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-yard-terminal-spot-management.md");
+        let checker =
+            include_str!("../../../scripts/locations-yard-terminal-spot-management-check.ps1");
+        let source = include_str!("locations.rs");
+        let policies = super::location_yard_terminal_spot_policies();
+
+        assert_eq!(policies.len(), 6);
+
+        for required in [
+            "location_yard_terminal_spot_store",
+            "location_yard_terminal_spot_asset_load_link",
+            "location_yard_terminal_spot_geofence_link",
+            "location_yard_terminal_spot_conflict_prevention",
+            "location_yard_terminal_spot_move_history",
+            "location_yard_terminal_spot_audit",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing Location yard terminal spot control {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+            assert!(checker.contains(required));
+        }
+
+        for required in [
+            "LocationYardTerminalSpotPolicy",
+            "LocationYardTerminalSpotState",
+            "location_yard_terminal_spot_policies",
+            "location_yard_terminal_spot_rows",
+            "location_yard_terminal_spot_has_conflict",
+            "location_yard_terminal_spot_is_occupied",
+            "yard_zone",
+            "parking_spot",
+            "dock_door",
+            "trailer_position",
+            "spot_status",
+            "yard_move_history",
+            "asset_id",
+            "load_id",
+            "geofence_event_link",
+            "conflict_reason",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "Track yard zones, parking spots, dock doors, trailer positions, spot status, and yard move history",
+            "Link spots to assets, loads, and geofence events",
+            "Prevent conflicting spot assignments",
+            "Audit spot changes",
+            "location_yard_terminal_spot_update",
+            "location_yard_terminal_spot_conflict",
+            "location_yard_terminal_spot_asset_link_required",
+            "location_yard_terminal_spot_load_link_required",
+            "location_yard_terminal_spot_geofence_link_required",
+            "location_yard_terminal_spot_audit_failed",
+            "docs/locations-yard-terminal-spot-management.md",
+            "scripts/locations-yard-terminal-spot-management-check.ps1",
+            "Locations yard and terminal spot management contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && checker.contains(required),
+                "missing Location yard terminal spot contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.tracked_fields.trim().is_empty());
+            assert!(!policy.linkage.trim().is_empty());
+            assert!(!policy.conflict_prevention.trim().is_empty());
+            assert!(policy
+                .stable_error
+                .starts_with("location_yard_terminal_spot_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("location_yard_terminal_spot_"));
+        }
+
+        let existing = LocationYardTerminalSpotState {
+            spot_key: "yard-a-spot-12".to_string(),
+            yard_zone: Some("yard-a".to_string()),
+            parking_spot: Some("spot-12".to_string()),
+            dock_door: Some("door-3".to_string()),
+            trailer_position: Some("nose-in".to_string()),
+            spot_status: Some("occupied".to_string()),
+            yard_move_history: vec!["checked in".to_string(), "spotted at door-3".to_string()],
+            asset_id: Some("asset-trailer-77".to_string()),
+            load_id: Some("load-100".to_string()),
+            geofence_event_link: Some("geofence:event:yard-entry".to_string()),
+            conflict_reason: None,
+            audit_state: Some("location_yard_terminal_spot_update".to_string()),
+        };
+        let conflicting = LocationYardTerminalSpotState {
+            spot_key: "yard-a-spot-12-conflict".to_string(),
+            asset_id: Some("asset-trailer-88".to_string()),
+            load_id: Some("load-200".to_string()),
+            conflict_reason: Some("spot already occupied by asset-trailer-77".to_string()),
+            ..existing.clone()
+        };
+        let open_candidate = LocationYardTerminalSpotState {
+            spot_key: "yard-a-spot-13".to_string(),
+            parking_spot: Some("spot-13".to_string()),
+            dock_door: Some("door-4".to_string()),
+            spot_status: Some("available".to_string()),
+            asset_id: None,
+            load_id: None,
+            conflict_reason: None,
+            ..existing.clone()
+        };
+
+        assert!(location_yard_terminal_spot_is_occupied(&existing));
+        assert!(!location_yard_terminal_spot_is_occupied(&open_candidate));
+        assert!(location_yard_terminal_spot_has_conflict(
+            &[existing.clone()],
+            &conflicting
+        ));
+        assert!(!location_yard_terminal_spot_has_conflict(
+            &[existing.clone()],
+            &open_candidate
+        ));
+
+        let rows = location_yard_terminal_spot_rows(&[existing.clone()]);
+        assert!(rows.iter().any(|(key, value)| key == "yard-a-spot-12"
+            && value.contains("Zone: yard-a")
+            && value.contains("Parking spot: spot-12")
+            && value.contains("Dock door: door-3")
+            && value.contains("Trailer position: nose-in")
+            && value.contains("Status: occupied")
+            && value.contains("Asset: asset-trailer-77")
+            && value.contains("Load: load-100")
+            && value.contains("Geofence event: geofence:event:yard-entry")
+            && value.contains("Move history: checked in, spotted at door-3")
+            && value.contains("location_yard_terminal_spot_update")));
+        assert_eq!(
+            location_yard_terminal_spot_rows(&[])[0],
+            (
+                "Yard and terminal spots".to_string(),
+                "No yard or terminal spot assignments".to_string()
+            )
+        );
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location yard terminal spot route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_port_specific_fields_contract_stores_links_gates_and_audits() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-port-specific-fields.md");
+        let checker = include_str!("../../../scripts/locations-port-specific-fields-check.ps1");
+        let source = include_str!("locations.rs");
+        let policies = super::location_port_specific_field_policies();
+
+        assert_eq!(policies.len(), 6);
+
+        for required in [
+            "location_port_fields_store",
+            "location_port_drayage_intermodal_link",
+            "location_port_credentials_permission",
+            "location_port_cutoff_container_chassis_rules",
+            "location_port_demurrage_notes",
+            "location_port_fields_audit",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing Location port field control {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+            assert!(checker.contains(required));
+        }
+
+        for required in [
+            "LocationPortSpecificFieldPolicy",
+            "LocationPortSpecificFields",
+            "location_port_specific_field_policies",
+            "location_port_specific_field_rows",
+            "location_port_credentials_value",
+            "location_port_fields_linked_to_drayage_intermodal",
+            "port_code",
+            "terminal_code",
+            "appointment_system",
+            "cutoff_rules",
+            "container_rules",
+            "chassis_rules",
+            "demurrage_notes",
+            "required_credentials_reference",
+            "drayage_link",
+            "intermodal_link",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "Store port code, terminal code, appointment system, cutoff rules, container rules, chassis rules, demurrage notes, and required credentials reference",
+            "Link port fields to drayage and intermodal loads",
+            "Permission-gate credential references",
+            "Audit port field changes",
+            "location_port_fields_update",
+            "location_port_fields_drayage_link_required",
+            "location_port_fields_intermodal_link_required",
+            "location_port_credentials_permission_required",
+            "location_port_rules_missing",
+            "location_port_fields_audit_failed",
+            "docs/locations-port-specific-fields.md",
+            "scripts/locations-port-specific-fields-check.ps1",
+            "Locations port-specific fields contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && checker.contains(required),
+                "missing Location port fields contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.stored_fields.trim().is_empty());
+            assert!(!policy.workflow_linkage.trim().is_empty());
+            assert!(!policy.permission_behavior.trim().is_empty());
+            assert!(policy.stable_error.starts_with("location_port_"));
+            assert!(policy.audit_operation.starts_with("location_port_"));
+        }
+
+        let fields = LocationPortSpecificFields {
+            port_key: "lax-terminal-a".to_string(),
+            port_code: Some("USLAX".to_string()),
+            terminal_code: Some("LAX-A".to_string()),
+            appointment_system: Some("terminal portal".to_string()),
+            cutoff_rules: vec!["export cutoff 16:00".to_string()],
+            container_rules: vec!["loaded container only".to_string()],
+            chassis_rules: vec!["pool chassis required".to_string()],
+            demurrage_notes: Some("free time ends day 4".to_string()),
+            required_credentials_reference: Some("credential:twic-lax".to_string()),
+            drayage_link: Some("drayage:port-loads".to_string()),
+            intermodal_link: Some("intermodal:rail-handoff".to_string()),
+            audit_state: Some("location_port_fields_update".to_string()),
+        };
+
+        assert_eq!(
+            location_port_credentials_value(
+                fields.required_credentials_reference.as_deref(),
+                false
+            ),
+            "Restricted".to_string()
+        );
+        assert_eq!(
+            location_port_credentials_value(fields.required_credentials_reference.as_deref(), true),
+            "credential:twic-lax".to_string()
+        );
+        assert!(location_port_fields_linked_to_drayage_intermodal(&fields));
+
+        let redacted_rows = location_port_specific_field_rows(Some(&fields), false);
+        assert!(redacted_rows
+            .iter()
+            .any(|(key, value)| key == "Credentials reference" && value == "Restricted"));
+
+        let rows = location_port_specific_field_rows(Some(&fields), true);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Port code" && value == "USLAX"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Terminal code" && value == "LAX-A"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Appointment system" && value == "terminal portal"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Cutoff rules" && value == "export cutoff 16:00"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Container rules" && value == "loaded container only"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Chassis rules" && value == "pool chassis required"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Demurrage notes" && value == "free time ends day 4"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Drayage link" && value == "drayage:port-loads"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Intermodal link" && value == "intermodal:rail-handoff"));
+        assert_eq!(
+            location_port_specific_field_rows(None, true)[0],
+            (
+                "Port fields".to_string(),
+                "No port-specific fields".to_string()
+            )
+        );
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location port fields route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_rail_ramp_specific_fields_contract_stores_links_blocks_and_audits() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/locations-rail-ramp-specific-fields.md");
+        let checker =
+            include_str!("../../../scripts/locations-rail-ramp-specific-fields-check.ps1");
+        let source = include_str!("locations.rs");
+        let policies = super::location_rail_ramp_specific_field_policies();
+
+        assert_eq!(policies.len(), 6);
+
+        for required in [
+            "location_rail_ramp_fields_store",
+            "location_rail_ramp_intermodal_link",
+            "location_rail_ramp_blocker_surface",
+            "location_rail_ramp_cutoff_grounding_rules",
+            "location_rail_ramp_chassis_storage_rules",
+            "location_rail_ramp_fields_audit",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing Location rail ramp control {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+            assert!(checker.contains(required));
+        }
+
+        for required in [
+            "LocationRailRampSpecificFieldPolicy",
+            "LocationRailRampSpecificFields",
+            "location_rail_ramp_specific_field_policies",
+            "location_rail_ramp_specific_field_rows",
+            "location_rail_ramp_fields_linked_to_intermodal",
+            "location_rail_ramp_has_blockers",
+            "ramp_code",
+            "railroad",
+            "cutoff_rules",
+            "grounding_rules",
+            "chassis_requirements",
+            "storage_rules",
+            "appointment_method",
+            "intermodal_link",
+            "ramp_blockers",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "Store ramp code, railroad, cutoff rules, grounding rules, chassis requirements, storage rules, and appointment method",
+            "Link ramp fields to intermodal loads",
+            "Surface ramp-specific blockers",
+            "Audit rail ramp field changes",
+            "location_rail_ramp_fields_update",
+            "location_rail_ramp_intermodal_link_required",
+            "location_rail_ramp_blocker_required",
+            "location_rail_ramp_rules_missing",
+            "location_rail_ramp_chassis_storage_missing",
+            "location_rail_ramp_fields_audit_failed",
+            "docs/locations-rail-ramp-specific-fields.md",
+            "scripts/locations-rail-ramp-specific-fields-check.ps1",
+            "Locations rail ramp-specific fields contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && checker.contains(required),
+                "missing Location rail ramp contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.stored_fields.trim().is_empty());
+            assert!(!policy.workflow_linkage.trim().is_empty());
+            assert!(!policy.blocker_behavior.trim().is_empty());
+            assert!(policy.stable_error.starts_with("location_rail_ramp_"));
+            assert!(policy.audit_operation.starts_with("location_rail_ramp_"));
+        }
+
+        let fields = LocationRailRampSpecificFields {
+            ramp_key: "bnsf-lax-ramp".to_string(),
+            ramp_code: Some("LAXR".to_string()),
+            railroad: Some("BNSF".to_string()),
+            cutoff_rules: vec!["ingate cutoff 18:00".to_string()],
+            grounding_rules: vec!["grounded before pickup".to_string()],
+            chassis_requirements: vec!["private chassis accepted".to_string()],
+            storage_rules: vec!["storage starts day 3".to_string()],
+            appointment_method: Some("rail portal".to_string()),
+            intermodal_link: Some("intermodal:rail-loads".to_string()),
+            ramp_blockers: vec!["missing rail billing".to_string()],
+            audit_state: Some("location_rail_ramp_fields_update".to_string()),
+        };
+
+        assert!(location_rail_ramp_fields_linked_to_intermodal(&fields));
+        assert!(location_rail_ramp_has_blockers(&fields));
+
+        let rows = location_rail_ramp_specific_field_rows(Some(&fields));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Ramp code" && value == "LAXR"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Railroad" && value == "BNSF"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Cutoff rules" && value == "ingate cutoff 18:00"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Grounding rules" && value == "grounded before pickup"));
+        assert!(rows.iter().any(
+            |(key, value)| key == "Chassis requirements" && value == "private chassis accepted"
+        ));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Storage rules" && value == "storage starts day 3"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Appointment method" && value == "rail portal"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Intermodal link" && value == "intermodal:rail-loads"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Ramp blockers" && value == "missing rail billing"));
+        assert_eq!(
+            location_rail_ramp_specific_field_rows(None)[0],
+            (
+                "Rail ramp fields".to_string(),
+                "No rail ramp-specific fields".to_string()
+            )
+        );
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location rail ramp route {route}"
             );
         }
     }

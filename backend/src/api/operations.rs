@@ -19,6 +19,12 @@ use crate::{
 };
 
 pub(crate) const OPERATIONS_COMMAND_CENTER_ROUTE: &str = "/command-center";
+pub(crate) const OPERATIONS_COMMAND_CENTER_ASSIGN_OWNER_ROUTE: &str =
+    "/command-center/:item_id/assign-owner";
+pub(crate) const OPERATIONS_COMMAND_CENTER_MARK_REVIEWED_ROUTE: &str =
+    "/command-center/:item_id/mark-reviewed";
+pub(crate) const OPERATIONS_COMMAND_CENTER_ESCALATE_ROUTE: &str =
+    "/command-center/:item_id/escalate";
 pub(crate) const OPERATIONS_EXCEPTIONS_ROUTE: &str = "/exceptions";
 pub(crate) const OPERATIONS_PREFERENCES_ROUTE: &str = "/preferences";
 pub(crate) const OPERATIONS_SLA_RULES_ROUTE: &str = "/sla-rules";
@@ -37,6 +43,12 @@ pub(crate) const OPERATIONS_SAVED_VIEWS_ROUTE: &str = "/saved-views";
 pub(crate) const OPERATIONS_OBSERVABILITY_ROUTE: &str = "/observability";
 const OPERATIONS_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const OPERATIONS_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
+const OPERATIONS_CSRF_HEADER: &str = "x-sabertms-csrf";
+const OPERATIONS_COMMAND_CENTER_ASSIGN_OWNER_CSRF: &str =
+    "operations.command_center.assign_owner.v1";
+const OPERATIONS_COMMAND_CENTER_MARK_REVIEWED_CSRF: &str =
+    "operations.command_center.mark_reviewed.v1";
+const OPERATIONS_COMMAND_CENTER_ESCALATE_CSRF: &str = "operations.command_center.escalate.v1";
 const OPERATIONS_IDEMPOTENCY_TTL_HOURS: i32 = 24;
 const DEFAULT_LIMIT: i64 = 50;
 const MAX_LIMIT: i64 = 100;
@@ -86,6 +98,18 @@ pub fn operations_routes() -> Router<AppState> {
         .route(
             OPERATIONS_COMMAND_CENTER_ROUTE,
             get(operations_command_center),
+        )
+        .route(
+            OPERATIONS_COMMAND_CENTER_ASSIGN_OWNER_ROUTE,
+            post(post_operations_command_center_assign_owner),
+        )
+        .route(
+            OPERATIONS_COMMAND_CENTER_MARK_REVIEWED_ROUTE,
+            post(post_operations_command_center_mark_reviewed),
+        )
+        .route(
+            OPERATIONS_COMMAND_CENTER_ESCALATE_ROUTE,
+            post(post_operations_command_center_escalate),
         )
         .route(OPERATIONS_EXCEPTIONS_ROUTE, get(get_operations_exceptions))
         .route(
@@ -375,6 +399,116 @@ struct OperationsCommandCenterItem {
     sla_timer_business_calendar: String,
     sla_timer_customer_rule: String,
     sla_timer_reason_code: String,
+    review_state: String,
+    reviewed_by: Option<String>,
+    reviewed_at: Option<DateTime<Utc>>,
+    review_reason: Option<String>,
+    review_source_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+struct OperationsCommandCenterOwnerAssignment {
+    item_id: String,
+    assigned_owner: String,
+    previous_owner: String,
+    reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+struct OperationsCommandCenterReview {
+    item_id: String,
+    reviewed_by: String,
+    reason: String,
+    source_hash: String,
+    reviewed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+struct OperationsCommandCenterEscalation {
+    item_id: String,
+    manager_queue: String,
+    reason_code: String,
+    reason: String,
+    severity: String,
+    next_action: String,
+    due_time: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct OperationsCommandCenterAssignOwnerRequest {
+    owner: String,
+    reason: String,
+    expected_owner: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsCommandCenterAssignOwnerResponse {
+    route: &'static str,
+    item_id: String,
+    record_id: String,
+    module: String,
+    previous_owner: String,
+    assigned_owner: String,
+    assignment_state: String,
+    assignment_source: String,
+    blocked_state: String,
+    audit_operation: &'static str,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct OperationsCommandCenterMarkReviewedRequest {
+    reason: String,
+    expected_source_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsCommandCenterMarkReviewedResponse {
+    route: &'static str,
+    item_id: String,
+    record_id: String,
+    module: String,
+    source_route: String,
+    review_state: String,
+    reviewed_by: String,
+    reviewed_at: DateTime<Utc>,
+    reason: String,
+    source_hash: String,
+    audit_operation: &'static str,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct OperationsCommandCenterEscalateRequest {
+    manager_queue: String,
+    reason_code: String,
+    reason: String,
+    severity: String,
+    next_action: String,
+    due_time: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsCommandCenterEscalationResponse {
+    route: &'static str,
+    item_id: String,
+    record_id: String,
+    module: String,
+    escalation_state: String,
+    escalation_owner: Option<String>,
+    reason_code: String,
+    reason: String,
+    severity: String,
+    next_action: String,
+    due_time: DateTime<Utc>,
+    audit_operation: &'static str,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -1400,6 +1534,277 @@ async fn operations_command_center(
             Json(response).into_response()
         }
         Err(_) => operations_error(StatusCode::INTERNAL_SERVER_ERROR, "operations_query_failed"),
+    }
+}
+
+async fn post_operations_command_center_assign_owner(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(item_id): Path<String>,
+    Json(payload): Json<OperationsCommandCenterAssignOwnerRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !can_assign_operations_command_center_owner(&user) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_command_center_owner_assignment_not_permitted",
+        );
+    }
+    if !operations_command_center_assign_owner_csrf(&headers) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_command_center_owner_assignment_csrf_required",
+        );
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(code) = validate_operations_command_center_assign_owner_request(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let route = "POST /api/operations/command-center/:item_id/assign-owner";
+    let idempotency_payload = serde_json::json!({
+        "item_id": item_id.trim(),
+        "request": &payload
+    });
+    let idempotency = match operations_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        route,
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match assign_operations_command_center_owner_in_db(
+        db,
+        company_name,
+        &user,
+        &headers,
+        item_id,
+        payload,
+    )
+    .await
+    {
+        Ok(Some(response)) => {
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Ok(None) => operations_error(
+            StatusCode::NOT_FOUND,
+            "operations_command_center_item_not_found",
+        ),
+        Err(OperationsCommandCenterAssignOwnerError::Stale) => operations_error(
+            StatusCode::CONFLICT,
+            "operations_command_center_owner_assignment_stale",
+        ),
+        Err(OperationsCommandCenterAssignOwnerError::Db(_)) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_command_center_owner_assignment_failed",
+        ),
+    }
+}
+
+async fn post_operations_command_center_mark_reviewed(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(item_id): Path<String>,
+    Json(payload): Json<OperationsCommandCenterMarkReviewedRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !can_mark_operations_command_center_reviewed(&user) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_command_center_review_not_permitted",
+        );
+    }
+    if !operations_command_center_mark_reviewed_csrf(&headers) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_command_center_review_csrf_required",
+        );
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(code) = validate_operations_command_center_mark_reviewed_request(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let route = "POST /api/operations/command-center/:item_id/mark-reviewed";
+    let idempotency_payload = serde_json::json!({
+        "item_id": item_id.trim(),
+        "request": &payload
+    });
+    let idempotency = match operations_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        route,
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match mark_operations_command_center_reviewed_in_db(
+        db,
+        company_name,
+        &user,
+        &headers,
+        item_id,
+        payload,
+    )
+    .await
+    {
+        Ok(Some(response)) => {
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Ok(None) => operations_error(
+            StatusCode::NOT_FOUND,
+            "operations_command_center_item_not_found",
+        ),
+        Err(OperationsCommandCenterMarkReviewedError::Blocked) => operations_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "operations_command_center_review_blocked",
+        ),
+        Err(OperationsCommandCenterMarkReviewedError::Stale) => operations_error(
+            StatusCode::CONFLICT,
+            "operations_command_center_review_stale",
+        ),
+        Err(OperationsCommandCenterMarkReviewedError::Db(_)) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_command_center_review_failed",
+        ),
+    }
+}
+
+async fn post_operations_command_center_escalate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(item_id): Path<String>,
+    Json(payload): Json<OperationsCommandCenterEscalateRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !can_escalate_operations_command_center_item(&user) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_command_center_escalation_not_permitted",
+        );
+    }
+    if !operations_command_center_escalate_csrf(&headers) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_command_center_escalation_csrf_required",
+        );
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(code) = validate_operations_command_center_escalation_request(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let route = "POST /api/operations/command-center/:item_id/escalate";
+    let idempotency_payload = serde_json::json!({
+        "item_id": item_id.trim(),
+        "request": &payload
+    });
+    let idempotency = match operations_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        route,
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match escalate_operations_command_center_item_in_db(
+        db,
+        company_name,
+        &user,
+        &headers,
+        item_id,
+        payload,
+    )
+    .await
+    {
+        Ok(Some(response)) => {
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Ok(None) => operations_error(
+            StatusCode::NOT_FOUND,
+            "operations_command_center_item_not_found",
+        ),
+        Err(OperationsCommandCenterEscalationError::Duplicate) => operations_error(
+            StatusCode::CONFLICT,
+            "operations_command_center_escalation_duplicate",
+        ),
+        Err(OperationsCommandCenterEscalationError::Db(_)) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_command_center_escalation_failed",
+        ),
     }
 }
 
@@ -2873,12 +3278,20 @@ async fn operations_command_center_from_db(
     rows.extend(loadboard_work_items(db, company_name, fetch_limit).await?);
     rows.extend(ltl_work_items(db, company_name, fetch_limit).await?);
     let sla_rules = operations_sla_rules_from_db(db, company_name).await?;
+    let owner_assignments =
+        operations_command_center_owner_assignments_from_db(db, company_name).await?;
+    let reviews = operations_command_center_reviews_from_db(db, company_name).await?;
+    let escalations = operations_command_center_escalations_from_db(db, company_name).await?;
 
     let mut queue: Vec<_> = rows
         .into_iter()
         .map(|row| {
             let mut item = OperationsCommandCenterItem::from(row);
             apply_operations_ownership_with_sla_rules(&mut item, &sla_rules);
+            apply_operations_command_center_owner_assignment(&mut item, &owner_assignments);
+            apply_operations_command_center_escalation(&mut item, &escalations);
+            item.review_source_hash = operations_command_center_review_source_hash(&item);
+            apply_operations_command_center_review(&mut item, &reviews);
             item
         })
         .map(|item| permission_filter_operations_command_center_item(item, &visibility))
@@ -2905,6 +3318,605 @@ async fn operations_command_center_from_db(
         feature_degradation,
         next_cursor,
     })
+}
+
+#[derive(Debug)]
+enum OperationsCommandCenterAssignOwnerError {
+    Stale,
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for OperationsCommandCenterAssignOwnerError {
+    fn from(value: sqlx::Error) -> Self {
+        Self::Db(value)
+    }
+}
+
+#[derive(Debug)]
+enum OperationsCommandCenterMarkReviewedError {
+    Blocked,
+    Stale,
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for OperationsCommandCenterMarkReviewedError {
+    fn from(value: sqlx::Error) -> Self {
+        Self::Db(value)
+    }
+}
+
+#[derive(Debug)]
+enum OperationsCommandCenterEscalationError {
+    Duplicate,
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for OperationsCommandCenterEscalationError {
+    fn from(value: sqlx::Error) -> Self {
+        Self::Db(value)
+    }
+}
+
+async fn operations_command_center_owner_assignments_from_db(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<std::collections::HashMap<String, OperationsCommandCenterOwnerAssignment>, sqlx::Error>
+{
+    let assignments = sqlx::query_as::<_, OperationsCommandCenterOwnerAssignment>(
+        r#"
+        select item_id, assigned_owner, previous_owner, reason
+        from operations_command_center_owner_assignments
+        where company_name = $1
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+
+    Ok(assignments
+        .into_iter()
+        .map(|assignment| (assignment.item_id.clone(), assignment))
+        .collect())
+}
+
+fn apply_operations_command_center_owner_assignment(
+    item: &mut OperationsCommandCenterItem,
+    assignments: &std::collections::HashMap<String, OperationsCommandCenterOwnerAssignment>,
+) {
+    if let Some(assignment) = assignments
+        .get(item.id.as_str())
+        .or_else(|| assignments.get(item.record_id.as_str()))
+    {
+        item.assigned_owner = assignment.assigned_owner.clone();
+        item.assignment_state = "assigned".to_string();
+        item.assignment_source = "command_center_override".to_string();
+        item.blocked_state = "clear".to_string();
+        item.search_text = format!(
+            "{} {} {} {}",
+            item.search_text,
+            assignment.assigned_owner,
+            assignment.previous_owner,
+            assignment.reason
+        );
+    }
+}
+
+async fn operations_command_center_reviews_from_db(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<std::collections::HashMap<String, OperationsCommandCenterReview>, sqlx::Error> {
+    let reviews = sqlx::query_as::<_, OperationsCommandCenterReview>(
+        r#"
+        select item_id, reviewed_by, reason, source_hash, reviewed_at
+        from operations_command_center_reviews
+        where company_name = $1
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+
+    Ok(reviews
+        .into_iter()
+        .map(|review| (review.item_id.clone(), review))
+        .collect())
+}
+
+fn apply_operations_command_center_review(
+    item: &mut OperationsCommandCenterItem,
+    reviews: &std::collections::HashMap<String, OperationsCommandCenterReview>,
+) {
+    if let Some(review) = reviews
+        .get(item.id.as_str())
+        .or_else(|| reviews.get(item.record_id.as_str()))
+    {
+        if review.source_hash == item.review_source_hash {
+            item.review_state = "reviewed".to_string();
+            item.reviewed_by = Some(review.reviewed_by.clone());
+            item.reviewed_at = Some(review.reviewed_at);
+            item.review_reason = Some(review.reason.clone());
+            item.search_text = format!(
+                "{} reviewed {} {}",
+                item.search_text, review.reviewed_by, review.reason
+            );
+        } else {
+            item.review_state = "review_stale".to_string();
+            item.reviewed_by = Some(review.reviewed_by.clone());
+            item.reviewed_at = Some(review.reviewed_at);
+            item.review_reason = Some("Source changed after review".to_string());
+        }
+    }
+}
+
+async fn operations_command_center_escalations_from_db(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<std::collections::HashMap<String, OperationsCommandCenterEscalation>, sqlx::Error> {
+    let escalations = sqlx::query_as::<_, OperationsCommandCenterEscalation>(
+        r#"
+        select item_id, manager_queue, reason_code, reason, severity, next_action, due_time
+        from operations_command_center_escalations
+        where company_name = $1 and active
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+
+    Ok(escalations
+        .into_iter()
+        .map(|escalation| (escalation.item_id.clone(), escalation))
+        .collect())
+}
+
+fn apply_operations_command_center_escalation(
+    item: &mut OperationsCommandCenterItem,
+    escalations: &std::collections::HashMap<String, OperationsCommandCenterEscalation>,
+) {
+    if let Some(escalation) = escalations
+        .get(item.id.as_str())
+        .or_else(|| escalations.get(item.record_id.as_str()))
+    {
+        item.escalation_state = "escalated".to_string();
+        item.escalation_owner = Some(escalation.manager_queue.clone());
+        item.escalation_reason_code = Some(escalation.reason_code.clone());
+        item.escalation_reason = Some(escalation.reason.clone());
+        item.escalation_due_time = Some(escalation.due_time);
+        item.severity = escalation.severity.clone();
+        item.next_action = escalation.next_action.clone();
+        item.search_text = format!(
+            "{} escalated {} {} {}",
+            item.search_text, escalation.manager_queue, escalation.reason_code, escalation.reason
+        );
+    }
+}
+
+async fn assign_operations_command_center_owner_in_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    item_id: String,
+    payload: OperationsCommandCenterAssignOwnerRequest,
+) -> Result<
+    Option<OperationsCommandCenterAssignOwnerResponse>,
+    OperationsCommandCenterAssignOwnerError,
+> {
+    let item_id = item_id.trim().to_string();
+    let new_owner = normalize_operations_command_center_owner(&payload.owner)
+        .map_err(|_| sqlx::Error::RowNotFound)?;
+    let reason = normalize_operations_command_center_assignment_reason(&payload.reason)
+        .map_err(|_| sqlx::Error::RowNotFound)?;
+    let mut items = operations_command_center_assignment_items(db, company_name).await?;
+    let Some(item) = items
+        .iter_mut()
+        .find(|item| item.id == item_id || item.record_id == item_id)
+    else {
+        return Ok(None);
+    };
+
+    let previous_owner = empty_to_unassigned(&item.assigned_owner);
+    if operations_command_center_owner_assignment_is_stale(
+        payload.expected_owner.as_deref(),
+        &previous_owner,
+    ) {
+        return Err(OperationsCommandCenterAssignOwnerError::Stale);
+    }
+
+    sqlx::query(
+        r#"
+        insert into operations_command_center_owner_assignments (
+            company_name, item_id, module, record_id, source_route, assigned_owner,
+            previous_owner, reason, actor_id, actor_email, correlation_id, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), now())
+        on conflict (company_name, item_id) do update
+        set module = excluded.module,
+            record_id = excluded.record_id,
+            source_route = excluded.source_route,
+            assigned_owner = excluded.assigned_owner,
+            previous_owner = excluded.previous_owner,
+            reason = excluded.reason,
+            actor_id = excluded.actor_id,
+            actor_email = excluded.actor_email,
+            correlation_id = excluded.correlation_id,
+            updated_at = now()
+        "#,
+    )
+    .bind(company_name)
+    .bind(&item.id)
+    .bind(&item.module)
+    .bind(&item.record_id)
+    .bind(&item.source_route)
+    .bind(&new_owner)
+    .bind(&previous_owner)
+    .bind(&reason)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(correlation_id(headers))
+    .execute(db)
+    .await?;
+
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "command_center_owner_assigned",
+        "POST /api/operations/command-center/:item_id/assign-owner",
+        "command_center",
+        &item.id,
+        Some(serde_json::json!({
+            "assigned_owner": previous_owner,
+            "module": item.module,
+            "record_id": item.record_id
+        })),
+        Some(serde_json::json!({
+            "assigned_owner": new_owner,
+            "module": item.module,
+            "record_id": item.record_id,
+            "reason": reason
+        })),
+        Some(reason.as_str()),
+    )
+    .await?;
+
+    Ok(Some(operations_command_center_assign_owner_response(
+        item,
+        previous_owner,
+        new_owner,
+    )))
+}
+
+async fn operations_command_center_assignment_items(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<Vec<OperationsCommandCenterItem>, sqlx::Error> {
+    let fetch_limit = 500;
+    let mut rows = Vec::new();
+    rows.extend(load_work_items(db, company_name, fetch_limit).await?);
+    rows.extend(task_work_items(db, company_name, fetch_limit).await?);
+    rows.extend(tender_work_items(db, company_name, fetch_limit).await?);
+    rows.extend(tracking_work_items(db, company_name, fetch_limit).await?);
+    rows.extend(document_work_items(db, company_name, fetch_limit).await?);
+    rows.extend(loadboard_work_items(db, company_name, fetch_limit).await?);
+    rows.extend(ltl_work_items(db, company_name, fetch_limit).await?);
+    let sla_rules = operations_sla_rules_from_db(db, company_name).await?;
+    let assignments = operations_command_center_owner_assignments_from_db(db, company_name).await?;
+    let escalations = operations_command_center_escalations_from_db(db, company_name).await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let mut item = OperationsCommandCenterItem::from(row);
+            apply_operations_ownership_with_sla_rules(&mut item, &sla_rules);
+            apply_operations_command_center_owner_assignment(&mut item, &assignments);
+            apply_operations_command_center_escalation(&mut item, &escalations);
+            item
+        })
+        .collect())
+}
+
+async fn mark_operations_command_center_reviewed_in_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    item_id: String,
+    payload: OperationsCommandCenterMarkReviewedRequest,
+) -> Result<
+    Option<OperationsCommandCenterMarkReviewedResponse>,
+    OperationsCommandCenterMarkReviewedError,
+> {
+    let item_id = item_id.trim().to_string();
+    let reason = normalize_operations_command_center_review_reason(&payload.reason)
+        .map_err(|_| sqlx::Error::RowNotFound)?;
+    let mut items = operations_command_center_assignment_items(db, company_name).await?;
+    let Some(item) = items
+        .iter_mut()
+        .find(|item| item.id == item_id || item.record_id == item_id)
+    else {
+        return Ok(None);
+    };
+
+    if operations_command_center_review_is_blocked(item) {
+        return Err(OperationsCommandCenterMarkReviewedError::Blocked);
+    }
+
+    let current_source_hash = operations_command_center_review_source_hash(item);
+    if operations_command_center_review_is_stale(
+        &payload.expected_source_hash,
+        &current_source_hash,
+    ) {
+        return Err(OperationsCommandCenterMarkReviewedError::Stale);
+    }
+
+    let reviewed_at = Utc::now();
+    sqlx::query(
+        r#"
+        insert into operations_command_center_reviews (
+            company_name, item_id, module, record_id, source_route, review_state,
+            reviewed_by, reviewed_by_id, reason, source_hash, correlation_id, reviewed_at,
+            created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, 'reviewed', $6, $7, $8, $9, $10, $11, now(), now())
+        on conflict (company_name, item_id) do update
+        set module = excluded.module,
+            record_id = excluded.record_id,
+            source_route = excluded.source_route,
+            review_state = excluded.review_state,
+            reviewed_by = excluded.reviewed_by,
+            reviewed_by_id = excluded.reviewed_by_id,
+            reason = excluded.reason,
+            source_hash = excluded.source_hash,
+            correlation_id = excluded.correlation_id,
+            reviewed_at = excluded.reviewed_at,
+            updated_at = now()
+        "#,
+    )
+    .bind(company_name)
+    .bind(&item.id)
+    .bind(&item.module)
+    .bind(&item.record_id)
+    .bind(&item.source_route)
+    .bind(&user.email)
+    .bind(user.id)
+    .bind(&reason)
+    .bind(&current_source_hash)
+    .bind(correlation_id(headers))
+    .bind(reviewed_at)
+    .execute(db)
+    .await?;
+
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "command_center_marked_reviewed",
+        "POST /api/operations/command-center/:item_id/mark-reviewed",
+        "command_center",
+        &item.id,
+        Some(serde_json::json!({
+            "review_state": item.review_state.clone(),
+            "module": item.module.clone(),
+            "record_id": item.record_id.clone(),
+            "source_hash": &current_source_hash
+        })),
+        Some(serde_json::json!({
+            "review_state": "reviewed",
+            "module": item.module.clone(),
+            "record_id": item.record_id.clone(),
+            "source_route": item.source_route.clone(),
+            "reason": reason.clone(),
+            "source_hash": &current_source_hash
+        })),
+        Some(reason.as_str()),
+    )
+    .await?;
+
+    Ok(Some(operations_command_center_mark_reviewed_response(
+        item,
+        user.email.clone(),
+        reviewed_at,
+        reason,
+        current_source_hash,
+    )))
+}
+
+fn operations_command_center_mark_reviewed_response(
+    item: &OperationsCommandCenterItem,
+    reviewed_by: String,
+    reviewed_at: DateTime<Utc>,
+    reason: String,
+    source_hash: String,
+) -> OperationsCommandCenterMarkReviewedResponse {
+    OperationsCommandCenterMarkReviewedResponse {
+        route: "POST /api/operations/command-center/:item_id/mark-reviewed",
+        item_id: item.id.clone(),
+        record_id: item.record_id.clone(),
+        module: item.module.clone(),
+        source_route: item.source_route.clone(),
+        review_state: "reviewed".to_string(),
+        reviewed_by,
+        reviewed_at,
+        reason,
+        source_hash,
+        audit_operation: "command_center_marked_reviewed",
+        selection_preserved: true,
+        filters_preserved: true,
+        pagination_preserved: true,
+    }
+}
+
+fn operations_command_center_assign_owner_response(
+    item: &OperationsCommandCenterItem,
+    previous_owner: String,
+    assigned_owner: String,
+) -> OperationsCommandCenterAssignOwnerResponse {
+    OperationsCommandCenterAssignOwnerResponse {
+        route: "POST /api/operations/command-center/:item_id/assign-owner",
+        item_id: item.id.clone(),
+        record_id: item.record_id.clone(),
+        module: item.module.clone(),
+        previous_owner,
+        assigned_owner,
+        assignment_state: "assigned".to_string(),
+        assignment_source: "command_center_override".to_string(),
+        blocked_state: "clear".to_string(),
+        audit_operation: "command_center_owner_assigned",
+        selection_preserved: true,
+        filters_preserved: true,
+        pagination_preserved: true,
+    }
+}
+
+async fn escalate_operations_command_center_item_in_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    item_id: String,
+    payload: OperationsCommandCenterEscalateRequest,
+) -> Result<
+    Option<OperationsCommandCenterEscalationResponse>,
+    OperationsCommandCenterEscalationError,
+> {
+    let item_id = item_id.trim().to_string();
+    let manager_queue = normalize_operations_command_center_manager_queue(&payload.manager_queue)
+        .map_err(|_| sqlx::Error::RowNotFound)?;
+    let reason_code = normalize_operations_command_center_escalation_reason_code(
+        &payload.reason_code,
+    )
+    .map_err(|_| sqlx::Error::RowNotFound)?;
+    let reason = normalize_operations_command_center_escalation_reason(&payload.reason)
+        .map_err(|_| sqlx::Error::RowNotFound)?;
+    let severity = normalize_operations_command_center_escalation_severity(&payload.severity)
+        .map_err(|_| sqlx::Error::RowNotFound)?;
+    let next_action = normalize_operations_command_center_escalation_next_action(
+        &payload.next_action,
+    )
+    .map_err(|_| sqlx::Error::RowNotFound)?;
+    let mut items = operations_command_center_assignment_items(db, company_name).await?;
+    let Some(item) = items
+        .iter_mut()
+        .find(|item| item.id == item_id || item.record_id == item_id)
+    else {
+        return Ok(None);
+    };
+
+    let active_duplicate = sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)
+        from operations_command_center_escalations
+        where company_name = $1
+          and item_id = $2
+          and reason_code = $3
+          and active
+        "#,
+    )
+    .bind(company_name)
+    .bind(&item.id)
+    .bind(&reason_code)
+    .fetch_one(db)
+    .await?;
+    if active_duplicate > 0 {
+        return Err(OperationsCommandCenterEscalationError::Duplicate);
+    }
+
+    sqlx::query(
+        r#"
+        insert into operations_command_center_escalations (
+            company_name, item_id, module, record_id, source_route, manager_queue,
+            reason_code, reason, severity, next_action, due_time, active, actor_id,
+            actor_email, correlation_id, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true, $12, $13, $14, now(), now())
+        "#,
+    )
+    .bind(company_name)
+    .bind(&item.id)
+    .bind(&item.module)
+    .bind(&item.record_id)
+    .bind(&item.source_route)
+    .bind(&manager_queue)
+    .bind(&reason_code)
+    .bind(&reason)
+    .bind(&severity)
+    .bind(&next_action)
+    .bind(payload.due_time)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(correlation_id(headers))
+    .execute(db)
+    .await?;
+
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "command_center_escalated",
+        "POST /api/operations/command-center/:item_id/escalate",
+        "command_center",
+        &item.id,
+        Some(serde_json::json!({
+            "escalation_state": item.escalation_state.clone(),
+            "module": item.module.clone(),
+            "record_id": item.record_id.clone()
+        })),
+        Some(serde_json::json!({
+            "escalation_state": "escalated",
+            "manager_queue": manager_queue.clone(),
+            "reason_code": reason_code.clone(),
+            "reason": reason.clone(),
+            "severity": severity.clone(),
+            "next_action": next_action.clone(),
+            "due_time": payload.due_time,
+            "module": item.module.clone(),
+            "record_id": item.record_id.clone()
+        })),
+        Some(reason.as_str()),
+    )
+    .await?;
+
+    Ok(Some(operations_command_center_escalation_response(
+        item,
+        manager_queue,
+        reason_code,
+        reason,
+        severity,
+        next_action,
+        payload.due_time,
+    )))
+}
+
+fn operations_command_center_escalation_response(
+    item: &OperationsCommandCenterItem,
+    manager_queue: String,
+    reason_code: String,
+    reason: String,
+    severity: String,
+    next_action: String,
+    due_time: DateTime<Utc>,
+) -> OperationsCommandCenterEscalationResponse {
+    OperationsCommandCenterEscalationResponse {
+        route: "POST /api/operations/command-center/:item_id/escalate",
+        item_id: item.id.clone(),
+        record_id: item.record_id.clone(),
+        module: item.module.clone(),
+        escalation_state: "escalated".to_string(),
+        escalation_owner: Some(manager_queue),
+        reason_code,
+        reason,
+        severity,
+        next_action,
+        due_time,
+        audit_operation: "command_center_escalated",
+        selection_preserved: true,
+        filters_preserved: true,
+        pagination_preserved: true,
+    }
 }
 
 async fn operations_exceptions_from_db(
@@ -8340,6 +9352,30 @@ fn operations_idempotency_replay_response(
     Some(response)
 }
 
+fn operations_command_center_assign_owner_csrf(headers: &HeaderMap) -> bool {
+    headers
+        .get(OPERATIONS_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|value| value == OPERATIONS_COMMAND_CENTER_ASSIGN_OWNER_CSRF)
+}
+
+fn operations_command_center_mark_reviewed_csrf(headers: &HeaderMap) -> bool {
+    headers
+        .get(OPERATIONS_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|value| value == OPERATIONS_COMMAND_CENTER_MARK_REVIEWED_CSRF)
+}
+
+fn operations_command_center_escalate_csrf(headers: &HeaderMap) -> bool {
+    headers
+        .get(OPERATIONS_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|value| value == OPERATIONS_COMMAND_CENTER_ESCALATE_CSRF)
+}
+
 async fn operations_store_idempotency_json<T: Serialize>(
     db: &PgPool,
     reservation: &OperationsIdempotencyReservation,
@@ -8388,6 +9424,27 @@ async fn operations_mutation_context(
 
 fn can_mutate_operations_exception(user: &AuthUser) -> bool {
     has_permission(user, "operations.exceptions.write")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_assign_operations_command_center_owner(user: &AuthUser) -> bool {
+    has_permission(user, "operations.command_center.assign_owner")
+        || has_permission(user, "operations.exceptions.write")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_mark_operations_command_center_reviewed(user: &AuthUser) -> bool {
+    has_permission(user, "operations.command_center.mark_reviewed")
+        || has_permission(user, "operations.exceptions.write")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_escalate_operations_command_center_item(user: &AuthUser) -> bool {
+    has_permission(user, "operations.command_center.escalate")
+        || has_permission(user, "operations.exceptions.write")
         || has_permission(user, "operations.admin")
         || has_permission(user, "search.admin")
 }
@@ -8559,6 +9616,227 @@ fn validate_operations_bulk_review_request(
         return Err("operations_bulk_review_not_confirmed");
     }
     Ok(())
+}
+
+fn validate_operations_command_center_assign_owner_request(
+    payload: &OperationsCommandCenterAssignOwnerRequest,
+) -> Result<(), &'static str> {
+    normalize_operations_command_center_owner(&payload.owner)?;
+    normalize_operations_command_center_assignment_reason(&payload.reason)?;
+    Ok(())
+}
+
+fn validate_operations_command_center_mark_reviewed_request(
+    payload: &OperationsCommandCenterMarkReviewedRequest,
+) -> Result<(), &'static str> {
+    normalize_operations_command_center_review_reason(&payload.reason)?;
+    if payload.expected_source_hash.trim().is_empty() {
+        return Err("operations_command_center_review_source_hash_required");
+    }
+    if payload.expected_source_hash.trim().len() != 64
+        || !payload
+            .expected_source_hash
+            .trim()
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit())
+    {
+        return Err("operations_command_center_review_source_hash_invalid");
+    }
+    Ok(())
+}
+
+fn validate_operations_command_center_escalation_request(
+    payload: &OperationsCommandCenterEscalateRequest,
+) -> Result<(), &'static str> {
+    normalize_operations_command_center_manager_queue(&payload.manager_queue)?;
+    normalize_operations_command_center_escalation_reason_code(&payload.reason_code)?;
+    normalize_operations_command_center_escalation_reason(&payload.reason)?;
+    normalize_operations_command_center_escalation_severity(&payload.severity)?;
+    normalize_operations_command_center_escalation_next_action(&payload.next_action)?;
+    Ok(())
+}
+
+fn normalize_operations_command_center_owner(value: &str) -> Result<String, &'static str> {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return Err("operations_command_center_owner_required");
+    }
+    if normalized.len() > 160 {
+        return Err("operations_command_center_owner_too_long");
+    }
+    Ok(normalized.to_string())
+}
+
+fn normalize_operations_command_center_assignment_reason(
+    value: &str,
+) -> Result<String, &'static str> {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return Err("operations_command_center_owner_assignment_reason_required");
+    }
+    if normalized.len() > 500 {
+        return Err("operations_command_center_owner_assignment_reason_too_long");
+    }
+    Ok(normalized.to_string())
+}
+
+fn normalize_operations_command_center_review_reason(value: &str) -> Result<String, &'static str> {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return Err("operations_command_center_review_reason_required");
+    }
+    if normalized.len() > 500 {
+        return Err("operations_command_center_review_reason_too_long");
+    }
+    Ok(normalized.to_string())
+}
+
+fn normalize_operations_command_center_manager_queue(
+    value: &str,
+) -> Result<String, &'static str> {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return Err("operations_command_center_escalation_manager_queue_required");
+    }
+    if normalized.len() > 160 {
+        return Err("operations_command_center_escalation_manager_queue_too_long");
+    }
+    Ok(normalized.to_string())
+}
+
+fn normalize_operations_command_center_escalation_reason_code(
+    value: &str,
+) -> Result<String, &'static str> {
+    let normalized = value.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return Err("operations_command_center_escalation_reason_code_required");
+    }
+    if normalized.len() > 80
+        || !normalized
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
+    {
+        return Err("operations_command_center_escalation_reason_code_invalid");
+    }
+    Ok(normalized)
+}
+
+fn normalize_operations_command_center_escalation_reason(
+    value: &str,
+) -> Result<String, &'static str> {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return Err("operations_command_center_escalation_reason_required");
+    }
+    if normalized.len() > 500 {
+        return Err("operations_command_center_escalation_reason_too_long");
+    }
+    Ok(normalized.to_string())
+}
+
+fn normalize_operations_command_center_escalation_next_action(
+    value: &str,
+) -> Result<String, &'static str> {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return Err("operations_command_center_escalation_next_action_required");
+    }
+    if normalized.len() > 500 {
+        return Err("operations_command_center_escalation_next_action_too_long");
+    }
+    Ok(normalized.to_string())
+}
+
+fn normalize_operations_command_center_escalation_severity(
+    value: &str,
+) -> Result<String, &'static str> {
+    let normalized = value.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return Err("operations_command_center_escalation_severity_required");
+    }
+    if !matches!(
+        normalized.as_str(),
+        "critical" | "high" | "medium" | "normal" | "low"
+    ) {
+        return Err("operations_command_center_escalation_severity_invalid");
+    }
+    Ok(normalized)
+}
+
+fn operations_command_center_escalation_duplicate_key(
+    item: &OperationsCommandCenterItem,
+    reason_code: &str,
+) -> String {
+    format!(
+        "{}|{}|{}",
+        item.id.trim(),
+        item.module.trim().to_ascii_lowercase(),
+        reason_code.trim().to_ascii_lowercase()
+    )
+}
+
+fn operations_command_center_owner_assignment_is_stale(
+    expected_owner: Option<&str>,
+    current_owner: &str,
+) -> bool {
+    expected_owner
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_some_and(|expected| !expected.eq_ignore_ascii_case(current_owner.trim()))
+}
+
+fn operations_command_center_review_is_stale(
+    expected_source_hash: &str,
+    current_hash: &str,
+) -> bool {
+    !expected_source_hash
+        .trim()
+        .eq_ignore_ascii_case(current_hash.trim())
+}
+
+fn operations_command_center_review_is_blocked(item: &OperationsCommandCenterItem) -> bool {
+    matches!(
+        item.module.trim().to_ascii_lowercase().as_str(),
+        "audit" | "compliance" | "security"
+    )
+}
+
+fn operations_command_center_review_source_hash(item: &OperationsCommandCenterItem) -> String {
+    let mut hasher = Sha256::new();
+    for value in [
+        item.id.as_str(),
+        item.module.as_str(),
+        item.source_route.as_str(),
+        item.record_id.as_str(),
+        item.title.as_str(),
+        item.status.as_str(),
+        item.urgency.as_str(),
+        item.sla_risk.as_str(),
+        item.customer_priority.as_str(),
+        item.revenue_impact.as_str(),
+        item.assigned_owner.as_str(),
+        item.blocking_state.as_str(),
+        item.severity.as_str(),
+        item.next_action.as_str(),
+        item.responsible_role.as_str(),
+        item.assignment_state.as_str(),
+        item.assignment_source.as_str(),
+        item.blocked_state.as_str(),
+        item.escalation_state.as_str(),
+        item.sla_timer_kind.as_str(),
+        item.sla_timer_state.as_str(),
+    ] {
+        hasher.update(value.trim().as_bytes());
+        hasher.update(b"\n");
+    }
+    if let Some(due_time) = item.due_time {
+        hasher.update(due_time.to_rfc3339().as_bytes());
+    }
+    hasher.update(b"\n");
+    if let Some(sla_due_time) = item.sla_timer_due_time {
+        hasher.update(sla_due_time.to_rfc3339().as_bytes());
+    }
+    hex::encode(hasher.finalize())
 }
 
 fn validate_operations_export_request(
@@ -10503,6 +11781,11 @@ impl From<OperationsQueueRow> for OperationsCommandCenterItem {
             sla_timer_business_calendar: String::new(),
             sla_timer_customer_rule: String::new(),
             sla_timer_reason_code: String::new(),
+            review_state: "not_reviewed".to_string(),
+            reviewed_by: None,
+            reviewed_at: None,
+            review_reason: None,
+            review_source_hash: String::new(),
         }
     }
 }
@@ -10639,6 +11922,11 @@ mod tests {
             sla_timer_business_calendar: "us_operations".to_string(),
             sla_timer_customer_rule: "standard".to_string(),
             sla_timer_reason_code: "due_time_missing".to_string(),
+            review_state: "not_reviewed".to_string(),
+            reviewed_by: None,
+            reviewed_at: None,
+            review_reason: None,
+            review_source_hash: String::new(),
         };
         let filters = OperationsCommandCenterFilters {
             module: Some("task".to_string()),
@@ -13960,6 +15248,11 @@ mod tests {
             sla_timer_business_calendar: "us_operations".to_string(),
             sla_timer_customer_rule: "standard".to_string(),
             sla_timer_reason_code: "due_time_missing".to_string(),
+            review_state: "not_reviewed".to_string(),
+            reviewed_by: None,
+            reviewed_at: None,
+            review_reason: None,
+            review_source_hash: String::new(),
         };
         let mut critical = normal.clone();
         critical.id = "1".to_string();
@@ -15393,6 +16686,406 @@ mod tests {
     }
 
     #[test]
+    fn command_center_owner_assignment_route_is_persisted_idempotent_and_audited() {
+        let source = include_str!("operations.rs");
+        let migration =
+            include_str!("../../migrations/0336_operations_command_center_owner_assignments.sql");
+        let api_routes = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "OPERATIONS_COMMAND_CENTER_ASSIGN_OWNER_ROUTE",
+            "post(post_operations_command_center_assign_owner)",
+            "POST /api/operations/command-center/:item_id/assign-owner",
+            "operations_command_center_owner_assignments_from_db",
+            "apply_operations_command_center_owner_assignment",
+            "operations_store_idempotency_json",
+            "record_operations_audit_event",
+            "command_center_owner_assigned",
+            "operations_command_center_owner_assignment_stale",
+            "operations.command_center.assign_owner",
+            "x-sabertms-csrf",
+            "operations.command_center.assign_owner.v1",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Command Center owner assignment source fragment {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists operations_command_center_owner_assignments",
+            "company_name text not null",
+            "item_id text not null",
+            "assigned_owner text not null",
+            "previous_owner text not null",
+            "reason text not null",
+            "primary key (company_name, item_id)",
+            "operations_command_center_owner_assignments_company_module_idx",
+            "operations_command_center_owner_assignments_company_record_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Command Center owner assignment migration fragment {required}"
+            );
+        }
+
+        assert!(api_routes.contains("POST /api/operations/command-center/:item_id/assign-owner"));
+    }
+
+    #[test]
+    fn command_center_owner_assignment_validates_permission_csrf_and_stale_owner() {
+        let standard = auth_user_with_permissions(&[SEARCH_READ]);
+        let assignee =
+            auth_user_with_permissions(&[SEARCH_READ, "operations.command_center.assign_owner"]);
+        assert!(!can_assign_operations_command_center_owner(&standard));
+        assert!(can_assign_operations_command_center_owner(&assignee));
+
+        let mut headers = HeaderMap::new();
+        assert!(!operations_command_center_assign_owner_csrf(&headers));
+        headers.insert(
+            OPERATIONS_CSRF_HEADER,
+            OPERATIONS_COMMAND_CENTER_ASSIGN_OWNER_CSRF.parse().unwrap(),
+        );
+        assert!(operations_command_center_assign_owner_csrf(&headers));
+
+        let request = OperationsCommandCenterAssignOwnerRequest {
+            owner: " Dispatch Lead ".to_string(),
+            reason: " Shift handoff ".to_string(),
+            expected_owner: Some("Dispatcher One".to_string()),
+        };
+        assert!(validate_operations_command_center_assign_owner_request(&request).is_ok());
+        assert!(!operations_command_center_owner_assignment_is_stale(
+            request.expected_owner.as_deref(),
+            "dispatcher one"
+        ));
+        assert!(operations_command_center_owner_assignment_is_stale(
+            request.expected_owner.as_deref(),
+            "Night Dispatch"
+        ));
+
+        let invalid = OperationsCommandCenterAssignOwnerRequest {
+            owner: " ".to_string(),
+            reason: " ".to_string(),
+            expected_owner: None,
+        };
+        assert_eq!(
+            validate_operations_command_center_assign_owner_request(&invalid),
+            Err("operations_command_center_owner_required")
+        );
+    }
+
+    #[test]
+    fn command_center_owner_assignment_response_preserves_current_operator_context() {
+        let item = command_center_test_item(
+            "loads:42",
+            "loads",
+            "blocked",
+            "critical",
+            "high",
+            "1200.00",
+            "Dispatcher One",
+        );
+
+        let response = operations_command_center_assign_owner_response(
+            &item,
+            "Dispatcher One".to_string(),
+            "Dispatch Lead".to_string(),
+        );
+
+        assert_eq!(response.assigned_owner, "Dispatch Lead");
+        assert_eq!(response.assignment_state, "assigned");
+        assert_eq!(response.assignment_source, "command_center_override");
+        assert_eq!(response.audit_operation, "command_center_owner_assigned");
+        assert!(response.selection_preserved);
+        assert!(response.filters_preserved);
+        assert!(response.pagination_preserved);
+    }
+
+    #[test]
+    fn command_center_mark_reviewed_route_is_persisted_idempotent_and_audited() {
+        let source = include_str!("operations.rs");
+        let migration = include_str!("../../migrations/0337_operations_command_center_reviews.sql");
+        let api_routes = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "OPERATIONS_COMMAND_CENTER_MARK_REVIEWED_ROUTE",
+            "post(post_operations_command_center_mark_reviewed)",
+            "POST /api/operations/command-center/:item_id/mark-reviewed",
+            "operations_command_center_reviews_from_db",
+            "apply_operations_command_center_review",
+            "operations_store_idempotency_json",
+            "record_operations_audit_event",
+            "command_center_marked_reviewed",
+            "operations_command_center_review_stale",
+            "operations.command_center.mark_reviewed",
+            "x-sabertms-csrf",
+            "operations.command_center.mark_reviewed.v1",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Command Center mark reviewed source fragment {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists operations_command_center_reviews",
+            "company_name text not null",
+            "item_id text not null",
+            "review_state text not null",
+            "reviewed_by text not null",
+            "reviewed_by_id uuid not null",
+            "reason text not null",
+            "source_hash text not null",
+            "primary key (company_name, item_id)",
+            "operations_command_center_reviews_company_module_idx",
+            "operations_command_center_reviews_company_record_idx",
+            "operations_command_center_reviews_company_source_hash_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Command Center mark reviewed migration fragment {required}"
+            );
+        }
+
+        assert!(api_routes.contains("POST /api/operations/command-center/:item_id/mark-reviewed"));
+    }
+
+    #[test]
+    fn command_center_mark_reviewed_validates_permission_csrf_stale_and_blocked_modules() {
+        let standard = auth_user_with_permissions(&[SEARCH_READ]);
+        let reviewer =
+            auth_user_with_permissions(&[SEARCH_READ, "operations.command_center.mark_reviewed"]);
+        assert!(!can_mark_operations_command_center_reviewed(&standard));
+        assert!(can_mark_operations_command_center_reviewed(&reviewer));
+
+        let mut headers = HeaderMap::new();
+        assert!(!operations_command_center_mark_reviewed_csrf(&headers));
+        headers.insert(
+            OPERATIONS_CSRF_HEADER,
+            OPERATIONS_COMMAND_CENTER_MARK_REVIEWED_CSRF
+                .parse()
+                .unwrap(),
+        );
+        assert!(operations_command_center_mark_reviewed_csrf(&headers));
+
+        let item = command_center_test_item(
+            "loads:42",
+            "loads",
+            "blocked",
+            "critical",
+            "high",
+            "1200.00",
+            "Dispatcher One",
+        );
+        let source_hash = operations_command_center_review_source_hash(&item);
+        let request = OperationsCommandCenterMarkReviewedRequest {
+            reason: "Reviewed exception and source record".to_string(),
+            expected_source_hash: source_hash.clone(),
+        };
+        assert!(validate_operations_command_center_mark_reviewed_request(&request).is_ok());
+        assert!(!operations_command_center_review_is_stale(
+            &request.expected_source_hash,
+            &source_hash
+        ));
+        assert!(operations_command_center_review_is_stale(
+            &request.expected_source_hash,
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ));
+
+        let mut blocked = item.clone();
+        blocked.module = "compliance".to_string();
+        assert!(!operations_command_center_review_is_blocked(&item));
+        assert!(operations_command_center_review_is_blocked(&blocked));
+
+        let invalid = OperationsCommandCenterMarkReviewedRequest {
+            reason: " ".to_string(),
+            expected_source_hash: "not-a-hash".to_string(),
+        };
+        assert_eq!(
+            validate_operations_command_center_mark_reviewed_request(&invalid),
+            Err("operations_command_center_review_reason_required")
+        );
+    }
+
+    #[test]
+    fn command_center_mark_reviewed_response_preserves_current_operator_context() {
+        let item = command_center_test_item(
+            "loads:42",
+            "loads",
+            "blocked",
+            "critical",
+            "high",
+            "1200.00",
+            "Dispatcher One",
+        );
+        let source_hash = operations_command_center_review_source_hash(&item);
+        let reviewed_at = Utc
+            .with_ymd_and_hms(2026, 6, 11, 14, 30, 0)
+            .single()
+            .expect("valid test datetime");
+
+        let response = operations_command_center_mark_reviewed_response(
+            &item,
+            "ops@example.com".to_string(),
+            reviewed_at,
+            "Reviewed exception".to_string(),
+            source_hash.clone(),
+        );
+
+        assert_eq!(response.review_state, "reviewed");
+        assert_eq!(response.reviewed_by, "ops@example.com");
+        assert_eq!(response.source_hash, source_hash);
+        assert_eq!(response.audit_operation, "command_center_marked_reviewed");
+        assert!(response.selection_preserved);
+        assert!(response.filters_preserved);
+        assert!(response.pagination_preserved);
+    }
+
+    #[test]
+    fn command_center_escalation_route_is_persisted_idempotent_duplicate_safe_and_audited() {
+        let source = include_str!("operations.rs");
+        let migration =
+            include_str!("../../migrations/0339_operations_command_center_escalations.sql");
+        let api_routes = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "OPERATIONS_COMMAND_CENTER_ESCALATE_ROUTE",
+            "post(post_operations_command_center_escalate)",
+            "POST /api/operations/command-center/:item_id/escalate",
+            "operations_command_center_escalations_from_db",
+            "apply_operations_command_center_escalation",
+            "operations_store_idempotency_json",
+            "record_operations_audit_event",
+            "command_center_escalated",
+            "operations_command_center_escalation_duplicate",
+            "operations.command_center.escalate",
+            "x-sabertms-csrf",
+            "operations.command_center.escalate.v1",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Command Center escalation source fragment {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists operations_command_center_escalations",
+            "company_name text not null",
+            "item_id text not null",
+            "manager_queue text not null",
+            "reason_code text not null",
+            "reason text not null",
+            "severity text not null",
+            "next_action text not null",
+            "due_time timestamptz not null",
+            "active boolean not null default true",
+            "primary key (company_name, item_id, reason_code)",
+            "operations_command_center_escalations_active_unique_idx",
+            "operations_command_center_escalations_company_queue_idx",
+            "operations_command_center_escalations_company_due_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Command Center escalation migration fragment {required}"
+            );
+        }
+
+        assert!(api_routes.contains("POST /api/operations/command-center/:item_id/escalate"));
+    }
+
+    #[test]
+    fn command_center_escalation_validates_permission_csrf_required_fields_and_duplicate_key() {
+        let standard = auth_user_with_permissions(&[SEARCH_READ]);
+        let escalator =
+            auth_user_with_permissions(&[SEARCH_READ, "operations.command_center.escalate"]);
+        assert!(!can_escalate_operations_command_center_item(&standard));
+        assert!(can_escalate_operations_command_center_item(&escalator));
+
+        let mut headers = HeaderMap::new();
+        assert!(!operations_command_center_escalate_csrf(&headers));
+        headers.insert(
+            OPERATIONS_CSRF_HEADER,
+            OPERATIONS_COMMAND_CENTER_ESCALATE_CSRF.parse().unwrap(),
+        );
+        assert!(operations_command_center_escalate_csrf(&headers));
+
+        let item = command_center_test_item(
+            "loads:42",
+            "loads",
+            "blocked",
+            "critical",
+            "high",
+            "1200.00",
+            "Dispatcher One",
+        );
+        let request = OperationsCommandCenterEscalateRequest {
+            manager_queue: "Dispatch Manager".to_string(),
+            reason_code: "pickup_at_risk".to_string(),
+            reason: "Pickup appointment is at risk".to_string(),
+            severity: "critical".to_string(),
+            next_action: "Manager to call carrier".to_string(),
+            due_time: Utc
+                .with_ymd_and_hms(2026, 6, 11, 15, 0, 0)
+                .single()
+                .expect("valid test datetime"),
+        };
+        assert!(validate_operations_command_center_escalation_request(&request).is_ok());
+        assert_eq!(
+            operations_command_center_escalation_duplicate_key(&item, &request.reason_code),
+            "loads:42|loads|pickup_at_risk"
+        );
+
+        let invalid = OperationsCommandCenterEscalateRequest {
+            manager_queue: " ".to_string(),
+            reason_code: " ".to_string(),
+            reason: " ".to_string(),
+            severity: "bad".to_string(),
+            next_action: " ".to_string(),
+            due_time: request.due_time,
+        };
+        assert_eq!(
+            validate_operations_command_center_escalation_request(&invalid),
+            Err("operations_command_center_escalation_manager_queue_required")
+        );
+    }
+
+    #[test]
+    fn command_center_escalation_response_preserves_owner_resolution_and_context() {
+        let item = command_center_test_item(
+            "loads:42",
+            "loads",
+            "blocked",
+            "critical",
+            "high",
+            "1200.00",
+            "Dispatcher One",
+        );
+        let due_time = Utc
+            .with_ymd_and_hms(2026, 6, 11, 15, 0, 0)
+            .single()
+            .expect("valid test datetime");
+
+        let response = operations_command_center_escalation_response(
+            &item,
+            "Dispatch Manager".to_string(),
+            "pickup_at_risk".to_string(),
+            "Pickup appointment is at risk".to_string(),
+            "critical".to_string(),
+            "Manager to call carrier".to_string(),
+            due_time,
+        );
+
+        assert_eq!(response.escalation_state, "escalated");
+        assert_eq!(response.escalation_owner.as_deref(), Some("Dispatch Manager"));
+        assert_eq!(response.reason_code, "pickup_at_risk");
+        assert_eq!(response.audit_operation, "command_center_escalated");
+        assert_eq!(response.next_action, "Manager to call carrier");
+        assert!(response.selection_preserved);
+        assert!(response.filters_preserved);
+        assert!(response.pagination_preserved);
+    }
+
+    #[test]
     fn operations_audit_log_standard_route_storage_and_contract_are_defined() {
         let source = include_str!("operations.rs");
         let migration = include_str!("../../migrations/0144_operations_audit_events.sql");
@@ -15509,6 +17202,10 @@ mod tests {
             (
                 "async fn post_operations_legal_hold",
                 "POST /api/operations/legal-holds",
+            ),
+            (
+                "async fn post_operations_command_center_assign_owner",
+                "POST /api/operations/command-center/:item_id/assign-owner",
             ),
             (
                 "async fn create_operations_exception",
@@ -15925,6 +17622,11 @@ mod tests {
             sla_timer_business_calendar: "us_operations".to_string(),
             sla_timer_customer_rule: "standard".to_string(),
             sla_timer_reason_code: "due_time_missing".to_string(),
+            review_state: "not_reviewed".to_string(),
+            reviewed_by: None,
+            reviewed_at: None,
+            review_reason: None,
+            review_source_hash: String::new(),
         }
     }
 

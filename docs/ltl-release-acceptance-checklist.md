@@ -16,6 +16,7 @@ The LTL Orders tab is not production ready until every item below has current ev
 - Claims: OS&D records, delivery receipt review, reweigh and reclass decisions, claim documents, claim updates, and claim audit events are verified.
 - Audit: actor, company, route, operation, correlation id, idempotency key, changed fields, redaction, and export metadata are verified.
 - Smoke checks: authenticated page load, auth rejection, company scope, read routes, mutation denial, document generation, tender, billing, claims, and audit export smoke checks pass.
+- LTL post-deploy browser smoke: `docs/ltl-post-deploy-browser-smoke.md`, `scripts/ltl-post-deploy-browser-smoke-check.ps1`, and `npm run test:e2e:post-deploy:ltl` verify `/ltl-orders` and `/ltl-orders/new` against IBM Code Engine behavior with `PLAYWRIGHT_SKIP_WEB_SERVER=1`.
 - Production signoff: release owner, operations, QA, security, billing, and business signoff confirm every checklist item has current evidence.
 
 ## Release Rule

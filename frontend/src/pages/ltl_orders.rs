@@ -10543,12 +10543,7 @@ fn ltl_export_report_audit_event(report: &LtlExportReport, operation: &str) -> S
 fn ltl_export_print_workflow_valid(workflow: &str) -> bool {
     matches!(
         workflow.trim(),
-        "order_list"
-            | "order_detail"
-            | "bol"
-            | "labels"
-            | "billing_packet"
-            | "audit_history"
+        "order_list" | "order_detail" | "bol" | "labels" | "billing_packet" | "audit_history"
     )
 }
 
@@ -10653,13 +10648,7 @@ fn ltl_export_print_file(workflow: &str) -> Option<LtlExportPrintFile> {
             route: ltl_order_audit_export_route(":order_id"),
             file_name: "ltl-audit-history.csv".to_string(),
             content_type: "text/csv".to_string(),
-            header_contract: vec![
-                "Timestamp",
-                "Actor",
-                "Operation",
-                "Route",
-                "Correlation ID",
-            ],
+            header_contract: vec!["Timestamp", "Actor", "Operation", "Route", "Correlation ID"],
             print_ready: false,
         }),
         _ => None,
@@ -11212,7 +11201,10 @@ fn ltl_customer_visibility_contract(
         customer_payload.insert("load_number".to_string(), load_number.trim().to_string());
     }
     customer_payload.insert("customer".to_string(), customer.to_string());
-    customer_payload.insert("shipper".to_string(), request.order.shipper_name.trim().to_string());
+    customer_payload.insert(
+        "shipper".to_string(),
+        request.order.shipper_name.trim().to_string(),
+    );
     customer_payload.insert(
         "consignee".to_string(),
         request.order.consignee_name.trim().to_string(),
@@ -11236,7 +11228,10 @@ fn ltl_customer_visibility_contract(
             &request.order.destination_name,
         ),
     );
-    customer_payload.insert("status".to_string(), request.order.status.trim().to_string());
+    customer_payload.insert(
+        "status".to_string(),
+        request.order.status.trim().to_string(),
+    );
     customer_payload.insert(
         "exception_state".to_string(),
         request.order.exception_state.trim().to_string(),
@@ -11260,7 +11255,10 @@ fn ltl_customer_visibility_contract(
         "tracking_event_count".to_string(),
         request.tracking_events.len().to_string(),
     );
-    customer_payload.insert("document_count".to_string(), visible_documents.len().to_string());
+    customer_payload.insert(
+        "document_count".to_string(),
+        visible_documents.len().to_string(),
+    );
     customer_payload.insert(
         "appointment_count".to_string(),
         request.appointments.len().to_string(),
@@ -11272,7 +11270,10 @@ fn ltl_customer_visibility_contract(
         );
     }
     if let Some(readiness) = &request.billing_readiness {
-        customer_payload.insert("billing_readiness".to_string(), readiness.state.trim().to_string());
+        customer_payload.insert(
+            "billing_readiness".to_string(),
+            readiness.state.trim().to_string(),
+        );
     }
 
     Ok(LtlCustomerVisibilityContract {
@@ -20130,8 +20131,9 @@ mod tests {
                     workflow: "order_detail".to_string(),
                     route: "/api/ltl/orders/bulk/export".to_string(),
                     file_name: "ltl-selected-order-details.xlsx".to_string(),
-                    content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                        .to_string(),
+                    content_type:
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                            .to_string(),
                     header_contract: vec![
                         "Order",
                         "Stops",
@@ -20928,9 +20930,8 @@ mod tests {
             csrf_token: "ltl-orders.v1".to_string(),
         };
 
-        let connected =
-            ltl_connect_provider_workflow(&request, &["ltl.orders.integrations"], &[])
-                .expect("provider workflow should connect");
+        let connected = ltl_connect_provider_workflow(&request, &["ltl.orders.integrations"], &[])
+            .expect("provider workflow should connect");
         assert_eq!(connected.workflow_state, "provider_connected");
         assert_eq!(connected.rating_route, "/api/ltl/orders/rates");
         assert_eq!(connected.tender_route, "/api/ltl/orders/ltl-101/tenders");
@@ -21134,7 +21135,8 @@ mod tests {
             actor: "operator@saber.example".to_string(),
             route: "/api/ltl/orders/ltl-101/exceptions".to_string(),
             audit_state: "audit_required".to_string(),
-            customer_visible_summary: "Carrier delay is open. Next action: Confirm delivery ETA.".to_string(),
+            customer_visible_summary: "Carrier delay is open. Next action: Confirm delivery ETA."
+                .to_string(),
             internal_note_redacted: "[redacted]".to_string(),
             provider_payload_redacted: "[redacted]".to_string(),
             escalated_to: None,
@@ -21150,7 +21152,10 @@ mod tests {
             order_id: "ltl-101".to_string(),
             state: "billing_hold".to_string(),
             can_handoff: false,
-            blockers: vec!["pod_missing".to_string(), "carrier_invoice_missing".to_string()],
+            blockers: vec![
+                "pod_missing".to_string(),
+                "carrier_invoice_missing".to_string(),
+            ],
         };
         let request = LtlCustomerVisibilityRequest {
             order_id: "ltl-101".to_string(),
@@ -21168,9 +21173,13 @@ mod tests {
             export_format: "csv".to_string(),
         };
 
-        let contract = ltl_customer_visibility_contract(&request, &["ltl.orders.customer_visibility"])
-            .expect("visibility contract should validate");
-        assert_eq!(contract.route, "/api/ltl/orders/ltl-101/customer-visibility");
+        let contract =
+            ltl_customer_visibility_contract(&request, &["ltl.orders.customer_visibility"])
+                .expect("visibility contract should validate");
+        assert_eq!(
+            contract.route,
+            "/api/ltl/orders/ltl-101/customer-visibility"
+        );
         assert_eq!(
             contract.allowlisted_fields,
             vec![
@@ -21220,16 +21229,37 @@ mod tests {
             .map(str::to_string)
             .collect::<Vec<_>>()
         );
-        assert_eq!(contract.customer_payload.get("order_number").unwrap(), "LTL-1001");
-        assert_eq!(contract.customer_payload.get("origin").unwrap(), "Dallas, TX");
-        assert_eq!(contract.customer_payload.get("destination").unwrap(), "Atlanta, GA");
-        assert_eq!(contract.customer_payload.get("tracking_event_count").unwrap(), "1");
-        assert_eq!(contract.customer_payload.get("document_count").unwrap(), "1");
+        assert_eq!(
+            contract.customer_payload.get("order_number").unwrap(),
+            "LTL-1001"
+        );
+        assert_eq!(
+            contract.customer_payload.get("origin").unwrap(),
+            "Dallas, TX"
+        );
+        assert_eq!(
+            contract.customer_payload.get("destination").unwrap(),
+            "Atlanta, GA"
+        );
+        assert_eq!(
+            contract
+                .customer_payload
+                .get("tracking_event_count")
+                .unwrap(),
+            "1"
+        );
+        assert_eq!(
+            contract.customer_payload.get("document_count").unwrap(),
+            "1"
+        );
         assert_eq!(
             contract.customer_payload.get("exception_summary").unwrap(),
             "Carrier delay is open. Next action: Confirm delivery ETA."
         );
-        assert_eq!(contract.customer_payload.get("billing_readiness").unwrap(), "billing_hold");
+        assert_eq!(
+            contract.customer_payload.get("billing_readiness").unwrap(),
+            "billing_hold"
+        );
         assert!(!contract.customer_payload.contains_key("margin"));
         assert!(!contract.customer_payload.contains_key("private_contacts"));
         assert!(!contract.customer_payload.contains_key("provider_event_id"));
@@ -23938,7 +23968,10 @@ mod tests {
             escalation.escalation_owner.as_deref(),
             Some("supervisor@saber.example")
         );
-        assert_eq!(escalation.next_action, "Escalated to supervisor@saber.example");
+        assert_eq!(
+            escalation.next_action,
+            "Escalated to supervisor@saber.example"
+        );
         assert_eq!(
             escalation.audit_references[1],
             "escalated:operator@saber.example:exception-ltl-101-damage-escalate-v1"
@@ -23961,7 +23994,10 @@ mod tests {
         .expect("resolution should validate");
         assert_eq!(resolved.state, "resolved");
         assert_eq!(resolved.resolution.as_deref(), Some("Replacement approved"));
-        assert_eq!(resolved.document_ids, vec!["photo-damage-1", "dr-101", "resolution-photo"]);
+        assert_eq!(
+            resolved.document_ids,
+            vec!["photo-damage-1", "dr-101", "resolution-photo"]
+        );
         assert_eq!(
             resolved.audit_references[2],
             "resolved:operator@saber.example:exception-ltl-101-damage-resolve-v1"
@@ -26202,6 +26238,87 @@ mod tests {
         assert!(release_checklist.contains("Release Rule"));
         assert!(release_checklist
             .contains("Any missing, stale, or failed item above blocks production release"));
+    }
+
+    #[test]
+    fn ltl_post_deploy_browser_smoke_contract_covers_routes_controls_exports_and_no_local_server() {
+        let smoke_doc = include_str!("../../../docs/ltl-post-deploy-browser-smoke.md");
+        let smoke_script = include_str!("../../../scripts/ltl-post-deploy-browser-smoke-check.ps1");
+        let smoke_spec = include_str!("../../../e2e/ltl_post_deploy_smoke.spec.ts");
+        let package_json = include_str!("../../../package.json");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let release_checklist = include_str!("../../../docs/ltl-release-acceptance-checklist.md");
+
+        for required in [
+            "LTL Post-Deploy Browser Smoke",
+            "/ltl-orders",
+            "/ltl-orders/new",
+            "PLAYWRIGHT_BASE_URL",
+            "PLAYWRIGHT_SKIP_WEB_SERVER=1",
+            "npm run test:e2e:post-deploy:ltl",
+            "tabs",
+            "filters",
+            "selection",
+            "inspector",
+            "create flow",
+            "action buttons",
+            "exports",
+            "print flows",
+            "degraded states",
+            "empty states",
+            "permission-denied states",
+            "release blocked",
+            "IBM Code Engine",
+            "no local web server",
+            "no demo rows",
+            "credentials are redacted",
+        ] {
+            assert!(smoke_doc.contains(required), "smoke doc missing {required}");
+        }
+
+        for required in [
+            "docs/ltl-post-deploy-browser-smoke.md",
+            "e2e/ltl_post_deploy_smoke.spec.ts",
+            "PLAYWRIGHT_BASE_URL",
+            "PLAYWRIGHT_SKIP_WEB_SERVER",
+            "npm run test:e2e:post-deploy:ltl",
+            "LTL post-deploy browser smoke check passed.",
+        ] {
+            assert!(
+                smoke_script.contains(required),
+                "smoke script missing {required}"
+            );
+        }
+
+        for required in [
+            "/ltl-orders",
+            "/ltl-orders/new",
+            "PLAYWRIGHT_SKIP_WEB_SERVER",
+            "route('**/api/**'",
+            "console",
+            "pageerror",
+            "badResponses",
+            "New Order",
+            "Export",
+            "Print Labels/BOL",
+            "No records",
+            "permission-denied",
+            "ltl-orders",
+        ] {
+            assert!(
+                smoke_spec.contains(required),
+                "smoke spec missing {required}"
+            );
+        }
+
+        assert!(package_json.contains("test:e2e:post-deploy:ltl"));
+        assert!(route_docs.contains("LTL post-deploy browser smoke coverage"));
+        assert!(route_docs.contains("docs/ltl-post-deploy-browser-smoke.md"));
+        assert!(route_docs.contains("scripts/ltl-post-deploy-browser-smoke-check.ps1"));
+        assert!(route_docs.contains("e2e/ltl_post_deploy_smoke.spec.ts"));
+        assert!(route_docs.contains("npm run test:e2e:post-deploy:ltl"));
+        assert!(route_docs.contains("PLAYWRIGHT_SKIP_WEB_SERVER=1"));
+        assert!(release_checklist.contains("LTL post-deploy browser smoke"));
     }
 
     #[test]

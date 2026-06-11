@@ -6,7 +6,8 @@
     "test:e2e:visual-regression": "playwright test e2e/operations_visual_regression.spec.ts",
     "test:e2e:visual-regression:update": "playwright test e2e/operations_visual_regression.spec.ts --update-snapshots",
     "test:e2e:operations:cold": "powershell -ExecutionPolicy Bypass -File scripts/operations-local-smoke.ps1 -Suite operations",
-    "test:e2e:post-deploy:operations": "powershell -ExecutionPolicy Bypass -File scripts/operations-post-deploy-browser-smoke-check.ps1"
+    "test:e2e:post-deploy:operations": "powershell -ExecutionPolicy Bypass -File scripts/operations-post-deploy-browser-smoke-check.ps1",
+    "test:e2e:post-deploy:ltl": "playwright test e2e/ltl_post_deploy_smoke.spec.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1"

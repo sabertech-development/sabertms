@@ -23,6 +23,8 @@ const OPERATIONS_AUDIT_ROUTE: &str = "/api/operations/audit";
 const OPERATIONS_LEGAL_HOLDS_ROUTE: &str = "/api/operations/legal-holds";
 const OPERATIONS_BULK_REVIEW_ROUTE: &str = "/api/operations/bulk-review";
 const DEFAULT_SORT: &str = "priority_desc";
+const COMMAND_CENTER_ASSIGN_OWNER_CSRF: &str = "operations.command_center.assign_owner.v1";
+const COMMAND_CENTER_MARK_REVIEWED_CSRF: &str = "operations.command_center.mark_reviewed.v1";
 
 #[derive(Clone, Debug, Deserialize)]
 struct CommandCenterResponse {
@@ -72,6 +74,16 @@ struct CommandCenterItem {
     sla_timer_due_time: Option<String>,
     #[serde(default)]
     escalation_state: String,
+    #[serde(default)]
+    review_state: String,
+    #[serde(default)]
+    reviewed_by: Option<String>,
+    #[serde(default)]
+    reviewed_at: Option<String>,
+    #[serde(default)]
+    review_reason: Option<String>,
+    #[serde(default)]
+    review_source_hash: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -106,6 +118,50 @@ struct OperationsExportResponse {
     download_url: String,
     filename: String,
     content_type: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct CommandCenterAssignOwnerRequest {
+    owner: String,
+    reason: String,
+    expected_owner: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterAssignOwnerResponse {
+    item_id: String,
+    record_id: String,
+    module: String,
+    previous_owner: String,
+    assigned_owner: String,
+    assignment_state: String,
+    assignment_source: String,
+    blocked_state: String,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct CommandCenterMarkReviewedRequest {
+    reason: String,
+    expected_source_hash: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterMarkReviewedResponse {
+    item_id: String,
+    record_id: String,
+    module: String,
+    source_route: String,
+    review_state: String,
+    reviewed_by: String,
+    reviewed_at: String,
+    reason: String,
+    source_hash: String,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -563,7 +619,13 @@ pub fn OperationsPage() -> impl IntoView {
                 </section>
 
                 <aside class="inspector operations-inspector">
-                    {move || operations_inspector(selected_item.get(), data.get().and_then(|payload| payload.next_cursor))}
+                    {move || operations_inspector(
+                        selected_item,
+                        data,
+                        operations_permissions,
+                        operator_feedback,
+                        data.get().and_then(|payload| payload.next_cursor),
+                    )}
                 </aside>
             </section>
         </section>
@@ -1444,6 +1506,250 @@ fn operations_permissions_allow_export(permissions: &[String]) -> bool {
     })
 }
 
+fn operations_permissions_allow_owner_assignment(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "operations.command_center.assign_owner"
+                | "operations.exceptions.write"
+                | "operations.admin"
+                | "search.admin"
+        )
+    })
+}
+
+fn operations_permissions_allow_mark_reviewed(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "operations.command_center.mark_reviewed"
+                | "operations.exceptions.write"
+                | "operations.admin"
+                | "search.admin"
+        )
+    })
+}
+
+fn command_center_assign_owner_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/assign-owner",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_mark_reviewed_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/mark-reviewed",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_path_segment(value: &str) -> String {
+    value
+        .trim()
+        .replace('%', "%25")
+        .replace('/', "%2F")
+        .replace('?', "%3F")
+        .replace('#', "%23")
+}
+
+fn command_center_assign_owner_payload(
+    item: &CommandCenterItem,
+    owner: &str,
+    reason: &str,
+) -> CommandCenterAssignOwnerRequest {
+    CommandCenterAssignOwnerRequest {
+        owner: owner.trim().to_string(),
+        reason: reason.trim().to_string(),
+        expected_owner: Some(item.assigned_owner.clone()),
+    }
+}
+
+fn command_center_mark_reviewed_payload(
+    item: &CommandCenterItem,
+    reason: &str,
+) -> CommandCenterMarkReviewedRequest {
+    CommandCenterMarkReviewedRequest {
+        reason: reason.trim().to_string(),
+        expected_source_hash: item.review_source_hash.trim().to_string(),
+    }
+}
+
+async fn post_command_center_owner_assignment(
+    item_id: &str,
+    payload: CommandCenterAssignOwnerRequest,
+) -> Result<CommandCenterAssignOwnerResponse, String> {
+    let request = Request::post(&command_center_assign_owner_route(item_id))
+        .header("x-sabertms-csrf", COMMAND_CENTER_ASSIGN_OWNER_CSRF)
+        .header(
+            "idempotency-key",
+            &format!(
+                "command-center-owner-{}-{}",
+                command_center_path_segment(item_id),
+                js_sys::Date::now() as i64
+            ),
+        )
+        .json(&payload)
+        .map_err(|_| "operations_command_center_owner_assignment_request_failed".to_string())?;
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "operations_command_center_owner_assignment_request_failed".to_string())?;
+    if response.ok() {
+        response
+            .json::<CommandCenterAssignOwnerResponse>()
+            .await
+            .map_err(|_| "operations_command_center_owner_assignment_response_failed".to_string())
+    } else {
+        Err(command_center_assignment_error_code(response.status()))
+    }
+}
+
+async fn post_command_center_mark_reviewed(
+    item_id: &str,
+    payload: CommandCenterMarkReviewedRequest,
+) -> Result<CommandCenterMarkReviewedResponse, String> {
+    let request = Request::post(&command_center_mark_reviewed_route(item_id))
+        .header("x-sabertms-csrf", COMMAND_CENTER_MARK_REVIEWED_CSRF)
+        .header(
+            "idempotency-key",
+            &format!(
+                "command-center-review-{}-{}",
+                command_center_path_segment(item_id),
+                js_sys::Date::now() as i64
+            ),
+        )
+        .json(&payload)
+        .map_err(|_| "operations_command_center_review_request_failed".to_string())?;
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "operations_command_center_review_request_failed".to_string())?;
+    if response.ok() {
+        response
+            .json::<CommandCenterMarkReviewedResponse>()
+            .await
+            .map_err(|_| "operations_command_center_review_response_failed".to_string())
+    } else {
+        Err(command_center_review_error_code(response.status()))
+    }
+}
+
+fn apply_command_center_assignment_response(
+    data: RwSignal<Option<CommandCenterResponse>>,
+    selected_item: RwSignal<Option<CommandCenterItem>>,
+    response: &CommandCenterAssignOwnerResponse,
+) {
+    data.update(|payload| {
+        if let Some(payload) = payload {
+            for item in &mut payload.queue {
+                if item.id == response.item_id || item.record_id == response.record_id {
+                    apply_command_center_assignment_to_item(item, response);
+                }
+            }
+        }
+    });
+    selected_item.update(|selected| {
+        if let Some(item) = selected {
+            if item.id == response.item_id || item.record_id == response.record_id {
+                apply_command_center_assignment_to_item(item, response);
+            }
+        }
+    });
+}
+
+fn apply_command_center_assignment_to_item(
+    item: &mut CommandCenterItem,
+    response: &CommandCenterAssignOwnerResponse,
+) {
+    item.assigned_owner = response.assigned_owner.clone();
+    item.assignment_state = response.assignment_state.clone();
+    item.assignment_source = response.assignment_source.clone();
+    item.blocked_state = response.blocked_state.clone();
+}
+
+fn apply_command_center_review_response(
+    data: RwSignal<Option<CommandCenterResponse>>,
+    selected_item: RwSignal<Option<CommandCenterItem>>,
+    response: &CommandCenterMarkReviewedResponse,
+) {
+    data.update(|payload| {
+        if let Some(payload) = payload {
+            for item in &mut payload.queue {
+                if item.id == response.item_id || item.record_id == response.record_id {
+                    apply_command_center_review_to_item(item, response);
+                }
+            }
+        }
+    });
+    selected_item.update(|selected| {
+        if let Some(item) = selected {
+            if item.id == response.item_id || item.record_id == response.record_id {
+                apply_command_center_review_to_item(item, response);
+            }
+        }
+    });
+}
+
+fn apply_command_center_review_to_item(
+    item: &mut CommandCenterItem,
+    response: &CommandCenterMarkReviewedResponse,
+) {
+    item.review_state = response.review_state.clone();
+    item.reviewed_by = Some(response.reviewed_by.clone());
+    item.reviewed_at = Some(response.reviewed_at.clone());
+    item.review_reason = Some(response.reason.clone());
+    item.review_source_hash = response.source_hash.clone();
+}
+
+fn command_center_review_error_code(status: u16) -> String {
+    match status {
+        401 => "authentication_required",
+        403 => "operations_command_center_review_not_permitted",
+        404 => "operations_command_center_item_not_found",
+        409 => "operations_command_center_review_stale",
+        422 => "operations_command_center_review_blocked",
+        _ => "operations_command_center_review_failed",
+    }
+    .to_string()
+}
+
+fn command_center_review_error_message(code: &str) -> &'static str {
+    match code {
+        "operations_command_center_review_stale" => {
+            "Work changed since selection. Refresh and review again."
+        }
+        "operations_command_center_review_not_permitted" => "Review action is not permitted.",
+        "operations_command_center_item_not_found" => "Selected work is no longer available.",
+        "operations_command_center_review_blocked" => "This source must be handled in its module.",
+        _ => "Review action failed. Retry available.",
+    }
+}
+
+fn command_center_assignment_error_code(status: u16) -> String {
+    match status {
+        401 => "authentication_required",
+        403 => "operations_command_center_owner_assignment_not_permitted",
+        404 => "operations_command_center_item_not_found",
+        409 => "operations_command_center_owner_assignment_stale",
+        _ => "operations_command_center_owner_assignment_failed",
+    }
+    .to_string()
+}
+
+fn command_center_assignment_error_message(code: &str) -> &'static str {
+    match code {
+        "operations_command_center_owner_assignment_stale" => {
+            "Owner changed since selection. Refresh and retry."
+        }
+        "operations_command_center_owner_assignment_not_permitted" => {
+            "Owner assignment is not permitted."
+        }
+        "operations_command_center_item_not_found" => "Selected work is no longer available.",
+        _ => "Owner assignment failed. Retry available.",
+    }
+}
+
 fn operations_export_permission_denied_message(can_export: bool) -> Option<&'static str> {
     if can_export {
         None
@@ -1716,6 +2022,12 @@ fn operations_large_data_contract_payload(row_count: usize) -> CommandCenterResp
                     "not_required"
                 }
                 .to_string(),
+                review_state: "not_reviewed".to_string(),
+                reviewed_by: None,
+                reviewed_at: None,
+                review_reason: None,
+                review_source_hash:
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
             }
         })
         .collect::<Vec<_>>();
@@ -1955,16 +2267,22 @@ fn command_center_table(
     }.into_view()
 }
 
-fn operations_inspector(selected: Option<CommandCenterItem>, next_cursor: Option<i64>) -> View {
-    if let Some(item) = selected {
+fn operations_inspector(
+    selected_item: RwSignal<Option<CommandCenterItem>>,
+    data: RwSignal<Option<CommandCenterResponse>>,
+    permissions: RwSignal<Vec<String>>,
+    operator_feedback: RwSignal<Option<OperatorActionFeedback>>,
+    next_cursor: Option<i64>,
+) -> View {
+    if let Some(item) = selected_item.get() {
         let status = operator_label(&item.status);
         let urgency = operator_label(&item.urgency);
         let sla = operator_label(&item.sla_risk);
         let priority = operator_label(&item.customer_priority);
         let blocker = operator_label(&item.blocking_state);
-        let due = optional_text(item.due_time);
-        let customer = optional_text(item.customer);
-        let carrier = optional_text(item.carrier);
+        let due = optional_text(item.due_time.clone());
+        let customer = optional_text(item.customer.clone());
+        let carrier = optional_text(item.carrier.clone());
         let record_id = if item.record_id.trim().is_empty() {
             item.id.clone()
         } else {
@@ -1984,6 +2302,39 @@ fn operations_inspector(selected: Option<CommandCenterItem>, next_cursor: Option
             &item.assignment_source,
             &item.blocked_state,
         );
+        let can_assign_owner = operations_permissions_allow_owner_assignment(&permissions.get());
+        let can_mark_reviewed = operations_permissions_allow_mark_reviewed(&permissions.get());
+        let owner_input = create_rw_signal(item.assigned_owner.clone());
+        let reason_input = create_rw_signal(String::new());
+        let assignment_pending = create_rw_signal(false);
+        let assignment_item = item.clone();
+        let assignment_disabled = move || {
+            assignment_pending.get()
+                || owner_input.get().trim().is_empty()
+                || reason_input.get().trim().is_empty()
+        };
+        let review_reason_input = create_rw_signal(String::new());
+        let review_pending = create_rw_signal(false);
+        let review_source_hash_for_disabled = item.review_source_hash.clone();
+        let review_state_for_disabled = item.review_state.clone();
+        let review_disabled = move || {
+            review_pending.get()
+                || review_reason_input.get().trim().is_empty()
+                || review_source_hash_for_disabled.trim().is_empty()
+                || review_state_for_disabled == "reviewed"
+        };
+        let review_item = item.clone();
+        let review_label = if item.review_state == "reviewed" {
+            "Reviewed"
+        } else {
+            "Not reviewed"
+        };
+        let review_meta = match (&item.reviewed_by, &item.reviewed_at) {
+            (Some(by), Some(at)) if !by.trim().is_empty() && !at.trim().is_empty() => {
+                format!("{} / {}", by, compact_datetime(at))
+            }
+            _ => "-".to_string(),
+        };
 
         return view! {
             <div class="operations-inspector-active">
@@ -2007,10 +2358,134 @@ fn operations_inspector(selected: Option<CommandCenterItem>, next_cursor: Option
                 <section class="operations-inspector-section">
                     <h3>"Assignment"</h3>
                     <dl class="inspector-list">
-                        <div><dt>"Owner"</dt><dd>{item.assigned_owner}</dd></div>
+                        <div><dt>"Owner"</dt><dd>{item.assigned_owner.clone()}</dd></div>
                         <div><dt>"Ownership"</dt><dd>{ownership_detail}</dd></div>
                         <div><dt>"Role"</dt><dd>{operator_label(&item.responsible_role)}</dd></div>
                     </dl>
+                    {can_assign_owner.then(|| view! {
+                        <form
+                            class="command-center-owner-assignment"
+                            data-assignment-route=command_center_assign_owner_route(&assignment_item.id)
+                            on:submit=move |event| {
+                                event.prevent_default();
+                                if assignment_pending.get()
+                                    || owner_input.get().trim().is_empty()
+                                    || reason_input.get().trim().is_empty()
+                                {
+                                    return;
+                                }
+                                assignment_pending.set(true);
+                                let item_snapshot = assignment_item.clone();
+                                let payload = command_center_assign_owner_payload(
+                                    &item_snapshot,
+                                    &owner_input.get(),
+                                    &reason_input.get(),
+                                );
+                                let selected_item = selected_item;
+                                let data = data;
+                                let operator_feedback = operator_feedback;
+                                spawn_local(async move {
+                                    match post_command_center_owner_assignment(&item_snapshot.id, payload).await {
+                                        Ok(response) => {
+                                            apply_command_center_assignment_response(data, selected_item, &response);
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "saved",
+                                                "Owner assignment saved",
+                                                false,
+                                                false,
+                                            )));
+                                        }
+                                        Err(code) => {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "failed",
+                                                command_center_assignment_error_message(&code),
+                                                true,
+                                                code == "operations_command_center_owner_assignment_stale",
+                                            )));
+                                        }
+                                    }
+                                    assignment_pending.set(false);
+                                });
+                            }
+                        >
+                            <input
+                                type="text"
+                                aria-label="New owner"
+                                prop:value=move || owner_input.get()
+                                on:input=move |event| owner_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Assignment reason"
+                                prop:value=move || reason_input.get()
+                                on:input=move |event| reason_input.set(event_target_value(&event))
+                            />
+                            <button type="submit" disabled=assignment_disabled>"Assign"</button>
+                        </form>
+                    })}
+                </section>
+                <section class="operations-inspector-section">
+                    <h3>"Review"</h3>
+                    <dl class="inspector-list">
+                        <div><dt>"State"</dt><dd>{review_label}</dd></div>
+                        <div><dt>"Reviewed by"</dt><dd>{review_meta}</dd></div>
+                        <div><dt>"Reason"</dt><dd>{optional_text(item.review_reason.clone())}</dd></div>
+                    </dl>
+                    {can_mark_reviewed.then(|| view! {
+                        <form
+                            class="command-center-review-action"
+                            data-review-route=command_center_mark_reviewed_route(&review_item.id)
+                            on:submit=move |event| {
+                                event.prevent_default();
+                                if review_pending.get()
+                                    || review_reason_input.get().trim().is_empty()
+                                    || review_item.review_source_hash.trim().is_empty()
+                                    || review_item.review_state == "reviewed"
+                                {
+                                    return;
+                                }
+                                review_pending.set(true);
+                                let item_snapshot = review_item.clone();
+                                let payload = command_center_mark_reviewed_payload(
+                                    &item_snapshot,
+                                    &review_reason_input.get(),
+                                );
+                                let selected_item = selected_item;
+                                let data = data;
+                                let operator_feedback = operator_feedback;
+                                spawn_local(async move {
+                                    match post_command_center_mark_reviewed(&item_snapshot.id, payload).await {
+                                        Ok(response) => {
+                                            apply_command_center_review_response(data, selected_item, &response);
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "saved",
+                                                "Work marked reviewed",
+                                                false,
+                                                false,
+                                            )));
+                                        }
+                                        Err(code) => {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "failed",
+                                                command_center_review_error_message(&code),
+                                                true,
+                                                code == "operations_command_center_review_stale",
+                                            )));
+                                        }
+                                    }
+                                    review_pending.set(false);
+                                });
+                            }
+                        >
+                            <input
+                                type="text"
+                                aria-label="Review reason"
+                                prop:value=move || review_reason_input.get()
+                                on:input=move |event| review_reason_input.set(event_target_value(&event))
+                            />
+                            <button type="submit" disabled=review_disabled>"Mark reviewed"</button>
+                        </form>
+                    })}
                 </section>
                 <section class="operations-inspector-section">
                     <h3>"SLA Timer"</h3>
@@ -2153,6 +2628,43 @@ fn operator_label(value: &str) -> String {
 mod tests {
     use super::*;
 
+    fn command_center_test_item() -> CommandCenterItem {
+        CommandCenterItem {
+            id: "loads:42".to_string(),
+            record_id: "42".to_string(),
+            module: "loads".to_string(),
+            label: "Loads".to_string(),
+            source_route: "/loads/42".to_string(),
+            title: "Load 42".to_string(),
+            status: "blocked".to_string(),
+            urgency: "high".to_string(),
+            sla_risk: "due_soon".to_string(),
+            customer_priority: "critical".to_string(),
+            revenue_impact: "1200.00".to_string(),
+            assigned_owner: "Dispatcher One".to_string(),
+            due_time: None,
+            blocking_state: "blocked".to_string(),
+            customer: Some("Atlas".to_string()),
+            carrier: Some("Blue Ridge".to_string()),
+            severity: "critical".to_string(),
+            next_action: "Assign owner".to_string(),
+            responsible_role: "dispatcher".to_string(),
+            assignment_state: "manual_assignment_required".to_string(),
+            assignment_source: "fallback_queue".to_string(),
+            blocked_state: "ownership_blocked".to_string(),
+            sla_timer_kind: "pickup".to_string(),
+            sla_timer_state: "due_soon".to_string(),
+            sla_timer_due_time: None,
+            escalation_state: "clear".to_string(),
+            review_state: "not_reviewed".to_string(),
+            reviewed_by: None,
+            reviewed_at: None,
+            review_reason: None,
+            review_source_hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .to_string(),
+        }
+    }
+
     #[test]
     fn command_center_route_targets_operations_api() {
         assert_eq!(
@@ -2164,6 +2676,241 @@ mod tests {
                 None,
             ),
             "/api/operations/command-center?limit=75&sort=priority_desc"
+        );
+    }
+
+    #[test]
+    fn command_center_owner_assignment_route_payload_and_permission_are_stable() {
+        let item = command_center_test_item();
+        assert_eq!(
+            command_center_assign_owner_route(&item.id),
+            "/api/operations/command-center/loads:42/assign-owner"
+        );
+        assert_eq!(
+            command_center_assign_owner_route("bad/id?1"),
+            "/api/operations/command-center/bad%2Fid%3F1/assign-owner"
+        );
+
+        let payload =
+            command_center_assign_owner_payload(&item, " Dispatch Lead ", " Shift coverage ");
+        assert_eq!(payload.owner, "Dispatch Lead");
+        assert_eq!(payload.reason, "Shift coverage");
+        assert_eq!(payload.expected_owner.as_deref(), Some("Dispatcher One"));
+
+        let read_only = vec!["search.read".to_string()];
+        let assignee = vec!["operations.command_center.assign_owner".to_string()];
+        assert!(!operations_permissions_allow_owner_assignment(&read_only));
+        assert!(operations_permissions_allow_owner_assignment(&assignee));
+    }
+
+    #[test]
+    fn command_center_owner_assignment_response_updates_selected_row_context() {
+        let mut item = command_center_test_item();
+        let response = CommandCenterAssignOwnerResponse {
+            item_id: item.id.clone(),
+            record_id: item.record_id.clone(),
+            module: item.module.clone(),
+            previous_owner: item.assigned_owner.clone(),
+            assigned_owner: "Dispatch Lead".to_string(),
+            assignment_state: "assigned".to_string(),
+            assignment_source: "command_center_override".to_string(),
+            blocked_state: "clear".to_string(),
+            selection_preserved: true,
+            filters_preserved: true,
+            pagination_preserved: true,
+        };
+
+        apply_command_center_assignment_to_item(&mut item, &response);
+
+        assert_eq!(item.assigned_owner, "Dispatch Lead");
+        assert_eq!(item.assignment_state, "assigned");
+        assert_eq!(item.assignment_source, "command_center_override");
+        assert_eq!(item.blocked_state, "clear");
+        assert!(response.selection_preserved);
+        assert!(response.filters_preserved);
+        assert!(response.pagination_preserved);
+    }
+
+    #[test]
+    fn command_center_owner_assignment_error_copy_is_operator_safe() {
+        assert_eq!(
+            command_center_assignment_error_code(409),
+            "operations_command_center_owner_assignment_stale"
+        );
+        assert_eq!(
+            command_center_assignment_error_message(
+                "operations_command_center_owner_assignment_stale"
+            ),
+            "Owner changed since selection. Refresh and retry."
+        );
+        assert_eq!(
+            command_center_assignment_error_message("unknown"),
+            "Owner assignment failed. Retry available."
+        );
+    }
+
+    #[test]
+    fn command_center_mark_reviewed_route_payload_and_permission_are_stable() {
+        let item = command_center_test_item();
+        assert_eq!(
+            command_center_mark_reviewed_route(&item.id),
+            "/api/operations/command-center/loads:42/mark-reviewed"
+        );
+        assert_eq!(
+            command_center_mark_reviewed_route("bad/id?1"),
+            "/api/operations/command-center/bad%2Fid%3F1/mark-reviewed"
+        );
+
+        let payload = command_center_mark_reviewed_payload(&item, " Reviewed source record ");
+        assert_eq!(payload.reason, "Reviewed source record");
+        assert_eq!(
+            payload.expected_source_hash,
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+
+        let read_only = vec!["search.read".to_string()];
+        let reviewer = vec!["operations.command_center.mark_reviewed".to_string()];
+        assert!(!operations_permissions_allow_mark_reviewed(&read_only));
+        assert!(operations_permissions_allow_mark_reviewed(&reviewer));
+    }
+
+    #[test]
+    fn command_center_mark_reviewed_response_updates_selected_row_context() {
+        let mut item = command_center_test_item();
+        let response = CommandCenterMarkReviewedResponse {
+            item_id: item.id.clone(),
+            record_id: item.record_id.clone(),
+            module: item.module.clone(),
+            source_route: item.source_route.clone(),
+            review_state: "reviewed".to_string(),
+            reviewed_by: "ops@example.com".to_string(),
+            reviewed_at: "2026-06-11T14:30:00Z".to_string(),
+            reason: "Reviewed source record".to_string(),
+            source_hash: item.review_source_hash.clone(),
+            selection_preserved: true,
+            filters_preserved: true,
+            pagination_preserved: true,
+        };
+
+        apply_command_center_review_to_item(&mut item, &response);
+
+        assert_eq!(item.review_state, "reviewed");
+        assert_eq!(item.reviewed_by.as_deref(), Some("ops@example.com"));
+        assert_eq!(
+            item.review_reason.as_deref(),
+            Some("Reviewed source record")
+        );
+        assert!(response.selection_preserved);
+        assert!(response.filters_preserved);
+        assert!(response.pagination_preserved);
+    }
+
+    #[test]
+    fn command_center_mark_reviewed_error_copy_is_operator_safe() {
+        assert_eq!(
+            command_center_review_error_code(409),
+            "operations_command_center_review_stale"
+        );
+        assert_eq!(
+            command_center_review_error_message("operations_command_center_review_stale"),
+            "Work changed since selection. Refresh and review again."
+        );
+        assert_eq!(
+            command_center_review_error_message("operations_command_center_review_blocked"),
+            "This source must be handled in its module."
+        );
+        assert_eq!(
+            command_center_review_error_message("unknown"),
+            "Review action failed. Retry available."
+        );
+    }
+
+    #[test]
+    fn command_center_escalation_route_payload_and_permission_are_stable() {
+        let item = command_center_test_item();
+        assert_eq!(
+            command_center_escalate_route(&item.id),
+            "/api/operations/command-center/loads:42/escalate"
+        );
+        assert_eq!(
+            command_center_escalate_route("bad/id?1"),
+            "/api/operations/command-center/bad%2Fid%3F1/escalate"
+        );
+
+        let payload = command_center_escalation_payload(
+            " Dispatch Manager ",
+            " pickup_at_risk ",
+            " Pickup appointment is at risk ",
+            " critical ",
+            " Manager to call carrier ",
+            "2026-06-11T15:00:00Z",
+        );
+        assert_eq!(payload.manager_queue, "Dispatch Manager");
+        assert_eq!(payload.reason_code, "pickup_at_risk");
+        assert_eq!(payload.reason, "Pickup appointment is at risk");
+        assert_eq!(payload.severity, "critical");
+        assert_eq!(payload.next_action, "Manager to call carrier");
+
+        let read_only = vec!["search.read".to_string()];
+        let escalator = vec!["operations.command_center.escalate".to_string()];
+        assert!(!operations_permissions_allow_escalation(&read_only));
+        assert!(operations_permissions_allow_escalation(&escalator));
+    }
+
+    #[test]
+    fn command_center_escalation_response_updates_selected_row_context() {
+        let mut item = command_center_test_item();
+        let response = CommandCenterEscalationResponse {
+            item_id: item.id.clone(),
+            record_id: item.record_id.clone(),
+            module: item.module.clone(),
+            escalation_state: "escalated".to_string(),
+            escalation_owner: Some("Dispatch Manager".to_string()),
+            reason_code: "pickup_at_risk".to_string(),
+            reason: "Pickup appointment is at risk".to_string(),
+            severity: "critical".to_string(),
+            next_action: "Manager to call carrier".to_string(),
+            due_time: "2026-06-11T15:00:00Z".to_string(),
+            selection_preserved: true,
+            filters_preserved: true,
+            pagination_preserved: true,
+        };
+
+        apply_command_center_escalation_to_item(&mut item, &response);
+
+        assert_eq!(item.escalation_state, "escalated");
+        assert_eq!(item.escalation_owner.as_deref(), Some("Dispatch Manager"));
+        assert_eq!(
+            item.escalation_reason.as_deref(),
+            Some("Pickup appointment is at risk")
+        );
+        assert_eq!(item.severity, "critical");
+        assert_eq!(item.next_action, "Manager to call carrier");
+        assert_eq!(item.escalation_due_time.as_deref(), Some("2026-06-11T15:00:00Z"));
+        assert!(response.selection_preserved);
+        assert!(response.filters_preserved);
+        assert!(response.pagination_preserved);
+    }
+
+    #[test]
+    fn command_center_escalation_error_copy_is_operator_safe() {
+        assert_eq!(
+            command_center_escalation_error_code(409),
+            "operations_command_center_escalation_duplicate"
+        );
+        assert_eq!(
+            command_center_escalation_error_message(
+                "operations_command_center_escalation_duplicate"
+            ),
+            "An active escalation already exists for this work."
+        );
+        assert_eq!(
+            command_center_escalation_error_message("operations_command_center_escalation_stale"),
+            "Work changed since selection. Refresh and escalate again."
+        );
+        assert_eq!(
+            command_center_escalation_error_message("unknown"),
+            "Escalation failed. Retry available."
         );
     }
 

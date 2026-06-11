@@ -1140,19 +1140,13 @@ async fn create_ltl_lifecycle_transition(
         Err(response) => return response,
     };
 
-    let response_body = match ltl_transition_transaction(
-        db,
-        &user,
-        &headers,
-        order_id,
-        &company_name,
-        &normalized,
-    )
-    .await
-    {
-        Ok(response) => response,
-        Err(response) => return response,
-    };
+    let response_body =
+        match ltl_transition_transaction(db, &user, &headers, order_id, &company_name, &normalized)
+            .await
+        {
+            Ok(response) => response,
+            Err(response) => return response,
+        };
     if ltl_store_idempotency_json(db, &idempotency, StatusCode::OK, &response_body)
         .await
         .is_err()
@@ -1199,7 +1193,12 @@ async fn list_ltl_manual_quotes(
     .await
     {
         Ok(rows) => rows,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_manual_quote_query_failed"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_manual_quote_query_failed",
+            )
+        }
     };
     let can_view_financials = can_view_ltl_financials(&user);
     Json(LtlManualQuotesResponse {
@@ -1226,7 +1225,15 @@ async fn create_ltl_manual_quote(
         request,
         can_rate_ltl_orders,
         |db, user, headers, order_id, company_name, request| async move {
-            create_ltl_manual_quote_transaction(db, user, headers, order_id, &company_name, &request).await
+            create_ltl_manual_quote_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                &request,
+            )
+            .await
         },
         StatusCode::CREATED,
     )
@@ -1252,7 +1259,15 @@ async fn select_ltl_manual_quote(
                 .and_then(Value::as_str)
                 .and_then(|value| Uuid::parse_str(value).ok())
                 .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_manual_quote_required"))?;
-            select_ltl_manual_quote_transaction(db, user, headers, order_id, &company_name, manual_quote_id).await
+            select_ltl_manual_quote_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                manual_quote_id,
+            )
+            .await
         },
         StatusCode::OK,
     )
@@ -1273,7 +1288,8 @@ async fn select_ltl_order_carrier(
         request,
         can_select_ltl_carrier,
         |db, user, headers, order_id, company_name, request| async move {
-            select_ltl_carrier_transaction(db, user, headers, order_id, &company_name, &request).await
+            select_ltl_carrier_transaction(db, user, headers, order_id, &company_name, &request)
+                .await
         },
         StatusCode::OK,
     )
@@ -1294,7 +1310,8 @@ async fn create_ltl_tender(
         request,
         can_tender_ltl_orders,
         |db, user, headers, order_id, company_name, request| async move {
-            create_ltl_tender_transaction(db, user, headers, order_id, &company_name, &request).await
+            create_ltl_tender_transaction(db, user, headers, order_id, &company_name, &request)
+                .await
         },
         StatusCode::CREATED,
     )
@@ -1321,11 +1338,19 @@ async fn retry_ltl_tender(
                 .and_then(Value::as_str)
                 .and_then(|value| Uuid::parse_str(value).ok())
                 .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_tender_required"))?;
-            let request: LtlTenderRequest = serde_json::from_value(
-                payload.get("request").cloned().unwrap_or(Value::Null),
+            let request: LtlTenderRequest =
+                serde_json::from_value(payload.get("request").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| api_error(StatusCode::BAD_REQUEST, "ltl_tender_invalid"))?;
+            retry_ltl_tender_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                tender_id,
+                &request,
             )
-            .map_err(|_| api_error(StatusCode::BAD_REQUEST, "ltl_tender_invalid"))?;
-            retry_ltl_tender_transaction(db, user, headers, order_id, &company_name, tender_id, &request).await
+            .await
         },
         StatusCode::CREATED,
     )
@@ -1352,7 +1377,12 @@ async fn list_ltl_appointments(
     }
     let rows = match fetch_ltl_appointments(db, &company_name, order_id).await {
         Ok(rows) => rows,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_appointment_query_failed"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_appointment_query_failed",
+            )
+        }
     };
     Json(LtlAppointmentsResponse {
         rows,
@@ -1375,7 +1405,17 @@ async fn create_ltl_appointment(
         request,
         can_manage_ltl_appointments,
         |db, user, headers, order_id, company_name, request| async move {
-            upsert_ltl_appointment_transaction(db, user, headers, order_id, &company_name, None, &request, "scheduled").await
+            upsert_ltl_appointment_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                None,
+                &request,
+                "scheduled",
+            )
+            .await
         },
         StatusCode::CREATED,
     )
@@ -1397,10 +1437,21 @@ async fn update_ltl_appointment(
         payload,
         can_manage_ltl_appointments,
         |db, user, headers, order_id, company_name, payload| async move {
-            let appointment_id = value_uuid(&payload, "appointment_id", "ltl_appointment_required")?;
+            let appointment_id =
+                value_uuid(&payload, "appointment_id", "ltl_appointment_required")?;
             let request: LtlAppointmentRequest = serde_json::from_value(payload["request"].clone())
                 .map_err(|_| api_error(StatusCode::BAD_REQUEST, "ltl_appointment_invalid"))?;
-            upsert_ltl_appointment_transaction(db, user, headers, order_id, &company_name, Some(appointment_id), &request, "scheduled").await
+            upsert_ltl_appointment_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                Some(appointment_id),
+                &request,
+                "scheduled",
+            )
+            .await
         },
         StatusCode::OK,
     )
@@ -1444,7 +1495,13 @@ async fn list_ltl_documents(
     Path(order_id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Response {
-    ltl_document_list_response(state, headers, order_id, "GET /api/ltl/orders/:order_id/documents").await
+    ltl_document_list_response(
+        state,
+        headers,
+        order_id,
+        "GET /api/ltl/orders/:order_id/documents",
+    )
+    .await
 }
 
 async fn link_ltl_document(
@@ -1461,7 +1518,16 @@ async fn link_ltl_document(
         request,
         can_manage_ltl_documents,
         |db, user, headers, order_id, company_name, request| async move {
-            link_or_generate_ltl_document_transaction(db, user, headers, order_id, &company_name, &request, false).await
+            link_or_generate_ltl_document_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                &request,
+                false,
+            )
+            .await
         },
         StatusCode::CREATED,
     )
@@ -1482,7 +1548,16 @@ async fn generate_ltl_document(
         request,
         can_manage_ltl_documents,
         |db, user, headers, order_id, company_name, request| async move {
-            link_or_generate_ltl_document_transaction(db, user, headers, order_id, &company_name, &request, true).await
+            link_or_generate_ltl_document_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                &request,
+                true,
+            )
+            .await
         },
         StatusCode::CREATED,
     )
@@ -1494,7 +1569,13 @@ async fn list_ltl_labels(
     Path(order_id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Response {
-    ltl_document_list_response(state, headers, order_id, "GET /api/ltl/orders/:order_id/labels").await
+    ltl_document_list_response(
+        state,
+        headers,
+        order_id,
+        "GET /api/ltl/orders/:order_id/labels",
+    )
+    .await
 }
 
 async fn record_ltl_label(
@@ -1512,7 +1593,16 @@ async fn record_ltl_label(
         request,
         can_manage_ltl_documents,
         |db, user, headers, order_id, company_name, request| async move {
-            link_or_generate_ltl_document_transaction(db, user, headers, order_id, &company_name, &request, true).await
+            link_or_generate_ltl_document_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                &request,
+                true,
+            )
+            .await
         },
         StatusCode::CREATED,
     )
@@ -1539,7 +1629,12 @@ async fn list_ltl_tracking_events(
     }
     let rows = match fetch_ltl_tracking_events(db, &company_name, order_id).await {
         Ok(rows) => rows,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_tracking_event_query_failed"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_tracking_event_query_failed",
+            )
+        }
     };
     Json(LtlTrackingEventsResponse {
         rows,
@@ -1562,7 +1657,15 @@ async fn create_ltl_tracking_event(
         request,
         can_manage_ltl_tracking,
         |db, user, headers, order_id, company_name, request| async move {
-            create_ltl_tracking_event_transaction(db, user, headers, order_id, &company_name, &request).await
+            create_ltl_tracking_event_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                &request,
+            )
+            .await
         },
         StatusCode::CREATED,
     )
@@ -1587,7 +1690,12 @@ async fn get_ltl_billing_readiness(
     let snapshot = match select_ltl_execution_snapshot(db, &company_name, order_id).await {
         Ok(Some(snapshot)) => snapshot,
         Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_billing_readiness_failed"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_billing_readiness_failed",
+            )
+        }
     };
     let blockers = ltl_billing_readiness_blockers(&snapshot);
     Json(LtlBillingReadinessResponse {
@@ -1794,13 +1902,19 @@ where
         Ok(LtlIdempotencyClaim::Replay(response)) => return response,
         Err(response) => return response,
     };
-    let response_body =
-        match operation(db.clone(), user.clone(), headers.clone(), order_id, company_name, request)
-            .await
-        {
-            Ok(response) => response,
-            Err(response) => return response,
-        };
+    let response_body = match operation(
+        db.clone(),
+        user.clone(),
+        headers.clone(),
+        order_id,
+        company_name,
+        request,
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(response) => return response,
+    };
     if ltl_store_idempotency_json(db, &idempotency, success_status, &response_body)
         .await
         .is_err()
@@ -1818,14 +1932,13 @@ async fn ensure_ltl_order_exists(
     company_name: &str,
     order_id: Uuid,
 ) -> Result<(), Response> {
-    let exists: Option<(Uuid,)> = sqlx::query_as(
-        "select id from ltl_orders where company_name = $1 and id = $2",
-    )
-    .bind(company_name)
-    .bind(order_id)
-    .fetch_optional(db)
-    .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?;
+    let exists: Option<(Uuid,)> =
+        sqlx::query_as("select id from ltl_orders where company_name = $1 and id = $2")
+            .bind(company_name)
+            .bind(order_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?;
     exists
         .map(|_| ())
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))
@@ -2023,7 +2136,12 @@ async fn ltl_transition_transaction(
         json!({"reason_code": request.reason_code, "operator_safe": true}),
     )
     .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_transition_audit_failed"))?;
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_transition_audit_failed",
+        )
+    })?;
     transaction
         .commit()
         .await
@@ -2049,26 +2167,36 @@ async fn create_ltl_manual_quote_transaction(
     request: &LtlManualQuoteRequest,
 ) -> Result<LtlManualQuoteMutationResponse, Response> {
     let carrier_name = clean_required(&request.carrier_name, "ltl_manual_quote_carrier_required")?;
-    let service_level = clean_required(&request.service_level, "ltl_manual_quote_service_required")?;
+    let service_level =
+        clean_required(&request.service_level, "ltl_manual_quote_service_required")?;
     if request.linehaul_cents < 0
         || request.fuel_cents < 0
         || request.accessorial_cents < 0
         || request.customer_revenue_cents < 0
     {
-        return Err(api_error(StatusCode::BAD_REQUEST, "ltl_manual_quote_amount_invalid"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_manual_quote_amount_invalid",
+        ));
     }
     let total_cost_cents = request.linehaul_cents + request.fuel_cents + request.accessorial_cents;
     let margin_cents = request.customer_revenue_cents - total_cost_cents;
-    let mut transaction = db
-        .begin()
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_manual_quote_create_failed"))?;
-    let snapshot = select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    let mut transaction = db.begin().await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_manual_quote_create_failed",
+        )
+    })?;
+    let snapshot =
+        select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
     if matches!(snapshot.status.as_str(), "closed" | "canceled") {
-        return Err(api_error(StatusCode::CONFLICT, "ltl_transition_terminal_state"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_transition_terminal_state",
+        ));
     }
     let quote_id = Uuid::new_v4();
     sqlx::query(
@@ -2118,15 +2246,19 @@ async fn create_ltl_manual_quote_transaction(
     )
     .await
     .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_manual_quote_audit_failed"))?;
-    transaction
-        .commit()
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_manual_quote_create_failed"))?;
+    transaction.commit().await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_manual_quote_create_failed",
+        )
+    })?;
     Ok(LtlManualQuoteMutationResponse {
         manual_quote_id: quote_id,
         order_id,
         quote_state: "created".to_string(),
-        rate_state: snapshot.rate_state.unwrap_or_else(|| "not_requested".to_string()),
+        rate_state: snapshot
+            .rate_state
+            .unwrap_or_else(|| "not_requested".to_string()),
         audit_state: "recorded",
         route: "POST /api/ltl/orders/:order_id/manual-quotes",
     })
@@ -2140,16 +2272,22 @@ async fn select_ltl_manual_quote_transaction(
     company_name: &str,
     manual_quote_id: Uuid,
 ) -> Result<LtlManualQuoteMutationResponse, Response> {
-    let mut transaction = db
-        .begin()
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_manual_quote_select_failed"))?;
-    let snapshot = select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    let mut transaction = db.begin().await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_manual_quote_select_failed",
+        )
+    })?;
+    let snapshot =
+        select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
     if matches!(snapshot.status.as_str(), "closed" | "canceled") {
-        return Err(api_error(StatusCode::CONFLICT, "ltl_transition_terminal_state"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_transition_terminal_state",
+        ));
     }
     let quote: Option<LtlManualQuoteRow> = sqlx::query_as(
         r#"
@@ -2166,10 +2304,18 @@ async fn select_ltl_manual_quote_transaction(
     .bind(manual_quote_id)
     .fetch_optional(&mut *transaction)
     .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_manual_quote_select_failed"))?;
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_manual_quote_select_failed",
+        )
+    })?;
     let quote = quote.ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
     if quote.quote_state == "expired" || quote.quote_state == "voided" {
-        return Err(api_error(StatusCode::CONFLICT, "ltl_manual_quote_not_selectable"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_manual_quote_not_selectable",
+        ));
     }
     sqlx::query(
         "update ltl_order_manual_quotes set quote_state = 'created', selected_at = null where company_name = $1 and order_id = $2",
@@ -2211,7 +2357,12 @@ async fn select_ltl_manual_quote_transaction(
     .bind(quote.expires_at)
     .execute(&mut *transaction)
     .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_manual_quote_select_failed"))?;
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_manual_quote_select_failed",
+        )
+    })?;
     insert_ltl_audit_event(
         &mut transaction,
         &user,
@@ -2228,10 +2379,12 @@ async fn select_ltl_manual_quote_transaction(
     )
     .await
     .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_manual_quote_audit_failed"))?;
-    transaction
-        .commit()
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_manual_quote_select_failed"))?;
+    transaction.commit().await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_manual_quote_select_failed",
+        )
+    })?;
     Ok(LtlManualQuoteMutationResponse {
         manual_quote_id,
         order_id,
@@ -2250,16 +2403,22 @@ async fn select_ltl_carrier_transaction(
     company_name: &str,
     request: &LtlCarrierSelectionRequest,
 ) -> Result<LtlCarrierSelectionResponse, Response> {
-    let mut transaction = db
-        .begin()
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_selection_failed"))?;
-    let snapshot = select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    let mut transaction = db.begin().await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_carrier_selection_failed",
+        )
+    })?;
+    let snapshot =
+        select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
     if snapshot.selected_quote_id.is_none() && !request.manual_override {
-        return Err(api_error(StatusCode::CONFLICT, "ltl_selected_quote_required"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_selected_quote_required",
+        ));
     }
     if request.manual_override && !can_admin_ltl_orders(&user) {
         return Err(api_error(StatusCode::FORBIDDEN, "forbidden"));
@@ -2304,7 +2463,12 @@ async fn select_ltl_carrier_transaction(
     .bind(&carrier_name)
     .execute(&mut *transaction)
     .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_selection_failed"))?;
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_carrier_selection_failed",
+        )
+    })?;
     insert_ltl_audit_event(
         &mut transaction,
         &user,
@@ -2320,11 +2484,18 @@ async fn select_ltl_carrier_transaction(
         json!({"reason": request.reason, "manual_override": request.manual_override}),
     )
     .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_selection_audit_failed"))?;
-    transaction
-        .commit()
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_selection_failed"))?;
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_carrier_selection_audit_failed",
+        )
+    })?;
+    transaction.commit().await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_carrier_selection_failed",
+        )
+    })?;
     Ok(LtlCarrierSelectionResponse {
         order_id,
         carrier_id: request.carrier_id,
@@ -2358,7 +2529,16 @@ async fn retry_ltl_tender_transaction(
     tender_id: Uuid,
     request: &LtlTenderRequest,
 ) -> Result<LtlTenderMutationResponse, Response> {
-    create_or_retry_ltl_tender(db, user, headers, order_id, company_name, Some(tender_id), request).await
+    create_or_retry_ltl_tender(
+        db,
+        user,
+        headers,
+        order_id,
+        company_name,
+        Some(tender_id),
+        request,
+    )
+    .await
 }
 
 async fn create_or_retry_ltl_tender(
@@ -2374,24 +2554,52 @@ async fn create_or_retry_ltl_tender(
         .begin()
         .await
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_tender_failed"))?;
-    let snapshot = select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
-    if snapshot.selected_quote_id.is_none() || snapshot.selected_carrier.as_deref().unwrap_or("").trim().is_empty() {
-        return Err(api_error(StatusCode::CONFLICT, "ltl_tender_prerequisite_missing"));
+    let snapshot =
+        select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    if snapshot.selected_quote_id.is_none()
+        || snapshot
+            .selected_carrier
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+    {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_tender_prerequisite_missing",
+        ));
     }
     let (retry_parent, attempt_number, operation, state) = if let Some(parent_id) = retry_parent {
-        let parent = select_ltl_tender_for_update(&mut transaction, company_name, order_id, parent_id)
-            .await
-            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_tender_failed"))?
-            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
-        (Some(parent.id), parent.attempt_number + 1, "tender_retried", "retried".to_string())
+        let parent =
+            select_ltl_tender_for_update(&mut transaction, company_name, order_id, parent_id)
+                .await
+                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_tender_failed"))?
+                .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+        (
+            Some(parent.id),
+            parent.attempt_number + 1,
+            "tender_retried",
+            "retried".to_string(),
+        )
     } else {
-        (None, 1, "tender_created", request.tender_state.clone().unwrap_or_else(|| "pending".to_string()))
+        (
+            None,
+            1,
+            "tender_created",
+            request
+                .tender_state
+                .clone()
+                .unwrap_or_else(|| "pending".to_string()),
+        )
     };
     if !ltl_tender_state_allowed(&state) {
-        return Err(api_error(StatusCode::BAD_REQUEST, "ltl_tender_state_invalid"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_tender_state_invalid",
+        ));
     }
     let tender_id = Uuid::new_v4();
     sqlx::query(
@@ -2529,17 +2737,26 @@ async fn upsert_ltl_appointment_transaction(
     request: &LtlAppointmentRequest,
     status: &str,
 ) -> Result<LtlAppointmentMutationResponse, Response> {
-    let appointment_type = clean_optional(&request.appointment_type)
-        .unwrap_or_else(|| "pickup".to_string());
+    let appointment_type =
+        clean_optional(&request.appointment_type).unwrap_or_else(|| "pickup".to_string());
     if !matches!(
         appointment_type.as_str(),
         "pickup" | "delivery" | "terminal" | "redelivery" | "will_call"
     ) {
-        return Err(api_error(StatusCode::BAD_REQUEST, "ltl_appointment_type_invalid"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_appointment_type_invalid",
+        ));
     }
-    if let (Some(start), Some(end)) = (request.appointment_window_start, request.appointment_window_end) {
+    if let (Some(start), Some(end)) = (
+        request.appointment_window_start,
+        request.appointment_window_end,
+    ) {
         if end < start {
-            return Err(api_error(StatusCode::BAD_REQUEST, "ltl_appointment_window_invalid"));
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "ltl_appointment_window_invalid",
+            ));
         }
     }
     let mut transaction = db
@@ -2659,8 +2876,18 @@ async fn ltl_appointment_state_action(
         payload,
         can_manage_ltl_appointments,
         move |db, user, headers, order_id, company_name, payload| async move {
-            let appointment_id = value_uuid(&payload, "appointment_id", "ltl_appointment_required")?;
-            update_ltl_appointment_status_transaction(db, user, headers, order_id, &company_name, appointment_id, status).await
+            let appointment_id =
+                value_uuid(&payload, "appointment_id", "ltl_appointment_required")?;
+            update_ltl_appointment_status_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                appointment_id,
+                status,
+            )
+            .await
         },
         StatusCode::OK,
     )
@@ -2716,7 +2943,12 @@ async fn update_ltl_appointment_status_transaction(
         json!({}),
     )
     .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_appointment_audit_failed"))?;
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_appointment_audit_failed",
+        )
+    })?;
     transaction
         .commit()
         .await
@@ -2753,10 +2985,16 @@ async fn ltl_document_list_response(
     if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
         return response;
     }
-    let rows = match fetch_ltl_documents(db, &company_name, order_id, route.contains("labels")).await {
-        Ok(rows) => rows,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_document_query_failed"),
-    };
+    let rows =
+        match fetch_ltl_documents(db, &company_name, order_id, route.contains("labels")).await {
+            Ok(rows) => rows,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ltl_document_query_failed",
+                )
+            }
+        };
     Json(LtlDocumentsResponse { rows, route }).into_response()
 }
 
@@ -2806,8 +3044,14 @@ async fn link_or_generate_ltl_document_transaction(
     } else {
         request.document_state.as_deref().unwrap_or("linked")
     };
-    if !matches!(state, "generated" | "linked" | "uploaded" | "review_required" | "approved" | "required") {
-        return Err(api_error(StatusCode::BAD_REQUEST, "ltl_document_state_invalid"));
+    if !matches!(
+        state,
+        "generated" | "linked" | "uploaded" | "review_required" | "approved" | "required"
+    ) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_document_state_invalid",
+        ));
     }
     let link_id = Uuid::new_v4();
     sqlx::query(
@@ -2860,7 +3104,12 @@ async fn link_or_generate_ltl_document_transaction(
         order_id,
         document_type,
         document_state: state.to_string(),
-        generation_state: if generate { "metadata_recorded" } else { "linked" }.to_string(),
+        generation_state: if generate {
+            "metadata_recorded"
+        } else {
+            "linked"
+        }
+        .to_string(),
         audit_state: "recorded",
         route: if generate {
             "POST /api/ltl/orders/:order_id/documents/generate"
@@ -2900,20 +3149,26 @@ async fn create_ltl_tracking_event_transaction(
 ) -> Result<LtlTrackingEventMutationResponse, Response> {
     let event_type = clean_required(&request.event_type, "ltl_tracking_event_type_required")?;
     if !ltl_tracking_event_type_allowed(&event_type) {
-        return Err(api_error(StatusCode::BAD_REQUEST, "ltl_tracking_event_type_invalid"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_tracking_event_type_invalid",
+        ));
     }
     let event_at = request.event_at.unwrap_or_else(Utc::now);
-    let mut transaction = db
-        .begin()
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_tracking_event_failed"))?;
+    let mut transaction = db.begin().await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_tracking_event_failed",
+        )
+    })?;
     select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
         .await
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
     let event_id = Uuid::new_v4();
     let source = clean_optional(&request.source).unwrap_or_else(|| "operator".to_string());
-    let correlation_id = clean_optional(&request.correlation_id).unwrap_or_else(|| ltl_correlation_id(&headers));
+    let correlation_id =
+        clean_optional(&request.correlation_id).unwrap_or_else(|| ltl_correlation_id(&headers));
     sqlx::query(
         r#"
         insert into ltl_order_tracking_events (
@@ -2938,7 +3193,12 @@ async fn create_ltl_tracking_event_transaction(
     .bind(&user.email)
     .execute(&mut *transaction)
     .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_tracking_event_failed"))?;
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_tracking_event_failed",
+        )
+    })?;
     let tracking_status = ltl_tracking_status_for_event(&event_type);
     sqlx::query(
         r#"
@@ -2956,7 +3216,12 @@ async fn create_ltl_tracking_event_transaction(
     .bind(clean_optional(&request.location_name))
     .execute(&mut *transaction)
     .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_tracking_event_failed"))?;
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_tracking_event_failed",
+        )
+    })?;
     insert_ltl_audit_event(
         &mut transaction,
         &user,
@@ -2973,10 +3238,12 @@ async fn create_ltl_tracking_event_transaction(
     )
     .await
     .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_tracking_event_audit_failed"))?;
-    transaction
-        .commit()
-        .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_tracking_event_failed"))?;
+    transaction.commit().await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_tracking_event_failed",
+        )
+    })?;
     Ok(LtlTrackingEventMutationResponse {
         tracking_event_id: event_id,
         order_id,
@@ -4816,10 +5083,22 @@ fn ltl_transition_prerequisite_missing(
     next: &str,
 ) -> Option<&'static str> {
     match next {
-        "rated" if !matches!(snapshot.rate_state.as_deref(), Some("rated" | "manual_override")) => {
+        "rated"
+            if !matches!(
+                snapshot.rate_state.as_deref(),
+                Some("rated" | "manual_override")
+            ) =>
+        {
             Some("ltl_transition_prerequisite_missing")
         }
-        "carrier_selected" if snapshot.selected_carrier.as_deref().unwrap_or("").trim().is_empty() => {
+        "carrier_selected"
+            if snapshot
+                .selected_carrier
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty() =>
+        {
             Some("ltl_transition_prerequisite_missing")
         }
         "tendered"
@@ -4840,10 +5119,9 @@ fn ltl_transition_prerequisite_missing(
             Some("ltl_transition_prerequisite_missing")
         }
         "canceled"
-            if matches!(
-                snapshot.tender_state.as_deref(),
-                Some("sent" | "accepted")
-            ) || snapshot.pod_document_count > 0 || snapshot.delivered_event_count > 0 =>
+            if matches!(snapshot.tender_state.as_deref(), Some("sent" | "accepted"))
+                || snapshot.pod_document_count > 0
+                || snapshot.delivered_event_count > 0 =>
         {
             Some("ltl_transition_prerequisite_missing")
         }
@@ -4859,7 +5137,10 @@ fn ltl_billing_readiness_blockers(snapshot: &LtlOrderExecutionSnapshot) -> Vec<S
     if snapshot.carrier_invoice_count == 0 {
         blockers.push("missing carrier invoice".to_string());
     }
-    if !matches!(snapshot.rate_state.as_deref(), Some("rated" | "manual_override")) {
+    if !matches!(
+        snapshot.rate_state.as_deref(),
+        Some("rated" | "manual_override")
+    ) {
         blockers.push("missing selected quote or rate".to_string());
     }
     if snapshot.unapproved_accessorial_count > 0 {
@@ -4954,7 +5235,14 @@ fn redact_ltl_value(value: Value) -> Value {
 fn ltl_tender_state_allowed(state: &str) -> bool {
     matches!(
         state,
-        "pending" | "sent" | "accepted" | "rejected" | "failed" | "retried" | "canceled" | "expired"
+        "pending"
+            | "sent"
+            | "accepted"
+            | "rejected"
+            | "failed"
+            | "retried"
+            | "canceled"
+            | "expired"
     )
 }
 
@@ -4966,7 +5254,12 @@ fn normalize_ltl_document_type(value: &str) -> Result<String, Response> {
         "pod" | "delivery_receipt" => "pod",
         "carrier_invoice" | "invoice" => "carrier_invoice",
         "accessorial_evidence" | "accessorial" => "accessorial_evidence",
-        _ => return Err(api_error(StatusCode::BAD_REQUEST, "ltl_document_type_invalid")),
+        _ => {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "ltl_document_type_invalid",
+            ))
+        }
     };
     Ok(normalized.to_string())
 }
@@ -5990,9 +6283,13 @@ mod tests {
     #[test]
     fn ltl_execution_v1_permissions_and_state_machine_are_stable() {
         assert!(can_rate_ltl_orders(&user(&["ltl.orders.rate"])));
-        assert!(can_select_ltl_carrier(&user(&["ltl.orders.select_carrier"])));
+        assert!(can_select_ltl_carrier(&user(&[
+            "ltl.orders.select_carrier"
+        ])));
         assert!(can_tender_ltl_orders(&user(&["ltl.orders.tender"])));
-        assert!(can_manage_ltl_appointments(&user(&["ltl.orders.appointments"])));
+        assert!(can_manage_ltl_appointments(&user(&[
+            "ltl.orders.appointments"
+        ])));
         assert!(can_manage_ltl_documents(&user(&["ltl.orders.documents"])));
         assert!(can_manage_ltl_tracking(&user(&["ltl.orders.tracking"])));
         assert!(can_view_ltl_billing(&user(&["ltl.orders.billing"])));
@@ -6017,7 +6314,10 @@ mod tests {
         );
         snapshot.selected_quote_id = Some(Uuid::nil());
         snapshot.rate_state = Some("rated".to_string());
-        assert_eq!(ltl_transition_prerequisite_missing(&snapshot, "rated"), None);
+        assert_eq!(
+            ltl_transition_prerequisite_missing(&snapshot, "rated"),
+            None
+        );
         assert_eq!(
             ltl_transition_prerequisite_missing(&snapshot, "carrier_selected"),
             Some("ltl_transition_prerequisite_missing")
@@ -6032,7 +6332,10 @@ mod tests {
             Some("ltl_transition_prerequisite_missing")
         );
         snapshot.tender_state = Some("accepted".to_string());
-        assert_eq!(ltl_transition_prerequisite_missing(&snapshot, "tendered"), None);
+        assert_eq!(
+            ltl_transition_prerequisite_missing(&snapshot, "tendered"),
+            None
+        );
         assert_eq!(
             ltl_transition_prerequisite_missing(&snapshot, "pickup_scheduled"),
             Some("ltl_transition_prerequisite_missing")
