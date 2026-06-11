@@ -25,6 +25,7 @@ const OPERATIONS_BULK_REVIEW_ROUTE: &str = "/api/operations/bulk-review";
 const DEFAULT_SORT: &str = "priority_desc";
 const COMMAND_CENTER_ASSIGN_OWNER_CSRF: &str = "operations.command_center.assign_owner.v1";
 const COMMAND_CENTER_MARK_REVIEWED_CSRF: &str = "operations.command_center.mark_reviewed.v1";
+const COMMAND_CENTER_ESCALATE_CSRF: &str = "operations.command_center.escalate.v1";
 
 #[derive(Clone, Debug, Deserialize)]
 struct CommandCenterResponse {
@@ -74,6 +75,14 @@ struct CommandCenterItem {
     sla_timer_due_time: Option<String>,
     #[serde(default)]
     escalation_state: String,
+    #[serde(default)]
+    escalation_owner: Option<String>,
+    #[serde(default)]
+    escalation_reason_code: Option<String>,
+    #[serde(default)]
+    escalation_reason: Option<String>,
+    #[serde(default)]
+    escalation_due_time: Option<String>,
     #[serde(default)]
     review_state: String,
     #[serde(default)]
@@ -159,6 +168,33 @@ struct CommandCenterMarkReviewedResponse {
     reviewed_at: String,
     reason: String,
     source_hash: String,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct CommandCenterEscalationRequest {
+    manager_queue: String,
+    reason_code: String,
+    reason: String,
+    severity: String,
+    next_action: String,
+    due_time: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterEscalationResponse {
+    item_id: String,
+    record_id: String,
+    module: String,
+    escalation_state: String,
+    escalation_owner: Option<String>,
+    reason_code: String,
+    reason: String,
+    severity: String,
+    next_action: String,
+    due_time: String,
     selection_preserved: bool,
     filters_preserved: bool,
     pagination_preserved: bool,
