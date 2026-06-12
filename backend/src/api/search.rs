@@ -44,6 +44,7 @@ pub fn search_routes() -> Router<AppState> {
 pub struct SearchQuery {
     pub q: Option<String>,
     pub scope: Option<String>,
+    pub format: Option<String>,
     pub status: Option<String>,
     pub date_from: Option<String>,
     pub date_to: Option<String>,
@@ -64,6 +65,49 @@ struct OpenResultAuditRequest {
 #[derive(Debug, Serialize)]
 struct OpenResultAuditResponse {
     status: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SearchExportFormat {
+    Csv,
+    Excel,
+}
+
+impl SearchExportFormat {
+    fn from_query(query: &SearchQuery) -> Self {
+        match query
+            .format
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "xls" | "xlsx" | "excel" => Self::Excel,
+            _ => Self::Csv,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Csv => "csv",
+            Self::Excel => "excel",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Csv => "csv",
+            Self::Excel => "xls",
+        }
+    }
+
+    fn content_type(self) -> &'static str {
+        match self {
+            Self::Csv => "text/csv; charset=utf-8",
+            Self::Excel => "application/vnd.ms-excel; charset=utf-8",
+        }
+    }
 }
 
 async fn search(
@@ -288,6 +332,7 @@ async fn export_search(
     let started = Instant::now();
     let requested_scope = SearchScope::from_raw(query.scope.as_deref());
     let correlation_id = correlation_id_for_request(&headers);
+    let export_format = SearchExportFormat::from_query(&query);
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(response) => {
@@ -355,8 +400,20 @@ async fn export_search(
             );
         }
     }) else {
-        audit_successful_export(&state, &user, &query, scope, 0, started, &correlation_id).await;
-        return csv_response(Vec::new(), &export_filename(scope, &query));
+        audit_successful_export(
+            &state,
+            &user,
+            &query,
+            scope,
+            export_format,
+            0,
+            &[],
+            started,
+            &correlation_id,
+        )
+        .await;
+        let generated_at = chrono::Utc::now().to_rfc3339();
+        return export_response(Vec::new(), scope, &query, export_format, &generated_at);
     };
     let query_spec = query_spec.for_company(user.company_name.as_deref());
 
@@ -408,18 +465,28 @@ async fn export_search(
     sort_results(&mut results, query_spec.sort);
     let response = paginate_results(results, 0, EXPORT_MAX_ROWS);
     let result_count = response.results.len();
+    let result_types = export_result_types(&response.results);
     audit_successful_export(
         &state,
         &user,
         &query,
         scope,
+        export_format,
         result_count,
+        &result_types,
         started,
         &correlation_id,
     )
     .await;
 
-    csv_response(response.results, &export_filename(scope, &query))
+    let generated_at = chrono::Utc::now().to_rfc3339();
+    export_response(
+        response.results,
+        scope,
+        &query,
+        export_format,
+        &generated_at,
+    )
 }
 
 async fn record_open_result(
@@ -714,7 +781,9 @@ async fn audit_successful_export(
     user: &AuthUser,
     query: &SearchQuery,
     scope: SearchScope,
+    format: SearchExportFormat,
     result_count: usize,
+    result_types: &[String],
     started: Instant,
     correlation_id: &str,
 ) {
@@ -726,7 +795,7 @@ async fn audit_successful_export(
         Some(user.id),
         query.q.as_deref(),
         &format!("export:{}", scope_label(scope)),
-        audit_filters_for_export(query),
+        audit_filters_for_export(query, scope, format, result_types),
         result_count,
         started.elapsed().as_millis(),
     )
@@ -755,7 +824,7 @@ async fn audit_rejected_export(
         user.map(|user| user.id),
         query.q.as_deref(),
         &format!("export:{}", scope_label(scope)),
-        audit_filters_for_export(query),
+        audit_filters_for_export(query, scope, SearchExportFormat::from_query(query), &[]),
         started.elapsed().as_millis(),
     )
     .for_company(user.and_then(|user| user.company_name.as_deref()))
@@ -767,7 +836,12 @@ async fn audit_rejected_export(
     let _ = write_search_audit(db, event).await;
 }
 
-fn audit_filters_for_export(query: &SearchQuery) -> serde_json::Value {
+fn audit_filters_for_export(
+    query: &SearchQuery,
+    scope: SearchScope,
+    format: SearchExportFormat,
+    result_types: &[String],
+) -> serde_json::Value {
     let mut filters = audit_filters_for_query(query);
     if let Some(filters) = filters.as_object_mut() {
         filters.insert(
@@ -775,12 +849,27 @@ fn audit_filters_for_export(query: &SearchQuery) -> serde_json::Value {
             serde_json::Value::String("export".to_string()),
         );
         filters.insert(
+            "scope".to_string(),
+            serde_json::Value::String(scope_label(scope).to_string()),
+        );
+        filters.insert(
+            "format".to_string(),
+            serde_json::Value::String(format.label().to_string()),
+        );
+        filters.insert(
             "max_rows".to_string(),
             serde_json::Value::Number(serde_json::Number::from(EXPORT_MAX_ROWS)),
         );
         let selected_ids = selected_record_ids(query);
         if !selected_ids.is_empty() {
+            filters.insert(
+                "selected_count".to_string(),
+                serde_json::Value::Number(serde_json::Number::from(selected_ids.len())),
+            );
             filters.insert("selected_ids".to_string(), serde_json::json!(selected_ids));
+        }
+        if !result_types.is_empty() {
+            filters.insert("result_types".to_string(), serde_json::json!(result_types));
         }
     }
     filters
@@ -844,6 +933,12 @@ fn scope_label(scope: SearchScope) -> &'static str {
         SearchScope::Tasks => "tasks",
         SearchScope::Loadboard => "loadboard",
         SearchScope::Network => "network",
+        SearchScope::Tracking => "tracking",
+        SearchScope::Tenders => "tenders",
+        SearchScope::DocumentTemplates => "document_templates",
+        SearchScope::Shippers => "shippers",
+        SearchScope::Assets => "assets",
+        SearchScope::LtlOrders => "ltl_orders",
     }
 }
 
@@ -1042,14 +1137,21 @@ fn authorize_search_scope(
 
     let allowed = match scope {
         SearchScope::All => true,
-        SearchScope::Loads => has_permission(user, "search.loads"),
+        SearchScope::Loads
+        | SearchScope::Tracking
+        | SearchScope::Tenders
+        | SearchScope::LtlOrders => has_permission(user, "search.loads"),
         SearchScope::Events => has_permission(user, "search.admin"),
         SearchScope::Customers
         | SearchScope::Carriers
         | SearchScope::Locations
         | SearchScope::Contacts
+        | SearchScope::Shippers
+        | SearchScope::Assets
         | SearchScope::Network => has_permission(user, "search.network"),
-        SearchScope::Documents | SearchScope::Messages => has_permission(user, "search.documents"),
+        SearchScope::Documents | SearchScope::Messages | SearchScope::DocumentTemplates => {
+            has_permission(user, "search.documents")
+        }
         SearchScope::Invoices => has_permission(user, "search.accounting"),
         SearchScope::Tasks => true,
         SearchScope::Loadboard => has_permission(user, "search.loads"),
@@ -1111,26 +1213,15 @@ fn paginate_results(results: Vec<SearchResult>, cursor: usize, limit: usize) -> 
     SearchResponse::new(page, has_more.then(|| next_offset.to_string()))
 }
 
-fn csv_response(results: Vec<SearchResult>, filename: &str) -> Response {
-    let mut csv = String::from("id,type,source,title,status,reference,updated,summary,href\n");
-    for result in results {
-        csv.push_str(
-            &[
-                csv_cell(&result.id),
-                csv_cell(result_type_label(result.result_type)),
-                csv_cell(result_source_label(result.source)),
-                csv_cell(&result.title),
-                csv_cell(&result.status),
-                csv_cell(&result.reference),
-                csv_cell(&result.updated.to_rfc3339()),
-                csv_cell(&result.summary),
-                csv_cell(&result.href),
-            ]
-            .join(","),
-        );
-        csv.push('\n');
-    }
-
+fn export_response(
+    results: Vec<SearchResult>,
+    scope: SearchScope,
+    query: &SearchQuery,
+    format: SearchExportFormat,
+    generated_at: &str,
+) -> Response {
+    let filename = export_filename(scope, query, format, generated_at);
+    let body = export_body(&results, scope, query, format, generated_at);
     let disposition = format!(
         "attachment; filename=\"{}\"",
         safe_export_filename(filename)
@@ -1138,15 +1229,104 @@ fn csv_response(results: Vec<SearchResult>, filename: &str) -> Response {
 
     (
         [
-            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (header::CONTENT_TYPE, format.content_type()),
             (header::CONTENT_DISPOSITION, disposition.as_str()),
         ],
-        csv,
+        body,
     )
         .into_response()
 }
 
-fn export_filename(scope: SearchScope, query: &SearchQuery) -> String {
+fn export_body(
+    results: &[SearchResult],
+    scope: SearchScope,
+    query: &SearchQuery,
+    format: SearchExportFormat,
+    generated_at: &str,
+) -> String {
+    let delimiter = match format {
+        SearchExportFormat::Csv => ",",
+        SearchExportFormat::Excel => "\t",
+    };
+    let cell = |value: &str| match format {
+        SearchExportFormat::Csv => csv_cell(value),
+        SearchExportFormat::Excel => excel_cell(value),
+    };
+
+    let mut body = String::new();
+    let selected_ids = selected_record_ids(query).join(" ");
+    let filters = export_filter_summary(query);
+    let metadata_rows = [
+        vec!["Saber TMS Search Export".to_string()],
+        vec!["Generated At".to_string(), generated_at.to_string()],
+        vec!["Scope".to_string(), scope_label(scope).to_string()],
+        vec!["Filters".to_string(), filters],
+        vec!["Selected IDs".to_string(), selected_ids],
+        Vec::new(),
+        export_headers()
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+    ];
+
+    for row in metadata_rows {
+        body.push_str(
+            &row.iter()
+                .map(|value| cell(value))
+                .collect::<Vec<_>>()
+                .join(delimiter),
+        );
+        body.push('\n');
+    }
+
+    for result in results {
+        let row = export_row(result);
+        body.push_str(
+            &row.iter()
+                .map(|value| cell(value))
+                .collect::<Vec<_>>()
+                .join(delimiter),
+        );
+        body.push('\n');
+    }
+
+    body
+}
+
+fn export_headers() -> Vec<&'static str> {
+    vec![
+        "Record ID",
+        "Result Type",
+        "Source",
+        "Title",
+        "Status",
+        "Reference",
+        "Updated At",
+        "Summary",
+        "Link",
+    ]
+}
+
+fn export_row(result: &SearchResult) -> Vec<String> {
+    vec![
+        safe_export_text(&result.id),
+        result_type_label(result.result_type).to_string(),
+        result_source_label(result.source).to_string(),
+        safe_export_text(&result.title),
+        safe_export_text(&result.status),
+        safe_export_text(&result.reference),
+        result.updated.to_rfc3339(),
+        safe_export_text(&result.summary),
+        safe_export_link(&result.href),
+    ]
+}
+
+fn export_filename(
+    scope: SearchScope,
+    query: &SearchQuery,
+    format: SearchExportFormat,
+    generated_at: &str,
+) -> String {
     let mut parts = vec!["saber-search".to_string(), scope_label(scope).to_string()];
 
     if let Some(status) = query
@@ -1176,10 +1356,13 @@ fn export_filename(scope: SearchScope, query: &SearchQuery) -> String {
         (None, None) => {}
     }
 
-    format!("{}.csv", parts.join("-"))
+    parts.push(generated_at.to_string());
+
+    format!("{}.{}", parts.join("-"), format.extension())
 }
 
-fn safe_export_filename(filename: &str) -> String {
+fn safe_export_filename(filename: impl AsRef<str>) -> String {
+    let filename = filename.as_ref();
     let mut safe = filename
         .chars()
         .map(|ch| {
@@ -1196,11 +1379,51 @@ fn safe_export_filename(filename: &str) -> String {
     }
 
     let safe = safe.trim_matches('-').to_string();
-    if safe.ends_with(".csv") && safe.len() > ".csv".len() {
+    let valid_extension = (safe.ends_with(".csv") && safe.len() > ".csv".len())
+        || (safe.ends_with(".xls") && safe.len() > ".xls".len());
+    if valid_extension {
         safe
     } else {
         "saber-search-export.csv".to_string()
     }
+}
+
+fn export_filter_summary(query: &SearchQuery) -> String {
+    let mut filters = Vec::new();
+    if let Some(value) = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        filters.push(format!("Query {value}"));
+    }
+    for (label, value) in [
+        ("Status", query.status.as_deref()),
+        ("Date From", query.date_from.as_deref()),
+        ("Date To", query.date_to.as_deref()),
+        ("Sort", query.sort.as_deref()),
+    ] {
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+            filters.push(format!("{label} {value}"));
+        }
+    }
+
+    if filters.is_empty() {
+        "None".to_string()
+    } else {
+        filters.join(" | ")
+    }
+}
+
+fn export_result_types(results: &[SearchResult]) -> Vec<String> {
+    let mut result_types = results
+        .iter()
+        .map(|result| result_type_label(result.result_type).to_string())
+        .collect::<Vec<_>>();
+    result_types.sort();
+    result_types.dedup();
+    result_types
 }
 
 fn result_type_label(result_type: crate::api::search_types::SearchResultType) -> &'static str {
@@ -1216,6 +1439,12 @@ fn result_type_label(result_type: crate::api::search_types::SearchResultType) ->
         crate::api::search_types::SearchResultType::Invoice => "invoice",
         crate::api::search_types::SearchResultType::Task => "task",
         crate::api::search_types::SearchResultType::LoadboardPost => "loadboard_post",
+        crate::api::search_types::SearchResultType::Tracking => "tracking",
+        crate::api::search_types::SearchResultType::Tender => "tender",
+        crate::api::search_types::SearchResultType::DocumentTemplate => "document_template",
+        crate::api::search_types::SearchResultType::Shipper => "shipper",
+        crate::api::search_types::SearchResultType::Asset => "asset",
+        crate::api::search_types::SearchResultType::LtlOrder => "ltl_order",
     }
 }
 
@@ -1228,12 +1457,78 @@ fn result_source_label(source: crate::api::search_types::SearchResultSource) -> 
 }
 
 fn csv_cell(value: &str) -> String {
-    let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized = spreadsheet_safe_value(value)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     if normalized.contains(',') || normalized.contains('"') || normalized.contains('\n') {
         format!("\"{}\"", normalized.replace('"', "\"\""))
     } else {
         normalized
     }
+}
+
+fn excel_cell(value: &str) -> String {
+    spreadsheet_safe_value(value)
+        .replace("\r\n", " ")
+        .replace(['\r', '\n', '\t'], " ")
+}
+
+fn spreadsheet_safe_value(value: &str) -> String {
+    let value = value.trim();
+    if value.starts_with(['=', '+', '-', '@']) {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    }
+}
+
+fn safe_export_text(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        return String::new();
+    }
+    if export_text_is_restricted(value) {
+        "Restricted".to_string()
+    } else {
+        value.chars().take(240).collect()
+    }
+}
+
+fn safe_export_link(value: &str) -> String {
+    let value = value.trim();
+    if value.starts_with("/api/") || export_text_is_restricted(value) {
+        "Restricted".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn export_text_is_restricted(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    [
+        "password",
+        "credential",
+        "secret",
+        "token",
+        "cookie",
+        "authorization",
+        "bearer ",
+        "private note",
+        "internal note",
+        "margin",
+        "profit",
+        "cost",
+        "precise coordinate",
+        "latitude",
+        "longitude",
+        "raw payload",
+        "provider payload",
+        "tenant_id",
+        "company_id",
+        "claim_amount",
+    ]
+    .iter()
+    .any(|term| lower.contains(term))
 }
 
 #[cfg(test)]
@@ -1273,6 +1568,15 @@ mod tests {
             ("tasks", SearchScope::Tasks),
             ("loadboard", SearchScope::Loadboard),
             ("network", SearchScope::Network),
+            ("tracking", SearchScope::Tracking),
+            ("tenders", SearchScope::Tenders),
+            ("edi-tenders", SearchScope::Tenders),
+            ("document_templates", SearchScope::DocumentTemplates),
+            ("document-templates", SearchScope::DocumentTemplates),
+            ("shippers", SearchScope::Shippers),
+            ("assets", SearchScope::Assets),
+            ("ltl_orders", SearchScope::LtlOrders),
+            ("ltl-orders", SearchScope::LtlOrders),
         ];
 
         for (raw, expected) in scopes {
@@ -1314,8 +1618,8 @@ mod tests {
 
         for requirement in [
             "Operations Search completion contract",
-            "loads, tasks, documents, messages, invoices, loadboard posts, audit events, customers, carriers, locations, and contacts",
-            "templates, tenders, tracking, shippers, and assets",
+            "loads, tasks, documents, messages, invoices, loadboard posts, audit events, customers, carriers, locations, contacts, document templates, tenders, tracking, shippers, assets, and LTL orders",
+            "document templates, tenders, tracking, shippers, assets, and LTL orders",
             "company-scoped",
             "stable filters and sort",
             "export row limits",
@@ -1363,6 +1667,10 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&SearchResultType::LoadboardPost).unwrap(),
             "\"loadboard_post\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SearchResultType::LtlOrder).unwrap(),
+            "\"ltl_order\""
         );
     }
 
@@ -1462,7 +1770,12 @@ mod tests {
         let user = test_user(vec!["search.read", "search.loads"]);
 
         assert!(authorize_search_scope(&user, SearchScope::Loads, Some("test")).is_ok());
+        assert!(authorize_search_scope(&user, SearchScope::Tracking, Some("test")).is_ok());
+        assert!(authorize_search_scope(&user, SearchScope::Tenders, Some("test")).is_ok());
+        assert!(authorize_search_scope(&user, SearchScope::LtlOrders, Some("test")).is_ok());
         assert!(authorize_search_scope(&user, SearchScope::Customers, Some("test")).is_err());
+        assert!(authorize_search_scope(&user, SearchScope::Shippers, Some("test")).is_err());
+        assert!(authorize_search_scope(&user, SearchScope::Assets, Some("test")).is_err());
         assert!(authorize_search_scope(&user, SearchScope::Network, Some("test")).is_err());
     }
 
@@ -1471,6 +1784,23 @@ mod tests {
         let user = test_user(vec!["search.read", "search.loads"]);
 
         assert!(authorize_search_scope(&user, SearchScope::Invoices, Some("test")).is_err());
+    }
+
+    #[test]
+    fn document_template_scope_requires_document_permission() {
+        let load_user = test_user(vec!["search.read", "search.loads"]);
+        let document_user = test_user(vec!["search.read", "search.documents"]);
+
+        assert!(
+            authorize_search_scope(&load_user, SearchScope::DocumentTemplates, Some("test"))
+                .is_err()
+        );
+        assert!(authorize_search_scope(
+            &document_user,
+            SearchScope::DocumentTemplates,
+            Some("test")
+        )
+        .is_ok());
     }
 
     #[test]
@@ -1502,6 +1832,12 @@ mod tests {
                 SearchScope::Invoices,
                 SearchScope::Tasks,
                 SearchScope::Loadboard,
+                SearchScope::Tracking,
+                SearchScope::Tenders,
+                SearchScope::DocumentTemplates,
+                SearchScope::Shippers,
+                SearchScope::Assets,
+                SearchScope::LtlOrders,
             ]
         );
     }
@@ -1590,6 +1926,15 @@ mod tests {
         assert_eq!(scope_label(SearchScope::All), "all");
         assert_eq!(scope_label(SearchScope::Loadboard), "loadboard");
         assert_eq!(scope_label(SearchScope::Network), "network");
+        assert_eq!(scope_label(SearchScope::Tracking), "tracking");
+        assert_eq!(scope_label(SearchScope::Tenders), "tenders");
+        assert_eq!(
+            scope_label(SearchScope::DocumentTemplates),
+            "document_templates"
+        );
+        assert_eq!(scope_label(SearchScope::Shippers), "shippers");
+        assert_eq!(scope_label(SearchScope::Assets), "assets");
+        assert_eq!(scope_label(SearchScope::LtlOrders), "ltl_orders");
     }
 
     #[test]
@@ -1761,6 +2106,90 @@ mod tests {
     }
 
     #[test]
+    fn search_export_csv_has_metadata_operator_headers_and_redaction() {
+        let mut result = test_result("load-1");
+        result.summary = "Private note includes margin and password".to_string();
+        result.href = "/api/internal/load-1".to_string();
+        let query = SearchQuery {
+            q: Some("SBR".to_string()),
+            scope: Some("loads".to_string()),
+            selected_ids: Some("load-1".to_string()),
+            ..SearchQuery::default()
+        };
+
+        let csv = export_body(
+            &[result],
+            SearchScope::Loads,
+            &query,
+            SearchExportFormat::Csv,
+            "2026-06-12T10:30:00Z",
+        );
+
+        assert!(csv.starts_with("Saber TMS Search Export\n"));
+        assert!(csv.contains("Generated At,2026-06-12T10:30:00Z\n"));
+        assert!(csv.contains("Scope,loads\n"));
+        assert!(csv.contains("Selected IDs,load-1\n"));
+        assert!(csv.contains(
+            "Record ID,Result Type,Source,Title,Status,Reference,Updated At,Summary,Link\n"
+        ));
+        assert!(csv.contains("Restricted"));
+        assert!(!csv.contains("Private note"));
+        assert!(!csv.contains("password"));
+        assert!(!csv.contains("/api/internal"));
+    }
+
+    #[test]
+    fn search_export_excel_is_tab_delimited_with_excel_filename() {
+        let query = SearchQuery {
+            scope: Some("loads".to_string()),
+            format: Some("xlsx".to_string()),
+            ..SearchQuery::default()
+        };
+        let body = export_body(
+            &[test_result("load-1")],
+            SearchScope::Loads,
+            &query,
+            SearchExportFormat::Excel,
+            "2026-06-12T10:30:00Z",
+        );
+
+        assert!(body.contains(
+            "Record ID\tResult Type\tSource\tTitle\tStatus\tReference\tUpdated At\tSummary\tLink\n"
+        ));
+        assert!(!body.contains("Record ID,Result Type"));
+        assert_eq!(
+            safe_export_filename(&export_filename(
+                SearchScope::Loads,
+                &query,
+                SearchExportFormat::Excel,
+                "2026-06-12T10:30:00Z"
+            )),
+            "saber-search-loads-2026-06-12t10-30-00z.xls"
+        );
+    }
+
+    #[test]
+    fn empty_search_export_still_has_metadata_and_headers() {
+        let query = SearchQuery {
+            scope: Some("all".to_string()),
+            ..SearchQuery::default()
+        };
+
+        let csv = export_body(
+            &[],
+            SearchScope::All,
+            &query,
+            SearchExportFormat::Csv,
+            "2026-06-12T10:30:00Z",
+        );
+
+        assert!(csv.contains("Saber TMS Search Export\n"));
+        assert!(csv.contains(
+            "Record ID,Result Type,Source,Title,Status,Reference,Updated At,Summary,Link\n"
+        ));
+    }
+
+    #[test]
     fn export_filename_includes_safe_scope_status_and_dates() {
         let filename = export_filename(
             SearchScope::Loads,
@@ -1770,11 +2199,13 @@ mod tests {
                 date_to: Some("2026-05-23".to_string()),
                 ..SearchQuery::default()
             },
+            SearchExportFormat::Csv,
+            "2026-06-12T10:30:00Z",
         );
 
         assert_eq!(
             safe_export_filename(&filename),
-            "saber-search-loads-entered-covered-2026-05-01-to-2026-05-23.csv"
+            "saber-search-loads-entered-covered-2026-05-01-to-2026-05-23-2026-06-12t10-30-00z.csv"
         );
     }
 
@@ -1785,20 +2216,31 @@ mod tests {
 
     #[test]
     fn export_audit_filters_mark_export_action() {
-        let filters = audit_filters_for_export(&SearchQuery {
-            scope: Some("loads".to_string()),
-            status: Some("entered".to_string()),
-            limit: Some("25".to_string()),
-            selected_ids: Some("load-1, load-2".to_string()),
-            ..SearchQuery::default()
-        });
+        let filters = audit_filters_for_export(
+            &SearchQuery {
+                scope: Some("loads".to_string()),
+                status: Some("entered".to_string()),
+                limit: Some("25".to_string()),
+                selected_ids: Some("load-1, load-2".to_string()),
+                format: Some("xlsx".to_string()),
+                ..SearchQuery::default()
+            },
+            SearchScope::Loads,
+            SearchExportFormat::Excel,
+            &["load".to_string(), "invoice".to_string()],
+        );
 
         assert_eq!(filters["operation"], "export");
+        assert_eq!(filters["scope"], "loads");
+        assert_eq!(filters["format"], "excel");
         assert_eq!(filters["max_rows"], EXPORT_MAX_ROWS);
         assert_eq!(filters["status"], "entered");
         assert_eq!(filters["limit"], "25");
         assert_eq!(filters["selected_ids"][0], "load-1");
         assert_eq!(filters["selected_ids"][1], "load-2");
+        assert_eq!(filters["selected_count"], 2);
+        assert_eq!(filters["result_types"][0], "load");
+        assert_eq!(filters["result_types"][1], "invoice");
     }
 
     #[test]

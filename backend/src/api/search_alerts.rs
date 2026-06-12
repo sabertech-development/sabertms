@@ -725,14 +725,20 @@ fn authorize_alert_scope(user: &AuthUser, scope: SearchScope) -> bool {
     has_permission(user, "search.read")
         && match scope {
             SearchScope::All => true,
-            SearchScope::Loads | SearchScope::Loadboard => has_permission(user, "search.loads"),
+            SearchScope::Loads
+            | SearchScope::Loadboard
+            | SearchScope::Tracking
+            | SearchScope::Tenders
+            | SearchScope::LtlOrders => has_permission(user, "search.loads"),
             SearchScope::Events => has_permission(user, "search.admin"),
             SearchScope::Customers
             | SearchScope::Carriers
             | SearchScope::Locations
             | SearchScope::Contacts
+            | SearchScope::Shippers
+            | SearchScope::Assets
             | SearchScope::Network => has_permission(user, "search.network"),
-            SearchScope::Documents | SearchScope::Messages => {
+            SearchScope::Documents | SearchScope::Messages | SearchScope::DocumentTemplates => {
                 has_permission(user, "search.documents")
             }
             SearchScope::Invoices => has_permission(user, "search.accounting"),

@@ -362,6 +362,21 @@ mod tests {
     }
 
     #[test]
+    fn broad_identifier_labels_are_normalized_without_weakening_term_value() {
+        let query = SearchQuerySpec::from_raw(Some("PRO # 123-456")).unwrap();
+
+        assert_eq!(query.term, "PRO # 123-456");
+        assert_eq!(query.compact_term, "pro123456");
+        assert_eq!(query.digits_term, "123456");
+
+        let vin = SearchQuerySpec::from_raw(Some("vin 1HG-CM82633A004352")).unwrap();
+        assert_eq!(vin.compact_term, "vin1hgcm82633a004352");
+
+        let email = SearchQuerySpec::from_raw(Some("Dispatch+West@Carrier.Example")).unwrap();
+        assert_eq!(email.compact_term, "dispatchwestcarrierexample");
+    }
+
+    #[test]
     fn phone_numbers_are_normalized_to_digits() {
         let query = SearchQuerySpec::from_raw(Some("(214) 555-0199")).unwrap();
 

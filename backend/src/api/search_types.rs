@@ -19,6 +19,12 @@ pub enum SearchScope {
     Tasks,
     Loadboard,
     Network,
+    Tracking,
+    Tenders,
+    DocumentTemplates,
+    Shippers,
+    Assets,
+    LtlOrders,
 }
 
 impl SearchScope {
@@ -36,6 +42,12 @@ impl SearchScope {
             "tasks" => Self::Tasks,
             "loadboard" | "load-boards" => Self::Loadboard,
             "network" => Self::Network,
+            "tracking" => Self::Tracking,
+            "tenders" | "edi" | "edi-tenders" | "edi_tenders" => Self::Tenders,
+            "document_templates" | "document-templates" | "templates" => Self::DocumentTemplates,
+            "shippers" => Self::Shippers,
+            "assets" => Self::Assets,
+            "ltl_orders" | "ltl-orders" | "ltl" => Self::LtlOrders,
             _ => Self::All,
         }
     }
@@ -63,6 +75,30 @@ impl SearchScope {
     pub fn includes_contacts(self) -> bool {
         matches!(self, Self::All | Self::Network | Self::Contacts)
     }
+
+    pub fn includes_tracking(self) -> bool {
+        matches!(self, Self::All | Self::Loads | Self::Tracking)
+    }
+
+    pub fn includes_tenders(self) -> bool {
+        matches!(self, Self::All | Self::Loads | Self::Tenders)
+    }
+
+    pub fn includes_document_templates(self) -> bool {
+        matches!(self, Self::All | Self::Documents | Self::DocumentTemplates)
+    }
+
+    pub fn includes_shippers(self) -> bool {
+        matches!(self, Self::All | Self::Network | Self::Shippers)
+    }
+
+    pub fn includes_assets(self) -> bool {
+        matches!(self, Self::All | Self::Network | Self::Assets)
+    }
+
+    pub fn includes_ltl_orders(self) -> bool {
+        matches!(self, Self::All | Self::Loads | Self::LtlOrders)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -79,6 +115,12 @@ pub enum SearchResultType {
     Invoice,
     Task,
     LoadboardPost,
+    Tracking,
+    Tender,
+    DocumentTemplate,
+    Shipper,
+    Asset,
+    LtlOrder,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -185,6 +227,12 @@ impl SearchResponseMeta {
                 "invoice",
                 "task",
                 "loadboard_post",
+                "tracking",
+                "tender",
+                "document_template",
+                "shipper",
+                "asset",
+                "ltl_order",
             ]),
             sources: strings(&["saber_tms", "stloads", "merged"]),
             action_methods: strings(&["GET", "POST"]),
@@ -251,7 +299,13 @@ mod tests {
                 "message",
                 "invoice",
                 "task",
-                "loadboard_post"
+                "loadboard_post",
+                "tracking",
+                "tender",
+                "document_template",
+                "shipper",
+                "asset",
+                "ltl_order"
             ])
         );
         assert_eq!(

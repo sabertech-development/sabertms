@@ -42,6 +42,12 @@ pub fn provider_name(scope: SearchScope) -> &'static str {
         SearchScope::Tasks => "tasks",
         SearchScope::Loadboard => "loadboard",
         SearchScope::Network => "network",
+        SearchScope::Tracking => "tracking",
+        SearchScope::Tenders => "tenders",
+        SearchScope::DocumentTemplates => "document_templates",
+        SearchScope::Shippers => "shippers",
+        SearchScope::Assets => "assets",
+        SearchScope::LtlOrders => "ltl_orders",
     }
 }
 
@@ -58,6 +64,12 @@ pub fn registered_providers() -> Vec<Box<dyn SearchProvider>> {
         Box::new(InvoiceSearchProvider),
         Box::new(TaskSearchProvider),
         Box::new(LoadboardSearchProvider),
+        Box::new(TrackingSearchProvider),
+        Box::new(TenderSearchProvider),
+        Box::new(DocumentTemplateSearchProvider),
+        Box::new(ShipperSearchProvider),
+        Box::new(AssetSearchProvider),
+        Box::new(LtlOrderSearchProvider),
     ]
 }
 
@@ -77,6 +89,10 @@ fn database_query_span(provider: &'static str, scope: SearchScope) -> tracing::S
 
 fn normalized_pattern<'a>(term: &'a str, pattern: &'a str) -> Option<&'a str> {
     (!term.trim().is_empty()).then_some(pattern)
+}
+
+fn exact_identifier<'a>(term: &'a str) -> Option<&'a str> {
+    (!term.trim().is_empty()).then_some(term)
 }
 
 fn activity(
@@ -140,6 +156,7 @@ pub(crate) struct CarrierMatch {
     pub status: String,
     pub mc_number: Option<String>,
     pub dot_number: Option<String>,
+    pub scac: Option<String>,
     pub email: Option<String>,
     pub phone: Option<String>,
     pub equipment_profile: Vec<String>,
@@ -211,6 +228,92 @@ pub(crate) struct TaskMatch {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, FromRow)]
+pub(crate) struct TrackingMatch {
+    pub id: Uuid,
+    pub load_id: Uuid,
+    pub load_number: String,
+    pub event_type: String,
+    pub event_key: String,
+    pub delivery_state: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct TenderMatch {
+    pub id: Uuid,
+    pub source: String,
+    pub customer: String,
+    pub origin: String,
+    pub destination: String,
+    pub state: String,
+    pub reference_numbers: Vec<String>,
+    pub load_id: Option<Uuid>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct DocumentTemplateMatch {
+    pub id: Uuid,
+    pub template_id: String,
+    pub template_name: String,
+    pub template_type: String,
+    pub template_version: String,
+    pub seed_validation_state: String,
+    pub generation_enabled: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct ShipperMatch {
+    pub id: Uuid,
+    pub name: String,
+    pub status: String,
+    pub shipper_type: String,
+    pub owner: String,
+    pub primary_contact: String,
+    pub primary_pickup_location: Option<String>,
+    pub linked_customer: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct AssetMatch {
+    pub id: Uuid,
+    pub unit_number: String,
+    pub vin_or_serial: Option<String>,
+    pub asset_type: String,
+    pub status: String,
+    pub ownership_type: String,
+    pub equipment_class: String,
+    pub terminal: Option<String>,
+    pub owner: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct LtlOrderMatch {
+    pub id: Uuid,
+    pub order_number: String,
+    pub load_number: Option<String>,
+    pub customer_name: String,
+    pub shipper_name: String,
+    pub consignee_name: String,
+    pub carrier_name: Option<String>,
+    pub pro_number: Option<String>,
+    pub bol_number: Option<String>,
+    pub po_number: Option<String>,
+    pub origin_city: Option<String>,
+    pub origin_state: Option<String>,
+    pub destination_city: Option<String>,
+    pub destination_state: Option<String>,
+    pub status: String,
+    pub exception_state: String,
+    pub billing_state: String,
+    pub freight_summary: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
 pub struct LoadSearchProvider;
 pub struct EventSearchProvider;
 pub struct CustomerSearchProvider;
@@ -222,6 +325,12 @@ pub struct MessageSearchProvider;
 pub struct InvoiceSearchProvider;
 pub struct TaskSearchProvider;
 pub struct LoadboardSearchProvider;
+pub struct TrackingSearchProvider;
+pub struct TenderSearchProvider;
+pub struct DocumentTemplateSearchProvider;
+pub struct ShipperSearchProvider;
+pub struct AssetSearchProvider;
+pub struct LtlOrderSearchProvider;
 
 impl SearchProvider for LoadSearchProvider {
     fn scope(&self) -> SearchScope {
@@ -244,16 +353,51 @@ impl SearchProvider for LoadSearchProvider {
         boxed_query!(async move {
             sqlx::query_as::<_, LoadMatch>(
                 r#"
-                select id, load_number, status, updated_at
+                select id, load_number, status, updated_at,
+                       case
+                           when $8::text is not null
+                            and regexp_replace(coalesce(load_number, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           when $8::text is not null
+                            and exists (
+                                select 1
+                                from load_events
+                                where load_events.load_id = loads.id
+                                  and (
+                                      regexp_replace(coalesce(load_events.event_data->>'pickup_number', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                      or regexp_replace(coalesce(load_events.event_data->>'delivery_number', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                      or regexp_replace(coalesce(load_events.event_data->>'reference_number', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                      or regexp_replace(coalesce(load_events.event_data->>'trailer_number', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                      or regexp_replace(coalesce(load_events.event_data->>'provider_event_id', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                  )
+                            ) then 1
+                           else 2
+                       end as exact_identifier_rank
                 from loads
                 where (load_number ilike $1 escape '\'
                    or ($6::text is not null and regexp_replace(load_number, '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or exists (
+                       select 1
+                       from load_events
+                       where load_events.load_id = loads.id
+                         and (
+                             load_events.event_data->>'pickup_number' ilike $1 escape '\'
+                             or load_events.event_data->>'delivery_number' ilike $1 escape '\'
+                             or load_events.event_data->>'reference_number' ilike $1 escape '\'
+                             or load_events.event_data->>'trailer_number' ilike $1 escape '\'
+                             or load_events.event_data->>'provider_event_id' ilike $1 escape '\'
+                             or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'pickup_number', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                             or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'delivery_number', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                             or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'reference_number', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                             or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'trailer_number', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                             or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'provider_event_id', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                         )
+                   )
                   or status ilike $1 escape '\')
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
                   and ($7::text is null or company_name = $7)
-                order by updated_at desc
+                order by exact_identifier_rank asc, updated_at desc
                 limit $5
                 "#,
             )
@@ -264,6 +408,7 @@ impl SearchProvider for LoadSearchProvider {
             .bind(query.provider_limit())
             .bind(normalized_pattern(&query.compact_term, &query.compact_pattern))
             .bind(&query.company_name)
+            .bind(exact_identifier(&query.compact_term))
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -294,18 +439,40 @@ impl SearchProvider for EventSearchProvider {
             sqlx::query_as::<_, EventMatch>(
                 r#"
                 select load_events.id, load_events.load_id, loads.load_number,
-                       load_events.event_type, load_events.created_at
+                       load_events.event_type, load_events.created_at,
+                       case
+                           when $8::text is not null
+                            and regexp_replace(coalesce(loads.load_number, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           when $8::text is not null
+                            and (
+                                regexp_replace(coalesce(load_events.event_data->>'pickup_number', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                or regexp_replace(coalesce(load_events.event_data->>'delivery_number', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                or regexp_replace(coalesce(load_events.event_data->>'reference_number', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                or regexp_replace(coalesce(load_events.event_data->>'trailer_number', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                or regexp_replace(coalesce(load_events.event_data->>'provider_event_id', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                            ) then 1
+                           else 2
+                       end as exact_identifier_rank
                 from load_events
                 join loads on loads.id = load_events.load_id
                 where (load_events.event_type ilike $1 escape '\'
-                   or load_events.event_data::text ilike $1 escape '\'
+                   or load_events.event_data->>'pickup_number' ilike $1 escape '\'
+                   or load_events.event_data->>'delivery_number' ilike $1 escape '\'
+                   or load_events.event_data->>'reference_number' ilike $1 escape '\'
+                   or load_events.event_data->>'trailer_number' ilike $1 escape '\'
+                   or load_events.event_data->>'provider_event_id' ilike $1 escape '\'
                    or loads.load_number ilike $1 escape '\'
-                  or ($6::text is not null and regexp_replace(loads.load_number, '[^[:alnum:]]', '', 'g') ilike $6 escape '\'))
+                   or ($6::text is not null and regexp_replace(loads.load_number, '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'pickup_number', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'delivery_number', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'reference_number', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'trailer_number', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'provider_event_id', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\'))
                   and ($2::text is null or load_events.event_type ilike $2 escape '\')
                   and ($3::timestamptz is null or load_events.created_at >= $3)
                   and ($4::timestamptz is null or load_events.created_at <= $4)
                   and ($7::text is null or loads.company_name = $7)
-                order by load_events.created_at desc
+                order by exact_identifier_rank asc, load_events.created_at desc
                 limit $5
                 "#,
             )
@@ -316,6 +483,7 @@ impl SearchProvider for EventSearchProvider {
             .bind(query.provider_limit())
             .bind(normalized_pattern(&query.compact_term, &query.compact_pattern))
             .bind(&query.company_name)
+            .bind(exact_identifier(&query.compact_term))
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -496,6 +664,7 @@ impl SearchProvider for CarrierSearchProvider {
                        status,
                        mc_number,
                        dot_number,
+                       scac,
                        email,
                        phone,
                        coalesce(carrier_equipment_profile, array[]::text[]) as equipment_profile,
@@ -507,7 +676,16 @@ impl SearchProvider for CarrierSearchProvider {
                        end as capacity_label,
                        preferred_regions,
                        recurring_capacity,
-                       updated_at
+                       updated_at,
+                       case
+                           when $8::text is not null
+                            and regexp_replace(coalesce(mc_number, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           when $8::text is not null
+                            and regexp_replace(coalesce(dot_number, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           when $8::text is not null
+                            and regexp_replace(coalesce(scac, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           else 2
+                       end as exact_identifier_rank
                 from carriers
                 where (name ilike $1 escape '\'
                    or status ilike $1 escape '\'
@@ -515,6 +693,8 @@ impl SearchProvider for CarrierSearchProvider {
                    or ($6::text is not null and regexp_replace(coalesce(mc_number, ''), '[^0-9]', '', 'g') ilike $6 escape '\')
                    or dot_number ilike $1 escape '\'
                    or ($6::text is not null and regexp_replace(coalesce(dot_number, ''), '[^0-9]', '', 'g') ilike $6 escape '\')
+                   or scac ilike $1 escape '\'
+                   or ($8::text is not null and regexp_replace(coalesce(scac, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\')
                    or email ilike $1 escape '\'
                    or lower(trim(email)) ilike lower($1) escape '\'
                    or phone ilike $1 escape '\'
@@ -528,7 +708,7 @@ impl SearchProvider for CarrierSearchProvider {
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
                   and ($7::text is null or company_name = $7)
-                order by updated_at desc
+                order by exact_identifier_rank asc, updated_at desc
                 limit $5
                 "#,
             )
@@ -539,6 +719,7 @@ impl SearchProvider for CarrierSearchProvider {
             .bind(query.provider_limit())
             .bind(normalized_pattern(&query.digits_term, &query.digits_pattern))
             .bind(&query.company_name)
+            .bind(exact_identifier(&query.compact_term))
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -793,15 +974,21 @@ impl SearchProvider for InvoiceSearchProvider {
         boxed_query!(async move {
             sqlx::query_as::<_, InvoiceMatch>(
                 r#"
-                select id, invoice_number, status, total_amount::text as total_amount, updated_at
+                select id, invoice_number, status, total_amount::text as total_amount, updated_at,
+                       case
+                           when $7::text is not null
+                            and regexp_replace(coalesce(invoice_number, ''), '[^[:alnum:]]', '', 'g') ilike $7 escape '\' then 0
+                           else 2
+                       end as exact_identifier_rank
                 from invoices
                 where (invoice_number ilike $1 escape '\'
+                  or ($7::text is not null and regexp_replace(coalesce(invoice_number, ''), '[^[:alnum:]]', '', 'g') ilike $7 escape '\')
                   or status ilike $1 escape '\')
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
                   and ($6::text is null or company_name = $6)
-                order by updated_at desc
+                order by exact_identifier_rank asc, updated_at desc
                 limit $5
                 "#,
             )
@@ -811,6 +998,7 @@ impl SearchProvider for InvoiceSearchProvider {
             .bind(query.date_to)
             .bind(query.provider_limit())
             .bind(&query.company_name)
+            .bind(exact_identifier(&query.compact_term))
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
@@ -888,16 +1076,51 @@ impl SearchProvider for LoadboardSearchProvider {
         boxed_query!(async move {
             sqlx::query_as::<_, LoadMatch>(
                 r#"
-                select id, load_number, status, updated_at
+                select id, load_number, status, updated_at,
+                       case
+                           when $8::text is not null
+                            and regexp_replace(coalesce(load_number, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           when $8::text is not null
+                            and exists (
+                                select 1
+                                from load_events
+                                where load_events.load_id = loads.id
+                                  and (
+                                      regexp_replace(coalesce(load_events.event_data->>'pickup_number', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                      or regexp_replace(coalesce(load_events.event_data->>'delivery_number', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                      or regexp_replace(coalesce(load_events.event_data->>'reference_number', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                      or regexp_replace(coalesce(load_events.event_data->>'trailer_number', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                      or regexp_replace(coalesce(load_events.event_data->>'provider_event_id', ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                  )
+                            ) then 1
+                           else 2
+                       end as exact_identifier_rank
                 from loads
                 where (load_number ilike $1 escape '\'
                    or ($6::text is not null and regexp_replace(load_number, '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or exists (
+                       select 1
+                       from load_events
+                       where load_events.load_id = loads.id
+                         and (
+                             load_events.event_data->>'pickup_number' ilike $1 escape '\'
+                             or load_events.event_data->>'delivery_number' ilike $1 escape '\'
+                             or load_events.event_data->>'reference_number' ilike $1 escape '\'
+                             or load_events.event_data->>'trailer_number' ilike $1 escape '\'
+                             or load_events.event_data->>'provider_event_id' ilike $1 escape '\'
+                             or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'pickup_number', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                             or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'delivery_number', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                             or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'reference_number', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                             or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'trailer_number', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                             or ($6::text is not null and regexp_replace(coalesce(load_events.event_data->>'provider_event_id', ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                         )
+                   )
                   or status ilike $1 escape '\')
                   and ($2::text is null or status ilike $2 escape '\')
                   and ($3::timestamptz is null or updated_at >= $3)
                   and ($4::timestamptz is null or updated_at <= $4)
                   and ($7::text is null or company_name = $7)
-                order by updated_at desc
+                order by exact_identifier_rank asc, updated_at desc
                 limit $5
                 "#,
             )
@@ -908,10 +1131,512 @@ impl SearchProvider for LoadboardSearchProvider {
             .bind(query.provider_limit())
             .bind(normalized_pattern(&query.compact_term, &query.compact_pattern))
             .bind(&query.company_name)
+            .bind(exact_identifier(&query.compact_term))
             .fetch_all(db)
             .instrument(database_query_span(self.name(), self.scope()))
             .await
             .map(|rows| rows.into_iter().map(loadboard_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for TrackingSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Tracking
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.loads"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        scope.includes_tracking()
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, TrackingMatch>(
+                r#"
+                select tracking_outbox_events.event_id as id,
+                       tracking_outbox_events.load_id,
+                       coalesce(loads.load_number, tracking_outbox_events.load_id::text) as load_number,
+                       tracking_outbox_events.event_type,
+                       tracking_outbox_events.event_key,
+                       tracking_outbox_events.delivery_state,
+                       tracking_outbox_events.updated_at,
+                       case
+                           when $8::text is not null
+                            and regexp_replace(coalesce(tracking_outbox_events.event_key, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           when $8::text is not null
+                            and regexp_replace(coalesce(loads.load_number, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           else 2
+                       end as exact_identifier_rank
+                from tracking_outbox_events
+                left join loads
+                  on loads.id = tracking_outbox_events.load_id
+                 and loads.company_name = tracking_outbox_events.company_name
+                where (tracking_outbox_events.event_type ilike $1 escape '\'
+                   or tracking_outbox_events.event_key ilike $1 escape '\'
+                   or tracking_outbox_events.delivery_state ilike $1 escape '\'
+                   or loads.load_number ilike $1 escape '\'
+                   or ($6::text is not null and regexp_replace(coalesce(loads.load_number, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or ($6::text is not null and regexp_replace(coalesce(tracking_outbox_events.event_key, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\'))
+                  and ($2::text is null or tracking_outbox_events.delivery_state ilike $2 escape '\')
+                  and ($3::timestamptz is null or tracking_outbox_events.updated_at >= $3)
+                  and ($4::timestamptz is null or tracking_outbox_events.updated_at <= $4)
+                  and ($7::text is null or tracking_outbox_events.company_name = $7)
+                order by exact_identifier_rank asc, tracking_outbox_events.updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .bind(normalized_pattern(&query.compact_term, &query.compact_pattern))
+            .bind(&query.company_name)
+            .bind(exact_identifier(&query.compact_term))
+            .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
+            .await
+            .map(|rows| rows.into_iter().map(tracking_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for TenderSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Tenders
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.loads"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        scope.includes_tenders()
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, TenderMatch>(
+                r#"
+                select id, source, customer, origin, destination, state,
+                       reference_numbers, load_id, updated_at,
+                       case
+                           when $7::text is not null
+                            and regexp_replace(coalesce(id::text, ''), '[^[:alnum:]]', '', 'g') ilike $7 escape '\' then 0
+                           when $7::text is not null
+                            and exists (
+                                select 1
+                                from unnest(reference_numbers) as reference_number
+                                where regexp_replace(coalesce(reference_number, ''), '[^[:alnum:]]', '', 'g') ilike $7 escape '\'
+                            ) then 0
+                           else 2
+                       end as exact_identifier_rank
+                from customer_tenders
+                where (source ilike $1 escape '\'
+                   or id::text ilike $1 escape '\'
+                   or customer ilike $1 escape '\'
+                   or origin ilike $1 escape '\'
+                   or destination ilike $1 escape '\'
+                   or state ilike $1 escape '\'
+                   or array_to_string(reference_numbers, ' ') ilike $1 escape '\'
+                   or ($7::text is not null and regexp_replace(coalesce(id::text, ''), '[^[:alnum:]]', '', 'g') ilike $7 escape '\')
+                   or ($6::text is not null and exists (
+                       select 1
+                       from unnest(reference_numbers) as reference_number
+                       where regexp_replace(coalesce(reference_number, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\'
+                   )))
+                  and ($2::text is null or state ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                  and ($8::text is null or company_name = $8)
+                order by exact_identifier_rank asc, updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .bind(normalized_pattern(&query.compact_term, &query.compact_pattern))
+            .bind(exact_identifier(&query.compact_term))
+            .bind(&query.company_name)
+            .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
+            .await
+            .map(|rows| rows.into_iter().map(tender_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for DocumentTemplateSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::DocumentTemplates
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.documents"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        scope.includes_document_templates()
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, DocumentTemplateMatch>(
+                r#"
+                select id, template_id, template_name, template_type, template_version,
+                       seed_validation_state, generation_enabled, updated_at
+                from document_template_seed_templates
+                where (template_id ilike $1 escape '\'
+                   or template_name ilike $1 escape '\'
+                   or template_type ilike $1 escape '\'
+                   or template_version ilike $1 escape '\'
+                   or seed_validation_state ilike $1 escape '\')
+                  and ($2::text is null or seed_validation_state ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                  and ($6::text is null or company_name = $6)
+                order by updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .bind(&query.company_name)
+            .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
+            .await
+            .map(|rows| rows.into_iter().map(document_template_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for ShipperSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Shippers
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.network"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        scope.includes_shippers()
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, ShipperMatch>(
+                r#"
+                select id, name, status, shipper_type, owner, primary_contact,
+                       primary_pickup_location, linked_customer, updated_at
+                from shippers
+                where (name ilike $1 escape '\'
+                   or legal_name ilike $1 escape '\'
+                   or dba_name ilike $1 escape '\'
+                   or status ilike $1 escape '\'
+                   or shipper_type ilike $1 escape '\'
+                   or owner ilike $1 escape '\'
+                   or primary_contact ilike $1 escape '\'
+                   or primary_pickup_location ilike $1 escape '\'
+                   or linked_customer ilike $1 escape '\')
+                  and ($2::text is null or status ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                  and ($6::text is null or company_name = $6)
+                order by updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .bind(&query.company_name)
+            .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
+            .await
+            .map(|rows| rows.into_iter().map(shipper_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for AssetSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::Assets
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.network"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        scope.includes_assets()
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, AssetMatch>(
+                r#"
+                select id, unit_number, vin_or_serial, asset_type, status, ownership_type,
+                       equipment_class, terminal, owner, updated_at,
+                       case
+                           when $8::text is not null
+                            and regexp_replace(coalesce(unit_number, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           when $8::text is not null
+                            and regexp_replace(coalesce(vin_or_serial, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           when $8::text is not null
+                            and exists (
+                                select 1
+                                from asset_insurance_claims
+                                where asset_insurance_claims.company_name = assets.company_name
+                                  and asset_insurance_claims.asset_id = assets.id
+                                  and regexp_replace(coalesce(asset_insurance_claims.claim_number, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                            ) then 1
+                           when $8::text is not null
+                            and exists (
+                                select 1
+                                from asset_telematics_webhook_events
+                                where asset_telematics_webhook_events.company_name = assets.company_name
+                                  and asset_telematics_webhook_events.asset_id = assets.id
+                                  and regexp_replace(coalesce(asset_telematics_webhook_events.provider_event_id, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                            ) then 1
+                           else 2
+                       end as exact_identifier_rank
+                from assets
+                where (unit_number ilike $1 escape '\'
+                   or ($6::text is not null and regexp_replace(unit_number, '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or vin_or_serial ilike $1 escape '\'
+                   or ($6::text is not null and regexp_replace(coalesce(vin_or_serial, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or asset_type ilike $1 escape '\'
+                   or status ilike $1 escape '\'
+                   or ownership_type ilike $1 escape '\'
+                   or equipment_class ilike $1 escape '\'
+                   or terminal ilike $1 escape '\'
+                   or owner ilike $1 escape '\'
+                   or exists (
+                       select 1
+                       from asset_insurance_claims
+                       where asset_insurance_claims.company_name = assets.company_name
+                         and asset_insurance_claims.asset_id = assets.id
+                         and (
+                             asset_insurance_claims.claim_number ilike $1 escape '\'
+                             or asset_insurance_claims.claim_status ilike $1 escape '\'
+                             or asset_insurance_claims.accident_reference ilike $1 escape '\'
+                             or ($6::text is not null and regexp_replace(coalesce(asset_insurance_claims.claim_number, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                         )
+                   )
+                   or exists (
+                       select 1
+                       from asset_telematics_webhook_events
+                       where asset_telematics_webhook_events.company_name = assets.company_name
+                         and asset_telematics_webhook_events.asset_id = assets.id
+                         and (
+                             asset_telematics_webhook_events.provider_event_id ilike $1 escape '\'
+                             or asset_telematics_webhook_events.provider_key ilike $1 escape '\'
+                             or asset_telematics_webhook_events.device_id ilike $1 escape '\'
+                             or ($6::text is not null and regexp_replace(coalesce(asset_telematics_webhook_events.provider_event_id, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                         )
+                   ))
+                  and ($2::text is null or status ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                  and ($7::text is null or company_name = $7)
+                order by exact_identifier_rank asc, updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .bind(normalized_pattern(&query.compact_term, &query.compact_pattern))
+            .bind(&query.company_name)
+            .bind(exact_identifier(&query.compact_term))
+            .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
+            .await
+            .map(|rows| rows.into_iter().map(asset_result).collect())
+        })
+    }
+}
+
+impl SearchProvider for LtlOrderSearchProvider {
+    fn scope(&self) -> SearchScope {
+        SearchScope::LtlOrders
+    }
+
+    fn permission(&self) -> &'static str {
+        "search.loads"
+    }
+
+    fn includes_scope(&self, scope: SearchScope) -> bool {
+        scope.includes_ltl_orders()
+    }
+
+    fn search<'a>(
+        &'a self,
+        db: &'a PgPool,
+        query: &'a SearchQuerySpec,
+    ) -> SearchProviderFuture<'a> {
+        boxed_query!(async move {
+            sqlx::query_as::<_, LtlOrderMatch>(
+                r#"
+                select id, order_number, load_number, customer_name, shipper_name,
+                       consignee_name, carrier_name, pro_number, bol_number, po_number,
+                       origin_city, origin_state, destination_city, destination_state,
+                       status, exception_state, billing_state, freight_summary, updated_at,
+                       case
+                           when $8::text is not null
+                            and regexp_replace(coalesce(order_number, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           when $8::text is not null
+                            and regexp_replace(coalesce(load_number, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           when $8::text is not null
+                            and regexp_replace(coalesce(pro_number, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           when $8::text is not null
+                            and regexp_replace(coalesce(bol_number, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           when $8::text is not null
+                            and regexp_replace(coalesce(po_number, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\' then 0
+                           when $8::text is not null
+                            and exists (
+                                select 1
+                                from ltl_order_references
+                                where ltl_order_references.company_name = ltl_orders.company_name
+                                  and ltl_order_references.order_id = ltl_orders.id
+                                  and regexp_replace(coalesce(ltl_order_references.reference_value, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                            ) then 1
+                           when $8::text is not null
+                            and exists (
+                                select 1
+                                from ltl_order_claims_state
+                                where ltl_order_claims_state.company_name = ltl_orders.company_name
+                                  and ltl_order_claims_state.order_id = ltl_orders.id
+                                  and regexp_replace(coalesce(ltl_order_claims_state.claim_id, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                            ) then 1
+                           when $8::text is not null
+                            and exists (
+                                select 1
+                                from ltl_order_tender_state
+                                where ltl_order_tender_state.company_name = ltl_orders.company_name
+                                  and ltl_order_tender_state.order_id = ltl_orders.id
+                                  and (
+                                      regexp_replace(coalesce(ltl_order_tender_state.tender_id, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                      or regexp_replace(coalesce(ltl_order_tender_state.provider_request_id, ''), '[^[:alnum:]]', '', 'g') ilike $8 escape '\'
+                                  )
+                            ) then 1
+                           else 2
+                       end as exact_identifier_rank
+                from ltl_orders
+                where (order_number ilike $1 escape '\'
+                   or load_number ilike $1 escape '\'
+                   or customer_name ilike $1 escape '\'
+                   or shipper_name ilike $1 escape '\'
+                   or consignee_name ilike $1 escape '\'
+                   or carrier_name ilike $1 escape '\'
+                   or pro_number ilike $1 escape '\'
+                   or bol_number ilike $1 escape '\'
+                   or po_number ilike $1 escape '\'
+                   or origin_name ilike $1 escape '\'
+                   or origin_city ilike $1 escape '\'
+                   or origin_state ilike $1 escape '\'
+                   or destination_name ilike $1 escape '\'
+                   or destination_city ilike $1 escape '\'
+                   or destination_state ilike $1 escape '\'
+                   or status ilike $1 escape '\'
+                   or exception_state ilike $1 escape '\'
+                   or billing_state ilike $1 escape '\'
+                   or freight_summary ilike $1 escape '\'
+                   or ($6::text is not null and regexp_replace(coalesce(order_number, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or ($6::text is not null and regexp_replace(coalesce(load_number, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or ($6::text is not null and regexp_replace(coalesce(pro_number, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or ($6::text is not null and regexp_replace(coalesce(bol_number, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or ($6::text is not null and regexp_replace(coalesce(po_number, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                   or exists (
+                       select 1
+                       from ltl_order_references
+                       where ltl_order_references.company_name = ltl_orders.company_name
+                         and ltl_order_references.order_id = ltl_orders.id
+                         and (
+                             ltl_order_references.reference_type ilike $1 escape '\'
+                             or ltl_order_references.reference_value ilike $1 escape '\'
+                             or ($6::text is not null and regexp_replace(coalesce(ltl_order_references.reference_value, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                         )
+                   )
+                   or exists (
+                       select 1
+                       from ltl_order_claims_state
+                       where ltl_order_claims_state.company_name = ltl_orders.company_name
+                         and ltl_order_claims_state.order_id = ltl_orders.id
+                         and (
+                             ltl_order_claims_state.claim_id ilike $1 escape '\'
+                             or ltl_order_claims_state.claim_state ilike $1 escape '\'
+                             or ($6::text is not null and regexp_replace(coalesce(ltl_order_claims_state.claim_id, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                         )
+                   )
+                   or exists (
+                       select 1
+                       from ltl_order_tender_state
+                       where ltl_order_tender_state.company_name = ltl_orders.company_name
+                         and ltl_order_tender_state.order_id = ltl_orders.id
+                         and (
+                             ltl_order_tender_state.tender_id ilike $1 escape '\'
+                             or ltl_order_tender_state.provider_request_id ilike $1 escape '\'
+                             or ltl_order_tender_state.provider_response_state ilike $1 escape '\'
+                             or ($6::text is not null and regexp_replace(coalesce(ltl_order_tender_state.tender_id, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                             or ($6::text is not null and regexp_replace(coalesce(ltl_order_tender_state.provider_request_id, ''), '[^[:alnum:]]', '', 'g') ilike $6 escape '\')
+                         )
+                   ))
+                  and ($2::text is null or status ilike $2 escape '\')
+                  and ($3::timestamptz is null or updated_at >= $3)
+                  and ($4::timestamptz is null or updated_at <= $4)
+                  and ($7::text is null or company_name = $7)
+                order by exact_identifier_rank asc, updated_at desc
+                limit $5
+                "#,
+            )
+            .bind(&query.pattern)
+            .bind(&query.status_pattern)
+            .bind(query.date_from)
+            .bind(query.date_to)
+            .bind(query.provider_limit())
+            .bind(normalized_pattern(&query.compact_term, &query.compact_pattern))
+            .bind(&query.company_name)
+            .bind(exact_identifier(&query.compact_term))
+            .fetch_all(db)
+            .instrument(database_query_span(self.name(), self.scope()))
+            .await
+            .map(|rows| rows.into_iter().map(ltl_order_result).collect())
         })
     }
 }
@@ -1103,6 +1828,7 @@ pub(crate) fn carrier_result(carrier: CarrierMatch) -> SearchResult {
         ("Status", Some(carrier.status.as_str())),
         ("MC", carrier.mc_number.as_deref()),
         ("DOT", carrier.dot_number.as_deref()),
+        ("SCAC", carrier.scac.as_deref()),
         ("Email", carrier.email.as_deref()),
         ("Phone", carrier.phone.as_deref()),
         (
@@ -1534,6 +2260,408 @@ pub(crate) fn loadboard_result(load: LoadMatch) -> SearchResult {
     }
 }
 
+pub(crate) fn tracking_result(tracking: TrackingMatch) -> SearchResult {
+    let title = format!("{} tracking {}", tracking.load_number, tracking.event_type);
+    let matched_fields = fields([
+        ("Load Number", Some(tracking.load_number.as_str())),
+        ("Tracking Event", Some(tracking.event_type.as_str())),
+        ("Delivery State", Some(tracking.delivery_state.as_str())),
+        ("Event Key", Some(tracking.event_key.as_str())),
+    ]);
+    let match_reason = match_reason(&matched_fields, "Tracking", &tracking.event_key);
+
+    SearchResult {
+        id: tracking.id.to_string(),
+        title,
+        result_type: SearchResultType::Tracking,
+        status: tracking.delivery_state,
+        reference: tracking.load_number,
+        updated: tracking.updated_at,
+        summary: "Tracking delivery event".to_string(),
+        match_reason,
+        href: format!("/tracking?load_id={}", tracking.load_id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            tracking.updated_at,
+            SearchResultSource::SaberTms,
+            [("tracking events", 1)],
+        ),
+        score: None,
+        matched_fields,
+        actions: Some(vec![
+            action(
+                "Open",
+                format!("/tracking?load_id={}", tracking.load_id),
+                "GET",
+                None,
+                "primary",
+            ),
+            action(
+                "Open Load",
+                format!("/loads/{}", tracking.load_id),
+                "GET",
+                Some("search.loads"),
+                "secondary",
+            ),
+        ]),
+    }
+}
+
+pub(crate) fn tender_result(tender: TenderMatch) -> SearchResult {
+    let references = tender.reference_numbers.join(", ");
+    let summary = format!("{} to {}", tender.origin, tender.destination);
+    let matched_fields = fields([
+        ("Customer", Some(tender.customer.as_str())),
+        ("Origin", Some(tender.origin.as_str())),
+        ("Destination", Some(tender.destination.as_str())),
+        ("State", Some(tender.state.as_str())),
+        ("Source", Some(tender.source.as_str())),
+        ("Reference", Some(references.as_str())),
+        ("Summary", Some(summary.as_str())),
+    ]);
+    let match_reason = match_reason(&matched_fields, "Tender", &tender.customer);
+    let mut actions = vec![action(
+        "Open",
+        format!("/edi?tender_id={}", tender.id),
+        "GET",
+        None,
+        "primary",
+    )];
+    if let Some(load_id) = tender.load_id {
+        actions.push(action(
+            "Open Load",
+            format!("/loads/{load_id}"),
+            "GET",
+            Some("search.loads"),
+            "secondary",
+        ));
+    }
+
+    SearchResult {
+        id: tender.id.to_string(),
+        title: format!("{} tender", tender.customer),
+        result_type: SearchResultType::Tender,
+        status: tender.state,
+        reference: if references.is_empty() {
+            tender.source
+        } else {
+            references
+        },
+        updated: tender.updated_at,
+        summary,
+        match_reason,
+        href: format!("/edi?tender_id={}", tender.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            tender.updated_at,
+            SearchResultSource::SaberTms,
+            [
+                ("references", tender.reference_numbers.len()),
+                ("tenders", 1),
+            ],
+        ),
+        score: None,
+        matched_fields,
+        actions: Some(actions),
+    }
+}
+
+pub(crate) fn document_template_result(template: DocumentTemplateMatch) -> SearchResult {
+    let status = if template.generation_enabled {
+        template.seed_validation_state.clone()
+    } else {
+        format!("{} / generation off", template.seed_validation_state)
+    };
+    let matched_fields = fields([
+        ("Template", Some(template.template_name.as_str())),
+        ("Template Type", Some(template.template_type.as_str())),
+        ("Template Id", Some(template.template_id.as_str())),
+        ("Version", Some(template.template_version.as_str())),
+        (
+            "Validation State",
+            Some(template.seed_validation_state.as_str()),
+        ),
+    ]);
+    let match_reason = match_reason(
+        &matched_fields,
+        "Document Template",
+        &template.template_name,
+    );
+
+    SearchResult {
+        id: template.id.to_string(),
+        title: template.template_name,
+        result_type: SearchResultType::DocumentTemplate,
+        status,
+        reference: template.template_type,
+        updated: template.updated_at,
+        summary: format!("Template {}", template.template_version),
+        match_reason,
+        href: format!("/document-templates/{}", template.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            template.updated_at,
+            SearchResultSource::SaberTms,
+            [("templates", 1)],
+        ),
+        score: None,
+        matched_fields,
+        actions: Some(vec![
+            action(
+                "Open",
+                format!("/document-templates/{}", template.id),
+                "GET",
+                None,
+                "primary",
+            ),
+            action(
+                "Preview",
+                format!("/api/document-templates/{}/preview", template.id),
+                "POST",
+                Some("search.documents"),
+                "secondary",
+            ),
+        ]),
+    }
+}
+
+pub(crate) fn shipper_result(shipper: ShipperMatch) -> SearchResult {
+    let summary = [
+        Some(format!("Owner {}", shipper.owner)),
+        Some(format!("Contact {}", shipper.primary_contact)),
+        shipper.primary_pickup_location.clone(),
+        shipper.linked_customer.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| !value.trim().is_empty())
+    .collect::<Vec<_>>()
+    .join(" | ");
+    let matched_fields = fields([
+        ("Shipper", Some(shipper.name.as_str())),
+        ("Status", Some(shipper.status.as_str())),
+        ("Type", Some(shipper.shipper_type.as_str())),
+        ("Owner", Some(shipper.owner.as_str())),
+        ("Primary Contact", Some(shipper.primary_contact.as_str())),
+        (
+            "Pickup Location",
+            shipper.primary_pickup_location.as_deref(),
+        ),
+        ("Linked Customer", shipper.linked_customer.as_deref()),
+        ("Summary", Some(summary.as_str())),
+    ]);
+    let match_reason = match_reason(&matched_fields, "Shipper", &shipper.name);
+
+    SearchResult {
+        id: shipper.id.to_string(),
+        title: shipper.name,
+        result_type: SearchResultType::Shipper,
+        status: shipper.status,
+        reference: shipper.shipper_type,
+        updated: shipper.updated_at,
+        summary,
+        match_reason,
+        href: format!("/shippers/{}", shipper.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            shipper.updated_at,
+            SearchResultSource::SaberTms,
+            [
+                (
+                    "contacts",
+                    usize::from(!shipper.primary_contact.trim().is_empty()),
+                ),
+                (
+                    "pickup locations",
+                    usize::from(shipper.primary_pickup_location.is_some()),
+                ),
+            ],
+        ),
+        score: None,
+        matched_fields,
+        actions: Some(vec![
+            action(
+                "Open",
+                format!("/shippers/{}", shipper.id),
+                "GET",
+                None,
+                "primary",
+            ),
+            action(
+                "New Load",
+                format!("/loads?shipper={}", shipper.id),
+                "GET",
+                Some("search.loads"),
+                "secondary",
+            ),
+        ]),
+    }
+}
+
+pub(crate) fn asset_result(asset: AssetMatch) -> SearchResult {
+    let summary = [
+        Some(asset.asset_type.clone()),
+        Some(asset.equipment_class.clone()),
+        asset.terminal.clone(),
+        asset.owner.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| !value.trim().is_empty())
+    .collect::<Vec<_>>()
+    .join(" | ");
+    let matched_fields = fields([
+        ("Unit Number", Some(asset.unit_number.as_str())),
+        ("VIN/Serial", asset.vin_or_serial.as_deref()),
+        ("Asset Type", Some(asset.asset_type.as_str())),
+        ("Status", Some(asset.status.as_str())),
+        ("Ownership", Some(asset.ownership_type.as_str())),
+        ("Equipment Class", Some(asset.equipment_class.as_str())),
+        ("Terminal", asset.terminal.as_deref()),
+        ("Owner", asset.owner.as_deref()),
+        ("Summary", Some(summary.as_str())),
+    ]);
+    let match_reason = match_reason(&matched_fields, "Asset", &asset.unit_number);
+
+    SearchResult {
+        id: asset.id.to_string(),
+        title: asset.unit_number.clone(),
+        result_type: SearchResultType::Asset,
+        status: asset.status,
+        reference: asset.asset_type,
+        updated: asset.updated_at,
+        summary,
+        match_reason,
+        href: format!("/assets/{}", asset.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            asset.updated_at,
+            SearchResultSource::SaberTms,
+            [
+                ("equipment", 1),
+                ("terminal", usize::from(asset.terminal.is_some())),
+            ],
+        ),
+        score: None,
+        matched_fields,
+        actions: Some(vec![
+            action(
+                "Open",
+                format!("/assets/{}", asset.id),
+                "GET",
+                None,
+                "primary",
+            ),
+            action(
+                "Assign",
+                format!("/loads?asset={}", asset.id),
+                "GET",
+                Some("search.loads"),
+                "secondary",
+            ),
+        ]),
+    }
+}
+
+pub(crate) fn ltl_order_result(order: LtlOrderMatch) -> SearchResult {
+    let lane = [
+        city_state_summary(order.origin_city.clone(), order.origin_state.clone()),
+        city_state_summary(
+            order.destination_city.clone(),
+            order.destination_state.clone(),
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" to ");
+    let summary = [
+        Some(order.customer_name.clone()),
+        Some(order.shipper_name.clone()),
+        Some(order.consignee_name.clone()),
+        order.carrier_name.clone(),
+        (!lane.is_empty()).then_some(lane.clone()),
+        order.freight_summary.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| !value.trim().is_empty())
+    .collect::<Vec<_>>()
+    .join(" | ");
+    let reference = [
+        Some(order.order_number.clone()),
+        order.pro_number.clone(),
+        order.bol_number.clone(),
+        order.po_number.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| !value.trim().is_empty())
+    .collect::<Vec<_>>()
+    .join(" / ");
+    let matched_fields = fields([
+        ("LTL Order", Some(order.order_number.as_str())),
+        ("Load Number", order.load_number.as_deref()),
+        ("PRO", order.pro_number.as_deref()),
+        ("BOL", order.bol_number.as_deref()),
+        ("PO", order.po_number.as_deref()),
+        ("Customer", Some(order.customer_name.as_str())),
+        ("Shipper", Some(order.shipper_name.as_str())),
+        ("Consignee", Some(order.consignee_name.as_str())),
+        ("Carrier", order.carrier_name.as_deref()),
+        ("Status", Some(order.status.as_str())),
+        ("Exception", Some(order.exception_state.as_str())),
+        ("Billing", Some(order.billing_state.as_str())),
+        ("Lane", Some(lane.as_str())),
+        ("Freight", order.freight_summary.as_deref()),
+    ]);
+    let match_reason = match_reason(&matched_fields, "LTL Order", &order.order_number);
+
+    SearchResult {
+        id: order.id.to_string(),
+        title: order.order_number,
+        result_type: SearchResultType::LtlOrder,
+        status: order.status,
+        reference,
+        updated: order.updated_at,
+        summary,
+        match_reason,
+        href: format!("/ltl-orders/{}", order.id),
+        source: SearchResultSource::SaberTms,
+        activity: activity(
+            order.updated_at,
+            SearchResultSource::SaberTms,
+            [
+                (
+                    "identifiers",
+                    1 + usize::from(order.pro_number.is_some())
+                        + usize::from(order.bol_number.is_some())
+                        + usize::from(order.po_number.is_some()),
+                ),
+                ("exceptions", usize::from(order.exception_state != "clear")),
+            ],
+        ),
+        score: None,
+        matched_fields,
+        actions: Some(vec![
+            action(
+                "Open",
+                format!("/ltl-orders/{}", order.id),
+                "GET",
+                None,
+                "primary",
+            ),
+            action(
+                "Tracking",
+                format!("/ltl-orders/{}?tab=tracking", order.id),
+                "GET",
+                Some("search.loads"),
+                "secondary",
+            ),
+        ]),
+    }
+}
+
 fn fields<'a>(
     items: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
 ) -> Option<Vec<MatchedField>> {
@@ -1757,6 +2885,50 @@ mod tests {
             permission: "search.loads",
             included_scopes: &[SearchScope::All, SearchScope::Loadboard],
         },
+        ProviderContract {
+            name: "tracking",
+            scope: SearchScope::Tracking,
+            permission: "search.loads",
+            included_scopes: &[SearchScope::All, SearchScope::Loads, SearchScope::Tracking],
+        },
+        ProviderContract {
+            name: "tenders",
+            scope: SearchScope::Tenders,
+            permission: "search.loads",
+            included_scopes: &[SearchScope::All, SearchScope::Loads, SearchScope::Tenders],
+        },
+        ProviderContract {
+            name: "document_templates",
+            scope: SearchScope::DocumentTemplates,
+            permission: "search.documents",
+            included_scopes: &[
+                SearchScope::All,
+                SearchScope::Documents,
+                SearchScope::DocumentTemplates,
+            ],
+        },
+        ProviderContract {
+            name: "shippers",
+            scope: SearchScope::Shippers,
+            permission: "search.network",
+            included_scopes: &[
+                SearchScope::All,
+                SearchScope::Network,
+                SearchScope::Shippers,
+            ],
+        },
+        ProviderContract {
+            name: "assets",
+            scope: SearchScope::Assets,
+            permission: "search.network",
+            included_scopes: &[SearchScope::All, SearchScope::Network, SearchScope::Assets],
+        },
+        ProviderContract {
+            name: "ltl_orders",
+            scope: SearchScope::LtlOrders,
+            permission: "search.loads",
+            included_scopes: &[SearchScope::All, SearchScope::Loads, SearchScope::LtlOrders],
+        },
     ];
 
     const ALL_SCOPES: &[SearchScope] = &[
@@ -1773,6 +2945,12 @@ mod tests {
         SearchScope::Tasks,
         SearchScope::Loadboard,
         SearchScope::Network,
+        SearchScope::Tracking,
+        SearchScope::Tenders,
+        SearchScope::DocumentTemplates,
+        SearchScope::Shippers,
+        SearchScope::Assets,
+        SearchScope::LtlOrders,
     ];
 
     #[test]
@@ -1805,6 +2983,12 @@ mod tests {
                 SearchScope::Invoices,
                 SearchScope::Tasks,
                 SearchScope::Loadboard,
+                SearchScope::Tracking,
+                SearchScope::Tenders,
+                SearchScope::DocumentTemplates,
+                SearchScope::Shippers,
+                SearchScope::Assets,
+                SearchScope::LtlOrders,
             ]
         );
         assert_eq!(
@@ -1821,6 +3005,12 @@ mod tests {
                 "invoices",
                 "tasks",
                 "loadboard",
+                "tracking",
+                "tenders",
+                "document_templates",
+                "shippers",
+                "assets",
+                "ltl_orders",
             ]
         );
         assert_eq!(permissions[0], "search.loads");
@@ -1952,6 +3142,132 @@ mod tests {
             predicate_count >= registered_providers().len(),
             "every local provider should bind company_name"
         );
+    }
+
+    #[test]
+    fn remaining_operations_domains_have_first_class_search_providers() {
+        let source = include_str!("providers.rs");
+        let implementation = source.split("#[cfg(test)]").next().unwrap_or(source);
+
+        for required in [
+            "TrackingSearchProvider",
+            "TenderSearchProvider",
+            "DocumentTemplateSearchProvider",
+            "ShipperSearchProvider",
+            "AssetSearchProvider",
+            "LtlOrderSearchProvider",
+            "from tracking_outbox_events",
+            "from customer_tenders",
+            "from document_template_seed_templates",
+            "from shippers",
+            "from assets",
+            "from ltl_orders",
+            "SearchResultType::Tracking",
+            "SearchResultType::Tender",
+            "SearchResultType::DocumentTemplate",
+            "SearchResultType::Shipper",
+            "SearchResultType::Asset",
+            "SearchResultType::LtlOrder",
+            "scope.includes_tracking()",
+            "scope.includes_tenders()",
+            "scope.includes_document_templates()",
+            "scope.includes_shippers()",
+            "scope.includes_assets()",
+            "scope.includes_ltl_orders()",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing first-class Operations Search provider contract {required}"
+            );
+        }
+
+        assert!(
+            !implementation.contains("payload::text ilike"),
+            "tracking provider must not search or expose raw provider payload JSON"
+        );
+        assert!(
+            !implementation.contains("internal_notes ilike"),
+            "shipper provider must not search private internal notes"
+        );
+    }
+
+    #[test]
+    fn logistics_identifier_search_covers_required_identifier_families() {
+        let source = include_str!("providers.rs");
+        let implementation = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let required = [
+            "load_number",
+            "pro_number",
+            "bol_number",
+            "po_number",
+            "pickup_number",
+            "delivery_number",
+            "reference_number",
+            "tender_id",
+            "provider_event_id",
+            "trailer_number",
+            "vin_or_serial",
+            "mc_number",
+            "dot_number",
+            "scac",
+            "invoice_number",
+            "claim_id",
+            "email",
+            "phone",
+        ];
+
+        for identifier in required {
+            assert!(
+                implementation.contains(identifier),
+                "missing Search identifier coverage for {identifier}"
+            );
+        }
+    }
+
+    #[test]
+    fn logistics_identifier_queries_rank_exact_matches_before_broad_text() {
+        let source = include_str!("providers.rs");
+        let implementation = source.split("#[cfg(test)]").next().unwrap_or(source);
+
+        assert!(implementation.contains("exact_identifier_rank"));
+        assert!(implementation
+            .contains("regexp_replace(coalesce(load_number, ''), '[^[:alnum:]]', '', 'g')"));
+        assert!(implementation
+            .contains("regexp_replace(coalesce(pro_number, ''), '[^[:alnum:]]', '', 'g')"));
+        assert!(implementation
+            .contains("regexp_replace(coalesce(invoice_number, ''), '[^[:alnum:]]', '', 'g')"));
+        assert!(implementation.contains("ilike $8"));
+        assert!(implementation.contains("ilike $7"));
+        assert!(implementation.contains("order by exact_identifier_rank asc"));
+    }
+
+    #[test]
+    fn logistics_identifier_queries_keep_partial_matches_company_scoped() {
+        let source = include_str!("providers.rs");
+        let implementation = source.split("#[cfg(test)]").next().unwrap_or(source);
+
+        assert!(implementation.contains("identifier.company_name = customers.company_name"));
+        assert!(implementation.contains("load_events.load_id = loads.id"));
+        assert!(
+            implementation.contains("ltl_order_references.company_name = ltl_orders.company_name")
+        );
+        assert!(
+            implementation.contains("asset_insurance_claims.company_name = assets.company_name")
+        );
+        assert!(implementation
+            .contains("asset_telematics_webhook_events.company_name = assets.company_name"));
+    }
+
+    #[test]
+    fn logistics_identifier_search_does_not_expose_restricted_external_payloads() {
+        let source = include_str!("providers.rs");
+        let implementation = source.split("#[cfg(test)]").next().unwrap_or(source);
+
+        assert!(!implementation.contains("provider_secret_ref ilike"));
+        assert!(!implementation.contains("secret_ref ilike"));
+        assert!(!implementation.contains("ownership_cost ilike"));
+        assert!(!implementation.contains("claim_amount ilike"));
+        assert!(!implementation.contains("event_data::text ilike $1"));
     }
 
     #[test]
@@ -2136,6 +3452,7 @@ mod tests {
             status: "active".to_string(),
             mc_number: Some("123".to_string()),
             dot_number: Some("456".to_string()),
+            scac: Some("SABR".to_string()),
             email: None,
             phone: None,
             equipment_profile: vec!["dry_van".to_string(), "hazmat_capable".to_string()],
@@ -2310,5 +3627,133 @@ mod tests {
         assert_eq!(result.result_type, SearchResultType::LoadboardPost);
         assert_eq!(result.href, format!("/load-boards/{}", id(11)));
         assert_eq!(result.summary, "Loadboard record");
+    }
+
+    #[test]
+    fn tracking_provider_maps_result() {
+        let result = tracking_result(TrackingMatch {
+            id: id(12),
+            load_id: id(1),
+            load_number: "SBR-1".to_string(),
+            event_type: "eta_changed".to_string(),
+            event_key: "SBR-1:eta".to_string(),
+            delivery_state: "pending".to_string(),
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Tracking);
+        assert_eq!(result.href, format!("/tracking?load_id={}", id(1)));
+        assert_eq!(result.match_reason, "Matched Load Number: SBR-1");
+    }
+
+    #[test]
+    fn tender_provider_maps_result() {
+        let result = tender_result(TenderMatch {
+            id: id(13),
+            source: "email".to_string(),
+            customer: "Acme".to_string(),
+            origin: "Dallas TX".to_string(),
+            destination: "Austin TX".to_string(),
+            state: "received".to_string(),
+            reference_numbers: vec!["PO-1".to_string()],
+            load_id: Some(id(1)),
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Tender);
+        assert_eq!(result.href, format!("/edi?tender_id={}", id(13)));
+        assert_eq!(result.reference, "PO-1");
+        assert!(result
+            .actions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|action| action.label == "Open Load"));
+    }
+
+    #[test]
+    fn document_template_provider_maps_result() {
+        let result = document_template_result(DocumentTemplateMatch {
+            id: id(14),
+            template_id: "base-bol".to_string(),
+            template_name: "Base BOL".to_string(),
+            template_type: "bol".to_string(),
+            template_version: "v2".to_string(),
+            seed_validation_state: "validated".to_string(),
+            generation_enabled: true,
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::DocumentTemplate);
+        assert_eq!(result.href, format!("/document-templates/{}", id(14)));
+        assert_eq!(result.reference, "bol");
+    }
+
+    #[test]
+    fn shipper_provider_maps_result() {
+        let result = shipper_result(ShipperMatch {
+            id: id(15),
+            name: "Dallas DC".to_string(),
+            status: "active".to_string(),
+            shipper_type: "warehouse".to_string(),
+            owner: "Ops".to_string(),
+            primary_contact: "Dock".to_string(),
+            primary_pickup_location: Some("Dallas".to_string()),
+            linked_customer: Some("Acme".to_string()),
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Shipper);
+        assert_eq!(result.href, format!("/shippers/{}", id(15)));
+        assert!(result.summary.contains("Owner Ops"));
+    }
+
+    #[test]
+    fn asset_provider_maps_result() {
+        let result = asset_result(AssetMatch {
+            id: id(16),
+            unit_number: "TR-100".to_string(),
+            vin_or_serial: Some("1HGCM82633A004352".to_string()),
+            asset_type: "tractor".to_string(),
+            status: "active".to_string(),
+            ownership_type: "owned".to_string(),
+            equipment_class: "dry_van".to_string(),
+            terminal: Some("Dallas".to_string()),
+            owner: Some("Fleet".to_string()),
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::Asset);
+        assert_eq!(result.href, format!("/assets/{}", id(16)));
+        assert_eq!(result.reference, "tractor");
+    }
+
+    #[test]
+    fn ltl_order_provider_maps_result() {
+        let result = ltl_order_result(LtlOrderMatch {
+            id: id(17),
+            order_number: "LTL-100".to_string(),
+            load_number: Some("SBR-1".to_string()),
+            customer_name: "Acme".to_string(),
+            shipper_name: "Dallas DC".to_string(),
+            consignee_name: "Austin Store".to_string(),
+            carrier_name: Some("Carrier One".to_string()),
+            pro_number: Some("PRO-1".to_string()),
+            bol_number: Some("BOL-1".to_string()),
+            po_number: Some("PO-1".to_string()),
+            origin_city: Some("Dallas".to_string()),
+            origin_state: Some("TX".to_string()),
+            destination_city: Some("Austin".to_string()),
+            destination_state: Some("TX".to_string()),
+            status: "booked".to_string(),
+            exception_state: "clear".to_string(),
+            billing_state: "not_ready".to_string(),
+            freight_summary: Some("4 pallets".to_string()),
+            updated_at: ts(),
+        });
+
+        assert_eq!(result.result_type, SearchResultType::LtlOrder);
+        assert_eq!(result.href, format!("/ltl-orders/{}", id(17)));
+        assert_eq!(result.reference, "LTL-100 / PRO-1 / BOL-1 / PO-1");
     }
 }

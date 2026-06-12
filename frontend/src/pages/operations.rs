@@ -11604,9 +11604,10 @@ mod tests {
         let gate_doc =
             fs::read_to_string(root.join("docs/command-center-final-release-acceptance-gate.md"))
                 .expect("missing Command Center final release acceptance gate doc");
-        let gate_script =
-            fs::read_to_string(root.join("scripts/command-center-final-release-acceptance-gate.ps1"))
-                .expect("missing Command Center final release acceptance gate script");
+        let gate_script = fs::read_to_string(
+            root.join("scripts/command-center-final-release-acceptance-gate.ps1"),
+        )
+        .expect("missing Command Center final release acceptance gate script");
         let route_docs = fs::read_to_string(root.join("apiroutes.md")).expect("missing route docs");
         let package_json =
             fs::read_to_string(root.join("package.json")).expect("missing package.json");

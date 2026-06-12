@@ -183,6 +183,13 @@ mod route_integration_tests {
             (Method::DELETE, format!("/api/search/alerts/{id}"), None),
             (Method::GET, "/api/search/quality".to_string(), None),
             (
+                Method::POST,
+                "/api/search/quality/feedback".to_string(),
+                Some(
+                    r#"{"query":"SBR","scope":"loads","result_id":"load-1","result_type":"load","reason":"wrong_result","correlation_id":"corr-1"}"#,
+                ),
+            ),
+            (
                 Method::GET,
                 "/api/ltl/orders?limit=25&sort=updated_desc".to_string(),
                 None,

@@ -2,7 +2,7 @@ use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
@@ -16,13 +16,20 @@ use crate::{
 };
 
 pub(crate) const SEARCH_QUALITY_ROUTE: &str = "/";
+pub(crate) const SEARCH_QUALITY_FEEDBACK_ROUTE: &str = "/feedback";
 pub(crate) const SEARCH_QUALITY_PERMISSION: &str = "search.admin";
+pub(crate) const SEARCH_FEEDBACK_PERMISSION: &str = "search.read";
 const DEFAULT_WINDOW_HOURS: i32 = 24;
 const MAX_WINDOW_HOURS: i32 = 24 * 30;
 const SLOW_SEARCH_THRESHOLD_MS: i32 = 1_500;
+const SEARCH_FEEDBACK_EVENT_TYPE: &str = "result_feedback";
+const SEARCH_FEEDBACK_PROVIDER: &str = "operator";
+const SEARCH_FEEDBACK_DEDUPE_MINUTES: i32 = 10;
 
 pub fn search_quality_routes() -> Router<AppState> {
-    Router::new().route(SEARCH_QUALITY_ROUTE, get(search_quality))
+    Router::new()
+        .route(SEARCH_QUALITY_ROUTE, get(search_quality))
+        .route(SEARCH_QUALITY_FEEDBACK_ROUTE, post(create_search_feedback))
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,6 +48,44 @@ struct SearchQualityResponse {
     provider_failures: Vec<ProviderFailure>,
     remote_failures: Vec<RemoteFailure>,
     rate_limit_events: Vec<RateLimitEvent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchFeedbackRequest {
+    query: Option<String>,
+    scope: Option<String>,
+    result_id: String,
+    result_type: String,
+    reason: String,
+    correlation_id: Option<String>,
+    idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct SearchFeedbackResponse {
+    status: &'static str,
+    duplicate: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchFeedbackReason {
+    WrongResult,
+    MissingResult,
+    StaleResult,
+    DuplicateResult,
+    NotUseful,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ValidatedSearchFeedback {
+    query: String,
+    query_redacted: bool,
+    scope: String,
+    result_id: String,
+    result_type: String,
+    reason: SearchFeedbackReason,
+    correlation_id: Option<String>,
+    idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -197,16 +242,270 @@ async fn search_quality(
     .into_response()
 }
 
+async fn create_search_feedback(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<SearchFeedbackRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if !has_search_feedback_access(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let feedback = match validate_search_feedback_request(request) {
+        Ok(feedback) => feedback,
+        Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
+    };
+
+    match search_feedback_duplicate_exists(db, &user, &feedback).await {
+        Ok(true) => {
+            return Json(SearchFeedbackResponse {
+                status: "duplicate",
+                duplicate: true,
+            })
+            .into_response()
+        }
+        Ok(false) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "search_feedback_duplicate_check_failed",
+            )
+        }
+    }
+
+    let event = SearchQualityEvent {
+        user_id: Some(user.id),
+        company_name: user.company_name.clone(),
+        event_type: SEARCH_FEEDBACK_EVENT_TYPE.to_string(),
+        scope: feedback.scope.clone(),
+        provider: SEARCH_FEEDBACK_PROVIDER.to_string(),
+        details: search_feedback_details(&feedback),
+        duration_ms: 0,
+    };
+
+    if write_search_quality_event(db, event).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "search_feedback_create_failed",
+        );
+    }
+
+    Json(SearchFeedbackResponse {
+        status: "recorded",
+        duplicate: false,
+    })
+    .into_response()
+}
+
 fn has_search_quality_access(user: &AuthUser) -> bool {
     user.permissions
         .iter()
         .any(|permission| permission.eq_ignore_ascii_case(SEARCH_QUALITY_PERMISSION))
 }
 
+fn has_search_feedback_access(user: &AuthUser) -> bool {
+    user.permissions
+        .iter()
+        .any(|permission| permission.eq_ignore_ascii_case(SEARCH_FEEDBACK_PERMISSION))
+}
+
 fn quality_window_hours(hours: Option<i32>) -> i32 {
     hours
         .unwrap_or(DEFAULT_WINDOW_HOURS)
         .clamp(1, MAX_WINDOW_HOURS)
+}
+
+impl SearchFeedbackReason {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "wrong_result" => Some(Self::WrongResult),
+            "missing_result" => Some(Self::MissingResult),
+            "stale_result" => Some(Self::StaleResult),
+            "duplicate_result" => Some(Self::DuplicateResult),
+            "not_useful" => Some(Self::NotUseful),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::WrongResult => "wrong_result",
+            Self::MissingResult => "missing_result",
+            Self::StaleResult => "stale_result",
+            Self::DuplicateResult => "duplicate_result",
+            Self::NotUseful => "not_useful",
+        }
+    }
+}
+
+fn validate_search_feedback_request(
+    request: SearchFeedbackRequest,
+) -> Result<ValidatedSearchFeedback, &'static str> {
+    let result_id =
+        safe_feedback_token(&request.result_id, 160).ok_or("search_feedback_result_required")?;
+    let result_type = safe_feedback_token(&request.result_type, 80)
+        .ok_or("search_feedback_result_type_required")?;
+    let reason =
+        SearchFeedbackReason::parse(&request.reason).ok_or("search_feedback_reason_invalid")?;
+    let scope = request
+        .scope
+        .as_deref()
+        .and_then(|scope| safe_feedback_token(scope, 80))
+        .unwrap_or_else(|| "all".to_string());
+    let (query, query_redacted) = safe_feedback_query(request.query.as_deref());
+    let correlation_id = request
+        .correlation_id
+        .as_deref()
+        .and_then(|value| safe_feedback_token(value, 120));
+    let idempotency_key = request
+        .idempotency_key
+        .as_deref()
+        .and_then(|value| safe_feedback_token(value, 120));
+
+    Ok(ValidatedSearchFeedback {
+        query,
+        query_redacted,
+        scope,
+        result_id,
+        result_type,
+        reason,
+        correlation_id,
+        idempotency_key,
+    })
+}
+
+fn safe_feedback_query(value: Option<&str>) -> (String, bool) {
+    let Some(value) = value else {
+        return (String::new(), false);
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return (String::new(), false);
+    }
+    if contains_restricted_feedback_text(trimmed) {
+        return ("[redacted]".to_string(), true);
+    }
+    (trimmed.chars().take(160).collect(), false)
+}
+
+fn safe_feedback_token(value: &str, max_len: usize) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > max_len
+        || contains_restricted_feedback_text(trimmed)
+        || trimmed.contains("/api/")
+        || trimmed.contains('{')
+        || trimmed.contains('}')
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+    {
+        return None;
+    }
+
+    Some(trimmed.to_string())
+}
+
+fn contains_restricted_feedback_text(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let restricted_terms = [
+        "password",
+        "credential",
+        "secret",
+        "token",
+        "cookie",
+        "authorization",
+        "bearer ",
+        "private note",
+        "internal note",
+        "margin",
+        "profit",
+        "cost",
+        "rate confirmation",
+        "lat:",
+        "lng:",
+        "longitude",
+        "latitude",
+        "cross-company",
+        "tenant_id",
+        "company_id",
+        "raw payload",
+        "edi",
+    ];
+
+    restricted_terms.iter().any(|term| lower.contains(term))
+}
+
+fn search_feedback_details(feedback: &ValidatedSearchFeedback) -> serde_json::Value {
+    serde_json::json!({
+        "query": feedback.query,
+        "query_redacted": feedback.query_redacted,
+        "scope": feedback.scope,
+        "result_id": feedback.result_id,
+        "result_type": feedback.result_type,
+        "reason": feedback.reason.as_str(),
+        "correlation_id": feedback.correlation_id,
+        "idempotency_key": feedback.idempotency_key,
+        "guard": "operator_search_feedback",
+    })
+}
+
+async fn search_feedback_duplicate_exists(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    feedback: &ValidatedSearchFeedback,
+) -> Result<bool, sqlx::Error> {
+    if let Some(idempotency_key) = feedback.idempotency_key.as_deref() {
+        return sqlx::query_scalar(
+            r#"
+            select exists(
+                select 1
+                from search_quality_events
+                where event_type = $1
+                  and ($2::uuid is null or user_id = $2)
+                  and ($3::text is null or company_name = $3)
+                  and details->>'idempotency_key' = $4
+            )
+            "#,
+        )
+        .bind(SEARCH_FEEDBACK_EVENT_TYPE)
+        .bind(user.id)
+        .bind(user.company_name.as_deref())
+        .bind(idempotency_key)
+        .fetch_one(db)
+        .await;
+    }
+
+    sqlx::query_scalar(
+        r#"
+        select exists(
+            select 1
+            from search_quality_events
+            where event_type = $1
+              and ($2::uuid is null or user_id = $2)
+              and ($3::text is null or company_name = $3)
+              and details->>'result_id' = $4
+              and details->>'reason' = $5
+              and created_at >= now() - make_interval(mins => $6)
+        )
+        "#,
+    )
+    .bind(SEARCH_FEEDBACK_EVENT_TYPE)
+    .bind(user.id)
+    .bind(user.company_name.as_deref())
+    .bind(&feedback.result_id)
+    .bind(feedback.reason.as_str())
+    .bind(SEARCH_FEEDBACK_DEDUPE_MINUTES)
+    .fetch_one(db)
+    .await
 }
 
 async fn search_quality_counts(
@@ -349,9 +648,21 @@ mod tests {
     }
 
     #[test]
+    fn search_feedback_requires_search_read_permission() {
+        assert!(has_search_feedback_access(&user_with_permissions(vec![
+            "search.read"
+        ])));
+        assert!(!has_search_feedback_access(&user_with_permissions(vec![
+            "search.loads"
+        ])));
+    }
+
+    #[test]
     fn search_quality_route_is_admin_scoped() {
         assert_eq!(SEARCH_QUALITY_ROUTE, "/");
+        assert_eq!(SEARCH_QUALITY_FEEDBACK_ROUTE, "/feedback");
         assert_eq!(SEARCH_QUALITY_PERMISSION, "search.admin");
+        assert_eq!(SEARCH_FEEDBACK_PERMISSION, "search.read");
     }
 
     #[test]
@@ -379,5 +690,86 @@ mod tests {
         assert!(source.contains("rate_limit_events"));
         assert!(source.contains("provider_failed"));
         assert!(source.contains("rate_limited"));
+        assert!(source.contains("result_feedback"));
+    }
+
+    #[test]
+    fn search_feedback_reasons_are_stable() {
+        let cases = [
+            ("wrong_result", SearchFeedbackReason::WrongResult),
+            ("missing_result", SearchFeedbackReason::MissingResult),
+            ("stale_result", SearchFeedbackReason::StaleResult),
+            ("duplicate_result", SearchFeedbackReason::DuplicateResult),
+            ("not_useful", SearchFeedbackReason::NotUseful),
+        ];
+
+        for (code, reason) in cases {
+            assert_eq!(SearchFeedbackReason::parse(code), Some(reason));
+            assert_eq!(reason.as_str(), code);
+        }
+        assert_eq!(SearchFeedbackReason::parse("private_note"), None);
+    }
+
+    #[test]
+    fn search_feedback_details_are_sanitized_before_persisting() {
+        let request = SearchFeedbackRequest {
+            query: Some("password token margin private note latitude 41.1".to_string()),
+            scope: Some("loads".to_string()),
+            result_id: "load-123".to_string(),
+            result_type: "load".to_string(),
+            reason: "wrong_result".to_string(),
+            correlation_id: Some("corr-123".to_string()),
+            idempotency_key: Some("idem-123".to_string()),
+        };
+
+        let feedback = validate_search_feedback_request(request).expect("valid feedback");
+        let details = search_feedback_details(&feedback);
+        let details_text = details.to_string();
+
+        assert_eq!(details["query"], "[redacted]");
+        assert_eq!(details["query_redacted"], true);
+        assert!(details_text.contains("load-123"));
+        assert!(details_text.contains("wrong_result"));
+        assert!(!details_text.contains("private note"));
+        assert!(!details_text.contains("password"));
+        assert!(!details_text.contains("latitude"));
+    }
+
+    #[test]
+    fn search_feedback_validation_rejects_restricted_identity_fields() {
+        let request = SearchFeedbackRequest {
+            query: Some("SBR".to_string()),
+            scope: Some("loads".to_string()),
+            result_id: "/api/internal?token=secret".to_string(),
+            result_type: "load".to_string(),
+            reason: "wrong_result".to_string(),
+            correlation_id: None,
+            idempotency_key: None,
+        };
+
+        assert_eq!(
+            validate_search_feedback_request(request),
+            Err("search_feedback_result_required")
+        );
+    }
+
+    #[test]
+    fn search_feedback_duplicate_detection_is_user_company_and_reason_scoped() {
+        let source = include_str!("search_quality.rs");
+
+        assert!(source.contains("details->>'idempotency_key'"));
+        assert!(source.contains("details->>'result_id' = $4"));
+        assert!(source.contains("details->>'reason' = $5"));
+        assert!(source.contains("company_name = $3"));
+        assert!(source.contains("created_at >= now() - make_interval(mins => $6)"));
+    }
+
+    #[test]
+    fn search_feedback_route_is_documented_for_api_inventory() {
+        let routes = include_str!("../../../apiroutes.md");
+
+        assert!(routes.contains("POST /api/search/quality/feedback"));
+        assert!(routes.contains("result_feedback"));
+        assert!(routes.contains("operator_search_feedback"));
     }
 }
