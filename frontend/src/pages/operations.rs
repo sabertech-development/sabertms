@@ -5922,7 +5922,7 @@ fn operations_inspector(
         };
         let linked_task_label =
             if item.linked_task_state.trim().is_empty() || item.linked_task_state == "none" {
-                "No linked task"
+                "No linked task".to_string()
             } else {
                 operator_label(&item.linked_task_state)
             };
