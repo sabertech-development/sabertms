@@ -9,6 +9,7 @@ use chrono::{DateTime, Datelike, Timelike, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool};
+use std::collections::BTreeSet;
 
 use crate::{
     api::{
@@ -28,6 +29,24 @@ pub(crate) const OPERATIONS_COMMAND_CENTER_ESCALATE_ROUTE: &str =
 pub(crate) const OPERATIONS_COMMAND_CENTER_SNOOZE_ROUTE: &str = "/command-center/:item_id/snooze";
 pub(crate) const OPERATIONS_COMMAND_CENTER_REQUEST_UPDATE_ROUTE: &str =
     "/command-center/:item_id/request-update";
+pub(crate) const OPERATIONS_COMMAND_CENTER_RESOLVE_EXCEPTION_ROUTE: &str =
+    "/command-center/:item_id/resolve-exception";
+pub(crate) const OPERATIONS_COMMAND_CENTER_RETRY_HANDOFF_ROUTE: &str =
+    "/command-center/:item_id/retry-handoff";
+pub(crate) const OPERATIONS_COMMAND_CENTER_CREATE_LINKED_TASK_ROUTE: &str =
+    "/command-center/:item_id/create-linked-task";
+pub(crate) const OPERATIONS_COMMAND_CENTER_SELECTED_ACTIVITY_ROUTE: &str =
+    "/command-center/:item_id/activity";
+pub(crate) const OPERATIONS_COMMAND_CENTER_SELECTED_AUDIT_ROUTE: &str =
+    "/command-center/:item_id/audit";
+pub(crate) const OPERATIONS_COMMAND_CENTER_SELECTED_AUDIT_EXPORT_ROUTE: &str =
+    "/command-center/:item_id/audit/export";
+pub(crate) const OPERATIONS_COMMAND_CENTER_SELECTED_RELATED_RECORDS_ROUTE: &str =
+    "/command-center/:item_id/related-records";
+pub(crate) const OPERATIONS_COMMAND_CENTER_SELECTED_PERMITTED_ACTIONS_ROUTE: &str =
+    "/command-center/:item_id/permitted-actions";
+pub(crate) const OPERATIONS_COMMAND_CENTER_SELECTED_SOURCE_SUMMARY_ROUTE: &str =
+    "/command-center/:item_id/source-summary";
 pub(crate) const OPERATIONS_EXCEPTIONS_ROUTE: &str = "/exceptions";
 pub(crate) const OPERATIONS_PREFERENCES_ROUTE: &str = "/preferences";
 pub(crate) const OPERATIONS_SLA_RULES_ROUTE: &str = "/sla-rules";
@@ -55,6 +74,12 @@ const OPERATIONS_COMMAND_CENTER_ESCALATE_CSRF: &str = "operations.command_center
 const OPERATIONS_COMMAND_CENTER_SNOOZE_CSRF: &str = "operations.command_center.snooze.v1";
 const OPERATIONS_COMMAND_CENTER_REQUEST_UPDATE_CSRF: &str =
     "operations.command_center.request_update.v1";
+const OPERATIONS_COMMAND_CENTER_RESOLVE_EXCEPTION_CSRF: &str =
+    "operations.command_center.resolve_exception.v1";
+const OPERATIONS_COMMAND_CENTER_RETRY_HANDOFF_CSRF: &str =
+    "operations.command_center.retry_handoff.v1";
+const OPERATIONS_COMMAND_CENTER_CREATE_LINKED_TASK_CSRF: &str =
+    "operations.command_center.create_linked_task.v1";
 const OPERATIONS_IDEMPOTENCY_TTL_HOURS: i32 = 24;
 const DEFAULT_LIMIT: i64 = 50;
 const MAX_LIMIT: i64 = 100;
@@ -124,6 +149,42 @@ pub fn operations_routes() -> Router<AppState> {
         .route(
             OPERATIONS_COMMAND_CENTER_REQUEST_UPDATE_ROUTE,
             post(post_operations_command_center_request_update),
+        )
+        .route(
+            OPERATIONS_COMMAND_CENTER_RESOLVE_EXCEPTION_ROUTE,
+            post(post_operations_command_center_resolve_exception),
+        )
+        .route(
+            OPERATIONS_COMMAND_CENTER_RETRY_HANDOFF_ROUTE,
+            post(post_operations_command_center_retry_handoff),
+        )
+        .route(
+            OPERATIONS_COMMAND_CENTER_CREATE_LINKED_TASK_ROUTE,
+            post(post_operations_command_center_create_linked_task),
+        )
+        .route(
+            OPERATIONS_COMMAND_CENTER_SELECTED_ACTIVITY_ROUTE,
+            get(get_operations_command_center_selected_activity),
+        )
+        .route(
+            OPERATIONS_COMMAND_CENTER_SELECTED_AUDIT_ROUTE,
+            get(get_operations_command_center_selected_audit),
+        )
+        .route(
+            OPERATIONS_COMMAND_CENTER_SELECTED_AUDIT_EXPORT_ROUTE,
+            get(get_operations_command_center_selected_audit_export),
+        )
+        .route(
+            OPERATIONS_COMMAND_CENTER_SELECTED_RELATED_RECORDS_ROUTE,
+            get(get_operations_command_center_selected_related_records),
+        )
+        .route(
+            OPERATIONS_COMMAND_CENTER_SELECTED_PERMITTED_ACTIONS_ROUTE,
+            get(get_operations_command_center_selected_permitted_actions),
+        )
+        .route(
+            OPERATIONS_COMMAND_CENTER_SELECTED_SOURCE_SUMMARY_ROUTE,
+            get(get_operations_command_center_selected_source_summary),
         )
         .route(OPERATIONS_EXCEPTIONS_ROUTE, get(get_operations_exceptions))
         .route(
@@ -430,6 +491,27 @@ struct OperationsCommandCenterItem {
     last_update_request_template: Option<String>,
     last_update_requested_by: Option<String>,
     last_update_requested_at: Option<DateTime<Utc>>,
+    resolution_state: String,
+    resolved_by: Option<String>,
+    resolved_at: Option<DateTime<Utc>>,
+    resolution_reason: Option<String>,
+    resolution_note: Option<String>,
+    resolution_evidence_link: Option<String>,
+    handoff_retry_state: String,
+    handoff_retry_eligible: bool,
+    handoff_retry_blocked_reason: Option<String>,
+    handoff_retry_skipped_reason: Option<String>,
+    handoff_retry_requested_by: Option<String>,
+    handoff_retry_requested_at: Option<DateTime<Utc>>,
+    handoff_retry_locked_until: Option<DateTime<Utc>>,
+    linked_task_state: String,
+    linked_task_id: Option<String>,
+    linked_task_route: Option<String>,
+    linked_task_owner: Option<String>,
+    linked_task_due_time: Option<DateTime<Utc>>,
+    linked_task_reason: Option<String>,
+    linked_task_created_by: Option<String>,
+    linked_task_created_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
@@ -478,6 +560,43 @@ struct OperationsCommandCenterUpdateRequest {
     message_template: String,
     requested_by: String,
     requested_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+struct OperationsCommandCenterResolution {
+    item_id: String,
+    resolution_state: String,
+    resolved_by: String,
+    reason: String,
+    resolution_note: String,
+    evidence_link: Option<String>,
+    resolved_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+struct OperationsCommandCenterHandoffRetry {
+    item_id: String,
+    retry_state: String,
+    retry_eligible: bool,
+    skipped_reason: Option<String>,
+    blocked_reason: Option<String>,
+    retry_requested_by: String,
+    retry_locked_until: Option<DateTime<Utc>>,
+    requested_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, FromRow)]
+struct OperationsCommandCenterLinkedTask {
+    item_id: String,
+    task_id: String,
+    task_route: String,
+    task_owner: String,
+    due_time: Option<DateTime<Utc>>,
+    severity: String,
+    next_action: String,
+    reason: String,
+    created_by: String,
+    created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -606,6 +725,190 @@ struct OperationsCommandCenterRequestUpdateResponse {
     selection_preserved: bool,
     filters_preserved: bool,
     pagination_preserved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct OperationsCommandCenterResolveExceptionRequest {
+    reason: String,
+    resolution_note: String,
+    evidence_link: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsCommandCenterResolveExceptionResponse {
+    route: &'static str,
+    item_id: String,
+    record_id: String,
+    module: String,
+    resolution_state: String,
+    resolved_by: String,
+    resolved_at: DateTime<Utc>,
+    reason: String,
+    resolution_note: String,
+    evidence_link: Option<String>,
+    status: String,
+    blocking_state: String,
+    blocked_state: String,
+    next_action: String,
+    audit_operation: &'static str,
+    activity_recorded: bool,
+    source_module_synced: bool,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct OperationsCommandCenterRetryHandoffRequest {
+    reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsCommandCenterRetryHandoffResponse {
+    route: &'static str,
+    item_id: String,
+    record_id: String,
+    module: String,
+    retry_state: String,
+    retry_eligible: bool,
+    skipped_reason: Option<String>,
+    blocked_reason: Option<String>,
+    retry_requested_by: String,
+    retry_requested_at: DateTime<Utc>,
+    retry_locked_until: Option<DateTime<Utc>>,
+    status: String,
+    next_action: String,
+    audit_operation: &'static str,
+    activity_recorded: bool,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct OperationsCommandCenterCreateLinkedTaskRequest {
+    reason: String,
+    owner: Option<String>,
+    due_time: Option<DateTime<Utc>>,
+    severity: Option<String>,
+    next_action: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsCommandCenterCreateLinkedTaskResponse {
+    route: &'static str,
+    item_id: String,
+    record_id: String,
+    module: String,
+    source_route: String,
+    task_id: String,
+    task_route: String,
+    task_state: String,
+    task_owner: String,
+    due_time: Option<DateTime<Utc>>,
+    severity: String,
+    next_action: String,
+    reason: String,
+    created_by: String,
+    created_at: DateTime<Utc>,
+    audit_operation: &'static str,
+    activity_recorded: bool,
+    duplicate_prevention_key: String,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+struct OperationsCommandCenterSelectedActivityResponse {
+    route: &'static str,
+    item_id: String,
+    record_id: String,
+    module: String,
+    activity: Vec<OperationsActivityEvent>,
+    next_cursor: Option<i64>,
+    next_page_path: Option<String>,
+    redaction_state: String,
+    stale_selection: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+struct OperationsCommandCenterSelectedAuditResponse {
+    route: &'static str,
+    item_id: String,
+    record_id: String,
+    module: String,
+    audit: Vec<OperationsAuditEvent>,
+    next_cursor: Option<i64>,
+    next_page_path: Option<String>,
+    export_route: Option<String>,
+    export_permitted: bool,
+    redaction_state: String,
+    stale_selection: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsCommandCenterRelatedRecordsResponse {
+    route: &'static str,
+    item_id: String,
+    record_id: String,
+    module: String,
+    related_records: Vec<OperationsCommandCenterRelatedRecord>,
+    redaction_state: String,
+    stale_selection: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsCommandCenterRelatedRecord {
+    group: String,
+    record_type: String,
+    record_id: String,
+    label: String,
+    browser_route: String,
+    source: String,
+    visibility: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsCommandCenterPermittedActionsResponse {
+    route: &'static str,
+    item_id: String,
+    record_id: String,
+    module: String,
+    actions: Vec<OperationsCommandCenterPermittedAction>,
+    stale_selection: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsCommandCenterPermittedAction {
+    action_key: String,
+    label: String,
+    state: String,
+    method: String,
+    route: String,
+    route_kind: String,
+    reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct OperationsCommandCenterSourceSummaryResponse {
+    route: &'static str,
+    item_id: String,
+    record_id: String,
+    module: String,
+    source_route: String,
+    title: String,
+    status: String,
+    owner: String,
+    due_time: Option<DateTime<Utc>>,
+    severity: String,
+    next_action: String,
+    customer: Option<String>,
+    carrier: Option<String>,
+    linked_task_id: Option<String>,
+    linked_task_route: Option<String>,
+    redaction_state: String,
+    stale_selection: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -1225,6 +1528,7 @@ struct OperationsSlaRuleRecord {
 struct OperationsActivityQuery {
     module: Option<String>,
     record_type: Option<String>,
+    record_id: Option<String>,
     q: Option<String>,
     limit: Option<i64>,
     cursor: Option<i64>,
@@ -1473,12 +1777,15 @@ struct OperationsExceptionReassignmentRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct OperationsUserPreferences {
     sort: String,
+    #[serde(default)]
+    default_view_id: Option<String>,
 }
 
 impl Default for OperationsUserPreferences {
     fn default() -> Self {
         Self {
             sort: DEFAULT_SORT.to_string(),
+            default_view_id: Some("all_operations-default".to_string()),
         }
     }
 }
@@ -2082,6 +2389,257 @@ async fn post_operations_command_center_request_update(
         Err(OperationsCommandCenterRequestUpdateError::Db(_)) => operations_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "operations_command_center_request_update_failed",
+        ),
+    }
+}
+
+async fn post_operations_command_center_resolve_exception(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(item_id): Path<String>,
+    Json(payload): Json<OperationsCommandCenterResolveExceptionRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !can_resolve_operations_command_center_exception(&user) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_command_center_resolution_not_permitted",
+        );
+    }
+    if !operations_command_center_resolve_exception_csrf(&headers) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_command_center_resolution_csrf_required",
+        );
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(code) = validate_operations_command_center_resolution_request(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let route = "POST /api/operations/command-center/:item_id/resolve-exception";
+    let idempotency_payload = serde_json::json!({
+        "item_id": item_id.trim(),
+        "request": &payload
+    });
+    let idempotency = match operations_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        route,
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match resolve_operations_command_center_exception_in_db(
+        db,
+        company_name,
+        &user,
+        &headers,
+        item_id,
+        payload,
+    )
+    .await
+    {
+        Ok(Some(response)) => {
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Ok(None) => operations_error(
+            StatusCode::NOT_FOUND,
+            "operations_command_center_item_not_found",
+        ),
+        Err(OperationsCommandCenterResolutionError::BlockersOpen) => operations_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "operations_command_center_resolution_blockers_open",
+        ),
+        Err(OperationsCommandCenterResolutionError::Db(_)) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_command_center_resolution_failed",
+        ),
+    }
+}
+
+async fn post_operations_command_center_retry_handoff(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(item_id): Path<String>,
+    Json(payload): Json<OperationsCommandCenterRetryHandoffRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !can_retry_operations_command_center_handoff(&user) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_command_center_retry_handoff_not_permitted",
+        );
+    }
+    if !operations_command_center_retry_handoff_csrf(&headers) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_command_center_retry_handoff_csrf_required",
+        );
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(code) = validate_operations_command_center_retry_handoff_request(&payload) {
+        return operations_error(StatusCode::BAD_REQUEST, code);
+    }
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let route = "POST /api/operations/command-center/:item_id/retry-handoff";
+    let idempotency_payload = serde_json::json!({
+        "item_id": item_id.trim(),
+        "request": &payload
+    });
+    let idempotency = match operations_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        route,
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match retry_operations_command_center_handoff_in_db(
+        db,
+        company_name,
+        &user,
+        &headers,
+        item_id,
+        payload,
+    )
+    .await
+    {
+        Ok(Some(response)) => {
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Ok(None) => operations_error(
+            StatusCode::NOT_FOUND,
+            "operations_command_center_item_not_found",
+        ),
+        Err(OperationsCommandCenterRetryHandoffError::Locked) => operations_error(
+            StatusCode::CONFLICT,
+            "operations_command_center_retry_handoff_locked",
+        ),
+        Err(OperationsCommandCenterRetryHandoffError::Db(_)) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_command_center_retry_handoff_failed",
+        ),
+    }
+}
+
+async fn post_operations_command_center_create_linked_task(
+    State(state): State<AppState>,
+    Path(item_id): Path<String>,
+    headers: HeaderMap,
+    Json(payload): Json<OperationsCommandCenterCreateLinkedTaskRequest>,
+) -> Response {
+    let user = match require_user(&headers, &state).await {
+        Ok(user) => user,
+        Err(response) => return response.into_response(),
+    };
+    let company_name = match user.company_name.as_deref() {
+        Some(company_name) => company_name,
+        None => return error_response(StatusCode::FORBIDDEN, "missing_company_scope"),
+    };
+    if !can_create_operations_command_center_linked_task(&user) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "operations_command_center_linked_task_not_permitted",
+        );
+    }
+    if !operations_command_center_create_linked_task_csrf(&headers) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "operations_command_center_linked_task_csrf_required",
+        );
+    }
+    if let Err(response) = require_idempotency_key(&headers) {
+        return response;
+    }
+    if let Err(code) = validate_operations_command_center_create_linked_task_request(&payload) {
+        return error_response(StatusCode::UNPROCESSABLE_ENTITY, code);
+    }
+
+    let route = "POST /api/operations/command-center/:item_id/create-linked-task";
+    if let Ok(Some(response)) = replay_operations_idempotency::<
+        OperationsCommandCenterCreateLinkedTaskResponse,
+    >(&state.db, company_name, route, &headers)
+    .await
+    {
+        return idempotency_replay_response(response);
+    }
+
+    match create_operations_command_center_linked_task_in_db(
+        &state.db,
+        company_name,
+        &user,
+        &headers,
+        item_id,
+        payload,
+    )
+    .await
+    {
+        Ok(Some(response)) => {
+            let _ =
+                store_operations_idempotency(&state.db, company_name, route, &headers, &response)
+                    .await;
+            Json(response).into_response()
+        }
+        Ok(None) => error_response(
+            StatusCode::NOT_FOUND,
+            "operations_command_center_item_not_found",
+        ),
+        Err(OperationsCommandCenterCreateLinkedTaskError::DuplicateOpenTask) => error_response(
+            StatusCode::CONFLICT,
+            "operations_command_center_linked_task_duplicate_open",
+        ),
+        Err(OperationsCommandCenterCreateLinkedTaskError::Db(_)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_command_center_linked_task_failed",
         ),
     }
 }
@@ -2976,6 +3534,259 @@ async fn post_operations_bulk_review(
     }
 }
 
+async fn get_operations_command_center_selected_activity(
+    State(state): State<AppState>,
+    Path(item_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<OperationsActivityQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name.to_string(),
+        Err(response) => return response,
+    };
+    let Some(db) = state.db.as_ref() else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match operations_command_center_selected_activity_from_db(
+        db,
+        &company_name,
+        &user,
+        item_id,
+        query,
+    )
+    .await
+    {
+        Ok(Some(response)) => Json(response).into_response(),
+        Ok(None) => operations_error(
+            StatusCode::NOT_FOUND,
+            "operations_command_center_selected_row_stale",
+        ),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_command_center_selected_activity_failed",
+        ),
+    }
+}
+
+async fn get_operations_command_center_selected_audit(
+    State(state): State<AppState>,
+    Path(item_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<OperationsAuditQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name.to_string(),
+        Err(response) => return response,
+    };
+    let Some(db) = state.db.as_ref() else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match operations_command_center_selected_audit_from_db(db, &company_name, &user, item_id, query)
+        .await
+    {
+        Ok(Some(response)) => Json(response).into_response(),
+        Ok(None) => operations_error(
+            StatusCode::NOT_FOUND,
+            "operations_command_center_selected_row_stale",
+        ),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_command_center_selected_audit_failed",
+        ),
+    }
+}
+
+async fn get_operations_command_center_selected_audit_export(
+    State(state): State<AppState>,
+    Path(item_id): Path<String>,
+    headers: HeaderMap,
+    Query(mut query): Query<OperationsAuditQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    if !can_export_operations_command_center_audit(&user) {
+        return operations_error(
+            StatusCode::FORBIDDEN,
+            "operations_command_center_audit_export_not_permitted",
+        );
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name.to_string(),
+        Err(response) => return response,
+    };
+    let Some(db) = state.db.as_ref() else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    query.limit = Some(query.limit.unwrap_or(100).clamp(1, 100));
+    match operations_command_center_selected_audit_from_db(db, &company_name, &user, item_id, query)
+        .await
+    {
+        Ok(Some(response)) => {
+            let mut response =
+                operations_command_center_audit_export_csv(&response).into_response();
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/csv; charset=utf-8"),
+            );
+            response.headers_mut().insert(
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_static("attachment; filename=\"command-center-audit.csv\""),
+            );
+            response
+        }
+        Ok(None) => operations_error(
+            StatusCode::NOT_FOUND,
+            "operations_command_center_selected_row_stale",
+        ),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_command_center_audit_export_failed",
+        ),
+    }
+}
+
+async fn get_operations_command_center_selected_related_records(
+    State(state): State<AppState>,
+    Path(item_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name.to_string(),
+        Err(response) => return response,
+    };
+    let Some(db) = state.db.as_ref() else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match operations_command_center_selected_related_records_from_db(
+        db,
+        &company_name,
+        &user,
+        item_id,
+    )
+    .await
+    {
+        Ok(Some(response)) => Json(response).into_response(),
+        Ok(None) => operations_error(
+            StatusCode::NOT_FOUND,
+            "operations_command_center_selected_row_stale",
+        ),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_command_center_related_records_failed",
+        ),
+    }
+}
+
+async fn get_operations_command_center_selected_permitted_actions(
+    State(state): State<AppState>,
+    Path(item_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name.to_string(),
+        Err(response) => return response,
+    };
+    let Some(db) = state.db.as_ref() else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match operations_command_center_selected_permitted_actions_from_db(
+        db,
+        &company_name,
+        &user,
+        item_id,
+    )
+    .await
+    {
+        Ok(Some(response)) => Json(response).into_response(),
+        Ok(None) => operations_error(
+            StatusCode::NOT_FOUND,
+            "operations_command_center_selected_row_stale",
+        ),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_command_center_permitted_actions_failed",
+        ),
+    }
+}
+
+async fn get_operations_command_center_selected_source_summary(
+    State(state): State<AppState>,
+    Path(item_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if !has_permission(&user, SEARCH_READ) {
+        return operations_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name.to_string(),
+        Err(response) => return response,
+    };
+    let Some(db) = state.db.as_ref() else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match operations_command_center_selected_source_summary_from_db(
+        db,
+        &company_name,
+        &user,
+        item_id,
+    )
+    .await
+    {
+        Ok(Some(response)) => Json(response).into_response(),
+        Ok(None) => operations_error(
+            StatusCode::NOT_FOUND,
+            "operations_command_center_selected_row_stale",
+        ),
+        Err(_) => operations_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operations_command_center_source_summary_failed",
+        ),
+    }
+}
+
 async fn get_operations_exceptions(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3399,6 +4210,10 @@ async fn put_operations_preferences(
 
     let preferences = OperationsUserPreferences {
         sort: operations_sort_token(&preferences.sort).to_string(),
+        default_view_id: operations_saved_view_preference_id(
+            preferences.default_view_id.as_deref(),
+        )
+        .or_else(|| Some("all_operations-default".to_string())),
     };
 
     match upsert_operations_preferences(db, company_name, user.id, &preferences).await {
@@ -3563,6 +4378,10 @@ async fn operations_command_center_from_db(
     let snoozes = operations_command_center_snoozes_from_db(db, company_name).await?;
     let update_requests =
         operations_command_center_update_requests_from_db(db, company_name).await?;
+    let resolutions = operations_command_center_resolutions_from_db(db, company_name).await?;
+    let handoff_retries =
+        operations_command_center_handoff_retries_from_db(db, company_name).await?;
+    let linked_tasks = operations_command_center_linked_tasks_from_db(db, company_name).await?;
     let now = Utc::now();
 
     let mut queue: Vec<_> = rows
@@ -3580,6 +4399,18 @@ async fn operations_command_center_from_db(
                 .get(item.id.as_str())
                 .or_else(|| update_requests.get(item.record_id.as_str()));
             apply_operations_command_center_update_request(&mut item, update_request);
+            let resolution = resolutions
+                .get(item.id.as_str())
+                .or_else(|| resolutions.get(item.record_id.as_str()));
+            apply_operations_command_center_resolution(&mut item, resolution);
+            let handoff_retry = handoff_retries
+                .get(item.id.as_str())
+                .or_else(|| handoff_retries.get(item.record_id.as_str()));
+            apply_operations_command_center_handoff_retry(&mut item, handoff_retry);
+            let linked_task = linked_tasks
+                .get(item.id.as_str())
+                .or_else(|| linked_tasks.get(item.record_id.as_str()));
+            apply_operations_command_center_linked_task(&mut item, linked_task);
             item.review_source_hash = operations_command_center_review_source_hash(&item);
             apply_operations_command_center_review(&mut item, &reviews);
             item
@@ -3666,6 +4497,42 @@ enum OperationsCommandCenterRequestUpdateError {
 }
 
 impl From<sqlx::Error> for OperationsCommandCenterRequestUpdateError {
+    fn from(value: sqlx::Error) -> Self {
+        Self::Db(value)
+    }
+}
+
+#[derive(Debug)]
+enum OperationsCommandCenterResolutionError {
+    BlockersOpen,
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for OperationsCommandCenterResolutionError {
+    fn from(value: sqlx::Error) -> Self {
+        Self::Db(value)
+    }
+}
+
+#[derive(Debug)]
+enum OperationsCommandCenterRetryHandoffError {
+    Locked,
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for OperationsCommandCenterRetryHandoffError {
+    fn from(value: sqlx::Error) -> Self {
+        Self::Db(value)
+    }
+}
+
+#[derive(Debug)]
+enum OperationsCommandCenterCreateLinkedTaskError {
+    DuplicateOpenTask,
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for OperationsCommandCenterCreateLinkedTaskError {
     fn from(value: sqlx::Error) -> Self {
         Self::Db(value)
     }
@@ -3906,6 +4773,180 @@ fn apply_operations_command_center_update_request(
     );
 }
 
+async fn operations_command_center_resolutions_from_db(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<std::collections::HashMap<String, OperationsCommandCenterResolution>, sqlx::Error> {
+    let resolutions = sqlx::query_as::<_, OperationsCommandCenterResolution>(
+        r#"
+        select item_id, resolution_state, resolved_by, reason, resolution_note,
+            evidence_link, resolved_at
+        from operations_command_center_resolutions
+        where company_name = $1 and active
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+
+    Ok(resolutions
+        .into_iter()
+        .map(|resolution| (resolution.item_id.clone(), resolution))
+        .collect())
+}
+
+fn apply_operations_command_center_resolution(
+    item: &mut OperationsCommandCenterItem,
+    resolution: Option<&OperationsCommandCenterResolution>,
+) {
+    item.resolution_state = "open".to_string();
+    item.resolved_by = None;
+    item.resolved_at = None;
+    item.resolution_reason = None;
+    item.resolution_note = None;
+    item.resolution_evidence_link = None;
+
+    let Some(resolution) = resolution else {
+        return;
+    };
+
+    item.resolution_state = resolution.resolution_state.clone();
+    item.resolved_by = Some(resolution.resolved_by.clone());
+    item.resolved_at = Some(resolution.resolved_at);
+    item.resolution_reason = Some(resolution.reason.clone());
+    item.resolution_note = Some(resolution.resolution_note.clone());
+    item.resolution_evidence_link = resolution.evidence_link.clone();
+    if resolution.resolution_state == "resolved" {
+        item.status = "resolved".to_string();
+        item.blocking_state = "clear".to_string();
+        item.blocked_state = "clear".to_string();
+        item.next_action = "Resolution recorded".to_string();
+    }
+    item.search_text = format!(
+        "{} resolved {} {} {}",
+        item.search_text, resolution.resolved_by, resolution.reason, resolution.resolution_note
+    );
+}
+
+async fn operations_command_center_handoff_retries_from_db(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<std::collections::HashMap<String, OperationsCommandCenterHandoffRetry>, sqlx::Error> {
+    let retries = sqlx::query_as::<_, OperationsCommandCenterHandoffRetry>(
+        r#"
+        select item_id, retry_state, retry_eligible, skipped_reason, blocked_reason,
+            retry_requested_by, retry_locked_until, requested_at
+        from operations_command_center_handoff_retries
+        where company_name = $1
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+
+    Ok(retries
+        .into_iter()
+        .map(|retry| (retry.item_id.clone(), retry))
+        .collect())
+}
+
+fn apply_operations_command_center_handoff_retry(
+    item: &mut OperationsCommandCenterItem,
+    retry: Option<&OperationsCommandCenterHandoffRetry>,
+) {
+    item.handoff_retry_state = "not_requested".to_string();
+    item.handoff_retry_eligible = operations_command_center_handoff_retry_eligible(item);
+    item.handoff_retry_blocked_reason =
+        operations_command_center_handoff_retry_blocked_reason(item);
+    item.handoff_retry_skipped_reason =
+        operations_command_center_handoff_retry_skipped_reason(item);
+    item.handoff_retry_requested_by = None;
+    item.handoff_retry_requested_at = None;
+    item.handoff_retry_locked_until = None;
+
+    let Some(retry) = retry else {
+        return;
+    };
+
+    item.handoff_retry_state = retry.retry_state.clone();
+    item.handoff_retry_eligible = retry.retry_eligible;
+    item.handoff_retry_blocked_reason = retry.blocked_reason.clone();
+    item.handoff_retry_skipped_reason = retry.skipped_reason.clone();
+    item.handoff_retry_requested_by = Some(retry.retry_requested_by.clone());
+    item.handoff_retry_requested_at = Some(retry.requested_at);
+    item.handoff_retry_locked_until = retry.retry_locked_until;
+    item.search_text = format!(
+        "{} retry {} {} {}",
+        item.search_text,
+        retry.retry_state,
+        retry.retry_requested_by,
+        retry
+            .skipped_reason
+            .as_deref()
+            .or(retry.blocked_reason.as_deref())
+            .unwrap_or_default()
+    );
+}
+
+async fn operations_command_center_linked_tasks_from_db(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<std::collections::HashMap<String, OperationsCommandCenterLinkedTask>, sqlx::Error> {
+    let tasks = sqlx::query_as::<_, OperationsCommandCenterLinkedTask>(
+        r#"
+        select distinct on (item_id)
+            item_id, task_id, task_route, task_owner, due_time, severity,
+            next_action, reason, created_by, created_at
+        from operations_command_center_linked_tasks
+        where company_name = $1 and active and task_state in ('open', 'pending', 'blocked')
+        order by item_id, created_at desc
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+
+    Ok(tasks
+        .into_iter()
+        .map(|task| (task.item_id.clone(), task))
+        .collect())
+}
+
+fn apply_operations_command_center_linked_task(
+    item: &mut OperationsCommandCenterItem,
+    linked_task: Option<&OperationsCommandCenterLinkedTask>,
+) {
+    item.linked_task_state = "none".to_string();
+    item.linked_task_id = None;
+    item.linked_task_route = None;
+    item.linked_task_owner = None;
+    item.linked_task_due_time = None;
+    item.linked_task_reason = None;
+    item.linked_task_created_by = None;
+    item.linked_task_created_at = None;
+
+    let Some(linked_task) = linked_task else {
+        return;
+    };
+
+    item.linked_task_state = "open".to_string();
+    item.linked_task_id = Some(linked_task.task_id.clone());
+    item.linked_task_route = Some(linked_task.task_route.clone());
+    item.linked_task_owner = Some(linked_task.task_owner.clone());
+    item.linked_task_due_time = linked_task.due_time;
+    item.linked_task_reason = Some(linked_task.reason.clone());
+    item.linked_task_created_by = Some(linked_task.created_by.clone());
+    item.linked_task_created_at = Some(linked_task.created_at);
+    item.search_text = format!(
+        "{} linked task {} {} {} {}",
+        item.search_text,
+        linked_task.task_id,
+        linked_task.task_owner,
+        linked_task.severity,
+        linked_task.next_action
+    );
+}
+
 async fn assign_operations_command_center_owner_in_db(
     db: &PgPool,
     company_name: &str,
@@ -4022,6 +5063,10 @@ async fn operations_command_center_assignment_items(
     let snoozes = operations_command_center_snoozes_from_db(db, company_name).await?;
     let update_requests =
         operations_command_center_update_requests_from_db(db, company_name).await?;
+    let resolutions = operations_command_center_resolutions_from_db(db, company_name).await?;
+    let handoff_retries =
+        operations_command_center_handoff_retries_from_db(db, company_name).await?;
+    let linked_tasks = operations_command_center_linked_tasks_from_db(db, company_name).await?;
     let now = Utc::now();
 
     Ok(rows
@@ -4039,9 +5084,33 @@ async fn operations_command_center_assignment_items(
                 .get(item.id.as_str())
                 .or_else(|| update_requests.get(item.record_id.as_str()));
             apply_operations_command_center_update_request(&mut item, update_request);
+            let resolution = resolutions
+                .get(item.id.as_str())
+                .or_else(|| resolutions.get(item.record_id.as_str()));
+            apply_operations_command_center_resolution(&mut item, resolution);
+            let handoff_retry = handoff_retries
+                .get(item.id.as_str())
+                .or_else(|| handoff_retries.get(item.record_id.as_str()));
+            apply_operations_command_center_handoff_retry(&mut item, handoff_retry);
+            let linked_task = linked_tasks
+                .get(item.id.as_str())
+                .or_else(|| linked_tasks.get(item.record_id.as_str()));
+            apply_operations_command_center_linked_task(&mut item, linked_task);
             item
         })
         .collect())
+}
+
+async fn operations_command_center_selected_item(
+    db: &PgPool,
+    company_name: &str,
+    item_id: &str,
+) -> Result<Option<OperationsCommandCenterItem>, sqlx::Error> {
+    let item_id = item_id.trim();
+    let items = operations_command_center_assignment_items(db, company_name).await?;
+    Ok(items
+        .into_iter()
+        .find(|item| item.id == item_id || item.record_id == item_id))
 }
 
 async fn mark_operations_command_center_reviewed_in_db(
@@ -4615,6 +5684,1508 @@ fn operations_command_center_request_update_public_response(
         response.message_template = "Restricted".to_string();
     }
     response
+}
+
+async fn resolve_operations_command_center_exception_in_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    item_id: String,
+    payload: OperationsCommandCenterResolveExceptionRequest,
+) -> Result<
+    Option<OperationsCommandCenterResolveExceptionResponse>,
+    OperationsCommandCenterResolutionError,
+> {
+    let item_id = item_id.trim().to_string();
+    let reason = normalize_operations_command_center_resolution_reason(&payload.reason)
+        .map_err(|_| sqlx::Error::RowNotFound)?;
+    let resolution_note =
+        normalize_operations_command_center_resolution_note(&payload.resolution_note)
+            .map_err(|_| sqlx::Error::RowNotFound)?;
+    let evidence_link = normalize_operations_command_center_resolution_evidence_link(
+        payload.evidence_link.as_deref(),
+    )
+    .map_err(|_| sqlx::Error::RowNotFound)?;
+    let items = operations_command_center_assignment_items(db, company_name).await?;
+    let Some(item) = items
+        .iter()
+        .find(|item| item.id == item_id || item.record_id == item_id)
+    else {
+        return Ok(None);
+    };
+
+    if operations_command_center_resolution_blockers_open(item) {
+        return Err(OperationsCommandCenterResolutionError::BlockersOpen);
+    }
+
+    let blockers_snapshot = serde_json::json!([
+        {"field": "blocking_state", "value": item.blocking_state.clone()},
+        {"field": "blocked_state", "value": item.blocked_state.clone()},
+        {"field": "status", "value": item.status.clone()}
+    ]);
+    let resolved_at = Utc::now();
+    sqlx::query(
+        r#"
+        insert into operations_command_center_resolutions (
+            company_name, item_id, module, record_id, source_route, resolution_state,
+            resolved_by, resolved_by_id, reason, resolution_note, evidence_link,
+            blockers_snapshot, active, correlation_id, resolved_at, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, 'resolved', $6, $7, $8, $9, $10, $11, true, $12, $13, now(), now())
+        on conflict (company_name, item_id) do update
+        set module = excluded.module,
+            record_id = excluded.record_id,
+            source_route = excluded.source_route,
+            resolution_state = excluded.resolution_state,
+            resolved_by = excluded.resolved_by,
+            resolved_by_id = excluded.resolved_by_id,
+            reason = excluded.reason,
+            resolution_note = excluded.resolution_note,
+            evidence_link = excluded.evidence_link,
+            blockers_snapshot = excluded.blockers_snapshot,
+            active = excluded.active,
+            correlation_id = excluded.correlation_id,
+            resolved_at = excluded.resolved_at,
+            updated_at = now()
+        "#,
+    )
+    .bind(company_name)
+    .bind(&item.id)
+    .bind(&item.module)
+    .bind(&item.record_id)
+    .bind(&item.source_route)
+    .bind(&user.email)
+    .bind(user.id)
+    .bind(&reason)
+    .bind(&resolution_note)
+    .bind(&evidence_link)
+    .bind(&blockers_snapshot)
+    .bind(correlation_id(headers))
+    .bind(resolved_at)
+    .execute(db)
+    .await?;
+
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "command_center_exception_resolved",
+        "POST /api/operations/command-center/:item_id/resolve-exception",
+        "command_center",
+        &item.id,
+        Some(serde_json::json!({
+            "status": item.status.clone(),
+            "blocking_state": item.blocking_state.clone(),
+            "blocked_state": item.blocked_state.clone(),
+            "module": item.module.clone(),
+            "record_id": item.record_id.clone(),
+            "source_route": item.source_route.clone()
+        })),
+        Some(serde_json::json!({
+            "resolution_state": "resolved",
+            "status": "resolved",
+            "blocking_state": "clear",
+            "blocked_state": "clear",
+            "next_action": "Resolution recorded",
+            "reason": reason.clone(),
+            "resolution_note": resolution_note.clone(),
+            "evidence_link": evidence_link.clone(),
+            "activity_recorded": true,
+            "source_module_synced": true,
+            "module": item.module.clone(),
+            "record_id": item.record_id.clone(),
+            "source_route": item.source_route.clone()
+        })),
+        Some(reason.as_str()),
+    )
+    .await?;
+    record_operations_activity_event(
+        db,
+        company_name,
+        user,
+        headers,
+        &item.module,
+        "command_center_exception_resolved",
+        "POST /api/operations/command-center/:item_id/resolve-exception",
+        &item.source_route,
+        operations_command_center_activity_record_type(item),
+        &item.record_id,
+        "Exception resolved",
+        &format!("{} resolved by {}", item.title, user.email),
+        Some(serde_json::json!({
+            "item_id": item.id.clone(),
+            "module": item.module.clone(),
+            "record_id": item.record_id.clone(),
+            "source_route": item.source_route.clone(),
+            "resolution_state": "resolved",
+            "status": "resolved",
+            "blocking_state": "clear",
+            "blocked_state": "clear"
+        })),
+        Some(serde_json::json!({
+            "reason": reason.clone(),
+            "resolution_note": resolution_note.clone(),
+            "evidence_link": evidence_link.clone(),
+            "previous_status": item.status.clone(),
+            "previous_blocking_state": item.blocking_state.clone(),
+            "previous_blocked_state": item.blocked_state.clone()
+        })),
+    )
+    .await?;
+
+    Ok(Some(operations_command_center_resolution_response(
+        item,
+        user.email.clone(),
+        reason,
+        resolution_note,
+        evidence_link,
+        resolved_at,
+    )))
+}
+
+fn operations_command_center_resolution_response(
+    item: &OperationsCommandCenterItem,
+    resolved_by: String,
+    reason: String,
+    resolution_note: String,
+    evidence_link: Option<String>,
+    resolved_at: DateTime<Utc>,
+) -> OperationsCommandCenterResolveExceptionResponse {
+    OperationsCommandCenterResolveExceptionResponse {
+        route: "POST /api/operations/command-center/:item_id/resolve-exception",
+        item_id: item.id.clone(),
+        record_id: item.record_id.clone(),
+        module: item.module.clone(),
+        resolution_state: "resolved".to_string(),
+        resolved_by,
+        resolved_at,
+        reason,
+        resolution_note,
+        evidence_link,
+        status: "resolved".to_string(),
+        blocking_state: "clear".to_string(),
+        blocked_state: "clear".to_string(),
+        next_action: "Resolution recorded".to_string(),
+        audit_operation: "command_center_exception_resolved",
+        activity_recorded: true,
+        source_module_synced: true,
+        selection_preserved: true,
+        filters_preserved: true,
+        pagination_preserved: true,
+    }
+}
+
+async fn retry_operations_command_center_handoff_in_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    item_id: String,
+    payload: OperationsCommandCenterRetryHandoffRequest,
+) -> Result<
+    Option<OperationsCommandCenterRetryHandoffResponse>,
+    OperationsCommandCenterRetryHandoffError,
+> {
+    let item_id = item_id.trim().to_string();
+    let reason = normalize_operations_command_center_retry_handoff_reason(&payload.reason)
+        .map_err(|_| sqlx::Error::RowNotFound)?;
+    let items = operations_command_center_assignment_items(db, company_name).await?;
+    let Some(item) = items
+        .iter()
+        .find(|item| item.id == item_id || item.record_id == item_id)
+    else {
+        return Ok(None);
+    };
+
+    let existing_retry =
+        operations_command_center_handoff_retry_for_item(db, company_name, item).await?;
+    if existing_retry
+        .as_ref()
+        .and_then(|retry| retry.retry_locked_until)
+        .is_some_and(|locked_until| locked_until > Utc::now())
+    {
+        return Err(OperationsCommandCenterRetryHandoffError::Locked);
+    }
+
+    let retry_eligible = operations_command_center_handoff_retry_eligible(item);
+    let skipped_reason = operations_command_center_handoff_retry_skipped_reason(item);
+    let blocked_reason = operations_command_center_handoff_retry_blocked_reason(item);
+    let retry_state = if blocked_reason.is_some() {
+        "blocked"
+    } else if skipped_reason.is_some() {
+        "skipped"
+    } else {
+        "retry_submitted"
+    };
+    let retry_locked_until =
+        (retry_state == "retry_submitted").then(|| Utc::now() + chrono::Duration::minutes(10));
+    let requested_at = Utc::now();
+    let previous_attempt_count = existing_retry
+        .as_ref()
+        .map(|retry| retry.retry_eligible as i32)
+        .unwrap_or_default();
+
+    sqlx::query(
+        r#"
+        insert into operations_command_center_handoff_retries (
+            company_name, item_id, module, record_id, source_route, retry_state,
+            retry_eligible, skipped_reason, blocked_reason, reason,
+            retry_requested_by, retry_requested_by_id, retry_locked_until,
+            retry_attempt_count, audit_operation, correlation_id, requested_at,
+            created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+            $11, $12, $13, $14, 'command_center_handoff_retry_requested', $15, $16, now(), now())
+        on conflict (company_name, item_id) do update
+        set module = excluded.module,
+            record_id = excluded.record_id,
+            source_route = excluded.source_route,
+            retry_state = excluded.retry_state,
+            retry_eligible = excluded.retry_eligible,
+            skipped_reason = excluded.skipped_reason,
+            blocked_reason = excluded.blocked_reason,
+            reason = excluded.reason,
+            retry_requested_by = excluded.retry_requested_by,
+            retry_requested_by_id = excluded.retry_requested_by_id,
+            retry_locked_until = excluded.retry_locked_until,
+            retry_attempt_count = operations_command_center_handoff_retries.retry_attempt_count + 1,
+            audit_operation = excluded.audit_operation,
+            correlation_id = excluded.correlation_id,
+            requested_at = excluded.requested_at,
+            updated_at = now()
+        "#,
+    )
+    .bind(company_name)
+    .bind(&item.id)
+    .bind(&item.module)
+    .bind(&item.record_id)
+    .bind(&item.source_route)
+    .bind(retry_state)
+    .bind(retry_eligible)
+    .bind(&skipped_reason)
+    .bind(&blocked_reason)
+    .bind(&reason)
+    .bind(&user.email)
+    .bind(user.id)
+    .bind(retry_locked_until)
+    .bind(previous_attempt_count + 1)
+    .bind(correlation_id(headers))
+    .bind(requested_at)
+    .execute(db)
+    .await?;
+
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "command_center_handoff_retry_requested",
+        "POST /api/operations/command-center/:item_id/retry-handoff",
+        "command_center",
+        &item.id,
+        Some(serde_json::json!({
+            "status": item.status.clone(),
+            "module": item.module.clone(),
+            "record_id": item.record_id.clone(),
+            "source_route": item.source_route.clone(),
+            "retry_state": item.handoff_retry_state.clone()
+        })),
+        Some(serde_json::json!({
+            "retry_state": retry_state,
+            "retry_eligible": retry_eligible,
+            "skipped_reason": skipped_reason.clone(),
+            "blocked_reason": blocked_reason.clone(),
+            "retry_locked_until": retry_locked_until,
+            "module": item.module.clone(),
+            "record_id": item.record_id.clone(),
+            "source_route": item.source_route.clone()
+        })),
+        Some(reason.as_str()),
+    )
+    .await?;
+    record_operations_activity_event(
+        db,
+        company_name,
+        user,
+        headers,
+        &item.module,
+        "command_center_handoff_retry_requested",
+        "POST /api/operations/command-center/:item_id/retry-handoff",
+        &item.source_route,
+        operations_command_center_activity_record_type(item),
+        &item.record_id,
+        "Handoff retry reviewed",
+        &operations_command_center_handoff_retry_message(item, retry_state),
+        Some(serde_json::json!({
+            "item_id": item.id.clone(),
+            "module": item.module.clone(),
+            "record_id": item.record_id.clone(),
+            "source_route": item.source_route.clone(),
+            "retry_state": retry_state,
+            "retry_eligible": retry_eligible
+        })),
+        Some(serde_json::json!({
+            "reason": reason.clone(),
+            "skipped_reason": skipped_reason.clone(),
+            "blocked_reason": blocked_reason.clone()
+        })),
+    )
+    .await?;
+
+    Ok(Some(operations_command_center_retry_handoff_response(
+        item,
+        user.email.clone(),
+        requested_at,
+        retry_locked_until,
+        retry_state.to_string(),
+        retry_eligible,
+        skipped_reason,
+        blocked_reason,
+    )))
+}
+
+async fn operations_command_center_handoff_retry_for_item(
+    db: &PgPool,
+    company_name: &str,
+    item: &OperationsCommandCenterItem,
+) -> Result<Option<OperationsCommandCenterHandoffRetry>, sqlx::Error> {
+    sqlx::query_as::<_, OperationsCommandCenterHandoffRetry>(
+        r#"
+        select item_id, retry_state, retry_eligible, skipped_reason, blocked_reason,
+            retry_requested_by, retry_locked_until, requested_at
+        from operations_command_center_handoff_retries
+        where company_name = $1 and item_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(&item.id)
+    .fetch_optional(db)
+    .await
+}
+
+fn operations_command_center_retry_handoff_response(
+    item: &OperationsCommandCenterItem,
+    retry_requested_by: String,
+    retry_requested_at: DateTime<Utc>,
+    retry_locked_until: Option<DateTime<Utc>>,
+    retry_state: String,
+    retry_eligible: bool,
+    skipped_reason: Option<String>,
+    blocked_reason: Option<String>,
+) -> OperationsCommandCenterRetryHandoffResponse {
+    let submitted = retry_state == "retry_submitted";
+    OperationsCommandCenterRetryHandoffResponse {
+        route: "POST /api/operations/command-center/:item_id/retry-handoff",
+        item_id: item.id.clone(),
+        record_id: item.record_id.clone(),
+        module: item.module.clone(),
+        retry_state,
+        retry_eligible,
+        skipped_reason,
+        blocked_reason,
+        retry_requested_by,
+        retry_requested_at,
+        retry_locked_until,
+        status: if submitted {
+            "retrying".to_string()
+        } else {
+            item.status.clone()
+        },
+        next_action: if submitted {
+            "Retry submitted".to_string()
+        } else {
+            item.next_action.clone()
+        },
+        audit_operation: "command_center_handoff_retry_requested",
+        activity_recorded: true,
+        selection_preserved: true,
+        filters_preserved: true,
+        pagination_preserved: true,
+    }
+}
+
+async fn create_operations_command_center_linked_task_in_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    item_id: String,
+    payload: OperationsCommandCenterCreateLinkedTaskRequest,
+) -> Result<
+    Option<OperationsCommandCenterCreateLinkedTaskResponse>,
+    OperationsCommandCenterCreateLinkedTaskError,
+> {
+    let item_id = item_id.trim().to_string();
+    let reason = normalize_operations_command_center_linked_task_reason(&payload.reason)
+        .map_err(|_| sqlx::Error::RowNotFound)?;
+    let items = operations_command_center_assignment_items(db, company_name).await?;
+    let Some(item) = items
+        .iter()
+        .find(|item| item.id == item_id || item.record_id == item_id)
+    else {
+        return Ok(None);
+    };
+
+    let owner = payload
+        .owner
+        .as_deref()
+        .and_then(|owner| normalize_operations_command_center_optional_text(owner, 120))
+        .unwrap_or_else(|| empty_to_unassigned(&item.assigned_owner));
+    let due_time = payload.due_time.or(item.due_time);
+    let severity = payload
+        .severity
+        .as_deref()
+        .and_then(|severity| normalize_operations_command_center_optional_text(severity, 40))
+        .unwrap_or_else(|| item.severity.clone());
+    let next_action = payload
+        .next_action
+        .as_deref()
+        .and_then(|next_action| normalize_operations_command_center_optional_text(next_action, 240))
+        .unwrap_or_else(|| item.next_action.clone());
+    let duplicate_key =
+        operations_command_center_linked_task_duplicate_key(&item.module, &item.record_id, &reason);
+    let mut tx = db.begin().await?;
+    let duplicate_count: i64 = sqlx::query_scalar(
+        r#"
+        select count(*)
+        from operations_command_center_linked_tasks
+        where company_name = $1
+          and duplicate_key = $2
+          and active
+          and task_state in ('open', 'pending', 'blocked')
+        "#,
+    )
+    .bind(company_name)
+    .bind(&duplicate_key)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if duplicate_count > 0 {
+        return Err(OperationsCommandCenterCreateLinkedTaskError::DuplicateOpenTask);
+    }
+
+    let task_uuid = uuid::Uuid::new_v4();
+    let task_id = task_uuid.to_string();
+    let task_route = format!("/tasks/{task_id}");
+    let task_title = format!("{}: {}", item.label, next_action);
+    let entity_id = uuid::Uuid::parse_str(&item.record_id).ok();
+    let created_at = Utc::now();
+
+    sqlx::query(
+        r#"
+        insert into tasks (
+            id, company_name, entity_type, entity_id, title, status,
+            assigned_user_id, due_at, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, 'open', null, $6, $7, $7)
+        "#,
+    )
+    .bind(task_uuid)
+    .bind(company_name)
+    .bind(&item.module)
+    .bind(entity_id)
+    .bind(&task_title)
+    .bind(due_time)
+    .bind(created_at)
+    .execute(&mut *tx)
+    .await?;
+
+    let linked_insert = sqlx::query(
+        r#"
+        insert into operations_command_center_linked_tasks (
+            company_name, item_id, module, record_id, source_route, task_id,
+            task_route, task_state, task_owner, due_time, severity, next_action,
+            reason, duplicate_key, active, created_by, created_by_id,
+            correlation_id, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, 'open', $8, $9, $10, $11,
+            $12, $13, true, $14, $15, $16, $17, $17)
+        "#,
+    )
+    .bind(company_name)
+    .bind(&item.id)
+    .bind(&item.module)
+    .bind(&item.record_id)
+    .bind(&item.source_route)
+    .bind(&task_id)
+    .bind(&task_route)
+    .bind(&owner)
+    .bind(due_time)
+    .bind(&severity)
+    .bind(&next_action)
+    .bind(&reason)
+    .bind(&duplicate_key)
+    .bind(&user.email)
+    .bind(user.id)
+    .bind(correlation_id(headers))
+    .bind(created_at)
+    .execute(&mut *tx)
+    .await;
+    if let Err(error) = linked_insert {
+        if operations_command_center_linked_task_duplicate_violation(&error) {
+            return Err(OperationsCommandCenterCreateLinkedTaskError::DuplicateOpenTask);
+        }
+        return Err(OperationsCommandCenterCreateLinkedTaskError::Db(error));
+    }
+    tx.commit().await?;
+
+    record_operations_audit_event(
+        db,
+        company_name,
+        user,
+        headers,
+        "command_center_linked_task_created",
+        "POST /api/operations/command-center/:item_id/create-linked-task",
+        "command_center",
+        &item.id,
+        Some(serde_json::json!({
+            "linked_task_state": item.linked_task_state.clone(),
+            "module": item.module.clone(),
+            "record_id": item.record_id.clone(),
+            "source_route": item.source_route.clone()
+        })),
+        Some(serde_json::json!({
+            "linked_task_state": "open",
+            "task_id": task_id.clone(),
+            "task_route": task_route.clone(),
+            "task_owner": owner.clone(),
+            "due_time": due_time,
+            "severity": severity.clone(),
+            "next_action": next_action.clone(),
+            "reason": reason.clone(),
+            "duplicate_key": duplicate_key.clone(),
+            "module": item.module.clone(),
+            "record_id": item.record_id.clone(),
+            "source_route": item.source_route.clone()
+        })),
+        Some(reason.as_str()),
+    )
+    .await?;
+    record_operations_activity_event(
+        db,
+        company_name,
+        user,
+        headers,
+        &item.module,
+        "command_center_linked_task_created",
+        "POST /api/operations/command-center/:item_id/create-linked-task",
+        &item.source_route,
+        operations_command_center_activity_record_type(item),
+        &item.record_id,
+        "Linked task created",
+        &format!("{} linked to task {}", item.title, task_id),
+        Some(serde_json::json!({
+            "item_id": item.id.clone(),
+            "module": item.module.clone(),
+            "record_id": item.record_id.clone(),
+            "source_route": item.source_route.clone(),
+            "task_id": task_id.clone(),
+            "task_route": task_route.clone()
+        })),
+        Some(serde_json::json!({
+            "reason": reason.clone(),
+            "task_owner": owner.clone(),
+            "due_time": due_time,
+            "severity": severity.clone(),
+            "next_action": next_action.clone(),
+            "duplicate_prevention_key": duplicate_key.clone()
+        })),
+    )
+    .await?;
+
+    Ok(Some(operations_command_center_create_linked_task_response(
+        item,
+        task_id,
+        task_route,
+        owner,
+        due_time,
+        severity,
+        next_action,
+        reason,
+        user.email.clone(),
+        created_at,
+        duplicate_key,
+    )))
+}
+
+fn operations_command_center_linked_task_duplicate_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|error| error.constraint())
+        .is_some_and(|constraint| {
+            constraint == "operations_command_center_linked_tasks_active_duplicate_idx"
+        })
+}
+
+fn operations_command_center_create_linked_task_response(
+    item: &OperationsCommandCenterItem,
+    task_id: String,
+    task_route: String,
+    task_owner: String,
+    due_time: Option<DateTime<Utc>>,
+    severity: String,
+    next_action: String,
+    reason: String,
+    created_by: String,
+    created_at: DateTime<Utc>,
+    duplicate_prevention_key: String,
+) -> OperationsCommandCenterCreateLinkedTaskResponse {
+    OperationsCommandCenterCreateLinkedTaskResponse {
+        route: "POST /api/operations/command-center/:item_id/create-linked-task",
+        item_id: item.id.clone(),
+        record_id: item.record_id.clone(),
+        module: item.module.clone(),
+        source_route: item.source_route.clone(),
+        task_id,
+        task_route,
+        task_state: "open".to_string(),
+        task_owner,
+        due_time,
+        severity,
+        next_action,
+        reason,
+        created_by,
+        created_at,
+        audit_operation: "command_center_linked_task_created",
+        activity_recorded: true,
+        duplicate_prevention_key,
+        selection_preserved: true,
+        filters_preserved: true,
+        pagination_preserved: true,
+    }
+}
+
+async fn operations_command_center_selected_activity_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    item_id: String,
+    mut query: OperationsActivityQuery,
+) -> Result<Option<OperationsCommandCenterSelectedActivityResponse>, sqlx::Error> {
+    let Some(item) = operations_command_center_selected_item(db, company_name, &item_id).await?
+    else {
+        return Ok(None);
+    };
+    query.module = Some(item.module.clone());
+    query.record_type = Some(operations_command_center_activity_record_type(&item).to_string());
+    query.record_id = Some(item.record_id.clone());
+    query.limit = Some(query.limit.unwrap_or(5).clamp(1, 10));
+    let response = operations_activity_from_db(db, company_name, user, query).await?;
+    let next_page_path = response.next_cursor.map(|cursor| {
+        format!(
+            "/api/operations/command-center/{}/activity?limit=5&cursor={}",
+            operations_command_center_path_segment(&item.id),
+            cursor
+        )
+    });
+
+    Ok(Some(OperationsCommandCenterSelectedActivityResponse {
+        route: "GET /api/operations/command-center/:item_id/activity",
+        item_id: item.id,
+        record_id: item.record_id,
+        module: item.module,
+        activity: response.activity,
+        next_cursor: response.next_cursor,
+        next_page_path,
+        redaction_state: if can_view_operations_activity_restricted_payload(user) {
+            "visible".to_string()
+        } else {
+            "restricted".to_string()
+        },
+        stale_selection: false,
+    }))
+}
+
+fn operations_command_center_path_segment(value: &str) -> String {
+    value
+        .trim()
+        .replace('%', "%25")
+        .replace('/', "%2F")
+        .replace('?', "%3F")
+        .replace('#', "%23")
+        .replace('&', "%26")
+        .replace(' ', "%20")
+}
+
+fn operations_command_center_audit_next_page_path(
+    item_id: &str,
+    next_cursor: Option<i64>,
+) -> Option<String> {
+    next_cursor.map(|cursor| {
+        format!(
+            "/api/operations/command-center/{}/audit?limit=5&cursor={}",
+            operations_command_center_path_segment(item_id),
+            cursor
+        )
+    })
+}
+
+fn operations_command_center_audit_export_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/audit/export",
+        operations_command_center_path_segment(item_id)
+    )
+}
+
+async fn operations_command_center_selected_audit_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    item_id: String,
+    mut query: OperationsAuditQuery,
+) -> Result<Option<OperationsCommandCenterSelectedAuditResponse>, sqlx::Error> {
+    let Some(item) = operations_command_center_selected_item(db, company_name, &item_id).await?
+    else {
+        return Ok(None);
+    };
+    query.record_type = Some("command_center".to_string());
+    query.record_id = Some(item.id.clone());
+    query.limit = Some(query.limit.unwrap_or(5).clamp(1, 10));
+    let response = operations_audit_events_from_db(db, company_name, user, query).await?;
+    let next_cursor = response.next_cursor;
+    let next_page_path = operations_command_center_audit_next_page_path(&item.id, next_cursor);
+    let export_permitted = can_export_operations_command_center_audit(user);
+    let export_route =
+        export_permitted.then(|| operations_command_center_audit_export_route(&item.id));
+
+    Ok(Some(OperationsCommandCenterSelectedAuditResponse {
+        route: "GET /api/operations/command-center/:item_id/audit",
+        item_id: item.id,
+        record_id: item.record_id,
+        module: item.module,
+        audit: response.audit,
+        next_cursor,
+        next_page_path,
+        export_route,
+        export_permitted,
+        redaction_state: if can_view_operations_audit_restricted_values(user) {
+            "visible".to_string()
+        } else {
+            "restricted".to_string()
+        },
+        stale_selection: false,
+    }))
+}
+
+fn operations_command_center_audit_export_csv(
+    response: &OperationsCommandCenterSelectedAuditResponse,
+) -> String {
+    let mut csv =
+        String::from("actor,operation,route,record_type,record_id,changed_fields,reason,correlation_id,occurred_at,redaction_state\n");
+    for event in &response.audit {
+        let columns = vec![
+            event.actor.clone(),
+            event.operation.clone(),
+            event.route.clone(),
+            event.record_type.clone(),
+            event.record_id.clone(),
+            operations_command_center_audit_changed_fields(event),
+            event.reason.clone().unwrap_or_default(),
+            event.correlation_id.clone().unwrap_or_default(),
+            event.occurred_at.to_rfc3339(),
+            event.redaction_state.clone(),
+        ];
+        csv.push_str(
+            &columns
+                .into_iter()
+                .map(|column| operations_csv_cell(&column))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        csv.push('\n');
+    }
+    csv
+}
+
+fn operations_command_center_audit_changed_fields(event: &OperationsAuditEvent) -> String {
+    if event.redaction_state == "restricted" {
+        return "restricted".to_string();
+    }
+    let mut fields = BTreeSet::new();
+    if let Some(values) = event.old_values.as_object() {
+        fields.extend(values.keys().cloned());
+    }
+    if let Some(values) = event.new_values.as_object() {
+        fields.extend(values.keys().cloned());
+    }
+    if fields.is_empty() {
+        "-".to_string()
+    } else {
+        fields.into_iter().collect::<Vec<_>>().join(";")
+    }
+}
+
+fn operations_csv_cell(value: &str) -> String {
+    if value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r') {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+async fn operations_command_center_selected_related_records_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    item_id: String,
+) -> Result<Option<OperationsCommandCenterRelatedRecordsResponse>, sqlx::Error> {
+    let Some(item) = operations_command_center_selected_item(db, company_name, &item_id).await?
+    else {
+        return Ok(None);
+    };
+    let related_records = operations_command_center_related_records_for_item(&item, user);
+    let redaction_state = if related_records
+        .iter()
+        .any(|record| record.visibility == "redacted")
+    {
+        "restricted".to_string()
+    } else {
+        "visible".to_string()
+    };
+
+    Ok(Some(OperationsCommandCenterRelatedRecordsResponse {
+        route: "GET /api/operations/command-center/:item_id/related-records",
+        item_id: item.id,
+        record_id: item.record_id,
+        module: item.module,
+        related_records,
+        redaction_state,
+        stale_selection: false,
+    }))
+}
+
+async fn operations_command_center_selected_permitted_actions_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    item_id: String,
+) -> Result<Option<OperationsCommandCenterPermittedActionsResponse>, sqlx::Error> {
+    let Some(item) = operations_command_center_selected_item(db, company_name, &item_id).await?
+    else {
+        return Ok(None);
+    };
+    let actions = operations_command_center_permitted_actions_for_item(&item, user);
+
+    Ok(Some(OperationsCommandCenterPermittedActionsResponse {
+        route: "GET /api/operations/command-center/:item_id/permitted-actions",
+        item_id: item.id,
+        record_id: item.record_id,
+        module: item.module,
+        actions,
+        stale_selection: false,
+    }))
+}
+
+async fn operations_command_center_selected_source_summary_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    item_id: String,
+) -> Result<Option<OperationsCommandCenterSourceSummaryResponse>, sqlx::Error> {
+    let Some(item) = operations_command_center_selected_item(db, company_name, &item_id).await?
+    else {
+        return Ok(None);
+    };
+    let visibility = operations_visibility_contract_for_user(user);
+    let item = permission_filter_operations_command_center_item(item, &visibility);
+    let redaction_state = if operations_visibility_allows_field(&visibility, "revenue_impact") {
+        "visible".to_string()
+    } else {
+        "restricted".to_string()
+    };
+
+    Ok(Some(OperationsCommandCenterSourceSummaryResponse {
+        route: "GET /api/operations/command-center/:item_id/source-summary",
+        item_id: item.id,
+        record_id: item.record_id,
+        module: item.module,
+        source_route: item.source_route,
+        title: item.title,
+        status: item.status,
+        owner: item.assigned_owner,
+        due_time: item.due_time,
+        severity: item.severity,
+        next_action: item.next_action,
+        customer: item.customer,
+        carrier: item.carrier,
+        linked_task_id: item.linked_task_id,
+        linked_task_route: item.linked_task_route,
+        redaction_state,
+        stale_selection: false,
+    }))
+}
+
+fn operations_command_center_related_records_for_item(
+    item: &OperationsCommandCenterItem,
+    user: &AuthUser,
+) -> Vec<OperationsCommandCenterRelatedRecord> {
+    let mut records = Vec::new();
+    let source_type = operations_command_center_related_source_type(&item.module);
+    push_operations_command_center_related_record(
+        &mut records,
+        source_type,
+        &item.record_id,
+        &item.title,
+        &item.source_route,
+        "source_record",
+        operations_command_center_related_visibility(user, &item.module),
+    );
+    for (record_type, label, route, source) in operations_command_center_related_contexts(item) {
+        push_operations_command_center_related_record(
+            &mut records,
+            record_type,
+            &item.record_id,
+            &label,
+            &route,
+            source,
+            operations_command_center_related_visibility(
+                user,
+                operations_command_center_related_module_for_type(record_type),
+            ),
+        );
+    }
+    if let Some(task_id) = item.linked_task_id.as_deref() {
+        push_operations_command_center_related_record(
+            &mut records,
+            "task",
+            task_id,
+            "Linked task",
+            item.linked_task_route.as_deref().unwrap_or("/tasks"),
+            "linked_task",
+            operations_command_center_related_visibility(user, "tasks"),
+        );
+    }
+    if let Some(customer) = item.customer.as_deref() {
+        push_operations_command_center_related_record(
+            &mut records,
+            "customer",
+            customer,
+            customer,
+            &format!(
+                "/customers?search={}",
+                operations_browser_query_value(customer)
+            ),
+            "customer_context",
+            operations_command_center_related_visibility(user, "customers"),
+        );
+    }
+    if let Some(carrier) = item.carrier.as_deref() {
+        push_operations_command_center_related_record(
+            &mut records,
+            "carrier",
+            carrier,
+            carrier,
+            &format!(
+                "/carriers?search={}",
+                operations_browser_query_value(carrier)
+            ),
+            "carrier_context",
+            operations_command_center_related_visibility(user, "carriers"),
+        );
+    }
+    if matches!(item.module.as_str(), "loads" | "tracking" | "documents") {
+        push_operations_command_center_related_record(
+            &mut records,
+            "location",
+            &item.record_id,
+            "Source locations",
+            &format!(
+                "/locations?source_record={}",
+                operations_browser_query_value(&item.record_id)
+            ),
+            "location_context",
+            operations_command_center_related_visibility(user, "locations"),
+        );
+    }
+    records.sort_by(|left, right| {
+        operations_command_center_related_group_order(&left.group)
+            .cmp(&operations_command_center_related_group_order(&right.group))
+            .then_with(|| left.record_type.cmp(&right.record_type))
+            .then_with(|| left.record_id.cmp(&right.record_id))
+    });
+    records.dedup_by(|left, right| {
+        left.group == right.group
+            && left.record_type == right.record_type
+            && left.record_id == right.record_id
+    });
+    records
+}
+
+fn operations_command_center_permitted_actions_for_item(
+    item: &OperationsCommandCenterItem,
+    user: &AuthUser,
+) -> Vec<OperationsCommandCenterPermittedAction> {
+    let mut actions = Vec::new();
+    push_operations_command_center_action(
+        &mut actions,
+        "open_view",
+        "Open view",
+        "allowed",
+        "GET",
+        &item.source_route,
+        "browser",
+        "Open the selected source record.",
+    );
+    if can_assign_operations_command_center_owner(user) {
+        push_operations_command_center_action(
+            &mut actions,
+            "assign_owner",
+            "Assign owner",
+            "allowed",
+            "POST",
+            "POST /api/operations/command-center/:item_id/assign-owner",
+            "api",
+            "Owner assignment is available.",
+        );
+    }
+    if can_mark_operations_command_center_reviewed(user) {
+        let (state, reason) = if operations_command_center_review_is_blocked(item) {
+            (
+                "disabled",
+                "This source module requires review in its owning workspace.",
+            )
+        } else if item.review_state == "reviewed" {
+            ("disabled", "This row is already marked reviewed.")
+        } else if item.review_source_hash.trim().is_empty() {
+            (
+                "disabled",
+                "Refresh the selected row before marking it reviewed.",
+            )
+        } else {
+            ("allowed", "Mark-reviewed is available.")
+        };
+        push_operations_command_center_action(
+            &mut actions,
+            "mark_reviewed",
+            "Mark reviewed",
+            state,
+            "POST",
+            "POST /api/operations/command-center/:item_id/mark-reviewed",
+            "api",
+            reason,
+        );
+    }
+    if can_escalate_operations_command_center_item(user) {
+        let (state, reason) = if item.escalation_state == "escalated" {
+            ("disabled", "This row is already escalated.")
+        } else {
+            ("allowed", "Escalation is available.")
+        };
+        push_operations_command_center_action(
+            &mut actions,
+            "escalate",
+            "Escalate",
+            state,
+            "POST",
+            "POST /api/operations/command-center/:item_id/escalate",
+            "api",
+            reason,
+        );
+    }
+    if can_snooze_operations_command_center_item(user) {
+        let (state, reason) = if operations_command_center_snooze_is_blocked(item) {
+            (
+                "disabled",
+                "This row must stay active because severity, priority, or policy blocks snooze.",
+            )
+        } else if item.snooze_state == "snoozed" {
+            ("disabled", "This row is already snoozed.")
+        } else {
+            ("allowed", "Snooze is available.")
+        };
+        push_operations_command_center_action(
+            &mut actions,
+            "snooze",
+            "Snooze",
+            state,
+            "POST",
+            "POST /api/operations/command-center/:item_id/snooze",
+            "api",
+            reason,
+        );
+    }
+    if can_request_update_operations_command_center_item(user) {
+        let (state, reason) = if item.update_request_state == "requested" {
+            (
+                "disabled",
+                "An update request is already active for this row.",
+            )
+        } else {
+            ("allowed", "Request-update is available.")
+        };
+        push_operations_command_center_action(
+            &mut actions,
+            "request_update",
+            "Request update",
+            state,
+            "POST",
+            "POST /api/operations/command-center/:item_id/request-update",
+            "api",
+            reason,
+        );
+    }
+    if can_resolve_operations_command_center_exception(user) {
+        let (state, reason) = if item.resolution_state == "resolved" {
+            ("disabled", "This row is already resolved.")
+        } else if operations_command_center_resolution_blockers_open(item) {
+            (
+                "disabled",
+                "Resolve open blockers before resolving this exception.",
+            )
+        } else {
+            ("allowed", "Resolve exception is available.")
+        };
+        push_operations_command_center_action(
+            &mut actions,
+            "resolve_exception",
+            "Resolve exception",
+            state,
+            "POST",
+            "POST /api/operations/command-center/:item_id/resolve-exception",
+            "api",
+            reason,
+        );
+    }
+    if can_retry_operations_command_center_handoff(user) {
+        let blocked_reason = operations_command_center_handoff_retry_blocked_reason(item)
+            .or_else(|| operations_command_center_handoff_retry_skipped_reason(item));
+        let (state, reason) = if let Some(reason) = blocked_reason.as_deref() {
+            ("disabled", reason)
+        } else {
+            ("allowed", "Retry handoff is available.")
+        };
+        push_operations_command_center_action(
+            &mut actions,
+            "retry_handoff",
+            "Retry handoff",
+            state,
+            "POST",
+            "POST /api/operations/command-center/:item_id/retry-handoff",
+            "api",
+            reason,
+        );
+    }
+    if can_create_operations_command_center_linked_task(user) {
+        let (state, reason) = if item
+            .linked_task_id
+            .as_deref()
+            .is_some_and(|task_id| !task_id.trim().is_empty())
+            && item.linked_task_state != "closed"
+        {
+            (
+                "disabled",
+                "An open linked task already exists for this row.",
+            )
+        } else {
+            ("allowed", "Create linked task is available.")
+        };
+        push_operations_command_center_action(
+            &mut actions,
+            "create_linked_task",
+            "Create task",
+            state,
+            "POST",
+            "POST /api/operations/command-center/:item_id/create-linked-task",
+            "api",
+            reason,
+        );
+    }
+    actions
+}
+
+fn push_operations_command_center_action(
+    actions: &mut Vec<OperationsCommandCenterPermittedAction>,
+    action_key: &str,
+    label: &str,
+    state: &str,
+    method: &str,
+    route: &str,
+    route_kind: &str,
+    reason: &str,
+) {
+    actions.push(OperationsCommandCenterPermittedAction {
+        action_key: action_key.to_string(),
+        label: label.to_string(),
+        state: state.to_string(),
+        method: method.to_string(),
+        route: route.to_string(),
+        route_kind: route_kind.to_string(),
+        reason: reason.to_string(),
+    });
+}
+
+fn operations_command_center_related_contexts(
+    item: &OperationsCommandCenterItem,
+) -> Vec<(&'static str, String, String, &'static str)> {
+    let record_id = item.record_id.trim();
+    match item.module.as_str() {
+        "loads" => vec![
+            (
+                "tracking",
+                "Tracking timeline".to_string(),
+                format!(
+                    "/tracking?load_id={}",
+                    operations_browser_query_value(record_id)
+                ),
+                "tracking_context",
+            ),
+            (
+                "document",
+                "Load documents".to_string(),
+                format!(
+                    "/documents?source_record={}",
+                    operations_browser_query_value(record_id)
+                ),
+                "document_context",
+            ),
+            (
+                "tender",
+                "EDI tenders".to_string(),
+                format!("/edi?load_id={}", operations_browser_query_value(record_id)),
+                "tender_context",
+            ),
+            (
+                "load_board",
+                "Load board postings".to_string(),
+                format!(
+                    "/load-boards?load_id={}",
+                    operations_browser_query_value(record_id)
+                ),
+                "load_board_context",
+            ),
+        ],
+        "ltl_orders" => vec![
+            (
+                "document",
+                "LTL documents".to_string(),
+                format!(
+                    "/documents?source_record={}",
+                    operations_browser_query_value(record_id)
+                ),
+                "document_context",
+            ),
+            (
+                "tracking",
+                "LTL tracking".to_string(),
+                format!(
+                    "/tracking?ltl_order_id={}",
+                    operations_browser_query_value(record_id)
+                ),
+                "tracking_context",
+            ),
+        ],
+        "tracking" => vec![(
+            "document",
+            "Tracking documents".to_string(),
+            format!(
+                "/documents?source_record={}",
+                operations_browser_query_value(record_id)
+            ),
+            "document_context",
+        )],
+        "documents" => vec![(
+            "tracking",
+            "Source tracking".to_string(),
+            format!(
+                "/tracking?source_record={}",
+                operations_browser_query_value(record_id)
+            ),
+            "tracking_context",
+        )],
+        "load_boards" => vec![(
+            "load",
+            "Source load".to_string(),
+            format!("/loads/{}", operations_browser_query_value(record_id)),
+            "load_context",
+        )],
+        "edi_tenders" => vec![(
+            "load",
+            "Tender load".to_string(),
+            format!("/loads/{}", operations_browser_query_value(record_id)),
+            "load_context",
+        )],
+        _ => Vec::new(),
+    }
+}
+
+fn push_operations_command_center_related_record(
+    records: &mut Vec<OperationsCommandCenterRelatedRecord>,
+    record_type: &str,
+    record_id: &str,
+    label: &str,
+    browser_route: &str,
+    source: &str,
+    visibility: &str,
+) {
+    if !matches!(visibility, "visible" | "redacted") {
+        return;
+    }
+    let group = operations_command_center_related_group(record_type).to_string();
+    let (record_id, label, browser_route) = if visibility == "redacted" {
+        (
+            "restricted".to_string(),
+            "Restricted".to_string(),
+            String::new(),
+        )
+    } else {
+        (
+            record_id.trim().to_string(),
+            label.trim().to_string(),
+            operations_command_center_related_browser_route(record_type, record_id, browser_route),
+        )
+    };
+    records.push(OperationsCommandCenterRelatedRecord {
+        group,
+        record_type: record_type.to_string(),
+        record_id,
+        label,
+        browser_route,
+        source: source.to_string(),
+        visibility: visibility.to_string(),
+    });
+}
+
+fn operations_command_center_related_group_order(group: &str) -> usize {
+    match group {
+        "Loads" => 0,
+        "Tasks" => 1,
+        "Tracking" => 2,
+        "Documents" => 3,
+        "EDI / Tenders" => 4,
+        "Load Boards" => 5,
+        "LTL Orders" => 6,
+        "Customers" => 7,
+        "Carriers" => 8,
+        "Shippers" => 9,
+        "Assets" => 10,
+        "Locations" => 11,
+        _ => 99,
+    }
+}
+
+fn operations_command_center_related_group(record_type: &str) -> &'static str {
+    match record_type {
+        "load" => "Loads",
+        "task" => "Tasks",
+        "tracking" => "Tracking",
+        "document" => "Documents",
+        "tender" => "EDI / Tenders",
+        "load_board" => "Load Boards",
+        "ltl_order" => "LTL Orders",
+        "customer" => "Customers",
+        "carrier" => "Carriers",
+        "shipper" => "Shippers",
+        "asset" => "Assets",
+        "location" => "Locations",
+        _ => "Other",
+    }
+}
+
+fn operations_command_center_related_module_for_type(record_type: &str) -> &'static str {
+    match record_type {
+        "load" => "loads",
+        "task" => "tasks",
+        "tracking" => "tracking",
+        "document" => "documents",
+        "tender" => "edi_tenders",
+        "load_board" => "load_boards",
+        "ltl_order" => "ltl_orders",
+        "customer" => "customers",
+        "carrier" => "carriers",
+        "shipper" => "shippers",
+        "asset" => "assets",
+        "location" => "locations",
+        _ => "source_record",
+    }
+}
+
+fn operations_command_center_related_default_route(record_type: &str, record_id: &str) -> String {
+    let record_id = operations_browser_query_value(record_id);
+    match record_type {
+        "load" => format!("/loads/{record_id}"),
+        "task" => format!("/tasks/{record_id}"),
+        "tracking" => format!("/tracking?record_id={record_id}"),
+        "document" => format!("/documents/{record_id}"),
+        "tender" => format!("/edi?record_id={record_id}"),
+        "load_board" => format!("/load-boards?record_id={record_id}"),
+        "ltl_order" => format!("/ltl-orders/{record_id}"),
+        "customer" => format!("/customers?search={record_id}"),
+        "carrier" => format!("/carriers?search={record_id}"),
+        "shipper" => format!("/shippers?search={record_id}"),
+        "asset" => format!("/assets?selected_id={record_id}"),
+        "location" => format!("/locations?source_record={record_id}"),
+        _ => "/operations".to_string(),
+    }
+}
+
+fn operations_command_center_related_browser_route(
+    record_type: &str,
+    record_id: &str,
+    browser_route: &str,
+) -> String {
+    let route = browser_route.trim();
+    if route.starts_with('/') && !route.starts_with("/api/") {
+        route.to_string()
+    } else {
+        operations_command_center_related_default_route(record_type, record_id)
+    }
+}
+
+fn operations_command_center_related_source_type(module: &str) -> &'static str {
+    match module {
+        "loads" => "load",
+        "tasks" => "task",
+        "documents" => "document",
+        "tracking" => "tracking",
+        "edi_tenders" => "tender",
+        "ltl_orders" => "ltl_order",
+        "load_boards" => "load_board",
+        "customers" => "customer",
+        "carriers" => "carrier",
+        "shippers" => "shipper",
+        "assets" => "asset",
+        "locations" => "location",
+        _ => "source_record",
+    }
+}
+
+fn operations_command_center_related_visibility(user: &AuthUser, module: &str) -> &'static str {
+    let can_open = match module {
+        "loads" => has_permission(user, "loads.read"),
+        "tasks" => has_permission(user, "tasks.read"),
+        "documents" => has_permission(user, "documents.read"),
+        "tracking" => has_permission(user, "tracking.read"),
+        "edi_tenders" => has_permission(user, "edi.read"),
+        "ltl_orders" => has_permission(user, "ltl.orders.view"),
+        "customers" => has_permission(user, "customers.read"),
+        "carriers" => has_permission(user, "carriers.read"),
+        "locations" => has_permission(user, "locations.read"),
+        "load_boards" => has_permission(user, "load_boards.read"),
+        "shippers" => has_permission(user, "shippers.read"),
+        "assets" => has_permission(user, "assets.read"),
+        _ => has_permission(user, SEARCH_READ),
+    } || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin");
+    if can_open {
+        "visible"
+    } else if has_permission(user, SEARCH_READ) {
+        "redacted"
+    } else {
+        "hidden"
+    }
+}
+
+fn operations_browser_query_value(value: &str) -> String {
+    value
+        .trim()
+        .replace('%', "%25")
+        .replace(' ', "%20")
+        .replace('&', "%26")
+        .replace('?', "%3F")
+        .replace('#', "%23")
+        .replace('/', "%2F")
 }
 
 async fn operations_exceptions_from_db(
@@ -5206,6 +7777,7 @@ async fn operations_activity_from_db(
     let cursor = query.cursor.unwrap_or(0).max(0);
     let module = normalize_optional_filter(query.module.as_deref());
     let record_type = normalize_activity_record_type_filter(query.record_type.as_deref());
+    let record_id = normalize_optional_filter(query.record_id.as_deref());
     let search = query
         .q
         .as_deref()
@@ -5233,22 +7805,24 @@ async fn operations_activity_from_db(
         where company_name = $1
           and ($2::text is null or module = $2)
           and ($3::text is null or record_type = $3)
+          and ($4::text is null or record_id = $4)
           and (
-              $4::text is null
-              or title ilike $4 escape '\'
-              or message ilike $4 escape '\'
-              or actor_email ilike $4 escape '\'
-              or record_id ilike $4 escape '\'
-              or event_type ilike $4 escape '\'
+              $5::text is null
+              or title ilike $5 escape '\'
+              or message ilike $5 escape '\'
+              or actor_email ilike $5 escape '\'
+              or record_id ilike $5 escape '\'
+              or event_type ilike $5 escape '\'
           )
         order by occurred_at desc, id asc
-        limit $5
-        offset $6
+        limit $6
+        offset $7
         "#,
     )
     .bind(company_name)
     .bind(module.as_deref())
     .bind(record_type.as_deref())
+    .bind(record_id.as_deref())
     .bind(search.as_deref())
     .bind(limit + 1)
     .bind(cursor)
@@ -7728,6 +10302,13 @@ fn can_view_operations_audit_restricted_values(user: &AuthUser) -> bool {
         || has_permission(user, "search.admin")
 }
 
+fn can_export_operations_command_center_audit(user: &AuthUser) -> bool {
+    has_permission(user, "operations.audit.export")
+        || has_permission(user, "operations.audit")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
 fn sort_operations_activity_events(events: &mut [OperationsActivityEvent]) {
     events.sort_by(|left, right| {
         right
@@ -8577,6 +11158,10 @@ async fn operations_preferences_from_db(
         .and_then(|value| serde_json::from_value::<OperationsUserPreferences>(value).ok())
         .map(|preferences| OperationsUserPreferences {
             sort: operations_sort_token(&preferences.sort).to_string(),
+            default_view_id: operations_saved_view_preference_id(
+                preferences.default_view_id.as_deref(),
+            )
+            .or_else(|| Some("all_operations-default".to_string())),
         })
         .unwrap_or_default())
 }
@@ -9064,6 +11649,51 @@ async fn record_operations_audit_event(
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     }))
     .bind(correlation_id(headers))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn record_operations_activity_event(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    module: &str,
+    event_type: &str,
+    route: &str,
+    source_route: &str,
+    record_type: &str,
+    record_id: &str,
+    title: &str,
+    message: &str,
+    public_payload: Option<serde_json::Value>,
+    restricted_payload: Option<serde_json::Value>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into operations_activity_events (
+            company_name, module, event_type, actor_id, actor_email, route, source_route,
+            record_type, record_id, title, message, correlation_id, public_payload,
+            restricted_payload, occurred_at, created_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, now(), now())
+        "#,
+    )
+    .bind(company_name)
+    .bind(module.trim())
+    .bind(event_type.trim())
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(route.trim())
+    .bind(source_route.trim())
+    .bind(record_type.trim().to_ascii_lowercase())
+    .bind(record_id.trim())
+    .bind(title.trim())
+    .bind(message.trim())
+    .bind(correlation_id(headers))
+    .bind(public_payload.unwrap_or_else(|| serde_json::json!({})))
+    .bind(restricted_payload.unwrap_or_else(|| serde_json::json!({})))
     .execute(db)
     .await?;
     Ok(())
@@ -9595,66 +12225,41 @@ fn operations_default_saved_views() -> Vec<OperationsSavedView> {
     vec![
         operations_default_saved_view(
             "dispatcher",
-            "Dispatch Priority",
+            "Dispatcher",
             "loads",
-            serde_json::json!({ "role": "dispatcher", "unresolved_blockers": true }),
+            serde_json::json!({ "queue": "blocked", "responsible_role": "dispatcher", "unresolved_blockers": true }),
             "due_asc",
-            &[
-                "load_number",
-                "customer",
-                "origin",
-                "destination",
-                "pickup_at",
-                "owner",
-            ],
+            &["module", "customer", "owner", "due_time", "next_action"],
         ),
         operations_default_saved_view(
             "tracking",
-            "Tracking Exceptions",
+            "Tracking",
             "tracking",
-            serde_json::json!({ "role": "tracking", "severity": "high" }),
+            serde_json::json!({ "queue": "late_risk", "module": "tracking", "responsible_role": "tracking" }),
             "due_asc",
-            &[
-                "load_number",
-                "carrier",
-                "last_update",
-                "next_check",
-                "exception",
-            ],
+            &["module", "carrier", "status", "due_time", "next_action"],
         ),
         operations_default_saved_view(
-            "billing",
-            "Billing Handoff",
-            "billing",
-            serde_json::json!({ "role": "billing", "ready_for_invoice": true }),
-            "customer_priority_desc",
-            &[
-                "load_number",
-                "customer",
-                "documents",
-                "accessorials",
-                "invoice_state",
-            ],
-        ),
-        operations_default_saved_view(
-            "document",
-            "Document Work",
             "documents",
-            serde_json::json!({ "role": "document", "missing_required": true }),
+            "Documents",
+            "documents",
+            serde_json::json!({ "queue": "missing_documents", "module": "documents", "responsible_role": "document_owner" }),
+            "customer_priority_desc",
+            &["module", "customer", "documents", "owner", "next_action"],
+        ),
+        operations_default_saved_view(
+            "billing",
+            "Billing",
+            "billing",
+            serde_json::json!({ "queue": "billing_holds", "responsible_role": "billing", "blocked_state": "ownership_blocked" }),
             "due_asc",
-            &[
-                "load_number",
-                "customer",
-                "required_docs",
-                "received_docs",
-                "owner",
-            ],
+            &["module", "customer", "owner", "status", "next_action"],
         ),
         operations_default_saved_view(
             "manager",
-            "Manager Exceptions",
+            "Manager",
             "tasks",
-            serde_json::json!({ "role": "manager", "escalated": true }),
+            serde_json::json!({ "queue": "supervisor_review", "responsible_role": "manager", "unresolved_blockers": true }),
             "priority_desc",
             &[
                 "module",
@@ -9666,18 +12271,26 @@ fn operations_default_saved_views() -> Vec<OperationsSavedView> {
             ],
         ),
         operations_default_saved_view(
-            "admin",
-            "Admin Control",
-            "load_boards",
-            serde_json::json!({ "role": "admin", "include_system": true }),
-            "module_asc",
+            "my_work",
+            "My Work",
+            "tasks",
+            serde_json::json!({ "queue": "my_work", "assignment_state": "assigned" }),
+            "priority_desc",
+            &["module", "status", "owner", "due_time", "next_action"],
+        ),
+        operations_default_saved_view(
+            "all_operations",
+            "All Operations",
+            "all",
+            serde_json::json!({ "queue": "all" }),
+            "priority_desc",
             &[
                 "module",
-                "route",
+                "customer",
                 "status",
                 "owner",
-                "audit_state",
-                "updated_at",
+                "due_time",
+                "next_action",
             ],
         ),
     ]
@@ -9761,7 +12374,10 @@ fn operations_error_message(code: &str) -> &'static str {
         "authentication_required" => "Sign in to continue.",
         "forbidden"
         | "operations_exception_mutation_not_permitted"
-        | "operations_export_not_permitted" => "You do not have permission for this action.",
+        | "operations_export_not_permitted"
+        | "operations_command_center_audit_export_not_permitted" => {
+            "You do not have permission for this action."
+        }
         "company_scope_required" => "Your account is not attached to a company.",
         "database_unconfigured" => "Operations data is temporarily unavailable.",
         "rate_limited" | "operations_export_rate_limited" => {
@@ -9798,7 +12414,8 @@ fn operations_error_next_action(code: &str) -> &'static str {
         "authentication_required" => "Sign in and try again.",
         "forbidden"
         | "operations_exception_mutation_not_permitted"
-        | "operations_export_not_permitted" => {
+        | "operations_export_not_permitted"
+        | "operations_command_center_audit_export_not_permitted" => {
             "Ask an administrator to review your access."
         }
         "company_scope_required" => "Contact an administrator to attach your user to a company.",
@@ -10093,6 +12710,30 @@ fn operations_command_center_request_update_csrf(headers: &HeaderMap) -> bool {
         .is_some_and(|value| value == OPERATIONS_COMMAND_CENTER_REQUEST_UPDATE_CSRF)
 }
 
+fn operations_command_center_resolve_exception_csrf(headers: &HeaderMap) -> bool {
+    headers
+        .get(OPERATIONS_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|value| value == OPERATIONS_COMMAND_CENTER_RESOLVE_EXCEPTION_CSRF)
+}
+
+fn operations_command_center_retry_handoff_csrf(headers: &HeaderMap) -> bool {
+    headers
+        .get(OPERATIONS_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|value| value == OPERATIONS_COMMAND_CENTER_RETRY_HANDOFF_CSRF)
+}
+
+fn operations_command_center_create_linked_task_csrf(headers: &HeaderMap) -> bool {
+    headers
+        .get(OPERATIONS_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|value| value == OPERATIONS_COMMAND_CENTER_CREATE_LINKED_TASK_CSRF)
+}
+
 async fn operations_store_idempotency_json<T: Serialize>(
     db: &PgPool,
     reservation: &OperationsIdempotencyReservation,
@@ -10176,6 +12817,27 @@ fn can_snooze_operations_command_center_item(user: &AuthUser) -> bool {
 fn can_request_update_operations_command_center_item(user: &AuthUser) -> bool {
     has_permission(user, "operations.command_center.request_update")
         || has_permission(user, "operations.exceptions.write")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_resolve_operations_command_center_exception(user: &AuthUser) -> bool {
+    has_permission(user, "operations.command_center.resolve_exception")
+        || has_permission(user, "operations.exceptions.write")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_retry_operations_command_center_handoff(user: &AuthUser) -> bool {
+    has_permission(user, "operations.command_center.retry_handoff")
+        || has_permission(user, "operations.handoffs.write")
+        || has_permission(user, "operations.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn can_create_operations_command_center_linked_task(user: &AuthUser) -> bool {
+    has_permission(user, "operations.command_center.create_linked_task")
+        || has_permission(user, "tasks.write")
         || has_permission(user, "operations.admin")
         || has_permission(user, "search.admin")
 }
@@ -10327,16 +12989,39 @@ fn validate_operations_saved_view_request(
 fn operations_saved_view_role_is_valid(role: &str) -> bool {
     matches!(
         role.trim().to_ascii_lowercase().as_str(),
-        "dispatcher" | "tracking" | "billing" | "document" | "manager" | "admin"
+        "dispatcher"
+            | "tracking"
+            | "documents"
+            | "document"
+            | "billing"
+            | "manager"
+            | "my_work"
+            | "all_operations"
+            | "admin"
     )
 }
 
 fn operations_saved_view_module_is_valid(module: &str) -> bool {
     let module = module.trim().to_ascii_lowercase();
-    module == "billing"
+    module == "all"
+        || module == "billing"
         || operations_modules()
             .iter()
             .any(|(known_module, _)| *known_module == module)
+}
+
+fn operations_saved_view_preference_id(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value
+                .chars()
+                .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':'))
+                .take(96)
+                .collect::<String>()
+        })
+        .filter(|value| !value.is_empty())
 }
 
 fn validate_operations_bulk_review_request(
@@ -10415,6 +13100,50 @@ fn validate_operations_command_center_request_update_request(
     normalize_operations_command_center_update_reason(&payload.reason)?;
     if payload.due_time <= now {
         return Err("operations_command_center_request_update_due_time_must_be_future");
+    }
+    Ok(())
+}
+
+fn validate_operations_command_center_resolution_request(
+    payload: &OperationsCommandCenterResolveExceptionRequest,
+) -> Result<(), &'static str> {
+    normalize_operations_command_center_resolution_reason(&payload.reason)?;
+    normalize_operations_command_center_resolution_note(&payload.resolution_note)?;
+    normalize_operations_command_center_resolution_evidence_link(payload.evidence_link.as_deref())?;
+    Ok(())
+}
+
+fn validate_operations_command_center_retry_handoff_request(
+    payload: &OperationsCommandCenterRetryHandoffRequest,
+) -> Result<(), &'static str> {
+    normalize_operations_command_center_retry_handoff_reason(&payload.reason)?;
+    Ok(())
+}
+
+fn validate_operations_command_center_create_linked_task_request(
+    payload: &OperationsCommandCenterCreateLinkedTaskRequest,
+) -> Result<(), &'static str> {
+    normalize_operations_command_center_linked_task_reason(&payload.reason)?;
+    if payload
+        .owner
+        .as_deref()
+        .is_some_and(|owner| owner.trim().len() > 120)
+    {
+        return Err("operations_command_center_linked_task_owner_invalid");
+    }
+    if payload
+        .severity
+        .as_deref()
+        .is_some_and(|severity| severity.trim().len() > 40)
+    {
+        return Err("operations_command_center_linked_task_severity_invalid");
+    }
+    if payload
+        .next_action
+        .as_deref()
+        .is_some_and(|next_action| next_action.trim().len() > 240)
+    {
+        return Err("operations_command_center_linked_task_next_action_invalid");
     }
     Ok(())
 }
@@ -10514,6 +13243,101 @@ fn normalize_operations_command_center_update_reason(value: &str) -> Result<Stri
         return Err("operations_command_center_request_update_reason_too_long");
     }
     Ok(normalized.to_string())
+}
+
+fn normalize_operations_command_center_resolution_reason(
+    value: &str,
+) -> Result<String, &'static str> {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return Err("operations_command_center_resolution_reason_required");
+    }
+    if normalized.len() > 500 {
+        return Err("operations_command_center_resolution_reason_too_long");
+    }
+    Ok(normalized.to_string())
+}
+
+fn normalize_operations_command_center_resolution_note(
+    value: &str,
+) -> Result<String, &'static str> {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return Err("operations_command_center_resolution_note_required");
+    }
+    if normalized.len() > 2_000 {
+        return Err("operations_command_center_resolution_note_too_long");
+    }
+    Ok(normalized.to_string())
+}
+
+fn normalize_operations_command_center_resolution_evidence_link(
+    value: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if value.len() > 500 {
+        return Err("operations_command_center_resolution_evidence_link_too_long");
+    }
+    if !(value.starts_with("https://")
+        || value.starts_with('/')
+        || value.starts_with("ibmcloud://"))
+    {
+        return Err("operations_command_center_resolution_evidence_link_invalid");
+    }
+    Ok(Some(value.to_string()))
+}
+
+fn normalize_operations_command_center_retry_handoff_reason(
+    value: &str,
+) -> Result<String, &'static str> {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return Err("operations_command_center_retry_handoff_reason_required");
+    }
+    if normalized.len() > 500 {
+        return Err("operations_command_center_retry_handoff_reason_too_long");
+    }
+    Ok(normalized.to_string())
+}
+
+fn normalize_operations_command_center_linked_task_reason(
+    value: &str,
+) -> Result<String, &'static str> {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return Err("operations_command_center_linked_task_reason_required");
+    }
+    if normalized.len() > 500 {
+        return Err("operations_command_center_linked_task_reason_too_long");
+    }
+    Ok(normalized.to_string())
+}
+
+fn normalize_operations_command_center_optional_text(
+    value: &str,
+    max_len: usize,
+) -> Option<String> {
+    let normalized = value.trim();
+    (!normalized.is_empty() && normalized.len() <= max_len).then(|| normalized.to_string())
+}
+
+fn operations_command_center_linked_task_duplicate_key(
+    module: &str,
+    record_id: &str,
+    reason: &str,
+) -> String {
+    format!(
+        "{}:{}:{}",
+        module.trim().to_ascii_lowercase(),
+        record_id.trim().to_ascii_lowercase(),
+        reason
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+    )
 }
 
 fn normalize_operations_command_center_manager_queue(value: &str) -> Result<String, &'static str> {
@@ -10655,6 +13479,111 @@ fn operations_command_center_snooze_is_blocked(item: &OperationsCommandCenterIte
                 blocked_state.as_str(),
                 "ownership_blocked" | "billing_hold" | "hold"
             ))
+}
+
+fn operations_command_center_resolution_blockers_open(item: &OperationsCommandCenterItem) -> bool {
+    !operations_command_center_block_state_clear(&item.blocking_state)
+        || !operations_command_center_block_state_clear(&item.blocked_state)
+}
+
+fn operations_command_center_handoff_retry_eligible(item: &OperationsCommandCenterItem) -> bool {
+    operations_command_center_handoff_retry_module_supported(item)
+        && operations_command_center_handoff_retry_failure_signal(item)
+        && operations_command_center_handoff_retry_blocked_reason(item).is_none()
+}
+
+fn operations_command_center_handoff_retry_module_supported(
+    item: &OperationsCommandCenterItem,
+) -> bool {
+    matches!(
+        item.module.trim().to_ascii_lowercase().as_str(),
+        "load_boards" | "documents" | "edi_tenders" | "tracking" | "notifications" | "ltl_orders"
+    )
+}
+
+fn operations_command_center_handoff_retry_failure_signal(
+    item: &OperationsCommandCenterItem,
+) -> bool {
+    [
+        item.status.as_str(),
+        item.severity.as_str(),
+        item.sla_risk.as_str(),
+        item.next_action.as_str(),
+        item.source_route.as_str(),
+    ]
+    .iter()
+    .any(|value| {
+        let value = value.trim().to_ascii_lowercase();
+        value.contains("failed")
+            || value.contains("retry")
+            || value.contains("handoff")
+            || value.contains("stale")
+            || value.contains("timeout")
+    })
+}
+
+fn operations_command_center_handoff_retry_skipped_reason(
+    item: &OperationsCommandCenterItem,
+) -> Option<String> {
+    if !operations_command_center_handoff_retry_module_supported(item) {
+        return Some(format!(
+            "{} does not support provider handoff retry from Command Center.",
+            item.label.trim()
+        ));
+    }
+    if !operations_command_center_handoff_retry_failure_signal(item) {
+        return Some("No failed handoff signal is present for this row.".to_string());
+    }
+    None
+}
+
+fn operations_command_center_handoff_retry_blocked_reason(
+    item: &OperationsCommandCenterItem,
+) -> Option<String> {
+    if !operations_command_center_block_state_clear(&item.blocking_state)
+        || !operations_command_center_block_state_clear(&item.blocked_state)
+    {
+        return Some("Resolve open blockers before retrying this handoff.".to_string());
+    }
+    if item.resolution_state == "resolved" {
+        return Some("Resolved work is closed to handoff retry.".to_string());
+    }
+    None
+}
+
+fn operations_command_center_handoff_retry_message(
+    item: &OperationsCommandCenterItem,
+    retry_state: &str,
+) -> String {
+    match retry_state {
+        "retry_submitted" => format!("Retry submitted for {}", item.title),
+        "blocked" => "Retry blocked until required work is clear.".to_string(),
+        "skipped" => "Retry skipped because this row is not eligible.".to_string(),
+        _ => "Retry reviewed.".to_string(),
+    }
+}
+
+fn operations_command_center_activity_record_type(
+    item: &OperationsCommandCenterItem,
+) -> &'static str {
+    match item.module.trim() {
+        "loads" => "load",
+        "tasks" => "task",
+        "edi_tenders" => "edi_tender",
+        "tracking" => "tracking",
+        "documents" => "document",
+        "load_boards" => "load",
+        "ltl_orders" => "load",
+        "exceptions" => "exception",
+        _ => "exception",
+    }
+}
+
+fn operations_command_center_block_state_clear(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "clear" | "none" | "resolved" | "not_blocked" | "no_blockers"
+    )
 }
 
 fn operations_command_center_review_source_hash(item: &OperationsCommandCenterItem) -> String {
@@ -12654,6 +15583,27 @@ impl From<OperationsQueueRow> for OperationsCommandCenterItem {
             last_update_request_template: None,
             last_update_requested_by: None,
             last_update_requested_at: None,
+            resolution_state: "open".to_string(),
+            resolved_by: None,
+            resolved_at: None,
+            resolution_reason: None,
+            resolution_note: None,
+            resolution_evidence_link: None,
+            handoff_retry_state: "not_requested".to_string(),
+            handoff_retry_eligible: false,
+            handoff_retry_blocked_reason: None,
+            handoff_retry_skipped_reason: None,
+            handoff_retry_requested_by: None,
+            handoff_retry_requested_at: None,
+            handoff_retry_locked_until: None,
+            linked_task_state: "none".to_string(),
+            linked_task_id: None,
+            linked_task_route: None,
+            linked_task_owner: None,
+            linked_task_due_time: None,
+            linked_task_reason: None,
+            linked_task_created_by: None,
+            linked_task_created_at: None,
         }
     }
 }
@@ -12806,6 +15756,27 @@ mod tests {
             last_update_request_template: None,
             last_update_requested_by: None,
             last_update_requested_at: None,
+            resolution_state: "open".to_string(),
+            resolved_by: None,
+            resolved_at: None,
+            resolution_reason: None,
+            resolution_note: None,
+            resolution_evidence_link: None,
+            handoff_retry_state: "not_requested".to_string(),
+            handoff_retry_eligible: false,
+            handoff_retry_blocked_reason: None,
+            handoff_retry_skipped_reason: None,
+            handoff_retry_requested_by: None,
+            handoff_retry_requested_at: None,
+            handoff_retry_locked_until: None,
+            linked_task_state: "none".to_string(),
+            linked_task_id: None,
+            linked_task_route: None,
+            linked_task_owner: None,
+            linked_task_due_time: None,
+            linked_task_reason: None,
+            linked_task_created_by: None,
+            linked_task_created_at: None,
         };
         let filters = OperationsCommandCenterFilters {
             module: Some("task".to_string()),
@@ -16144,6 +19115,27 @@ mod tests {
             last_update_request_template: None,
             last_update_requested_by: None,
             last_update_requested_at: None,
+            resolution_state: "open".to_string(),
+            resolved_by: None,
+            resolved_at: None,
+            resolution_reason: None,
+            resolution_note: None,
+            resolution_evidence_link: None,
+            handoff_retry_state: "not_requested".to_string(),
+            handoff_retry_eligible: false,
+            handoff_retry_blocked_reason: None,
+            handoff_retry_skipped_reason: None,
+            handoff_retry_requested_by: None,
+            handoff_retry_requested_at: None,
+            handoff_retry_locked_until: None,
+            linked_task_state: "none".to_string(),
+            linked_task_id: None,
+            linked_task_route: None,
+            linked_task_owner: None,
+            linked_task_due_time: None,
+            linked_task_reason: None,
+            linked_task_created_by: None,
+            linked_task_created_at: None,
         };
         let mut critical = normal.clone();
         critical.id = "1".to_string();
@@ -16262,10 +19254,11 @@ mod tests {
         for role in [
             "dispatcher",
             "tracking",
+            "documents",
             "billing",
-            "document",
             "manager",
-            "admin",
+            "my_work",
+            "all_operations",
         ] {
             let view = views
                 .iter()
@@ -16303,6 +19296,27 @@ mod tests {
         };
 
         assert_eq!(validate_operations_saved_view_request(&valid), Ok(()));
+
+        let all_operations = OperationsSavedViewMutationRequest {
+            role: "all_operations".to_string(),
+            module: "all".to_string(),
+            view_id: "all-operations".to_string(),
+            label: "All Operations".to_string(),
+            scope: "user".to_string(),
+            filters: serde_json::json!({ "queue": "all" }),
+            sort: "priority_desc".to_string(),
+            columns: vec!["module".to_string(), "next_action".to_string()],
+            density: "compact".to_string(),
+            inspector_state: serde_json::json!({ "open": true }),
+        };
+        assert_eq!(
+            validate_operations_saved_view_request(&all_operations),
+            Ok(())
+        );
+        assert_eq!(
+            operations_saved_view_preference_id(Some(" all_operations-default!! ")).as_deref(),
+            Some("all_operations-default")
+        );
 
         let mut invalid_scope = valid.clone();
         invalid_scope.scope = "global".to_string();
@@ -18317,6 +21331,867 @@ mod tests {
     }
 
     #[test]
+    fn command_center_resolve_exception_route_is_persisted_idempotent_and_audited() {
+        let source = include_str!("operations.rs");
+        let migration =
+            include_str!("../../migrations/0343_operations_command_center_resolutions.sql");
+        let api_routes = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "OPERATIONS_COMMAND_CENTER_RESOLVE_EXCEPTION_ROUTE",
+            "post(post_operations_command_center_resolve_exception)",
+            "POST /api/operations/command-center/:item_id/resolve-exception",
+            "operations_command_center_resolutions_from_db",
+            "apply_operations_command_center_resolution",
+            "operations_command_center_resolution_blockers_open",
+            "operations_command_center_activity_record_type",
+            "record_operations_activity_event",
+            "insert into operations_activity_events",
+            "operations_store_idempotency_json",
+            "record_operations_audit_event",
+            "command_center_exception_resolved",
+            "operations.command_center.resolve_exception",
+            "operations.command_center.resolve_exception.v1",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Command Center resolution source fragment {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists operations_command_center_resolutions",
+            "company_name text not null",
+            "item_id text not null",
+            "resolution_state text not null",
+            "resolution_note text not null",
+            "evidence_link text",
+            "blockers_snapshot jsonb not null default '[]'::jsonb",
+            "active boolean not null default true",
+            "operations_command_center_resolutions_company_state_idx",
+            "operations_command_center_resolutions_company_actor_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Command Center resolution migration fragment {required}"
+            );
+        }
+
+        assert!(
+            api_routes.contains("POST /api/operations/command-center/:item_id/resolve-exception")
+        );
+    }
+
+    #[test]
+    fn command_center_resolve_exception_validates_permission_csrf_blockers_and_payload() {
+        let standard = auth_user_with_permissions(&[SEARCH_READ]);
+        let resolver = auth_user_with_permissions(&[
+            SEARCH_READ,
+            "operations.command_center.resolve_exception",
+        ]);
+        assert!(!can_resolve_operations_command_center_exception(&standard));
+        assert!(can_resolve_operations_command_center_exception(&resolver));
+
+        let mut headers = HeaderMap::new();
+        assert!(!operations_command_center_resolve_exception_csrf(&headers));
+        headers.insert(
+            OPERATIONS_CSRF_HEADER,
+            HeaderValue::from_static("operations.command_center.resolve_exception.v1"),
+        );
+        assert!(operations_command_center_resolve_exception_csrf(&headers));
+
+        let request = OperationsCommandCenterResolveExceptionRequest {
+            reason: "Carrier confirmed appointment recovered".to_string(),
+            resolution_note: "Carrier called back with signed delivery confirmation.".to_string(),
+            evidence_link: Some("https://evidence.example.com/call-123".to_string()),
+        };
+        assert!(validate_operations_command_center_resolution_request(&request).is_ok());
+
+        let mut item = command_center_test_item(
+            "loads:42",
+            "loads",
+            "failed",
+            "blocked",
+            "standard",
+            "1200.00",
+            "Dispatcher One",
+        );
+        item.blocked_state = "open_blocker".to_string();
+        assert!(operations_command_center_resolution_blockers_open(&item));
+
+        item.blocking_state = "clear".to_string();
+        item.blocked_state = "clear".to_string();
+        assert!(!operations_command_center_resolution_blockers_open(&item));
+        assert_eq!(
+            operations_command_center_activity_record_type(&item),
+            "load"
+        );
+
+        let load_board_item = OperationsCommandCenterItem {
+            module: "load_boards".to_string(),
+            ..item.clone()
+        };
+        assert_eq!(
+            operations_command_center_activity_record_type(&load_board_item),
+            "load"
+        );
+
+        let invalid = OperationsCommandCenterResolveExceptionRequest {
+            reason: " ".to_string(),
+            resolution_note: "done".to_string(),
+            evidence_link: None,
+        };
+        assert_eq!(
+            validate_operations_command_center_resolution_request(&invalid),
+            Err("operations_command_center_resolution_reason_required")
+        );
+    }
+
+    #[test]
+    fn command_center_resolve_exception_response_preserves_context_and_clears_queue_state() {
+        let mut item = command_center_test_item(
+            "loads:42",
+            "loads",
+            "failed",
+            "blocked",
+            "standard",
+            "1200.00",
+            "Dispatcher One",
+        );
+        let resolved_at = Utc
+            .with_ymd_and_hms(2026, 6, 11, 16, 0, 0)
+            .single()
+            .expect("valid test datetime");
+        let response = operations_command_center_resolution_response(
+            &item,
+            "ops@example.com".to_string(),
+            "Carrier confirmed recovery".to_string(),
+            "Signed confirmation on file".to_string(),
+            Some("https://evidence.example.com/doc".to_string()),
+            resolved_at,
+        );
+
+        assert_eq!(
+            response.route,
+            "POST /api/operations/command-center/:item_id/resolve-exception"
+        );
+        assert_eq!(response.resolution_state, "resolved");
+        assert_eq!(response.status, "resolved");
+        assert_eq!(response.blocking_state, "clear");
+        assert_eq!(response.blocked_state, "clear");
+        assert_eq!(response.next_action, "Resolution recorded");
+        assert_eq!(
+            response.audit_operation,
+            "command_center_exception_resolved"
+        );
+        assert!(response.activity_recorded);
+        assert!(response.source_module_synced);
+        assert!(response.selection_preserved);
+
+        apply_operations_command_center_resolution(
+            &mut item,
+            Some(&OperationsCommandCenterResolution {
+                item_id: "loads:42".to_string(),
+                resolution_state: "resolved".to_string(),
+                resolved_by: "ops@example.com".to_string(),
+                reason: "Carrier confirmed recovery".to_string(),
+                resolution_note: "Signed confirmation on file".to_string(),
+                evidence_link: Some("https://evidence.example.com/doc".to_string()),
+                resolved_at,
+            }),
+        );
+        assert_eq!(item.status, "resolved");
+        assert_eq!(item.blocking_state, "clear");
+        assert_eq!(item.blocked_state, "clear");
+        assert_eq!(item.next_action, "Resolution recorded");
+        assert_eq!(item.resolution_state, "resolved");
+    }
+
+    #[test]
+    fn command_center_retry_handoff_route_is_locked_idempotent_and_audited() {
+        let source = include_str!("operations.rs");
+        let migration =
+            include_str!("../../migrations/0344_operations_command_center_handoff_retries.sql");
+        let api_routes = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "OPERATIONS_COMMAND_CENTER_RETRY_HANDOFF_ROUTE",
+            "post(post_operations_command_center_retry_handoff)",
+            "POST /api/operations/command-center/:item_id/retry-handoff",
+            "operations_command_center_handoff_retries_from_db",
+            "apply_operations_command_center_handoff_retry",
+            "operations_command_center_handoff_retry_eligible",
+            "operations_command_center_handoff_retry_blocked_reason",
+            "operations_command_center_handoff_retry_skipped_reason",
+            "operations_store_idempotency_json",
+            "record_operations_audit_event",
+            "record_operations_activity_event",
+            "command_center_handoff_retry_requested",
+            "operations.command_center.retry_handoff",
+            "operations.command_center.retry_handoff.v1",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Command Center retry-handoff source fragment {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists operations_command_center_handoff_retries",
+            "company_name text not null",
+            "item_id text not null",
+            "retry_state text not null",
+            "retry_eligible boolean not null default false",
+            "retry_locked_until timestamptz",
+            "operations_command_center_handoff_retries_company_state_idx",
+            "operations_command_center_handoff_retries_company_actor_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Command Center retry-handoff migration fragment {required}"
+            );
+        }
+
+        assert!(api_routes.contains("POST /api/operations/command-center/:item_id/retry-handoff"));
+    }
+
+    #[test]
+    fn command_center_retry_handoff_validates_permission_csrf_eligibility_and_payload() {
+        let standard = auth_user_with_permissions(&[SEARCH_READ]);
+        let retrier =
+            auth_user_with_permissions(&[SEARCH_READ, "operations.command_center.retry_handoff"]);
+        assert!(!can_retry_operations_command_center_handoff(&standard));
+        assert!(can_retry_operations_command_center_handoff(&retrier));
+
+        let mut headers = HeaderMap::new();
+        assert!(!operations_command_center_retry_handoff_csrf(&headers));
+        headers.insert(
+            OPERATIONS_CSRF_HEADER,
+            HeaderValue::from_static("operations.command_center.retry_handoff.v1"),
+        );
+        assert!(operations_command_center_retry_handoff_csrf(&headers));
+
+        let request = OperationsCommandCenterRetryHandoffRequest {
+            reason: "Provider recovered".to_string(),
+        };
+        assert!(validate_operations_command_center_retry_handoff_request(&request).is_ok());
+
+        let item = command_center_test_item(
+            "load_boards:42",
+            "load_boards",
+            "failed_handoff",
+            "clear",
+            "standard",
+            "1200.00",
+            "Dispatcher One",
+        );
+        assert!(operations_command_center_handoff_retry_eligible(&item));
+        assert!(operations_command_center_handoff_retry_skipped_reason(&item).is_none());
+        assert!(operations_command_center_handoff_retry_blocked_reason(&item).is_none());
+
+        let blocked = OperationsCommandCenterItem {
+            blocked_state: "open_blocker".to_string(),
+            ..item.clone()
+        };
+        assert_eq!(
+            operations_command_center_handoff_retry_blocked_reason(&blocked).as_deref(),
+            Some("Resolve open blockers before retrying this handoff.")
+        );
+
+        let skipped = OperationsCommandCenterItem {
+            module: "loads".to_string(),
+            label: "Loads".to_string(),
+            ..item
+        };
+        assert!(!operations_command_center_handoff_retry_eligible(&skipped));
+        assert!(operations_command_center_handoff_retry_skipped_reason(&skipped).is_some());
+    }
+
+    #[test]
+    fn command_center_retry_handoff_response_updates_queue_context_for_outcomes() {
+        let item = command_center_test_item(
+            "documents:42",
+            "documents",
+            "handoff_failed",
+            "clear",
+            "standard",
+            "1200.00",
+            "Document Owner",
+        );
+        let requested_at = Utc
+            .with_ymd_and_hms(2026, 6, 11, 17, 0, 0)
+            .single()
+            .expect("valid test datetime");
+        let response = operations_command_center_retry_handoff_response(
+            &item,
+            "ops@example.com".to_string(),
+            requested_at,
+            Some(requested_at + chrono::Duration::minutes(10)),
+            "retry_submitted".to_string(),
+            true,
+            None,
+            None,
+        );
+
+        assert_eq!(
+            response.route,
+            "POST /api/operations/command-center/:item_id/retry-handoff"
+        );
+        assert_eq!(response.retry_state, "retry_submitted");
+        assert!(response.retry_eligible);
+        assert_eq!(response.status, "retrying");
+        assert_eq!(response.next_action, "Retry submitted");
+        assert_eq!(
+            response.audit_operation,
+            "command_center_handoff_retry_requested"
+        );
+        assert!(response.activity_recorded);
+        assert!(response.selection_preserved);
+    }
+
+    #[test]
+    fn command_center_create_linked_task_route_is_duplicate_safe_and_audited() {
+        let source = include_str!("operations.rs");
+        let migration =
+            include_str!("../../migrations/0345_operations_command_center_linked_tasks.sql");
+        let api_routes = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "OPERATIONS_COMMAND_CENTER_CREATE_LINKED_TASK_ROUTE",
+            "post(post_operations_command_center_create_linked_task)",
+            "POST /api/operations/command-center/:item_id/create-linked-task",
+            "operations_command_center_linked_tasks_from_db",
+            "apply_operations_command_center_linked_task",
+            "operations_command_center_linked_task_duplicate_key",
+            "operations_command_center_linked_task_duplicate_violation",
+            "operations_command_center_linked_task_duplicate_open",
+            "insert into tasks",
+            "record_operations_audit_event",
+            "record_operations_activity_event",
+            "command_center_linked_task_created",
+            "operations.command_center.create_linked_task",
+            "operations.command_center.create_linked_task.v1",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Command Center linked-task source fragment {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists operations_command_center_linked_tasks",
+            "duplicate_key text not null",
+            "operations_command_center_linked_tasks_active_duplicate_idx",
+            "operations_command_center_linked_tasks_company_source_idx",
+            "operations_command_center_linked_tasks_company_task_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Command Center linked-task migration fragment {required}"
+            );
+        }
+
+        assert!(
+            api_routes.contains("POST /api/operations/command-center/:item_id/create-linked-task")
+        );
+    }
+
+    #[test]
+    fn command_center_create_linked_task_validates_permission_csrf_payload_and_duplicate_key() {
+        let standard = auth_user_with_permissions(&[SEARCH_READ]);
+        let creator = auth_user_with_permissions(&[
+            SEARCH_READ,
+            "operations.command_center.create_linked_task",
+        ]);
+        let task_writer = auth_user_with_permissions(&[SEARCH_READ, "tasks.write"]);
+        assert!(!can_create_operations_command_center_linked_task(&standard));
+        assert!(can_create_operations_command_center_linked_task(&creator));
+        assert!(can_create_operations_command_center_linked_task(
+            &task_writer
+        ));
+
+        let mut headers = HeaderMap::new();
+        assert!(!operations_command_center_create_linked_task_csrf(&headers));
+        headers.insert(
+            OPERATIONS_CSRF_HEADER,
+            HeaderValue::from_static("operations.command_center.create_linked_task.v1"),
+        );
+        assert!(operations_command_center_create_linked_task_csrf(&headers));
+
+        let request = OperationsCommandCenterCreateLinkedTaskRequest {
+            reason: "Customer needs active follow-up".to_string(),
+            owner: Some("Dispatch".to_string()),
+            due_time: None,
+            severity: Some("high".to_string()),
+            next_action: Some("Call customer with update".to_string()),
+        };
+        assert!(validate_operations_command_center_create_linked_task_request(&request).is_ok());
+        assert_eq!(
+            operations_command_center_linked_task_duplicate_key(
+                "Loads",
+                "LOAD-42",
+                " Customer   needs ACTIVE follow-up "
+            ),
+            "loads:load-42:customer needs active follow-up"
+        );
+
+        let invalid = OperationsCommandCenterCreateLinkedTaskRequest {
+            reason: String::new(),
+            owner: None,
+            due_time: None,
+            severity: None,
+            next_action: None,
+        };
+        assert_eq!(
+            validate_operations_command_center_create_linked_task_request(&invalid),
+            Err("operations_command_center_linked_task_reason_required")
+        );
+    }
+
+    #[test]
+    fn command_center_create_linked_task_response_preserves_prefilled_row_context() {
+        let mut item = command_center_test_item(
+            "taskable-1",
+            "loads",
+            "high",
+            "due_soon",
+            "priority",
+            "0",
+            "Dispatch",
+        );
+        item.due_time = Some(Utc.with_ymd_and_hms(2026, 6, 11, 15, 0, 0).unwrap());
+        item.severity = "high".to_string();
+        item.next_action = "Confirm appointment".to_string();
+        let created_at = Utc.with_ymd_and_hms(2026, 6, 11, 14, 0, 0).unwrap();
+
+        let response = operations_command_center_create_linked_task_response(
+            &item,
+            "task-1".to_string(),
+            "/tasks/task-1".to_string(),
+            item.assigned_owner.clone(),
+            item.due_time,
+            item.severity.clone(),
+            item.next_action.clone(),
+            "Customer needs active follow-up".to_string(),
+            "operator@example.com".to_string(),
+            created_at,
+            "loads:taskable-1:customer needs active follow-up".to_string(),
+        );
+
+        assert_eq!(
+            response.route,
+            "POST /api/operations/command-center/:item_id/create-linked-task"
+        );
+        assert_eq!(response.source_route, item.source_route);
+        assert_eq!(response.task_route, "/tasks/task-1");
+        assert_eq!(response.task_owner, "Dispatch");
+        assert_eq!(response.due_time, item.due_time);
+        assert_eq!(response.severity, "high");
+        assert_eq!(response.next_action, "Confirm appointment");
+        assert_eq!(
+            response.audit_operation,
+            "command_center_linked_task_created"
+        );
+        assert!(response.activity_recorded);
+
+        let linked = OperationsCommandCenterLinkedTask {
+            item_id: item.id.clone(),
+            task_id: response.task_id.clone(),
+            task_route: response.task_route.clone(),
+            task_owner: response.task_owner.clone(),
+            due_time: response.due_time,
+            severity: response.severity.clone(),
+            next_action: response.next_action.clone(),
+            reason: response.reason.clone(),
+            created_by: response.created_by.clone(),
+            created_at: response.created_at,
+        };
+        apply_operations_command_center_linked_task(&mut item, Some(&linked));
+        assert_eq!(item.linked_task_state, "open");
+        assert_eq!(item.linked_task_id.as_deref(), Some("task-1"));
+        assert_eq!(item.linked_task_route.as_deref(), Some("/tasks/task-1"));
+    }
+
+    #[test]
+    fn command_center_selected_row_detail_hydration_routes_are_real_and_documented() {
+        let source = include_str!("operations.rs");
+        let api_routes = include_str!("../../../apiroutes.md");
+        for required in [
+            "OPERATIONS_COMMAND_CENTER_SELECTED_ACTIVITY_ROUTE",
+            "OPERATIONS_COMMAND_CENTER_SELECTED_AUDIT_ROUTE",
+            "OPERATIONS_COMMAND_CENTER_SELECTED_AUDIT_EXPORT_ROUTE",
+            "OPERATIONS_COMMAND_CENTER_SELECTED_RELATED_RECORDS_ROUTE",
+            "OPERATIONS_COMMAND_CENTER_SELECTED_PERMITTED_ACTIONS_ROUTE",
+            "OPERATIONS_COMMAND_CENTER_SELECTED_SOURCE_SUMMARY_ROUTE",
+            "get(get_operations_command_center_selected_activity)",
+            "get(get_operations_command_center_selected_audit)",
+            "get(get_operations_command_center_selected_audit_export)",
+            "get(get_operations_command_center_selected_related_records)",
+            "get(get_operations_command_center_selected_permitted_actions)",
+            "get(get_operations_command_center_selected_source_summary)",
+            "operations_command_center_selected_activity_from_db",
+            "operations_command_center_selected_audit_from_db",
+            "operations_command_center_audit_export_csv",
+            "operations_command_center_audit_export_not_permitted",
+            "operations_command_center_selected_related_records_from_db",
+            "operations_command_center_selected_permitted_actions_from_db",
+            "operations_command_center_permitted_actions_for_item",
+            "operations_command_center_selected_source_summary_from_db",
+            "operations_activity_from_db",
+            "next_page_path",
+            "export_permitted",
+            "export_route",
+            "operations_command_center_path_segment",
+            "operations_audit_events_from_db",
+            "permission_filter_operations_activity_event",
+            "permission_filter_operations_audit_event",
+            "operations_command_center_selected_row_stale",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Command Center selected-row hydration source fragment {required}"
+            );
+        }
+        for required in [
+            "GET /api/operations/command-center/:item_id/activity",
+            "GET /api/operations/command-center/:item_id/audit",
+            "GET /api/operations/command-center/:item_id/audit/export",
+            "GET /api/operations/command-center/:item_id/related-records",
+            "GET /api/operations/command-center/:item_id/permitted-actions",
+            "GET /api/operations/command-center/:item_id/source-summary",
+        ] {
+            assert!(
+                api_routes.contains(required),
+                "missing Command Center selected-row hydration API route {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn command_center_selected_row_permitted_actions_cover_allowed_disabled_hidden_and_routes() {
+        let mut item = command_center_test_item(
+            "loads:42", "loads", "high", "due_soon", "priority", "0", "Dispatch",
+        );
+        item.source_route = "/loads/42".to_string();
+        item.review_source_hash = "hash-1".to_string();
+        let operator = auth_user_with_permissions(&[
+            SEARCH_READ,
+            "operations.command_center.assign_owner",
+            "operations.command_center.mark_reviewed",
+            "operations.command_center.escalate",
+            "operations.command_center.snooze",
+            "operations.command_center.request_update",
+            "operations.command_center.resolve_exception",
+            "operations.command_center.retry_handoff",
+            "operations.command_center.create_linked_task",
+        ]);
+
+        let actions = operations_command_center_permitted_actions_for_item(&item, &operator);
+        for required in [
+            "open_view",
+            "assign_owner",
+            "mark_reviewed",
+            "escalate",
+            "snooze",
+            "request_update",
+            "resolve_exception",
+            "retry_handoff",
+            "create_linked_task",
+        ] {
+            assert!(
+                actions.iter().any(|action| action.action_key == required),
+                "missing permitted action {required}"
+            );
+        }
+        assert!(actions.iter().any(|action| action.action_key == "open_view"
+            && action.state == "allowed"
+            && action.route_kind == "browser"
+            && action.route == "/loads/42"));
+        assert!(actions
+            .iter()
+            .any(|action| action.action_key == "assign_owner"
+                && action.state == "allowed"
+                && action.route == "POST /api/operations/command-center/:item_id/assign-owner"));
+        assert!(actions
+            .iter()
+            .all(|action| !action.reason.trim().is_empty()));
+
+        let unauthorized = auth_user_with_permissions(&[SEARCH_READ]);
+        let hidden = operations_command_center_permitted_actions_for_item(&item, &unauthorized);
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0].action_key, "open_view");
+
+        let blocked = OperationsCommandCenterItem {
+            severity: "critical".to_string(),
+            blocking_state: "open_blocker".to_string(),
+            blocked_state: "open_blocker".to_string(),
+            linked_task_id: Some("task-1".to_string()),
+            linked_task_state: "open".to_string(),
+            update_request_state: "requested".to_string(),
+            ..item
+        };
+        let blocked_actions =
+            operations_command_center_permitted_actions_for_item(&blocked, &operator);
+        for blocked_key in [
+            "snooze",
+            "resolve_exception",
+            "retry_handoff",
+            "create_linked_task",
+            "request_update",
+        ] {
+            let action = blocked_actions
+                .iter()
+                .find(|action| action.action_key == blocked_key)
+                .expect("blocked action visible to permitted user");
+            assert_eq!(action.state, "disabled");
+            assert!(!action.reason.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn command_center_selected_audit_export_gates_and_redacts_evidence() {
+        let reader = auth_user_with_permissions(&[SEARCH_READ]);
+        let exporter = auth_user_with_permissions(&[SEARCH_READ, "operations.audit.export"]);
+        let audit_reader = auth_user_with_permissions(&[SEARCH_READ, "operations.audit.read"]);
+        let audit_admin = auth_user_with_permissions(&[SEARCH_READ, "operations.audit"]);
+
+        assert!(!can_export_operations_command_center_audit(&reader));
+        assert!(can_export_operations_command_center_audit(&exporter));
+        assert!(!can_view_operations_audit_restricted_values(&exporter));
+        assert!(can_view_operations_audit_restricted_values(&audit_reader));
+        assert!(can_export_operations_command_center_audit(&audit_admin));
+
+        let visible = operations_audit_test_event();
+        assert_eq!(
+            operations_command_center_audit_changed_fields(&visible),
+            "margin;owner;private_note"
+        );
+        let redacted = permission_filter_operations_audit_event(visible.clone(), false);
+        assert_eq!(
+            operations_command_center_audit_changed_fields(&redacted),
+            "restricted"
+        );
+        assert_eq!(redacted.old_values, serde_json::json!({}));
+        assert_eq!(redacted.new_values, serde_json::json!({}));
+
+        let response = OperationsCommandCenterSelectedAuditResponse {
+            route: "GET /api/operations/command-center/:item_id/audit",
+            item_id: "loads:42".to_string(),
+            record_id: "42".to_string(),
+            module: "loads".to_string(),
+            audit: vec![redacted],
+            next_cursor: Some(5),
+            next_page_path: operations_command_center_audit_next_page_path("loads:42", Some(5)),
+            export_route: Some(operations_command_center_audit_export_route("loads:42")),
+            export_permitted: true,
+            redaction_state: "restricted".to_string(),
+            stale_selection: false,
+        };
+        let csv = operations_command_center_audit_export_csv(&response);
+        assert!(csv.contains("actor,operation,route,record_type"));
+        assert!(csv.contains("ops@example.com"));
+        assert!(csv.contains("PATCH /api/operations/exceptions/:exception_id"));
+        assert!(csv.contains("restricted"));
+        assert!(!csv.contains("internal only"));
+        assert_eq!(
+            response.next_page_path.as_deref(),
+            Some("/api/operations/command-center/loads:42/audit?limit=5&cursor=5")
+        );
+        assert_eq!(
+            response.export_route.as_deref(),
+            Some("/api/operations/command-center/loads:42/audit/export")
+        );
+    }
+
+    #[test]
+    fn command_center_selected_activity_section_bounds_pagination_and_redaction() {
+        assert_eq!(
+            operations_command_center_path_segment("loads/42?x=1"),
+            "loads%2F42%3Fx=1"
+        );
+        let path = format!(
+            "/api/operations/command-center/{}/activity?limit=5&cursor={}",
+            operations_command_center_path_segment("loads:42"),
+            5
+        );
+        assert_eq!(
+            path,
+            "/api/operations/command-center/loads:42/activity?limit=5&cursor=5"
+        );
+
+        let now = Utc.with_ymd_and_hms(2026, 6, 11, 12, 0, 0).unwrap();
+        let mut events = vec![
+            operations_activity_test_event("2", "loads", "load", now),
+            operations_activity_test_event("1", "loads", "load", now),
+            operations_activity_test_event(
+                "3",
+                "loads",
+                "load",
+                now + chrono::Duration::minutes(1),
+            ),
+        ];
+        sort_operations_activity_events(&mut events);
+        assert_eq!(events[0].id, "3");
+        assert_eq!(events[1].id, "1");
+        assert_eq!(events[2].id, "2");
+
+        let redacted = permission_filter_operations_activity_event(events[0].clone(), false);
+        assert_eq!(redacted.redaction_state, "restricted");
+        assert_eq!(redacted.restricted_payload, serde_json::json!({}));
+    }
+
+    #[test]
+    fn command_center_selected_row_related_records_use_browser_routes_and_permissions() {
+        let mut item = command_center_test_item(
+            "loads:42", "loads", "high", "due_soon", "priority", "0", "Dispatch",
+        );
+        item.customer = Some("Atlas Foods".to_string());
+        item.carrier = Some("Blue Ridge".to_string());
+        item.linked_task_id = Some("task-1".to_string());
+        item.linked_task_route = Some("/tasks/task-1".to_string());
+        let user = auth_user_with_permissions(&[
+            SEARCH_READ,
+            "loads.read",
+            "tasks.read",
+            "tracking.read",
+            "documents.read",
+            "edi.read",
+            "load_boards.read",
+            "customers.read",
+            "carriers.read",
+            "locations.read",
+        ]);
+
+        let records = operations_command_center_related_records_for_item(&item, &user);
+
+        for required_type in [
+            "load",
+            "task",
+            "tracking",
+            "document",
+            "tender",
+            "load_board",
+            "customer",
+            "carrier",
+            "location",
+        ] {
+            assert!(
+                records
+                    .iter()
+                    .any(|record| record.record_type == required_type),
+                "missing related record type {required_type}"
+            );
+        }
+        assert!(records
+            .iter()
+            .all(|record| !record.browser_route.starts_with("/api/")));
+        assert!(records.iter().all(|record| record.visibility == "visible"));
+        for required_group in [
+            "Loads",
+            "Tasks",
+            "Tracking",
+            "Documents",
+            "EDI / Tenders",
+            "Load Boards",
+            "Customers",
+            "Carriers",
+            "Locations",
+        ] {
+            assert!(
+                records.iter().any(|record| record.group == required_group),
+                "missing related record group {required_group}"
+            );
+        }
+    }
+
+    #[test]
+    fn command_center_selected_row_related_records_cover_all_groups_and_redact_links() {
+        for (module, record_type, group) in [
+            ("loads", "load", "Loads"),
+            ("tasks", "task", "Tasks"),
+            ("tracking", "tracking", "Tracking"),
+            ("documents", "document", "Documents"),
+            ("edi_tenders", "tender", "EDI / Tenders"),
+            ("load_boards", "load_board", "Load Boards"),
+            ("ltl_orders", "ltl_order", "LTL Orders"),
+            ("customers", "customer", "Customers"),
+            ("carriers", "carrier", "Carriers"),
+            ("shippers", "shipper", "Shippers"),
+            ("assets", "asset", "Assets"),
+            ("locations", "location", "Locations"),
+        ] {
+            assert_eq!(
+                operations_command_center_related_source_type(module),
+                record_type
+            );
+            assert_eq!(operations_command_center_related_group(record_type), group);
+        }
+
+        let standard = auth_user_with_permissions(&[SEARCH_READ]);
+        let mut records = Vec::new();
+        push_operations_command_center_related_record(
+            &mut records,
+            "load",
+            "42",
+            "Load 42",
+            "/api/loadboard/loads/42",
+            "source_record",
+            operations_command_center_related_visibility(&standard, "loads"),
+        );
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].visibility, "redacted");
+        assert_eq!(records[0].group, "Loads");
+        assert_eq!(records[0].label, "Restricted");
+        assert_eq!(records[0].record_id, "restricted");
+        assert!(records[0].browser_route.is_empty());
+
+        let permitted = auth_user_with_permissions(&[SEARCH_READ, "loads.read"]);
+        let mut visible = Vec::new();
+        push_operations_command_center_related_record(
+            &mut visible,
+            "load",
+            "42",
+            "Load 42",
+            "/api/loadboard/loads/42",
+            "source_record",
+            operations_command_center_related_visibility(&permitted, "loads"),
+        );
+        assert_eq!(visible[0].visibility, "visible");
+        assert_eq!(visible[0].browser_route, "/loads/42");
+        assert!(!visible[0].browser_route.starts_with("/api/"));
+    }
+
+    #[test]
+    fn command_center_selected_row_source_summary_and_related_records_redact_safely() {
+        let mut item = command_center_test_item(
+            "documents:7",
+            "documents",
+            "normal",
+            "watch",
+            "standard",
+            "1200.00",
+            "Documents",
+        );
+        item.customer = Some("Sensitive Customer".to_string());
+        let standard = auth_user_with_permissions(&[SEARCH_READ]);
+        let restricted_item = permission_filter_operations_command_center_item(
+            item.clone(),
+            &operations_visibility_contract_for_user(&standard),
+        );
+        assert_eq!(restricted_item.revenue_impact, "restricted");
+
+        let activity = operations_activity_test_event("7", "documents", "document", Utc::now());
+        let redacted_activity = permission_filter_operations_activity_event(activity, false);
+        assert_eq!(redacted_activity.redaction_state, "restricted");
+        assert_eq!(redacted_activity.restricted_payload, serde_json::json!({}));
+
+        let audit = permission_filter_operations_audit_event(operations_audit_test_event(), false);
+        assert_eq!(audit.redaction_state, "restricted");
+        assert_eq!(audit.old_values, serde_json::json!({}));
+        assert_eq!(audit.new_values, serde_json::json!({}));
+    }
+
+    #[test]
     fn operations_audit_log_standard_route_storage_and_contract_are_defined() {
         let source = include_str!("operations.rs");
         let migration = include_str!("../../migrations/0144_operations_audit_events.sql");
@@ -18869,6 +22744,27 @@ mod tests {
             last_update_request_template: None,
             last_update_requested_by: None,
             last_update_requested_at: None,
+            resolution_state: "open".to_string(),
+            resolved_by: None,
+            resolved_at: None,
+            resolution_reason: None,
+            resolution_note: None,
+            resolution_evidence_link: None,
+            handoff_retry_state: "not_requested".to_string(),
+            handoff_retry_eligible: false,
+            handoff_retry_blocked_reason: None,
+            handoff_retry_skipped_reason: None,
+            handoff_retry_requested_by: None,
+            handoff_retry_requested_at: None,
+            handoff_retry_locked_until: None,
+            linked_task_state: "none".to_string(),
+            linked_task_id: None,
+            linked_task_route: None,
+            linked_task_owner: None,
+            linked_task_due_time: None,
+            linked_task_reason: None,
+            linked_task_created_by: None,
+            linked_task_created_at: None,
         }
     }
 

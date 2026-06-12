@@ -1,7 +1,14 @@
 use gloo_net::http::Request;
+use gloo_timers::callback::Interval;
 use leptos::*;
 use leptos_router::use_navigate;
 use serde::{Deserialize, Serialize};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 const COMMAND_CENTER_BASE_ROUTE: &str = "/api/operations/command-center?limit=75";
@@ -28,11 +35,20 @@ const COMMAND_CENTER_MARK_REVIEWED_CSRF: &str = "operations.command_center.mark_
 const COMMAND_CENTER_ESCALATE_CSRF: &str = "operations.command_center.escalate.v1";
 const COMMAND_CENTER_SNOOZE_CSRF: &str = "operations.command_center.snooze.v1";
 const COMMAND_CENTER_REQUEST_UPDATE_CSRF: &str = "operations.command_center.request_update.v1";
+const COMMAND_CENTER_RESOLVE_EXCEPTION_CSRF: &str =
+    "operations.command_center.resolve_exception.v1";
+const COMMAND_CENTER_RETRY_HANDOFF_CSRF: &str = "operations.command_center.retry_handoff.v1";
+const COMMAND_CENTER_CREATE_LINKED_TASK_CSRF: &str =
+    "operations.command_center.create_linked_task.v1";
 
 #[derive(Clone, Debug, Deserialize)]
 struct CommandCenterResponse {
     modules: Vec<CommandCenterModule>,
     queue: Vec<CommandCenterItem>,
+    #[serde(default = "command_center_default_freshness")]
+    freshness: CommandCenterFreshnessSummary,
+    #[serde(default)]
+    feature_degradation: CommandCenterFeatureDegradationPolicy,
     next_cursor: Option<i64>,
 }
 
@@ -42,9 +58,68 @@ struct CommandCenterModule {
     label: String,
     count: usize,
     blockers: usize,
+    #[serde(default)]
+    freshness: CommandCenterSourceFreshness,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterFreshnessSummary {
+    overall_state: String,
+    generated_at: String,
+    #[serde(default)]
+    stale_sources: Vec<String>,
+    #[serde(default)]
+    degraded_sources: Vec<String>,
+    #[serde(default)]
+    failed_sources: Vec<String>,
+    #[serde(default)]
+    sources: Vec<CommandCenterSourceFreshness>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CommandCenterSourceFreshness {
+    source: String,
+    state: String,
+    last_seen_at: Option<String>,
+    age_minutes: Option<i64>,
+    threshold_minutes: i64,
+    usable_stale_data: bool,
+    recovered: bool,
+    message: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CommandCenterFeatureDegradationPolicy {
+    overall_state: String,
+    #[serde(default)]
+    unaffected_modules: Vec<String>,
+    #[serde(default)]
+    degraded_modules: Vec<CommandCenterModuleDegradationPolicy>,
+    #[serde(default)]
+    disabled_actions: Vec<CommandCenterDisabledAction>,
+    message: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CommandCenterModuleDegradationPolicy {
+    module: String,
+    state: String,
+    usable_reads: bool,
+    #[serde(default)]
+    safe_actions_enabled: Vec<String>,
+    #[serde(default)]
+    unsafe_actions_disabled: Vec<String>,
+    message: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct CommandCenterDisabledAction {
+    module: String,
+    action: String,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 struct CommandCenterItem {
     id: String,
     #[serde(default)]
@@ -117,11 +192,88 @@ struct CommandCenterItem {
     last_update_requested_by: Option<String>,
     #[serde(default)]
     last_update_requested_at: Option<String>,
+    #[serde(default)]
+    resolution_state: String,
+    #[serde(default)]
+    resolved_by: Option<String>,
+    #[serde(default)]
+    resolved_at: Option<String>,
+    #[serde(default)]
+    resolution_reason: Option<String>,
+    #[serde(default)]
+    resolution_note: Option<String>,
+    #[serde(default)]
+    resolution_evidence_link: Option<String>,
+    #[serde(default)]
+    handoff_retry_state: String,
+    #[serde(default)]
+    handoff_retry_eligible: bool,
+    #[serde(default)]
+    handoff_retry_blocked_reason: Option<String>,
+    #[serde(default)]
+    handoff_retry_skipped_reason: Option<String>,
+    #[serde(default)]
+    handoff_retry_requested_by: Option<String>,
+    #[serde(default)]
+    handoff_retry_requested_at: Option<String>,
+    #[serde(default)]
+    handoff_retry_locked_until: Option<String>,
+    #[serde(default)]
+    linked_task_state: String,
+    #[serde(default)]
+    linked_task_id: Option<String>,
+    #[serde(default)]
+    linked_task_route: Option<String>,
+    #[serde(default)]
+    linked_task_owner: Option<String>,
+    #[serde(default)]
+    linked_task_due_time: Option<String>,
+    #[serde(default)]
+    linked_task_reason: Option<String>,
+    #[serde(default)]
+    linked_task_created_by: Option<String>,
+    #[serde(default)]
+    linked_task_created_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct OperationsPreferences {
     sort: String,
+    #[serde(default)]
+    default_view_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+struct OperationsSavedViewsResponse {
+    route: String,
+    #[serde(default)]
+    default_views: Vec<OperationsSavedView>,
+    #[serde(default)]
+    custom_views: Vec<OperationsSavedView>,
+    reset_route: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+struct OperationsSavedView {
+    view_id: String,
+    role: String,
+    label: String,
+    scope: String,
+    module: String,
+    filters: serde_json::Value,
+    sort: String,
+    #[serde(default)]
+    columns: Vec<String>,
+    density: String,
+    inspector_state: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommandCenterSavedViewSelection {
+    sort: String,
+    queue: String,
+    module: Option<String>,
+    ownership_filters: OperationsOwnershipFilters,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -271,6 +423,226 @@ struct CommandCenterRequestUpdateResponse {
     pagination_preserved: bool,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct CommandCenterResolveExceptionRequest {
+    reason: String,
+    resolution_note: String,
+    evidence_link: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterResolveExceptionResponse {
+    item_id: String,
+    record_id: String,
+    module: String,
+    resolution_state: String,
+    resolved_by: String,
+    resolved_at: String,
+    reason: String,
+    resolution_note: String,
+    evidence_link: Option<String>,
+    status: String,
+    blocking_state: String,
+    blocked_state: String,
+    next_action: String,
+    activity_recorded: bool,
+    source_module_synced: bool,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct CommandCenterRetryHandoffRequest {
+    reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterRetryHandoffResponse {
+    item_id: String,
+    record_id: String,
+    module: String,
+    retry_state: String,
+    retry_eligible: bool,
+    skipped_reason: Option<String>,
+    blocked_reason: Option<String>,
+    retry_requested_by: String,
+    retry_requested_at: String,
+    retry_locked_until: Option<String>,
+    status: String,
+    next_action: String,
+    activity_recorded: bool,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct CommandCenterCreateLinkedTaskRequest {
+    reason: String,
+    owner: Option<String>,
+    due_time: Option<String>,
+    severity: Option<String>,
+    next_action: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterCreateLinkedTaskResponse {
+    item_id: String,
+    record_id: String,
+    module: String,
+    source_route: String,
+    task_id: String,
+    task_route: String,
+    task_state: String,
+    task_owner: String,
+    due_time: Option<String>,
+    severity: String,
+    next_action: String,
+    reason: String,
+    created_by: String,
+    created_at: String,
+    activity_recorded: bool,
+    duplicate_prevention_key: String,
+    selection_preserved: bool,
+    filters_preserved: bool,
+    pagination_preserved: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct CommandCenterSelectedActivityResponse {
+    item_id: String,
+    record_id: String,
+    module: String,
+    activity: Vec<CommandCenterActivityEvent>,
+    next_cursor: Option<i64>,
+    next_page_path: Option<String>,
+    redaction_state: String,
+    stale_selection: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct CommandCenterActivityEvent {
+    module: String,
+    event_type: String,
+    actor: String,
+    route: String,
+    source_route: String,
+    record_type: String,
+    record_id: String,
+    title: String,
+    message: String,
+    occurred_at: String,
+    redaction_state: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct CommandCenterSelectedAuditResponse {
+    item_id: String,
+    record_id: String,
+    module: String,
+    audit: Vec<CommandCenterAuditEvent>,
+    next_cursor: Option<i64>,
+    next_page_path: Option<String>,
+    export_route: Option<String>,
+    export_permitted: bool,
+    redaction_state: String,
+    stale_selection: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct CommandCenterAuditEvent {
+    actor: String,
+    operation: String,
+    route: String,
+    record_type: String,
+    record_id: String,
+    old_values: serde_json::Value,
+    new_values: serde_json::Value,
+    reason: Option<String>,
+    correlation_id: Option<String>,
+    occurred_at: String,
+    redaction_state: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterRelatedRecordsResponse {
+    item_id: String,
+    record_id: String,
+    module: String,
+    related_records: Vec<CommandCenterRelatedRecord>,
+    redaction_state: String,
+    stale_selection: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterRelatedRecord {
+    group: String,
+    record_type: String,
+    record_id: String,
+    label: String,
+    browser_route: String,
+    source: String,
+    visibility: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterPermittedActionsResponse {
+    item_id: String,
+    record_id: String,
+    module: String,
+    actions: Vec<CommandCenterPermittedAction>,
+    stale_selection: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterPermittedAction {
+    action_key: String,
+    label: String,
+    state: String,
+    method: String,
+    route: String,
+    route_kind: String,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterSourceSummaryResponse {
+    item_id: String,
+    record_id: String,
+    module: String,
+    source_route: String,
+    title: String,
+    status: String,
+    owner: String,
+    due_time: Option<String>,
+    severity: String,
+    next_action: String,
+    customer: Option<String>,
+    carrier: Option<String>,
+    linked_task_id: Option<String>,
+    linked_task_route: Option<String>,
+    redaction_state: String,
+    stale_selection: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct CommandCenterSelectedHydration {
+    item_id: String,
+    source_summary: Option<CommandCenterSourceSummaryResponse>,
+    related_records: Vec<CommandCenterRelatedRecord>,
+    permitted_actions: Vec<CommandCenterPermittedAction>,
+    activity: Vec<CommandCenterActivityEvent>,
+    activity_next_page_path: Option<String>,
+    audit: Vec<CommandCenterAuditEvent>,
+    audit_next_page_path: Option<String>,
+    audit_export_route: Option<String>,
+    audit_export_permitted: bool,
+    partial_failure: bool,
+    stale_selection: bool,
+    redaction_state: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum OperationsExportState {
     Idle,
@@ -319,6 +691,94 @@ struct OperatorActionFeedback {
     blocked: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CommandCenterBulkSelection {
+    scope: String,
+    filter_signature: String,
+    selected_ids: BTreeSet<String>,
+    skipped_count: usize,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct CommandCenterBulkReviewRequest {
+    action: String,
+    record_ids: Vec<String>,
+    confirm: bool,
+    reason: Option<String>,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterBulkReviewResponse {
+    route: String,
+    action: String,
+    confirmed: bool,
+    reason: Option<String>,
+    idempotency_key: String,
+    audit_envelope_id: String,
+    affected_count: i32,
+    skipped_count: i32,
+    blocked_count: i32,
+    per_record_results: Vec<CommandCenterBulkReviewRecordResult>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CommandCenterBulkReviewRecordResult {
+    record_id: String,
+    record_type: String,
+    state: String,
+    reason: String,
+    next_action: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommandCenterBulkReviewModal {
+    action: String,
+    record_ids: Vec<String>,
+    scope: String,
+    skipped_count: usize,
+    stale_ids: Vec<String>,
+    reason: String,
+    confirm: bool,
+    idempotency_key: String,
+    pending: bool,
+    executing: bool,
+    response: Option<CommandCenterBulkReviewResponse>,
+    execution: Option<CommandCenterBulkExecutionSummary>,
+    error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommandCenterBulkExecutionResult {
+    record_id: String,
+    action: String,
+    state: String,
+    reason: String,
+    retryable: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CommandCenterBulkExecutionSummary {
+    succeeded_count: usize,
+    skipped_count: usize,
+    blocked_count: usize,
+    failed_count: usize,
+    stale_count: usize,
+    results: Vec<CommandCenterBulkExecutionResult>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommandCenterRefreshSelection {
+    selected: Option<CommandCenterItem>,
+    cleared_reason: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CommandCenterAutoRefreshDecision {
+    should_refresh: bool,
+    pause_reason: Option<&'static str>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OperationsStandardState {
     kind: &'static str,
@@ -345,28 +805,56 @@ pub fn OperationsPage() -> impl IntoView {
     let active_queue = create_rw_signal("all".to_string());
     let active_module = create_rw_signal(None::<String>);
     let selected_item = create_rw_signal(None::<CommandCenterItem>);
+    let selected_hydration = create_rw_signal(None::<CommandCenterSelectedHydration>);
+    let bulk_selection = create_rw_signal(CommandCenterBulkSelection::default());
+    let bulk_review_modal = create_rw_signal(None::<CommandCenterBulkReviewModal>);
     let ownership_filters = create_rw_signal(OperationsOwnershipFilters::default());
     let refresh_version = create_rw_signal(0_u32);
+    let refresh_trigger = create_rw_signal("initial".to_string());
     let refresh_pending = create_rw_signal(false);
+    let auto_refresh_enabled = create_rw_signal(false);
+    let auto_refresh_pause_reason = create_rw_signal(None::<&'static str>);
+    let auto_refresh_editing = create_rw_signal(false);
+    let auto_refresh_keyboard_navigation = create_rw_signal(false);
+    let auto_refresh_interval = Rc::new(RefCell::new(None::<Interval>));
     let preferences_pending = create_rw_signal(false);
     let can_export_operations = create_rw_signal(false);
     let export_states = create_rw_signal(operations_export_initial_states());
     let operations_permissions = create_rw_signal(Vec::<String>::new());
     let workflow_states = create_rw_signal(operations_workflow_initial_states());
     let operator_feedback = create_rw_signal(None::<OperatorActionFeedback>);
+    let saved_views = create_rw_signal(Vec::<OperationsSavedView>::new());
+    let active_saved_view_id = create_rw_signal(Some(command_center_default_saved_view_id()));
+    let saved_views_loaded = create_rw_signal(false);
+    let saved_view_applied = create_rw_signal(None::<String>);
     let command_center_navigate = navigate.clone();
     let preferences_navigate = navigate.clone();
+    let saved_views_navigate = navigate.clone();
     let session_navigate = navigate.clone();
 
     create_effect(move |_| {
-        loading.set(true);
-        error.set(None);
+        let has_existing_data = data.get_untracked().is_some();
         let active_sort = sort.get();
         let active_queue = active_queue.get();
         let active_module = active_module.get();
         let ownership_filters = ownership_filters.get();
+        let filter_signature = command_center_filter_signature(
+            &active_sort,
+            &active_queue,
+            active_module.as_deref(),
+            &ownership_filters,
+        );
         let _refresh_version = refresh_version.get();
-        let refresh_started_by_operator = refresh_pending.get_untracked();
+        let refresh_trigger_value = refresh_trigger.get_untracked();
+        let refresh_started_by_operator = refresh_trigger_value == "manual";
+        let refresh_started_by_auto = refresh_trigger_value == "auto";
+        if command_center_refresh_should_show_loading(
+            refresh_started_by_operator || refresh_started_by_auto,
+            has_existing_data,
+        ) {
+            loading.set(true);
+        }
+        error.set(None);
         let auth_navigate = command_center_navigate.clone();
         spawn_local(async move {
             match Request::get(&command_center_route(
@@ -382,25 +870,53 @@ pub fn OperationsPage() -> impl IntoView {
                 Ok(response) if response.ok() => {
                     match response.json::<CommandCenterResponse>().await {
                         Ok(payload) => {
+                            let selected_snapshot = selected_item.get_untracked();
+                            let refreshed_selection = command_center_refresh_selected_item(
+                                selected_snapshot.as_ref(),
+                                &payload.queue,
+                            );
+                            let refreshed_selected = refreshed_selection.selected;
+                            let cleared_reason = refreshed_selection.cleared_reason;
+                            bulk_selection.update(|selection| {
+                                *selection = command_center_reconcile_bulk_selection(
+                                    selection,
+                                    &payload.queue,
+                                    &filter_signature,
+                                );
+                            });
                             data.set(Some(payload));
-                            if refresh_started_by_operator {
+                            selected_item.set(refreshed_selected);
+                            if let Some(reason) = cleared_reason {
                                 operator_feedback.set(Some(operator_action_feedback(
-                                    "saved",
-                                    "Command center refreshed",
-                                    false,
-                                    false,
+                                    "blocked", reason, false, true,
                                 )));
+                            }
+                            if refresh_started_by_operator {
+                                if cleared_reason.is_none() {
+                                    operator_feedback.set(Some(operator_action_feedback(
+                                        "saved",
+                                        "Command center refreshed",
+                                        false,
+                                        false,
+                                    )));
+                                }
+                            }
+                            if refresh_started_by_auto {
+                                auto_refresh_pause_reason.set(None);
                             }
                         }
                         Err(_) => {
-                            error.set(Some("Command center unavailable".to_string()));
+                            if command_center_refresh_should_replace_error_state(has_existing_data)
+                            {
+                                error.set(Some("Command center unavailable".to_string()));
+                            }
                             if refresh_started_by_operator {
-                                operator_feedback.set(Some(operator_action_feedback(
-                                    "failed",
-                                    "Refresh failed. Retry available.",
-                                    true,
-                                    false,
+                                operator_feedback.set(Some(command_center_refresh_error_feedback(
+                                    "response_failed",
                                 )));
+                            }
+                            if refresh_started_by_auto {
+                                auto_refresh_pause_reason.set(Some("Last auto-refresh failed."));
                             }
                         }
                     }
@@ -409,34 +925,85 @@ pub fn OperationsPage() -> impl IntoView {
                     if matches!(response.status(), 401 | 403) {
                         auth_navigate("/login", Default::default());
                     } else {
-                        error.set(Some("Command center unavailable".to_string()));
+                        if command_center_refresh_should_replace_error_state(has_existing_data) {
+                            error.set(Some("Command center unavailable".to_string()));
+                        }
                         if refresh_started_by_operator {
-                            operator_feedback.set(Some(operator_action_feedback(
-                                "failed",
-                                "Refresh failed. Retry available.",
-                                true,
-                                false,
+                            operator_feedback.set(Some(command_center_refresh_error_feedback(
+                                "request_failed",
                             )));
+                        }
+                        if refresh_started_by_auto {
+                            auto_refresh_pause_reason.set(Some("Last auto-refresh failed."));
                         }
                     }
                 }
                 Err(_) => {
-                    error.set(Some("Command center unavailable".to_string()));
+                    if command_center_refresh_should_replace_error_state(has_existing_data) {
+                        error.set(Some("Command center unavailable".to_string()));
+                    }
                     if refresh_started_by_operator {
-                        operator_feedback.set(Some(operator_action_feedback(
-                            "retry",
-                            "Refresh failed. Retry available.",
-                            true,
-                            false,
+                        operator_feedback.set(Some(command_center_refresh_error_feedback(
+                            "request_failed",
                         )));
+                    }
+                    if refresh_started_by_auto {
+                        auto_refresh_pause_reason.set(Some("Last auto-refresh failed."));
                     }
                 }
             }
-            loading.set(false);
-            if refresh_started_by_operator {
+            if command_center_refresh_should_show_loading(
+                refresh_started_by_operator || refresh_started_by_auto,
+                has_existing_data,
+            ) {
+                loading.set(false);
+            }
+            if refresh_started_by_operator || refresh_started_by_auto {
                 refresh_pending.set(false);
+                refresh_trigger.set("idle".to_string());
             }
         });
+    });
+
+    let auto_refresh_interval_for_effect = auto_refresh_interval.clone();
+    create_effect(move |_| {
+        if auto_refresh_enabled.get() {
+            if let Some(handle) = auto_refresh_interval_for_effect.borrow_mut().take() {
+                handle.cancel();
+            }
+            let handle = Interval::new(command_center_auto_refresh_interval_ms(), move || {
+                let decision = command_center_auto_refresh_decision(
+                    auto_refresh_enabled.get_untracked(),
+                    refresh_pending.get_untracked(),
+                    auto_refresh_editing.get_untracked(),
+                    bulk_review_modal.get_untracked().is_some(),
+                    auto_refresh_keyboard_navigation.get_untracked(),
+                );
+                auto_refresh_pause_reason.set(decision.pause_reason);
+                if decision.should_refresh {
+                    refresh_trigger.set("auto".to_string());
+                    refresh_pending.set(true);
+                    refresh_version.update(|version| *version = version.saturating_add(1));
+                }
+            });
+            *auto_refresh_interval_for_effect.borrow_mut() = Some(handle);
+        } else {
+            if let Some(handle) = auto_refresh_interval_for_effect.borrow_mut().take() {
+                handle.cancel();
+            }
+            auto_refresh_pause_reason.set(None);
+        }
+    });
+
+    create_effect(move |_| {
+        if !auto_refresh_enabled.get() {
+            return;
+        }
+        if bulk_review_modal.get().is_some() {
+            auto_refresh_pause_reason.set(Some("Paused during bulk review."));
+        } else if auto_refresh_pause_reason.get_untracked() == Some("Paused during bulk review.") {
+            auto_refresh_pause_reason.set(None);
+        }
     });
 
     create_effect(move |_| {
@@ -446,6 +1013,11 @@ pub fn OperationsPage() -> impl IntoView {
                 Ok(response) if response.ok() => {
                     if let Ok(preferences) = response.json::<OperationsPreferences>().await {
                         sort.set(operations_sort_token(&preferences.sort).to_string());
+                        active_saved_view_id.set(Some(
+                            preferences
+                                .default_view_id
+                                .unwrap_or_else(command_center_default_saved_view_id),
+                        ));
                     }
                 }
                 Ok(response) if matches!(response.status(), 401 | 403) => {
@@ -454,6 +1026,52 @@ pub fn OperationsPage() -> impl IntoView {
                 _ => {}
             }
         });
+    });
+
+    create_effect(move |_| {
+        let auth_navigate = saved_views_navigate.clone();
+        spawn_local(async move {
+            match Request::get(OPERATIONS_SAVED_VIEWS_ROUTE).send().await {
+                Ok(response) if response.ok() => {
+                    if let Ok(response) = response.json::<OperationsSavedViewsResponse>().await {
+                        saved_views.set(command_center_saved_views_from_response(response));
+                        saved_views_loaded.set(true);
+                    }
+                }
+                Ok(response) if matches!(response.status(), 401 | 403) => {
+                    auth_navigate("/login", Default::default());
+                }
+                _ => {
+                    saved_views.set(Vec::new());
+                    saved_views_loaded.set(true);
+                }
+            }
+        });
+    });
+
+    create_effect(move |_| {
+        if !saved_views_loaded.get() {
+            return;
+        }
+        let Some(view_id) = active_saved_view_id.get() else {
+            return;
+        };
+        if saved_view_applied.get().as_deref() == Some(view_id.as_str()) {
+            return;
+        }
+        let Some(view) = saved_views
+            .get()
+            .into_iter()
+            .find(|view| view.view_id == view_id)
+        else {
+            return;
+        };
+        let selection = command_center_saved_view_selection(&view);
+        sort.set(selection.sort);
+        active_queue.set(selection.queue);
+        active_module.set(selection.module);
+        ownership_filters.set(selection.ownership_filters);
+        saved_view_applied.set(Some(view_id));
     });
 
     create_effect(move |_| {
@@ -486,47 +1104,145 @@ pub fn OperationsPage() -> impl IntoView {
         });
     });
 
+    create_effect(move |_| {
+        let selected = selected_item.get();
+        let Some(item) = selected else {
+            selected_hydration.set(None);
+            return;
+        };
+        let item_id = item.id.clone();
+        selected_hydration.set(Some(CommandCenterSelectedHydration {
+            item_id: item_id.clone(),
+            redaction_state: "visible".to_string(),
+            ..CommandCenterSelectedHydration::default()
+        }));
+        spawn_local(async move {
+            let hydration = fetch_command_center_selected_hydration(&item_id).await;
+            selected_hydration.update(|current| {
+                if current
+                    .as_ref()
+                    .is_some_and(|active| active.item_id == hydration.item_id)
+                {
+                    *current = Some(hydration);
+                }
+            });
+        });
+    });
+
     view! {
-        <section class="feature-page operations-visual-contract">
+        <section
+            class="feature-page operations-visual-contract"
+            on:focusin=move |event| {
+                if command_center_focus_event_is_editing(&event) {
+                    auto_refresh_editing.set(true);
+                    auto_refresh_pause_reason.set(Some("Paused while editing."));
+                }
+            }
+            on:focusout=move |event| {
+                if command_center_focus_event_is_editing(&event) {
+                    auto_refresh_editing.set(false);
+                    if auto_refresh_pause_reason.get_untracked() == Some("Paused while editing.") {
+                        auto_refresh_pause_reason.set(None);
+                    }
+                }
+            }
+            on:keydown=move |event| {
+                if command_center_keyboard_navigation_key(&event.key()) {
+                    auto_refresh_keyboard_navigation.set(true);
+                    auto_refresh_pause_reason.set(Some("Paused during keyboard navigation."));
+                }
+            }
+            on:keyup=move |event| {
+                if command_center_keyboard_navigation_key(&event.key()) {
+                    auto_refresh_keyboard_navigation.set(false);
+                    if auto_refresh_pause_reason.get_untracked()
+                        == Some("Paused during keyboard navigation.")
+                    {
+                        auto_refresh_pause_reason.set(None);
+                    }
+                }
+            }
+        >
             <header class="feature-header">
                 <div>
                     <p class="eyebrow">"Operations"</p>
                     <h1>"Command Center"</h1>
                 </div>
-                <button
-                    class="primary-action operator-action-button"
-                    type="button"
-                    data-action-state=move || operator_action_state(refresh_pending.get(), operator_feedback.get())
-                    aria-busy=move || operator_action_busy_label(refresh_pending.get())
-                    disabled=move || refresh_pending.get()
-                    on:click=move |_| {
-                        if refresh_pending.get_untracked() {
+                <div class="command-center-refresh-controls">
+                    <button
+                        class="primary-action operator-action-button"
+                        type="button"
+                        data-action-state=move || operator_action_state(refresh_pending.get(), operator_feedback.get())
+                        aria-busy=move || operator_action_busy_label(refresh_pending.get())
+                        disabled=move || refresh_pending.get()
+                        on:click=move |_| {
+                            if !command_center_refresh_should_start(refresh_pending.get_untracked()) {
+                                operator_feedback.set(Some(operator_action_feedback(
+                                    "blocked",
+                                    "Refresh already in progress.",
+                                    false,
+                                    true,
+                                )));
+                                return;
+                            }
                             operator_feedback.set(Some(operator_action_feedback(
-                                "blocked",
-                                "Refresh already in progress.",
+                                "clicked",
+                                "Refresh requested.",
                                 false,
-                                true,
+                                false,
                             )));
-                            return;
+                            refresh_trigger.set("manual".to_string());
+                            refresh_pending.set(true);
+                            operator_feedback.set(Some(operator_action_feedback(
+                                "pending",
+                                "Refreshing command center.",
+                                false,
+                                false,
+                            )));
+                            refresh_version.update(|version| *version = version.saturating_add(1));
                         }
-                        operator_feedback.set(Some(operator_action_feedback(
-                            "clicked",
-                            "Refresh requested.",
-                            false,
-                            false,
-                        )));
-                        refresh_pending.set(true);
-                        operator_feedback.set(Some(operator_action_feedback(
-                            "pending",
-                            "Refreshing command center.",
-                            false,
-                            false,
-                        )));
-                        refresh_version.update(|version| *version = version.saturating_add(1));
-                    }
-                >
-                    {move || if refresh_pending.get() { "Refreshing" } else { "Refresh" }}
-                </button>
+                    >
+                        {move || if refresh_pending.get() { "Refreshing" } else { "Refresh" }}
+                    </button>
+                    <button
+                        class="secondary-action operator-action-button"
+                        type="button"
+                        data-action-state=move || if auto_refresh_enabled.get() { "saved" } else { "idle" }
+                        aria-pressed=move || auto_refresh_enabled.get()
+                        on:click=move |_| {
+                            auto_refresh_enabled.update(|enabled| *enabled = !*enabled);
+                            let enabled = auto_refresh_enabled.get_untracked();
+                            operator_feedback.set(Some(operator_action_feedback(
+                                if enabled { "saved" } else { "clicked" },
+                                if enabled { "Auto-refresh enabled." } else { "Auto-refresh disabled." },
+                                false,
+                                false,
+                            )));
+                        }
+                    >
+                        {move || if auto_refresh_enabled.get() { "Auto on" } else { "Auto off" }}
+                    </button>
+                    <span
+                        class="command-center-auto-refresh-status"
+                        data-state=move || {
+                            let freshness = data.get().map(|payload| payload.freshness);
+                            command_center_auto_refresh_status_state(
+                                auto_refresh_enabled.get(),
+                                auto_refresh_pause_reason.get(),
+                                freshness.as_ref(),
+                            )
+                        }
+                    >
+                        {move || {
+                            let freshness = data.get().map(|payload| payload.freshness);
+                            command_center_auto_refresh_status_text(
+                                auto_refresh_enabled.get(),
+                                auto_refresh_pause_reason.get(),
+                                freshness.as_ref(),
+                            )
+                        }}
+                    </span>
+                </div>
             </header>
             <div class="operator-action-feedback-stack" aria-live="polite">
                 {move || operator_feedback.get().map(operator_action_feedback_view)}
@@ -595,9 +1311,111 @@ pub fn OperationsPage() -> impl IntoView {
                             }
                         }).collect_view()}
                     </nav>
+                    {move || {
+                        data.get()
+                            .map(|payload| command_center_freshness_header_view(payload.freshness).into_view())
+                            .unwrap_or_else(|| view! {
+                                <section class="command-center-freshness-header command-center-freshness-loading" data-state="loading" aria-label="Command Center data freshness">
+                                    <div>
+                                        <span>"Data"</span>
+                                        <strong>{if loading.get() { "Loading" } else { "Unavailable" }}</strong>
+                                        <small>{if loading.get() { "Checking source freshness." } else { "Freshness unavailable." }}</small>
+                                    </div>
+                                </section>
+                            }.into_view())
+                    }}
                     <div class="grid-header">
                         <h2>"Unified Work Queue"</h2>
                         <div class="grid-tools">
+                            <select
+                                aria-label="Command Center saved view"
+                                prop:value=move || active_saved_view_id.get().unwrap_or_else(command_center_default_saved_view_id)
+                                disabled=move || preferences_pending.get() || !saved_views_loaded.get()
+                                on:change=move |event| {
+                                    let selected_view_id = event_target_value(&event);
+                                    if preferences_pending.get_untracked() {
+                                        operator_feedback.set(Some(operator_action_feedback(
+                                            "blocked",
+                                            "Saved view preference is already saving.",
+                                            false,
+                                            true,
+                                        )));
+                                        return;
+                                    }
+                                    let Some(view) = saved_views
+                                        .get_untracked()
+                                        .into_iter()
+                                        .find(|view| view.view_id == selected_view_id)
+                                    else {
+                                        operator_feedback.set(Some(operator_action_feedback(
+                                            "failed",
+                                            "Saved view not available.",
+                                            true,
+                                            false,
+                                        )));
+                                        return;
+                                    };
+                                    let selection = command_center_saved_view_selection(&view);
+                                    active_saved_view_id.set(Some(selected_view_id.clone()));
+                                    saved_view_applied.set(Some(selected_view_id.clone()));
+                                    sort.set(selection.sort.clone());
+                                    active_queue.set(selection.queue);
+                                    active_module.set(selection.module);
+                                    ownership_filters.set(selection.ownership_filters);
+                                    preferences_pending.set(true);
+                                    operator_feedback.set(Some(operator_action_feedback(
+                                        "pending",
+                                        "Saving saved view preference.",
+                                        false,
+                                        false,
+                                    )));
+                                    spawn_local(async move {
+                                        let payload = OperationsPreferences {
+                                            sort: selection.sort,
+                                            default_view_id: Some(selected_view_id),
+                                        };
+                                        if let Ok(request) = Request::put(OPERATIONS_PREFERENCES_ROUTE).json(&payload) {
+                                            match request.send().await {
+                                                Ok(response) if response.ok() => {
+                                                    operator_feedback.set(Some(operator_action_feedback(
+                                                        "saved",
+                                                        "Saved view preference saved.",
+                                                        false,
+                                                        false,
+                                                    )));
+                                                }
+                                                _ => {
+                                                    operator_feedback.set(Some(operator_action_feedback(
+                                                        "failed",
+                                                        "Saved view preference not saved. Retry available.",
+                                                        true,
+                                                        false,
+                                                    )));
+                                                }
+                                            }
+                                        } else {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "retry",
+                                                "Saved view preference not saved. Retry available.",
+                                                true,
+                                                false,
+                                            )));
+                                        }
+                                        preferences_pending.set(false);
+                                    });
+                                }
+                            >
+                                {move || saved_views.get().into_iter().map(|view| {
+                                    let label = format!(
+                                        "{} - {}",
+                                        command_center_saved_view_role_label(&view.role),
+                                        view.label
+                                    );
+                                    view! {
+                                        <option value=view.view_id>{label}</option>
+                                    }
+                                }).collect_view()}
+                            </select>
                             <select
                                 aria-label="Sort operations work"
                                 prop:value=move || sort.get()
@@ -628,7 +1446,10 @@ pub fn OperationsPage() -> impl IntoView {
                                     )));
                                     sort.set(selected.clone());
                                     spawn_local(async move {
-                                        let payload = OperationsPreferences { sort: selected };
+                                        let payload = OperationsPreferences {
+                                            sort: selected,
+                                            default_view_id: active_saved_view_id.get_untracked(),
+                                        };
                                         if let Ok(request) = Request::put(OPERATIONS_PREFERENCES_ROUTE).json(&payload) {
                                             match request.send().await {
                                                 Ok(response) if response.ok() => {
@@ -722,12 +1543,53 @@ pub fn OperationsPage() -> impl IntoView {
                             </select>
                         </div>
                     </div>
-                    {move || command_center_table(loading.get(), error.get(), data.get().map(|payload| payload.queue), selected_item)}
+                    {move || {
+                        let visible_queue = data.get().map(|payload| payload.queue).unwrap_or_default();
+                        let signature = command_center_filter_signature(
+                            &sort.get(),
+                            &active_queue.get(),
+                            active_module.get().as_deref(),
+                            &ownership_filters.get(),
+                        );
+                        command_center_bulk_selection_toolbar(
+                            visible_queue,
+                            bulk_selection,
+                            bulk_review_modal,
+                            signature,
+                        )
+                    }}
+                    {move || command_center_table(
+                        loading.get(),
+                        error.get(),
+                        data.get().map(|payload| payload.queue),
+                        selected_item,
+                        bulk_selection,
+                        command_center_filter_signature(
+                            &sort.get(),
+                            &active_queue.get(),
+                            active_module.get().as_deref(),
+                            &ownership_filters.get(),
+                        ),
+                    )}
+                    {move || {
+                        bulk_review_modal.get().map(|modal| {
+                            command_center_bulk_review_modal_view(
+                                modal,
+                                bulk_review_modal,
+                                bulk_selection,
+                                data,
+                                selected_item,
+                                selected_hydration,
+                                operator_feedback,
+                            )
+                        })
+                    }}
                 </section>
 
                 <aside class="inspector operations-inspector">
                     {move || operations_inspector(
                         selected_item,
+                        selected_hydration,
                         data,
                         operations_permissions,
                         operator_feedback,
@@ -1613,6 +2475,112 @@ fn operations_permissions_allow_export(permissions: &[String]) -> bool {
     })
 }
 
+fn operations_permissions_allow_shared_saved_views(permissions: &[String]) -> bool {
+    permissions
+        .iter()
+        .any(|permission| matches!(permission.as_str(), "operations.admin" | "search.admin"))
+}
+
+fn command_center_default_saved_view_id() -> String {
+    "all_operations-default".to_string()
+}
+
+fn command_center_role_saved_view_roles() -> [&'static str; 7] {
+    [
+        "dispatcher",
+        "tracking",
+        "documents",
+        "billing",
+        "manager",
+        "my_work",
+        "all_operations",
+    ]
+}
+
+fn command_center_saved_view_scope_allowed(scope: &str, permissions: &[String]) -> bool {
+    scope != "company" || operations_permissions_allow_shared_saved_views(permissions)
+}
+
+fn command_center_saved_views_from_response(
+    response: OperationsSavedViewsResponse,
+) -> Vec<OperationsSavedView> {
+    response
+        .default_views
+        .into_iter()
+        .chain(response.custom_views)
+        .collect()
+}
+
+fn command_center_saved_view_role_label(role: &str) -> &'static str {
+    match role {
+        "dispatcher" => "Dispatcher",
+        "tracking" => "Tracking",
+        "documents" | "document" => "Documents",
+        "billing" => "Billing",
+        "manager" => "Manager",
+        "my_work" => "My Work",
+        "all_operations" => "All Operations",
+        _ => "Operations",
+    }
+}
+
+fn command_center_saved_view_string_filter(
+    filters: &serde_json::Value,
+    key: &str,
+) -> Option<String> {
+    filters
+        .get(key)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn command_center_saved_view_selection(
+    view: &OperationsSavedView,
+) -> CommandCenterSavedViewSelection {
+    let queue = command_center_saved_view_string_filter(&view.filters, "queue")
+        .unwrap_or_else(|| "all".to_string());
+    let module = command_center_saved_view_string_filter(&view.filters, "module").or_else(|| {
+        (view.module != "all" && view.module != "billing").then(|| view.module.clone())
+    });
+    CommandCenterSavedViewSelection {
+        sort: operations_sort_token(&view.sort).to_string(),
+        queue,
+        module,
+        ownership_filters: OperationsOwnershipFilters {
+            responsible_role: command_center_saved_view_string_filter(
+                &view.filters,
+                "responsible_role",
+            )
+            .unwrap_or_default(),
+            assignment_state: command_center_saved_view_string_filter(
+                &view.filters,
+                "assignment_state",
+            )
+            .unwrap_or_default(),
+            assignment_source: command_center_saved_view_string_filter(
+                &view.filters,
+                "assignment_source",
+            )
+            .unwrap_or_default(),
+            blocked_state: command_center_saved_view_string_filter(&view.filters, "blocked_state")
+                .unwrap_or_default(),
+        },
+    }
+}
+
+fn command_center_saved_view_route_query(view: &OperationsSavedView) -> String {
+    let selection = command_center_saved_view_selection(view);
+    command_center_route(
+        &selection.sort,
+        &selection.queue,
+        selection.module.as_deref(),
+        &selection.ownership_filters,
+        None,
+    )
+}
+
 fn operations_permissions_allow_owner_assignment(permissions: &[String]) -> bool {
     permissions.iter().any(|permission| {
         matches!(
@@ -1673,6 +2641,42 @@ fn operations_permissions_allow_request_update(permissions: &[String]) -> bool {
     })
 }
 
+fn operations_permissions_allow_resolve_exception(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "operations.command_center.resolve_exception"
+                | "operations.exceptions.write"
+                | "operations.admin"
+                | "search.admin"
+        )
+    })
+}
+
+fn operations_permissions_allow_retry_handoff(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "operations.command_center.retry_handoff"
+                | "operations.handoffs.write"
+                | "operations.admin"
+                | "search.admin"
+        )
+    })
+}
+
+fn operations_permissions_allow_create_linked_task(permissions: &[String]) -> bool {
+    permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "operations.command_center.create_linked_task"
+                | "tasks.write"
+                | "operations.admin"
+                | "search.admin"
+        )
+    })
+}
+
 fn command_center_assign_owner_route(item_id: &str) -> String {
     format!(
         "/api/operations/command-center/{}/assign-owner",
@@ -1697,6 +2701,69 @@ fn command_center_snooze_route(item_id: &str) -> String {
 fn command_center_request_update_route(item_id: &str) -> String {
     format!(
         "/api/operations/command-center/{}/request-update",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_resolve_exception_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/resolve-exception",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_retry_handoff_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/retry-handoff",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_create_linked_task_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/create-linked-task",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_selected_activity_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/activity?limit=5",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_selected_audit_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/audit?limit=5",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_selected_audit_export_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/audit/export",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_selected_related_records_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/related-records",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_selected_permitted_actions_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/permitted-actions",
+        command_center_path_segment(item_id)
+    )
+}
+
+fn command_center_selected_source_summary_route(item_id: &str) -> String {
+    format!(
+        "/api/operations/command-center/{}/source-summary",
         command_center_path_segment(item_id)
     )
 }
@@ -1778,6 +2845,50 @@ fn command_center_request_update_payload(
         message_template: message_template.trim().to_string(),
         reason: reason.trim().to_string(),
     }
+}
+
+fn command_center_resolve_exception_payload(
+    reason: &str,
+    resolution_note: &str,
+    evidence_link: &str,
+) -> CommandCenterResolveExceptionRequest {
+    let evidence_link = evidence_link
+        .trim()
+        .is_empty()
+        .then(|| None)
+        .unwrap_or_else(|| Some(evidence_link.trim().to_string()));
+    CommandCenterResolveExceptionRequest {
+        reason: reason.trim().to_string(),
+        resolution_note: resolution_note.trim().to_string(),
+        evidence_link,
+    }
+}
+
+fn command_center_retry_handoff_payload(reason: &str) -> CommandCenterRetryHandoffRequest {
+    CommandCenterRetryHandoffRequest {
+        reason: reason.trim().to_string(),
+    }
+}
+
+fn command_center_create_linked_task_payload(
+    owner: &str,
+    due_time: &str,
+    severity: &str,
+    next_action: &str,
+    reason: &str,
+) -> CommandCenterCreateLinkedTaskRequest {
+    CommandCenterCreateLinkedTaskRequest {
+        reason: reason.trim().to_string(),
+        owner: optional_trimmed_string(owner),
+        due_time: optional_trimmed_string(due_time),
+        severity: optional_trimmed_string(severity),
+        next_action: optional_trimmed_string(next_action),
+    }
+}
+
+fn optional_trimmed_string(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 async fn post_command_center_owner_assignment(
@@ -1927,6 +3038,234 @@ async fn post_command_center_request_update(
             .map_err(|_| "operations_command_center_request_update_response_failed".to_string())
     } else {
         Err(command_center_request_update_error_code(response.status()))
+    }
+}
+
+async fn post_command_center_resolve_exception(
+    item_id: &str,
+    payload: CommandCenterResolveExceptionRequest,
+) -> Result<CommandCenterResolveExceptionResponse, String> {
+    let request = Request::post(&command_center_resolve_exception_route(item_id))
+        .header("x-sabertms-csrf", COMMAND_CENTER_RESOLVE_EXCEPTION_CSRF)
+        .header(
+            "idempotency-key",
+            &format!(
+                "command-center-resolve-exception-{}-{}",
+                command_center_path_segment(item_id),
+                js_sys::Date::now() as i64
+            ),
+        )
+        .json(&payload)
+        .map_err(|_| "operations_command_center_resolution_request_failed".to_string())?;
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "operations_command_center_resolution_request_failed".to_string())?;
+    if response.ok() {
+        response
+            .json::<CommandCenterResolveExceptionResponse>()
+            .await
+            .map_err(|_| "operations_command_center_resolution_response_failed".to_string())
+    } else {
+        Err(command_center_resolve_exception_error_code(
+            response.status(),
+        ))
+    }
+}
+
+async fn post_command_center_retry_handoff(
+    item_id: &str,
+    payload: CommandCenterRetryHandoffRequest,
+) -> Result<CommandCenterRetryHandoffResponse, String> {
+    let request = Request::post(&command_center_retry_handoff_route(item_id))
+        .header("x-sabertms-csrf", COMMAND_CENTER_RETRY_HANDOFF_CSRF)
+        .header(
+            "idempotency-key",
+            &format!(
+                "command-center-retry-handoff-{}-{}",
+                command_center_path_segment(item_id),
+                js_sys::Date::now() as i64
+            ),
+        )
+        .json(&payload)
+        .map_err(|_| "operations_command_center_retry_handoff_request_failed".to_string())?;
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "operations_command_center_retry_handoff_request_failed".to_string())?;
+    if response.ok() {
+        response
+            .json::<CommandCenterRetryHandoffResponse>()
+            .await
+            .map_err(|_| "operations_command_center_retry_handoff_response_failed".to_string())
+    } else {
+        Err(command_center_retry_handoff_error_code(response.status()))
+    }
+}
+
+async fn post_command_center_create_linked_task(
+    item_id: &str,
+    payload: CommandCenterCreateLinkedTaskRequest,
+) -> Result<CommandCenterCreateLinkedTaskResponse, String> {
+    let request = Request::post(&command_center_create_linked_task_route(item_id))
+        .header("x-sabertms-csrf", COMMAND_CENTER_CREATE_LINKED_TASK_CSRF)
+        .header(
+            "idempotency-key",
+            &format!(
+                "command-center-create-task-{}-{}",
+                command_center_path_segment(item_id),
+                js_sys::Date::now() as i64
+            ),
+        )
+        .json(&payload)
+        .map_err(|_| "operations_command_center_linked_task_request_failed".to_string())?;
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "operations_command_center_linked_task_request_failed".to_string())?;
+    if response.ok() {
+        response
+            .json::<CommandCenterCreateLinkedTaskResponse>()
+            .await
+            .map_err(|_| "operations_command_center_linked_task_response_failed".to_string())
+    } else {
+        Err(command_center_create_linked_task_error_code(
+            response.status(),
+        ))
+    }
+}
+
+async fn fetch_command_center_selected_hydration(item_id: &str) -> CommandCenterSelectedHydration {
+    let mut hydration = CommandCenterSelectedHydration {
+        item_id: item_id.to_string(),
+        redaction_state: "visible".to_string(),
+        ..CommandCenterSelectedHydration::default()
+    };
+
+    match fetch_command_center_source_summary(item_id).await {
+        Ok(response) => {
+            hydration.stale_selection |= response.stale_selection;
+            hydration.redaction_state = command_center_merge_redaction(
+                &hydration.redaction_state,
+                &response.redaction_state,
+            );
+            hydration.source_summary = Some(response);
+        }
+        Err(CommandCenterHydrationError::Stale) => hydration.stale_selection = true,
+        Err(CommandCenterHydrationError::Failed) => hydration.partial_failure = true,
+    }
+    match fetch_command_center_related_records(item_id).await {
+        Ok(response) => {
+            hydration.stale_selection |= response.stale_selection;
+            hydration.redaction_state = command_center_merge_redaction(
+                &hydration.redaction_state,
+                &response.redaction_state,
+            );
+            hydration.related_records = response.related_records;
+        }
+        Err(CommandCenterHydrationError::Stale) => hydration.stale_selection = true,
+        Err(CommandCenterHydrationError::Failed) => hydration.partial_failure = true,
+    }
+    match fetch_command_center_permitted_actions(item_id).await {
+        Ok(response) => {
+            hydration.stale_selection |= response.stale_selection;
+            hydration.permitted_actions = response.actions;
+        }
+        Err(CommandCenterHydrationError::Stale) => hydration.stale_selection = true,
+        Err(CommandCenterHydrationError::Failed) => hydration.partial_failure = true,
+    }
+    match fetch_command_center_activity(item_id).await {
+        Ok(response) => {
+            hydration.stale_selection |= response.stale_selection;
+            hydration.redaction_state = command_center_merge_redaction(
+                &hydration.redaction_state,
+                &response.redaction_state,
+            );
+            hydration.activity_next_page_path = response.next_page_path;
+            hydration.activity = response.activity;
+        }
+        Err(CommandCenterHydrationError::Stale) => hydration.stale_selection = true,
+        Err(CommandCenterHydrationError::Failed) => hydration.partial_failure = true,
+    }
+    match fetch_command_center_audit(item_id).await {
+        Ok(response) => {
+            hydration.stale_selection |= response.stale_selection;
+            hydration.redaction_state = command_center_merge_redaction(
+                &hydration.redaction_state,
+                &response.redaction_state,
+            );
+            hydration.audit_next_page_path = response.next_page_path;
+            hydration.audit_export_route = response.export_route;
+            hydration.audit_export_permitted = response.export_permitted;
+            hydration.audit = response.audit;
+        }
+        Err(CommandCenterHydrationError::Stale) => hydration.stale_selection = true,
+        Err(CommandCenterHydrationError::Failed) => hydration.partial_failure = true,
+    }
+
+    hydration
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommandCenterHydrationError {
+    Stale,
+    Failed,
+}
+
+async fn fetch_command_center_source_summary(
+    item_id: &str,
+) -> Result<CommandCenterSourceSummaryResponse, CommandCenterHydrationError> {
+    fetch_command_center_json(&command_center_selected_source_summary_route(item_id)).await
+}
+
+async fn fetch_command_center_related_records(
+    item_id: &str,
+) -> Result<CommandCenterRelatedRecordsResponse, CommandCenterHydrationError> {
+    fetch_command_center_json(&command_center_selected_related_records_route(item_id)).await
+}
+
+async fn fetch_command_center_permitted_actions(
+    item_id: &str,
+) -> Result<CommandCenterPermittedActionsResponse, CommandCenterHydrationError> {
+    fetch_command_center_json(&command_center_selected_permitted_actions_route(item_id)).await
+}
+
+async fn fetch_command_center_activity(
+    item_id: &str,
+) -> Result<CommandCenterSelectedActivityResponse, CommandCenterHydrationError> {
+    fetch_command_center_json(&command_center_selected_activity_route(item_id)).await
+}
+
+async fn fetch_command_center_audit(
+    item_id: &str,
+) -> Result<CommandCenterSelectedAuditResponse, CommandCenterHydrationError> {
+    fetch_command_center_json(&command_center_selected_audit_route(item_id)).await
+}
+
+async fn fetch_command_center_json<T: for<'de> Deserialize<'de>>(
+    route: &str,
+) -> Result<T, CommandCenterHydrationError> {
+    let response = Request::get(route)
+        .send()
+        .await
+        .map_err(|_| CommandCenterHydrationError::Failed)?;
+    if response.status() == 404 {
+        return Err(CommandCenterHydrationError::Stale);
+    }
+    if !response.ok() {
+        return Err(CommandCenterHydrationError::Failed);
+    }
+    response
+        .json::<T>()
+        .await
+        .map_err(|_| CommandCenterHydrationError::Failed)
+}
+
+fn command_center_merge_redaction(current: &str, next: &str) -> String {
+    if current == "restricted" || next == "restricted" {
+        "restricted".to_string()
+    } else {
+        "visible".to_string()
     }
 }
 
@@ -2102,6 +3441,132 @@ fn apply_command_center_request_update_to_item(
     item.last_update_requested_at = Some(response.requested_at.clone());
 }
 
+fn apply_command_center_resolution_response(
+    data: RwSignal<Option<CommandCenterResponse>>,
+    selected_item: RwSignal<Option<CommandCenterItem>>,
+    response: &CommandCenterResolveExceptionResponse,
+) {
+    data.update(|payload| {
+        if let Some(payload) = payload {
+            for item in &mut payload.queue {
+                if item.id == response.item_id || item.record_id == response.record_id {
+                    apply_command_center_resolution_to_item(item, response);
+                }
+            }
+        }
+    });
+    selected_item.update(|selected| {
+        if let Some(item) = selected {
+            if item.id == response.item_id || item.record_id == response.record_id {
+                apply_command_center_resolution_to_item(item, response);
+            }
+        }
+    });
+}
+
+fn apply_command_center_resolution_to_item(
+    item: &mut CommandCenterItem,
+    response: &CommandCenterResolveExceptionResponse,
+) {
+    item.resolution_state = response.resolution_state.clone();
+    item.resolved_by = Some(response.resolved_by.clone());
+    item.resolved_at = Some(response.resolved_at.clone());
+    item.resolution_reason = Some(response.reason.clone());
+    item.resolution_note = Some(response.resolution_note.clone());
+    item.resolution_evidence_link = response.evidence_link.clone();
+    item.status = response.status.clone();
+    item.blocking_state = response.blocking_state.clone();
+    item.blocked_state = response.blocked_state.clone();
+    item.next_action = response.next_action.clone();
+}
+
+fn apply_command_center_retry_handoff_response(
+    data: RwSignal<Option<CommandCenterResponse>>,
+    selected_item: RwSignal<Option<CommandCenterItem>>,
+    response: &CommandCenterRetryHandoffResponse,
+) {
+    data.update(|payload| {
+        if let Some(payload) = payload {
+            for item in &mut payload.queue {
+                if item.id == response.item_id || item.record_id == response.record_id {
+                    apply_command_center_retry_handoff_to_item(item, response);
+                }
+            }
+        }
+    });
+    selected_item.update(|selected| {
+        if let Some(item) = selected {
+            if item.id == response.item_id || item.record_id == response.record_id {
+                apply_command_center_retry_handoff_to_item(item, response);
+            }
+        }
+    });
+}
+
+fn apply_command_center_retry_handoff_to_item(
+    item: &mut CommandCenterItem,
+    response: &CommandCenterRetryHandoffResponse,
+) {
+    item.handoff_retry_state = response.retry_state.clone();
+    item.handoff_retry_eligible = response.retry_eligible;
+    item.handoff_retry_skipped_reason = response.skipped_reason.clone();
+    item.handoff_retry_blocked_reason = response.blocked_reason.clone();
+    item.handoff_retry_requested_by = Some(response.retry_requested_by.clone());
+    item.handoff_retry_requested_at = Some(response.retry_requested_at.clone());
+    item.handoff_retry_locked_until = response.retry_locked_until.clone();
+    item.status = response.status.clone();
+    item.next_action = response.next_action.clone();
+}
+
+fn apply_command_center_create_linked_task_response(
+    data: RwSignal<Option<CommandCenterResponse>>,
+    selected_item: RwSignal<Option<CommandCenterItem>>,
+    response: &CommandCenterCreateLinkedTaskResponse,
+) {
+    data.update(|payload| {
+        if let Some(payload) = payload {
+            for item in &mut payload.queue {
+                if item.id == response.item_id || item.record_id == response.record_id {
+                    apply_command_center_create_linked_task_to_item(item, response);
+                }
+            }
+        }
+    });
+    selected_item.update(|selected| {
+        if let Some(item) = selected {
+            if item.id == response.item_id || item.record_id == response.record_id {
+                apply_command_center_create_linked_task_to_item(item, response);
+            }
+        }
+    });
+}
+
+fn apply_command_center_create_linked_task_to_item(
+    item: &mut CommandCenterItem,
+    response: &CommandCenterCreateLinkedTaskResponse,
+) {
+    item.linked_task_state = response.task_state.clone();
+    item.linked_task_id = Some(response.task_id.clone());
+    item.linked_task_route = Some(response.task_route.clone());
+    item.linked_task_owner = Some(response.task_owner.clone());
+    item.linked_task_due_time = response.due_time.clone();
+    item.linked_task_reason = Some(response.reason.clone());
+    item.linked_task_created_by = Some(response.created_by.clone());
+    item.linked_task_created_at = Some(response.created_at.clone());
+}
+
+fn command_center_resolution_blocked(item: &CommandCenterItem) -> bool {
+    !command_center_block_state_clear(&item.blocking_state)
+        || !command_center_block_state_clear(&item.blocked_state)
+}
+
+fn command_center_block_state_clear(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "clear" | "none" | "resolved" | "not_blocked" | "no_blockers"
+    )
+}
+
 fn command_center_snooze_blocked(item: &CommandCenterItem) -> bool {
     let module = item.module.trim().to_ascii_lowercase();
     let role = item.responsible_role.trim().to_ascii_lowercase();
@@ -2117,6 +3582,76 @@ fn command_center_snooze_blocked(item: &CommandCenterItem) -> bool {
                 blocked_state.as_str(),
                 "ownership_blocked" | "billing_hold" | "hold"
             ))
+}
+
+fn command_center_resolve_exception_error_code(status: u16) -> String {
+    match status {
+        401 => "authentication_required",
+        403 => "operations_command_center_resolution_not_permitted",
+        404 => "operations_command_center_item_not_found",
+        422 => "operations_command_center_resolution_blockers_open",
+        _ => "operations_command_center_resolution_failed",
+    }
+    .to_string()
+}
+
+fn command_center_resolve_exception_error_message(code: &str) -> &'static str {
+    match code {
+        "operations_command_center_resolution_blockers_open" => {
+            "Resolve the open blockers before closing this work."
+        }
+        "operations_command_center_resolution_not_permitted" => "Resolve action is not permitted.",
+        "operations_command_center_item_not_found" => "Selected work is no longer available.",
+        _ => "Resolve action failed.",
+    }
+}
+
+fn command_center_retry_handoff_error_code(status: u16) -> String {
+    match status {
+        401 => "authentication_required",
+        403 => "operations_command_center_retry_handoff_not_permitted",
+        404 => "operations_command_center_item_not_found",
+        409 => "operations_command_center_retry_handoff_locked",
+        _ => "operations_command_center_retry_handoff_failed",
+    }
+    .to_string()
+}
+
+fn command_center_retry_handoff_error_message(code: &str) -> &'static str {
+    match code {
+        "operations_command_center_retry_handoff_locked" => {
+            "Retry is already queued for this handoff."
+        }
+        "operations_command_center_retry_handoff_not_permitted" => "Retry action is not permitted.",
+        "operations_command_center_item_not_found" => "Selected work is no longer available.",
+        _ => "Retry action failed.",
+    }
+}
+
+fn command_center_create_linked_task_error_code(status: u16) -> String {
+    match status {
+        401 => "authentication_required",
+        403 => "operations_command_center_linked_task_not_permitted",
+        404 => "operations_command_center_item_not_found",
+        409 => "operations_command_center_linked_task_duplicate_open",
+        422 => "operations_command_center_linked_task_reason_required",
+        _ => "operations_command_center_linked_task_failed",
+    }
+    .to_string()
+}
+
+fn command_center_create_linked_task_error_message(code: &str) -> &'static str {
+    match code {
+        "operations_command_center_linked_task_duplicate_open" => {
+            "An open task already exists for this source and reason."
+        }
+        "operations_command_center_linked_task_not_permitted" => "Task creation is not permitted.",
+        "operations_command_center_item_not_found" => "Selected work is no longer available.",
+        "operations_command_center_linked_task_reason_required" => {
+            "Add a reason before creating the task."
+        }
+        _ => "Task could not be created.",
+    }
 }
 
 fn command_center_snooze_error_code(status: u16) -> String {
@@ -2385,6 +3920,118 @@ fn operations_empty_production_account_state() -> OperationsStandardState {
     operations_standard_state("empty")
 }
 
+fn command_center_default_freshness() -> CommandCenterFreshnessSummary {
+    CommandCenterFreshnessSummary {
+        overall_state: "fresh".to_string(),
+        generated_at: String::new(),
+        stale_sources: Vec::new(),
+        degraded_sources: Vec::new(),
+        failed_sources: Vec::new(),
+        sources: Vec::new(),
+    }
+}
+
+fn command_center_freshness_label(state: &str) -> &'static str {
+    match state.trim() {
+        "fresh" => "Current",
+        "stale" => "Stale",
+        "degraded" => "Degraded",
+        "failed" => "Failed",
+        "partial" => "Partial",
+        _ => "Unknown",
+    }
+}
+
+fn command_center_freshness_status(freshness: &CommandCenterFreshnessSummary) -> &'static str {
+    if !freshness.failed_sources.is_empty() {
+        "failed"
+    } else if !freshness.degraded_sources.is_empty() {
+        "degraded"
+    } else if !freshness.stale_sources.is_empty() {
+        "stale"
+    } else {
+        match freshness.overall_state.as_str() {
+            "partial" => "partial",
+            "failed" => "failed",
+            "degraded" => "degraded",
+            "stale" => "stale",
+            _ => "fresh",
+        }
+    }
+}
+
+fn command_center_freshness_source_summary(sources: &[String]) -> String {
+    if sources.is_empty() {
+        "None".to_string()
+    } else {
+        sources
+            .iter()
+            .map(|source| command_center_freshness_source_label(source))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn command_center_freshness_source_label(source: &str) -> String {
+    match source {
+        "load_boards" => "Load Boards".to_string(),
+        "edi_tenders" => "EDI / Tenders".to_string(),
+        "ltl_orders" => "LTL Orders".to_string(),
+        _ => operator_label(source),
+    }
+}
+
+fn command_center_freshness_last_refreshed(freshness: &CommandCenterFreshnessSummary) -> String {
+    if freshness.generated_at.trim().is_empty() {
+        "Unknown".to_string()
+    } else {
+        compact_datetime(&freshness.generated_at)
+    }
+}
+
+fn command_center_freshness_short_copy(freshness: &CommandCenterFreshnessSummary) -> String {
+    let state = command_center_freshness_status(freshness);
+    let affected = freshness.failed_sources.len()
+        + freshness.degraded_sources.len()
+        + freshness.stale_sources.len();
+    let noun = if affected == 1 { "source" } else { "sources" };
+    match state {
+        "fresh" => "All sources current.".to_string(),
+        "stale" => format!("{affected} {noun} stale; rows remain usable."),
+        "degraded" => format!("{affected} {noun} delayed; use current rows carefully."),
+        "failed" => format!("{affected} {noun} need attention."),
+        "partial" => "Partially refreshed.".to_string(),
+        _ => "Freshness unknown.".to_string(),
+    }
+}
+
+fn command_center_freshness_header_view(freshness: CommandCenterFreshnessSummary) -> impl IntoView {
+    let status = command_center_freshness_status(&freshness);
+    let label = command_center_freshness_label(status);
+    let last_refreshed = command_center_freshness_last_refreshed(&freshness);
+    let short_copy = command_center_freshness_short_copy(&freshness);
+    let stale = command_center_freshness_source_summary(&freshness.stale_sources);
+    let degraded = command_center_freshness_source_summary(&freshness.degraded_sources);
+    let failed = command_center_freshness_source_summary(&freshness.failed_sources);
+    let class_name = format!("command-center-freshness-header command-center-freshness-{status}");
+
+    view! {
+        <section class=class_name data-state=status aria-label="Command Center data freshness">
+            <div>
+                <span>"Data"</span>
+                <strong>{label}</strong>
+                <small>{short_copy}</small>
+            </div>
+            <dl>
+                <div><dt>"Refreshed"</dt><dd>{last_refreshed}</dd></div>
+                <div><dt>"Stale"</dt><dd>{stale}</dd></div>
+                <div><dt>"Delayed"</dt><dd>{degraded}</dd></div>
+                <div><dt>"Failed"</dt><dd>{failed}</dd></div>
+            </dl>
+        </section>
+    }
+}
+
 fn operations_empty_module_summary_cards() -> Vec<CommandCenterModule> {
     [
         ("loads", "Loads"),
@@ -2401,6 +4048,13 @@ fn operations_empty_module_summary_cards() -> Vec<CommandCenterModule> {
         label: label.to_string(),
         count: 0,
         blockers: 0,
+        freshness: CommandCenterSourceFreshness {
+            source: module.to_string(),
+            state: "fresh".to_string(),
+            message: format!("{module} data is current."),
+            threshold_minutes: 60,
+            ..CommandCenterSourceFreshness::default()
+        },
     })
     .collect()
 }
@@ -2531,6 +4185,27 @@ fn operations_large_data_contract_payload(row_count: usize) -> CommandCenterResp
                 last_update_request_template: None,
                 last_update_requested_by: None,
                 last_update_requested_at: None,
+                resolution_state: "open".to_string(),
+                resolved_by: None,
+                resolved_at: None,
+                resolution_reason: None,
+                resolution_note: None,
+                resolution_evidence_link: None,
+                handoff_retry_state: "not_requested".to_string(),
+                handoff_retry_eligible: false,
+                handoff_retry_blocked_reason: None,
+                handoff_retry_skipped_reason: None,
+                handoff_retry_requested_by: None,
+                handoff_retry_requested_at: None,
+                handoff_retry_locked_until: None,
+                linked_task_state: "none".to_string(),
+                linked_task_id: None,
+                linked_task_route: None,
+                linked_task_owner: None,
+                linked_task_due_time: None,
+                linked_task_reason: None,
+                linked_task_created_by: None,
+                linked_task_created_at: None,
             }
         })
         .collect::<Vec<_>>();
@@ -2538,6 +4213,8 @@ fn operations_large_data_contract_payload(row_count: usize) -> CommandCenterResp
     CommandCenterResponse {
         modules,
         queue,
+        freshness: command_center_default_freshness(),
+        feature_degradation: CommandCenterFeatureDegradationPolicy::default(),
         next_cursor: (row_count >= 75).then_some(row_count as i64),
     }
 }
@@ -2650,11 +4327,1185 @@ fn module_severity_label(blockers: usize) -> &'static str {
     }
 }
 
+fn command_center_bulk_selection_toolbar(
+    visible_queue: Vec<CommandCenterItem>,
+    bulk_selection: RwSignal<CommandCenterBulkSelection>,
+    bulk_review_modal: RwSignal<Option<CommandCenterBulkReviewModal>>,
+    filter_signature: String,
+) -> impl IntoView {
+    let visible_count = visible_queue.len();
+    let visible_ids = command_center_visible_ids(&visible_queue);
+    let visible_ids_for_review = visible_ids.clone();
+    let visible_ids_for_visible = visible_ids.clone();
+    let visible_ids_for_filter = visible_ids;
+    let filter_signature_for_visible = filter_signature.clone();
+    let filter_signature_for_filter = filter_signature;
+    view! {
+        <div class="command-center-bulk-toolbar" aria-label="Command Center bulk selection">
+            <span>{move || command_center_bulk_selection_summary(&bulk_selection.get())}</span>
+            <span>{move || command_center_bulk_selection_scope_label(&bulk_selection.get())}</span>
+            <span>{move || format!("Skipped {}", bulk_selection.get().skipped_count)}</span>
+            <button
+                type="button"
+                disabled=visible_count == 0
+                on:click=move |_| {
+                    bulk_selection.update(|selection| {
+                        command_center_select_visible(selection, &visible_ids_for_visible, &filter_signature_for_visible);
+                    });
+                }
+            >
+                "Select visible"
+            </button>
+            <button
+                type="button"
+                disabled=visible_count == 0
+                on:click=move |_| {
+                    bulk_selection.update(|selection| {
+                        command_center_select_filter_scope(selection, &visible_ids_for_filter, &filter_signature_for_filter);
+                    });
+                }
+            >
+                "Select filter"
+            </button>
+            <button
+                type="button"
+                disabled=move || bulk_selection.get().selected_ids.is_empty()
+                on:click=move |_| bulk_selection.set(CommandCenterBulkSelection::default())
+            >
+                "Clear"
+            </button>
+            {command_center_bulk_review_actions().into_iter().map(|action| {
+                let visible_ids_for_action = visible_ids_for_review.clone();
+                view! {
+                    <button
+                        type="button"
+                        disabled=move || bulk_selection.get().selected_ids.is_empty()
+                        on:click=move |_| {
+                            let selection = bulk_selection.get_untracked();
+                            bulk_review_modal.set(Some(command_center_bulk_review_modal(
+                                action,
+                                &selection,
+                                &visible_ids_for_action,
+                            )));
+                        }
+                    >
+                        {format!("Review {}", command_center_bulk_review_action_label(action))}
+                    </button>
+                }
+            }).collect_view()}
+        </div>
+    }
+}
+
+fn command_center_filter_signature(
+    sort: &str,
+    queue: &str,
+    module: Option<&str>,
+    ownership_filters: &OperationsOwnershipFilters,
+) -> String {
+    command_center_route(sort, queue, module, ownership_filters, None)
+}
+
+fn command_center_visible_ids(queue: &[CommandCenterItem]) -> BTreeSet<String> {
+    queue.iter().map(|item| item.id.clone()).collect()
+}
+
+fn command_center_refresh_selected_item(
+    selected: Option<&CommandCenterItem>,
+    queue: &[CommandCenterItem],
+) -> CommandCenterRefreshSelection {
+    let Some(selected) = selected else {
+        return CommandCenterRefreshSelection {
+            selected: None,
+            cleared_reason: None,
+        };
+    };
+    if let Some(refreshed) = queue.iter().find(|item| {
+        item.id == selected.id
+            || (!selected.record_id.trim().is_empty() && item.record_id == selected.record_id)
+    }) {
+        CommandCenterRefreshSelection {
+            selected: Some(refreshed.clone()),
+            cleared_reason: None,
+        }
+    } else {
+        CommandCenterRefreshSelection {
+            selected: None,
+            cleared_reason: Some("Selection cleared because the row is no longer in this view."),
+        }
+    }
+}
+
+fn command_center_refresh_should_start(refresh_pending: bool) -> bool {
+    !refresh_pending
+}
+
+fn command_center_refresh_should_show_loading(
+    refresh_started_by_operator: bool,
+    has_existing_data: bool,
+) -> bool {
+    !refresh_started_by_operator || !has_existing_data
+}
+
+fn command_center_refresh_should_replace_error_state(has_existing_data: bool) -> bool {
+    !has_existing_data
+}
+
+fn command_center_refresh_error_feedback(code: &str) -> OperatorActionFeedback {
+    let retry_available = !matches!(code, "authentication_required" | "forbidden");
+    operator_action_feedback(
+        if retry_available { "retry" } else { "failed" },
+        "Refresh failed. Retry available.",
+        retry_available,
+        false,
+    )
+}
+
+fn command_center_auto_refresh_interval_ms() -> u32 {
+    60_000
+}
+
+fn command_center_auto_refresh_decision(
+    enabled: bool,
+    refresh_pending: bool,
+    editing: bool,
+    bulk_review_open: bool,
+    keyboard_navigation_active: bool,
+) -> CommandCenterAutoRefreshDecision {
+    if !enabled {
+        CommandCenterAutoRefreshDecision {
+            should_refresh: false,
+            pause_reason: Some("Auto-refresh is off."),
+        }
+    } else if refresh_pending {
+        CommandCenterAutoRefreshDecision {
+            should_refresh: false,
+            pause_reason: Some("Refresh already in progress."),
+        }
+    } else if editing {
+        CommandCenterAutoRefreshDecision {
+            should_refresh: false,
+            pause_reason: Some("Paused while editing."),
+        }
+    } else if bulk_review_open {
+        CommandCenterAutoRefreshDecision {
+            should_refresh: false,
+            pause_reason: Some("Paused during bulk review."),
+        }
+    } else if keyboard_navigation_active {
+        CommandCenterAutoRefreshDecision {
+            should_refresh: false,
+            pause_reason: Some("Paused during keyboard navigation."),
+        }
+    } else {
+        CommandCenterAutoRefreshDecision {
+            should_refresh: true,
+            pause_reason: None,
+        }
+    }
+}
+
+fn command_center_auto_refresh_status_state(
+    enabled: bool,
+    pause_reason: Option<&str>,
+    freshness: Option<&CommandCenterFreshnessSummary>,
+) -> &'static str {
+    if !enabled {
+        "off"
+    } else if pause_reason.is_some() {
+        "paused"
+    } else if freshness
+        .map(|freshness| {
+            matches!(
+                command_center_freshness_status(freshness),
+                "stale" | "degraded" | "failed"
+            )
+        })
+        .unwrap_or(false)
+    {
+        "degraded"
+    } else {
+        "on"
+    }
+}
+
+fn command_center_auto_refresh_status_text(
+    enabled: bool,
+    pause_reason: Option<&str>,
+    freshness: Option<&CommandCenterFreshnessSummary>,
+) -> String {
+    match command_center_auto_refresh_status_state(enabled, pause_reason, freshness) {
+        "off" => "Auto-refresh off".to_string(),
+        "paused" => pause_reason.unwrap_or("Auto-refresh paused.").to_string(),
+        "degraded" => "Auto-refresh on; source freshness degraded.".to_string(),
+        _ => "Auto-refresh on".to_string(),
+    }
+}
+
+fn command_center_keyboard_navigation_key(key: &str) -> bool {
+    matches!(
+        key,
+        "ArrowUp"
+            | "ArrowDown"
+            | "ArrowLeft"
+            | "ArrowRight"
+            | "Home"
+            | "End"
+            | "PageUp"
+            | "PageDown"
+    )
+}
+
+fn command_center_editing_target_tag(tag: &str) -> bool {
+    matches!(tag, "INPUT" | "SELECT" | "TEXTAREA")
+}
+
+fn command_center_focus_event_is_editing(event: &ev::FocusEvent) -> bool {
+    event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .map(|target| command_center_editing_target_tag(&target.tag_name()))
+        .unwrap_or(false)
+}
+
+fn command_center_select_visible(
+    selection: &mut CommandCenterBulkSelection,
+    visible_ids: &BTreeSet<String>,
+    filter_signature: &str,
+) {
+    selection.scope = "visible".to_string();
+    selection.filter_signature = filter_signature.to_string();
+    selection.selected_ids = visible_ids.clone();
+    selection.skipped_count = 0;
+}
+
+fn command_center_select_filter_scope(
+    selection: &mut CommandCenterBulkSelection,
+    visible_ids: &BTreeSet<String>,
+    filter_signature: &str,
+) {
+    selection.scope = "filter".to_string();
+    selection.filter_signature = filter_signature.to_string();
+    selection.selected_ids.extend(visible_ids.iter().cloned());
+    selection.skipped_count = 0;
+}
+
+fn command_center_toggle_bulk_row_for_filter(
+    selection: &mut CommandCenterBulkSelection,
+    item_id: &str,
+    filter_signature: &str,
+) {
+    selection.scope = "explicit".to_string();
+    selection.filter_signature = filter_signature.to_string();
+    if !selection.selected_ids.remove(item_id) {
+        selection.selected_ids.insert(item_id.to_string());
+    }
+    selection.skipped_count = 0;
+}
+
+fn command_center_reconcile_bulk_selection(
+    selection: &CommandCenterBulkSelection,
+    visible_queue: &[CommandCenterItem],
+    filter_signature: &str,
+) -> CommandCenterBulkSelection {
+    let visible_ids = command_center_visible_ids(visible_queue);
+    if selection.selected_ids.is_empty() {
+        return CommandCenterBulkSelection::default();
+    }
+    if selection.filter_signature != filter_signature {
+        return CommandCenterBulkSelection {
+            skipped_count: selection.selected_ids.len(),
+            ..CommandCenterBulkSelection::default()
+        };
+    }
+    let mut selected_ids = if selection.scope == "filter" {
+        let mut ids = selection.selected_ids.clone();
+        ids.extend(visible_ids.iter().cloned());
+        ids
+    } else {
+        selection
+            .selected_ids
+            .intersection(&visible_ids)
+            .cloned()
+            .collect()
+    };
+    let skipped_count = selection
+        .selected_ids
+        .len()
+        .saturating_sub(selected_ids.len());
+    if selected_ids.is_empty() {
+        return CommandCenterBulkSelection {
+            skipped_count,
+            ..CommandCenterBulkSelection::default()
+        };
+    }
+    CommandCenterBulkSelection {
+        scope: selection.scope.clone(),
+        filter_signature: filter_signature.to_string(),
+        selected_ids: {
+            let mut normalized = BTreeSet::new();
+            normalized.append(&mut selected_ids);
+            normalized
+        },
+        skipped_count,
+    }
+}
+
+fn command_center_bulk_selection_summary(selection: &CommandCenterBulkSelection) -> String {
+    format!("Selected {}", selection.selected_ids.len())
+}
+
+fn command_center_bulk_selection_scope_label(
+    selection: &CommandCenterBulkSelection,
+) -> &'static str {
+    match selection.scope.as_str() {
+        "filter" => "Scope: all matching filter",
+        "visible" => "Scope: visible rows",
+        "explicit" => "Scope: selected rows",
+        _ => "Scope: none",
+    }
+}
+
+fn command_center_bulk_review_actions() -> [&'static str; 6] {
+    [
+        "assign_owner",
+        "escalate",
+        "resolve_exceptions",
+        "retry_handoff",
+        "request_update",
+        "create_task",
+    ]
+}
+
+fn command_center_bulk_review_action_label(action: &str) -> &'static str {
+    match action {
+        "assign_owner" => "assign",
+        "escalate" => "escalate",
+        "resolve_exceptions" => "resolve",
+        "retry_handoff" => "retry",
+        "request_update" => "request update",
+        "create_task" => "create task",
+        _ => "action",
+    }
+}
+
+fn command_center_bulk_review_action_requires_reason(action: &str) -> bool {
+    matches!(
+        action,
+        "assign_owner"
+            | "escalate"
+            | "resolve_exceptions"
+            | "retry_handoff"
+            | "request_update"
+            | "create_task"
+    )
+}
+
+fn command_center_bulk_review_action_is_risky(action: &str) -> bool {
+    matches!(action, "assign_owner" | "escalate" | "resolve_exceptions")
+}
+
+fn command_center_bulk_review_modal(
+    action: &str,
+    selection: &CommandCenterBulkSelection,
+    visible_ids: &BTreeSet<String>,
+) -> CommandCenterBulkReviewModal {
+    let record_ids = selection.selected_ids.iter().cloned().collect::<Vec<_>>();
+    let stale_ids = if selection.scope == "filter" {
+        Vec::new()
+    } else {
+        selection
+            .selected_ids
+            .difference(visible_ids)
+            .cloned()
+            .collect()
+    };
+    CommandCenterBulkReviewModal {
+        action: action.to_string(),
+        record_ids,
+        scope: selection.scope.clone(),
+        skipped_count: selection.skipped_count,
+        stale_ids,
+        reason: String::new(),
+        confirm: false,
+        idempotency_key: command_center_bulk_review_idempotency_key(
+            action,
+            &selection.selected_ids,
+            &selection.filter_signature,
+        ),
+        pending: false,
+        executing: false,
+        response: None,
+        execution: None,
+        error: None,
+    }
+}
+
+fn command_center_bulk_review_idempotency_key(
+    action: &str,
+    selected_ids: &BTreeSet<String>,
+    filter_signature: &str,
+) -> String {
+    let mut source = format!("{action}:{}:", filter_signature.len());
+    for id in selected_ids {
+        source.push_str(id);
+        source.push(':');
+    }
+    let token = source
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
+        .take(96)
+        .collect::<String>();
+    format!("command-center-bulk-review:{token}")
+}
+
+fn command_center_bulk_review_request(
+    modal: &CommandCenterBulkReviewModal,
+) -> CommandCenterBulkReviewRequest {
+    CommandCenterBulkReviewRequest {
+        action: modal.action.trim().to_string(),
+        record_ids: modal.record_ids.clone(),
+        confirm: modal.confirm,
+        reason: modal
+            .reason
+            .trim()
+            .is_empty()
+            .then_some(None)
+            .unwrap_or_else(|| Some(modal.reason.trim().to_string())),
+        idempotency_key: modal.idempotency_key.clone(),
+    }
+}
+
+fn command_center_bulk_review_submit_disabled(modal: &CommandCenterBulkReviewModal) -> bool {
+    modal.pending
+        || modal.record_ids.is_empty()
+        || (command_center_bulk_review_action_is_risky(&modal.action) && !modal.confirm)
+        || (command_center_bulk_review_action_requires_reason(&modal.action)
+            && modal.reason.trim().is_empty())
+}
+
+fn command_center_bulk_review_result_count(
+    response: Option<&CommandCenterBulkReviewResponse>,
+    state: &str,
+) -> i32 {
+    response
+        .map(|response| {
+            response
+                .per_record_results
+                .iter()
+                .filter(|result| result.state == state)
+                .count() as i32
+        })
+        .unwrap_or(0)
+}
+
+fn command_center_bulk_review_executable_record_ids(
+    modal: &CommandCenterBulkReviewModal,
+) -> Vec<String> {
+    modal
+        .response
+        .as_ref()
+        .map(|response| {
+            response
+                .per_record_results
+                .iter()
+                .filter(|result| result.state == "affected")
+                .map(|result| result.record_id.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+fn command_center_bulk_execution_summary(
+    results: Vec<CommandCenterBulkExecutionResult>,
+) -> CommandCenterBulkExecutionSummary {
+    CommandCenterBulkExecutionSummary {
+        succeeded_count: results
+            .iter()
+            .filter(|result| result.state == "succeeded")
+            .count(),
+        skipped_count: results
+            .iter()
+            .filter(|result| result.state == "skipped")
+            .count(),
+        blocked_count: results
+            .iter()
+            .filter(|result| result.state == "blocked")
+            .count(),
+        failed_count: results
+            .iter()
+            .filter(|result| result.state == "failed")
+            .count(),
+        stale_count: results
+            .iter()
+            .filter(|result| result.state == "stale")
+            .count(),
+        results,
+    }
+}
+
+fn command_center_bulk_execution_result(
+    record_id: &str,
+    action: &str,
+    state: &str,
+    reason: impl Into<String>,
+    retryable: bool,
+) -> CommandCenterBulkExecutionResult {
+    CommandCenterBulkExecutionResult {
+        record_id: record_id.to_string(),
+        action: action.to_string(),
+        state: state.to_string(),
+        reason: reason.into(),
+        retryable,
+    }
+}
+
+fn command_center_bulk_execution_error_state(code: &str) -> (&'static str, bool) {
+    if code.contains("_not_permitted") || code.contains("authentication_required") {
+        ("blocked", false)
+    } else if code.contains("_stale") || code.contains("_item_not_found") {
+        ("stale", true)
+    } else if code.contains("_duplicate") || code.contains("_blocked") {
+        ("skipped", false)
+    } else {
+        ("failed", true)
+    }
+}
+
+fn command_center_bulk_execution_success_message(action: &str) -> &'static str {
+    match action {
+        "assign_owner" => "Owner assignment route applied.",
+        "escalate" => "Escalation route applied.",
+        "resolve_exceptions" => "Resolution route applied.",
+        "retry_handoff" => "Retry handoff route applied.",
+        "request_update" => "Request update route applied.",
+        "create_task" => "Create linked task route applied.",
+        _ => "Mutation route applied.",
+    }
+}
+
+fn command_center_bulk_execution_result_label(result: &CommandCenterBulkExecutionResult) -> String {
+    let retry = if result.retryable { " / retryable" } else { "" };
+    format!("{}{}", operator_label(&result.state), retry)
+}
+
+fn command_center_find_bulk_item(
+    data: RwSignal<Option<CommandCenterResponse>>,
+    record_id: &str,
+) -> Option<CommandCenterItem> {
+    data.get_untracked().and_then(|payload| {
+        payload
+            .queue
+            .into_iter()
+            .find(|item| item.id == record_id || item.record_id == record_id)
+    })
+}
+
+fn command_center_bulk_execution_default_due(item: &CommandCenterItem) -> String {
+    item.due_time
+        .clone()
+        .or_else(|| item.sla_timer_due_time.clone())
+        .or_else(|| item.escalation_due_time.clone())
+        .unwrap_or_else(|| "2026-06-12T15:00:00Z".to_string())
+}
+
+fn command_center_bulk_execution_default_party(item: &CommandCenterItem) -> String {
+    item.carrier
+        .clone()
+        .or_else(|| item.customer.clone())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| item.assigned_owner.clone())
+}
+
+fn command_center_bulk_execution_default_owner(item: &CommandCenterItem) -> String {
+    item.escalation_owner
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| item.assigned_owner.clone())
+}
+
+async fn execute_command_center_bulk_action(
+    action: String,
+    reason: String,
+    record_ids: Vec<String>,
+    data: RwSignal<Option<CommandCenterResponse>>,
+    selected_item: RwSignal<Option<CommandCenterItem>>,
+    selected_hydration: RwSignal<Option<CommandCenterSelectedHydration>>,
+) -> CommandCenterBulkExecutionSummary {
+    let mut results = Vec::new();
+    let reason = reason.trim().to_string();
+
+    for record_id in record_ids {
+        let Some(item) = command_center_find_bulk_item(data, &record_id) else {
+            results.push(command_center_bulk_execution_result(
+                &record_id,
+                &action,
+                "stale",
+                "Record is no longer visible in the current queue.",
+                true,
+            ));
+            continue;
+        };
+
+        let item_id = item.id.clone();
+        let result = match action.as_str() {
+            "assign_owner" => {
+                let payload = command_center_assign_owner_payload(
+                    &item,
+                    &command_center_bulk_execution_default_owner(&item),
+                    &reason,
+                );
+                match post_command_center_owner_assignment(&item_id, payload).await {
+                    Ok(response) => {
+                        apply_command_center_assignment_response(data, selected_item, &response);
+                        command_center_bulk_execution_result(
+                            &record_id,
+                            &action,
+                            "succeeded",
+                            command_center_bulk_execution_success_message(&action),
+                            false,
+                        )
+                    }
+                    Err(code) => {
+                        let (state, retryable) = command_center_bulk_execution_error_state(&code);
+                        command_center_bulk_execution_result(
+                            &record_id,
+                            &action,
+                            state,
+                            command_center_assignment_error_message(&code),
+                            retryable,
+                        )
+                    }
+                }
+            }
+            "escalate" => {
+                let manager_queue = command_center_bulk_execution_default_owner(&item);
+                let reason_code = item
+                    .escalation_reason_code
+                    .clone()
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| "bulk_review".to_string());
+                let payload = command_center_escalation_payload(
+                    &manager_queue,
+                    &reason_code,
+                    &reason,
+                    &item.severity,
+                    &item.next_action,
+                    &command_center_bulk_execution_default_due(&item),
+                );
+                match post_command_center_escalation(&item_id, payload).await {
+                    Ok(response) => {
+                        apply_command_center_escalation_response(data, selected_item, &response);
+                        command_center_bulk_execution_result(
+                            &record_id,
+                            &action,
+                            "succeeded",
+                            command_center_bulk_execution_success_message(&action),
+                            false,
+                        )
+                    }
+                    Err(code) => {
+                        let (state, retryable) = command_center_bulk_execution_error_state(&code);
+                        command_center_bulk_execution_result(
+                            &record_id,
+                            &action,
+                            state,
+                            command_center_escalation_error_message(&code),
+                            retryable,
+                        )
+                    }
+                }
+            }
+            "resolve_exceptions" => {
+                let payload = command_center_resolve_exception_payload(&reason, &reason, "");
+                match post_command_center_resolve_exception(&item_id, payload).await {
+                    Ok(response) => {
+                        apply_command_center_resolution_response(data, selected_item, &response);
+                        command_center_bulk_execution_result(
+                            &record_id,
+                            &action,
+                            "succeeded",
+                            command_center_bulk_execution_success_message(&action),
+                            false,
+                        )
+                    }
+                    Err(code) => {
+                        let (state, retryable) = command_center_bulk_execution_error_state(&code);
+                        command_center_bulk_execution_result(
+                            &record_id,
+                            &action,
+                            state,
+                            command_center_resolve_exception_error_message(&code),
+                            retryable,
+                        )
+                    }
+                }
+            }
+            "retry_handoff" => {
+                let payload = command_center_retry_handoff_payload(&reason);
+                match post_command_center_retry_handoff(&item_id, payload).await {
+                    Ok(response) => {
+                        apply_command_center_retry_handoff_response(data, selected_item, &response);
+                        command_center_bulk_execution_result(
+                            &record_id,
+                            &action,
+                            "succeeded",
+                            command_center_bulk_execution_success_message(&action),
+                            false,
+                        )
+                    }
+                    Err(code) => {
+                        let (state, retryable) = command_center_bulk_execution_error_state(&code);
+                        command_center_bulk_execution_result(
+                            &record_id,
+                            &action,
+                            state,
+                            command_center_retry_handoff_error_message(&code),
+                            retryable,
+                        )
+                    }
+                }
+            }
+            "request_update" => {
+                let due_time = command_center_bulk_execution_default_due(&item);
+                let requested_party = command_center_bulk_execution_default_party(&item);
+                let payload = command_center_request_update_payload(
+                    "email",
+                    &requested_party,
+                    &due_time,
+                    "Please send current status and next action.",
+                    &reason,
+                );
+                match post_command_center_request_update(&item_id, payload).await {
+                    Ok(response) => {
+                        apply_command_center_request_update_response(
+                            data,
+                            selected_item,
+                            &response,
+                        );
+                        command_center_bulk_execution_result(
+                            &record_id,
+                            &action,
+                            "succeeded",
+                            command_center_bulk_execution_success_message(&action),
+                            false,
+                        )
+                    }
+                    Err(code) => {
+                        let (state, retryable) = command_center_bulk_execution_error_state(&code);
+                        command_center_bulk_execution_result(
+                            &record_id,
+                            &action,
+                            state,
+                            command_center_request_update_error_message(&code),
+                            retryable,
+                        )
+                    }
+                }
+            }
+            "create_task" => {
+                let due_time = item.due_time.clone().unwrap_or_default();
+                let payload = command_center_create_linked_task_payload(
+                    &item.assigned_owner,
+                    &due_time,
+                    &item.severity,
+                    &item.next_action,
+                    &reason,
+                );
+                match post_command_center_create_linked_task(&item_id, payload).await {
+                    Ok(response) => {
+                        apply_command_center_create_linked_task_response(
+                            data,
+                            selected_item,
+                            &response,
+                        );
+                        command_center_bulk_execution_result(
+                            &record_id,
+                            &action,
+                            "succeeded",
+                            command_center_bulk_execution_success_message(&action),
+                            false,
+                        )
+                    }
+                    Err(code) => {
+                        let (state, retryable) = command_center_bulk_execution_error_state(&code);
+                        command_center_bulk_execution_result(
+                            &record_id,
+                            &action,
+                            state,
+                            command_center_create_linked_task_error_message(&code),
+                            retryable,
+                        )
+                    }
+                }
+            }
+            _ => command_center_bulk_execution_result(
+                &record_id,
+                &action,
+                "skipped",
+                "This reviewed action is not executable.",
+                false,
+            ),
+        };
+        results.push(result);
+    }
+
+    if selected_item.get_untracked().is_some() {
+        selected_hydration.set(None);
+        selected_item.set(selected_item.get_untracked());
+    }
+
+    command_center_bulk_execution_summary(results)
+}
+
+async fn post_command_center_bulk_review(
+    request: &CommandCenterBulkReviewRequest,
+) -> Result<CommandCenterBulkReviewResponse, String> {
+    let builder = Request::post(OPERATIONS_BULK_REVIEW_ROUTE)
+        .header("idempotency-key", &request.idempotency_key)
+        .json(request)
+        .map_err(|_| "operations_bulk_review_request_failed".to_string())?;
+    let response = builder
+        .send()
+        .await
+        .map_err(|_| "operations_bulk_review_request_failed".to_string())?;
+    if response.ok() {
+        response
+            .json::<CommandCenterBulkReviewResponse>()
+            .await
+            .map_err(|_| "operations_bulk_review_response_failed".to_string())
+    } else {
+        Err(command_center_bulk_review_error_code(response.status()))
+    }
+}
+
+fn command_center_bulk_review_error_code(status: u16) -> String {
+    match status {
+        400 => "operations_bulk_review_validation_failed",
+        401 => "authentication_required",
+        403 => "operations_bulk_review_not_permitted",
+        409 => "operations_idempotency_conflict",
+        _ => "operations_bulk_review_failed",
+    }
+    .to_string()
+}
+
+fn command_center_bulk_review_error_message(code: &str) -> &'static str {
+    match code {
+        "operations_bulk_review_validation_failed" => "Review details are incomplete.",
+        "operations_bulk_review_not_permitted" => "Bulk review is not permitted.",
+        "operations_idempotency_conflict" => "This review key was already used differently.",
+        "authentication_required" => "Sign in to continue.",
+        _ => "Bulk review could not be prepared.",
+    }
+}
+
+fn command_center_bulk_review_modal_view(
+    modal: CommandCenterBulkReviewModal,
+    bulk_review_modal: RwSignal<Option<CommandCenterBulkReviewModal>>,
+    bulk_selection: RwSignal<CommandCenterBulkSelection>,
+    data: RwSignal<Option<CommandCenterResponse>>,
+    selected_item: RwSignal<Option<CommandCenterItem>>,
+    selected_hydration: RwSignal<Option<CommandCenterSelectedHydration>>,
+    operator_feedback: RwSignal<Option<OperatorActionFeedback>>,
+) -> View {
+    let action_label = command_center_bulk_review_action_label(&modal.action);
+    let requires_confirmation = command_center_bulk_review_action_is_risky(&modal.action);
+    let requires_reason = command_center_bulk_review_action_requires_reason(&modal.action);
+    let reason_value = modal.reason.clone();
+    let confirm_value = modal.confirm;
+    let submit_disabled = command_center_bulk_review_submit_disabled(&modal);
+    let response_for_counts = modal.response.clone();
+    let affected_count = response_for_counts
+        .as_ref()
+        .map(|response| response.affected_count)
+        .unwrap_or(0);
+    let skipped_count = modal.skipped_count as i32
+        + response_for_counts
+            .as_ref()
+            .map(|response| response.skipped_count)
+            .unwrap_or(0);
+    let blocked_count = response_for_counts
+        .as_ref()
+        .map(|response| response.blocked_count)
+        .unwrap_or(0);
+    let permission_denied_count =
+        command_center_bulk_review_permission_denied_count(response_for_counts.as_ref());
+    let stale_count = modal.stale_ids.len();
+    let error = modal.error.clone();
+    let results = response_for_counts
+        .map(|response| response.per_record_results)
+        .unwrap_or_default();
+    let executable_record_ids = command_center_bulk_review_executable_record_ids(&modal);
+    let execute_disabled = modal.pending || modal.executing || executable_record_ids.is_empty();
+    let executing = modal.executing;
+    let execution = modal.execution.clone();
+    let execution_counts = execution.clone();
+
+    view! {
+        <div class="operations-modal-backdrop" role="presentation">
+            <section class="operations-modal" role="dialog" aria-modal="true" aria-labelledby="command-center-bulk-review-title">
+                <header>
+                    <h3 id="command-center-bulk-review-title">{format!("Review {action_label}")}</h3>
+                    <button
+                        type="button"
+                        aria-label="Close bulk review"
+                        on:click=move |_| bulk_review_modal.set(None)
+                    >
+                        "Close"
+                    </button>
+                </header>
+                <dl class="inspector-list">
+                    <div><dt>"Selected"</dt><dd>{modal.record_ids.len()}</dd></div>
+                    <div><dt>"Affected"</dt><dd>{affected_count}</dd></div>
+                    <div><dt>"Skipped"</dt><dd>{skipped_count}</dd></div>
+                    <div><dt>"Blocked"</dt><dd>{blocked_count}</dd></div>
+                    <div><dt>"Permission denied"</dt><dd>{permission_denied_count}</dd></div>
+                    <div><dt>"Stale"</dt><dd>{stale_count}</dd></div>
+                    {execution_counts.map(|summary| view! {
+                        <>
+                            <div><dt>"Executed"</dt><dd>{summary.succeeded_count}</dd></div>
+                            <div><dt>"Failed"</dt><dd>{summary.failed_count}</dd></div>
+                        </>
+                    })}
+                    <div><dt>"Scope"</dt><dd>{command_center_bulk_review_scope_label(&modal.scope)}</dd></div>
+                </dl>
+                <label>
+                    <span>{if requires_reason { "Reason" } else { "Reason (optional)" }}</span>
+                    <textarea
+                        prop:value=reason_value
+                        on:input=move |event| {
+                            let value = event_target_value(&event);
+                            bulk_review_modal.update(|current| {
+                                if let Some(current) = current {
+                                    current.reason = value;
+                                    current.error = None;
+                                }
+                            });
+                        }
+                    />
+                </label>
+                {if requires_confirmation {
+                    view! {
+                        <label class="command-center-confirm-row">
+                            <input
+                                type="checkbox"
+                                prop:checked=confirm_value
+                                on:change=move |event| {
+                                    let checked = event_target_checked(&event);
+                                    bulk_review_modal.update(|current| {
+                                        if let Some(current) = current {
+                                            current.confirm = checked;
+                                            current.error = None;
+                                        }
+                                    });
+                                }
+                            />
+                            <span>"Confirm review for this risky bulk action"</span>
+                        </label>
+                    }.into_view()
+                } else {
+                    view! { <span class="muted-line">"Confirmation is not required for this review."</span> }.into_view()
+                }}
+                {error.map(|message| view! {
+                    <p class="form-feedback failed">{message}</p>
+                })}
+                <div class="modal-actions">
+                    <button
+                        type="button"
+                        disabled=submit_disabled
+                        on:click=move |_| {
+                            let Some(current) = bulk_review_modal.get_untracked() else {
+                                return;
+                            };
+                            let request = command_center_bulk_review_request(&current);
+                            bulk_review_modal.update(|modal| {
+                                if let Some(modal) = modal {
+                                    modal.pending = true;
+                                    modal.error = None;
+                                }
+                            });
+                            spawn_local(async move {
+                                match post_command_center_bulk_review(&request).await {
+                                    Ok(response) => {
+                                        bulk_review_modal.update(|modal| {
+                                            if let Some(modal) = modal {
+                                                modal.pending = false;
+                                                modal.response = Some(response);
+                                            }
+                                        });
+                                        operator_feedback.set(Some(operator_action_feedback(
+                                            "saved",
+                                            "Bulk review prepared",
+                                            false,
+                                            false,
+                                        )));
+                                    }
+                                    Err(code) => {
+                                        let message = command_center_bulk_review_error_message(&code).to_string();
+                                        bulk_review_modal.update(|modal| {
+                                            if let Some(modal) = modal {
+                                                modal.pending = false;
+                                                modal.error = Some(message);
+                                            }
+                                        });
+                                        operator_feedback.set(Some(operator_action_feedback(
+                                            "failed",
+                                            "Bulk review could not be prepared.",
+                                            true,
+                                            false,
+                                        )));
+                                    }
+                                }
+                            });
+                        }
+                    >
+                        "Prepare review"
+                    </button>
+                    <button
+                        type="button"
+                        disabled=execute_disabled
+                        on:click=move |_| {
+                            let Some(current) = bulk_review_modal.get_untracked() else {
+                                return;
+                            };
+                            let record_ids = command_center_bulk_review_executable_record_ids(&current);
+                            if record_ids.is_empty() {
+                                return;
+                            }
+                            let action = current.action.clone();
+                            let reason = current.reason.clone();
+                            bulk_review_modal.update(|modal| {
+                                if let Some(modal) = modal {
+                                    modal.executing = true;
+                                    modal.execution = None;
+                                    modal.error = None;
+                                }
+                            });
+                            spawn_local(async move {
+                                let summary = execute_command_center_bulk_action(
+                                    action,
+                                    reason,
+                                    record_ids,
+                                    data,
+                                    selected_item,
+                                    selected_hydration,
+                                )
+                                .await;
+                                let succeeded_ids = summary
+                                    .results
+                                    .iter()
+                                    .filter(|result| result.state == "succeeded")
+                                    .map(|result| result.record_id.clone())
+                                    .collect::<BTreeSet<_>>();
+                                bulk_selection.update(|selection| {
+                                    for record_id in &succeeded_ids {
+                                        selection.selected_ids.remove(record_id);
+                                    }
+                                    if selection.selected_ids.is_empty() {
+                                        selection.scope.clear();
+                                    }
+                                });
+                                let failed = summary.failed_count;
+                                let blocked = summary.blocked_count;
+                                let stale = summary.stale_count;
+                                bulk_review_modal.update(|modal| {
+                                    if let Some(modal) = modal {
+                                        modal.executing = false;
+                                        modal.execution = Some(summary);
+                                    }
+                                });
+                                let message = if failed == 0 && blocked == 0 && stale == 0 {
+                                    "Bulk action executed"
+                                } else {
+                                    "Bulk action partially executed"
+                                };
+                                operator_feedback.set(Some(operator_action_feedback(
+                                    "saved",
+                                    message,
+                                    failed > 0 || stale > 0,
+                                    blocked > 0,
+                                )));
+                            });
+                        }
+                    >
+                        {if executing { "Executing" } else { "Execute reviewed action" }}
+                    </button>
+                    <button
+                        type="button"
+                        on:click=move |_| {
+                            bulk_selection.set(CommandCenterBulkSelection::default());
+                            bulk_review_modal.set(None);
+                        }
+                    >
+                        "Clear selection"
+                    </button>
+                </div>
+                <ul class="command-center-detail-preview">
+                    {results.into_iter().map(|result| view! {
+                        <li>
+                            <strong>{format!("{} / {}", operator_label(&result.record_type), result.record_id)}</strong>
+                            <span>{operator_label(&result.state)}</span>
+                            <span>{result.reason}</span>
+                            <span>{result.next_action}</span>
+                        </li>
+                    }).collect_view()}
+                    {modal.stale_ids.into_iter().map(|record_id| view! {
+                        <li>
+                            <strong>{record_id}</strong>
+                            <span>"Stale"</span>
+                            <span>"Record is not visible in the current selected page."</span>
+                            <span>"Refresh or change filters before execution."</span>
+                        </li>
+                    }).collect_view()}
+                </ul>
+                {execution.map(|summary| view! {
+                    <ul class="command-center-detail-preview">
+                        {summary.results.into_iter().map(|result| view! {
+                            <li>
+                                <strong>{format!("{} / {}", command_center_bulk_review_action_label(&result.action), result.record_id)}</strong>
+                                <span>{command_center_bulk_execution_result_label(&result)}</span>
+                                <span>{result.reason}</span>
+                                <span>{if result.retryable { "Retry after refresh or route recovery." } else { "No retry needed from this batch." }}</span>
+                            </li>
+                        }).collect_view()}
+                    </ul>
+                })}
+            </section>
+        </div>
+    }.into_view()
+}
+
+fn command_center_bulk_review_scope_label(scope: &str) -> &'static str {
+    match scope {
+        "filter" => "All matching filter",
+        "visible" => "Visible rows",
+        "explicit" => "Selected rows",
+        _ => "Selected rows",
+    }
+}
+
+fn command_center_bulk_review_permission_denied_count(
+    response: Option<&CommandCenterBulkReviewResponse>,
+) -> i32 {
+    response
+        .map(|response| {
+            response
+                .per_record_results
+                .iter()
+                .filter(|result| result.reason.eq_ignore_ascii_case("Permission denied"))
+                .count() as i32
+        })
+        .unwrap_or(0)
+}
+
 fn command_center_table(
     loading: bool,
     error: Option<String>,
     queue: Option<Vec<CommandCenterItem>>,
     selected_item: RwSignal<Option<CommandCenterItem>>,
+    bulk_selection: RwSignal<CommandCenterBulkSelection>,
+    filter_signature: String,
 ) -> impl IntoView {
     if loading {
         return operations_standard_state_view(operations_standard_state("loading")).into_view();
@@ -2672,6 +5523,7 @@ fn command_center_table(
         <div class="table-wrap operations-table-scroll">
             <table class="command-center-table">
                 <colgroup>
+                    <col class="command-center-col-select" />
                     <col class="command-center-col-urgency" />
                     <col class="command-center-col-module" />
                     <col class="command-center-col-work" />
@@ -2682,6 +5534,7 @@ fn command_center_table(
                 </colgroup>
                 <thead>
                     <tr>
+                        <th>"Select"</th>
                         <th>"Urgency"</th>
                         <th>"Module"</th>
                         <th>"Work"</th>
@@ -2721,6 +5574,10 @@ fn command_center_table(
                         let revenue = item.revenue_impact.clone();
                         let blocker = operator_label(&item.blocking_state);
                         let next_action = item.next_action.clone();
+                        let title_for_select = title.clone();
+                        let item_id_for_checked = item.id.clone();
+                        let item_id_for_toggle = item.id.clone();
+                        let filter_signature_for_toggle = filter_signature.clone();
 
                         view! {
                             <tr
@@ -2739,6 +5596,23 @@ fn command_center_table(
                                     }
                                 }
                             >
+                                <td class="command-center-cell command-center-select-cell">
+                                    <input
+                                        type="checkbox"
+                                        aria-label=format!("Select {}", title_for_select)
+                                        prop:checked=move || bulk_selection.get().selected_ids.contains(&item_id_for_checked)
+                                        on:click=move |event| event.stop_propagation()
+                                        on:change=move |_| {
+                                            bulk_selection.update(|selection| {
+                                                command_center_toggle_bulk_row_for_filter(
+                                                    selection,
+                                                    &item_id_for_toggle,
+                                                    &filter_signature_for_toggle,
+                                                );
+                                            });
+                                        }
+                                    />
+                                </td>
                                 <td class="command-center-cell command-center-urgency-cell" title=format!("{urgency} - {sla} - {severity}")>
                                     <span>{urgency}</span>
                                     <span class="muted-line">{format!("{sla} / {severity}")}</span>
@@ -2772,6 +5646,7 @@ fn command_center_table(
 
 fn operations_inspector(
     selected_item: RwSignal<Option<CommandCenterItem>>,
+    selected_hydration: RwSignal<Option<CommandCenterSelectedHydration>>,
     data: RwSignal<Option<CommandCenterResponse>>,
     permissions: RwSignal<Vec<String>>,
     operator_feedback: RwSignal<Option<OperatorActionFeedback>>,
@@ -2793,6 +5668,42 @@ fn operations_inspector(
         };
         let source_route = item.source_route.clone();
         let source_module = item.label.clone();
+        let hydration = selected_hydration
+            .get()
+            .filter(|hydration| hydration.item_id == item.id);
+        let hydration_state = command_center_hydration_state_label(hydration.as_ref());
+        let source_summary = hydration
+            .as_ref()
+            .and_then(|hydration| hydration.source_summary.clone());
+        let hydrated_related_records = hydration
+            .as_ref()
+            .map(|hydration| hydration.related_records.clone())
+            .unwrap_or_default();
+        let hydrated_permitted_actions = hydration
+            .as_ref()
+            .map(|hydration| hydration.permitted_actions.clone())
+            .unwrap_or_default();
+        let hydrated_activity = hydration
+            .as_ref()
+            .map(|hydration| hydration.activity.clone())
+            .unwrap_or_default();
+        let activity_next_page_path = hydration
+            .as_ref()
+            .and_then(|hydration| hydration.activity_next_page_path.clone());
+        let hydrated_audit = hydration
+            .as_ref()
+            .map(|hydration| hydration.audit.clone())
+            .unwrap_or_default();
+        let audit_next_page_path = hydration
+            .as_ref()
+            .and_then(|hydration| hydration.audit_next_page_path.clone());
+        let audit_export_route = hydration
+            .as_ref()
+            .and_then(|hydration| hydration.audit_export_route.clone());
+        let audit_export_permitted = hydration
+            .as_ref()
+            .map(|hydration| hydration.audit_export_permitted)
+            .unwrap_or(false);
         let sla_timer = sla_timer_label(
             &item.sla_timer_kind,
             &item.sla_timer_state,
@@ -2810,6 +5721,11 @@ fn operations_inspector(
         let can_escalate = operations_permissions_allow_escalation(&permissions.get());
         let can_snooze = operations_permissions_allow_snooze(&permissions.get());
         let can_request_update = operations_permissions_allow_request_update(&permissions.get());
+        let can_resolve_exception =
+            operations_permissions_allow_resolve_exception(&permissions.get());
+        let can_retry_handoff = operations_permissions_allow_retry_handoff(&permissions.get());
+        let can_create_linked_task =
+            operations_permissions_allow_create_linked_task(&permissions.get());
         let owner_input = create_rw_signal(item.assigned_owner.clone());
         let reason_input = create_rw_signal(String::new());
         let assignment_pending = create_rw_signal(false);
@@ -2937,6 +5853,93 @@ fn operations_inspector(
             }
             _ => "-".to_string(),
         };
+        let resolution_reason_input = create_rw_signal(String::new());
+        let resolution_note_input = create_rw_signal(String::new());
+        let resolution_evidence_input = create_rw_signal(String::new());
+        let resolution_pending = create_rw_signal(false);
+        let resolution_item = item.clone();
+        let resolution_policy_blocked = command_center_resolution_blocked(&item);
+        let resolution_disabled = move || {
+            resolution_pending.get()
+                || resolution_policy_blocked
+                || resolution_reason_input.get().trim().is_empty()
+                || resolution_note_input.get().trim().is_empty()
+        };
+        let resolution_label = if item.resolution_state == "resolved" {
+            "Resolved"
+        } else {
+            "Open"
+        };
+        let resolution_meta = match (&item.resolved_by, &item.resolved_at) {
+            (Some(by), Some(at)) if !by.trim().is_empty() && !at.trim().is_empty() => {
+                format!("{} at {}", by, compact_datetime(at))
+            }
+            _ => "-".to_string(),
+        };
+        let retry_handoff_reason_input = create_rw_signal(String::new());
+        let retry_handoff_pending = create_rw_signal(false);
+        let retry_handoff_item = item.clone();
+        let retry_handoff_blocked = item.handoff_retry_blocked_reason.is_some();
+        let retry_handoff_disabled = move || {
+            retry_handoff_pending.get()
+                || retry_handoff_blocked
+                || retry_handoff_reason_input.get().trim().is_empty()
+        };
+        let retry_handoff_label = operator_label(&item.handoff_retry_state);
+        let retry_handoff_meta = match (
+            &item.handoff_retry_requested_by,
+            &item.handoff_retry_requested_at,
+        ) {
+            (Some(by), Some(at)) if !by.trim().is_empty() && !at.trim().is_empty() => {
+                format!("{} at {}", by, compact_datetime(at))
+            }
+            _ => "-".to_string(),
+        };
+        let retry_handoff_reason = item
+            .handoff_retry_blocked_reason
+            .clone()
+            .or_else(|| item.handoff_retry_skipped_reason.clone())
+            .unwrap_or_else(|| {
+                if item.handoff_retry_eligible {
+                    "Ready for backend retry review".to_string()
+                } else {
+                    "Backend will review eligibility".to_string()
+                }
+            });
+        let create_task_owner_input = create_rw_signal(item.assigned_owner.clone());
+        let create_task_due_input = create_rw_signal(item.due_time.clone().unwrap_or_default());
+        let create_task_severity_input = create_rw_signal(item.severity.clone());
+        let create_task_next_action_input = create_rw_signal(item.next_action.clone());
+        let create_task_reason_input = create_rw_signal(String::new());
+        let create_task_pending = create_rw_signal(false);
+        let create_task_item = item.clone();
+        let create_task_disabled = move || {
+            create_task_pending.get()
+                || create_task_owner_input.get().trim().is_empty()
+                || create_task_severity_input.get().trim().is_empty()
+                || create_task_next_action_input.get().trim().is_empty()
+                || create_task_reason_input.get().trim().is_empty()
+        };
+        let linked_task_label =
+            if item.linked_task_state.trim().is_empty() || item.linked_task_state == "none" {
+                "No linked task"
+            } else {
+                operator_label(&item.linked_task_state)
+            };
+        let linked_task_meta = match (
+            &item.linked_task_id,
+            &item.linked_task_owner,
+            &item.linked_task_created_at,
+        ) {
+            (Some(task_id), Some(owner), Some(created_at))
+                if !task_id.trim().is_empty()
+                    && !owner.trim().is_empty()
+                    && !created_at.trim().is_empty() =>
+            {
+                format!("{} / {} / {}", task_id, owner, compact_datetime(created_at))
+            }
+            _ => "-".to_string(),
+        };
 
         return view! {
             <div class="operations-inspector-active">
@@ -2951,8 +5954,22 @@ fn operations_inspector(
                         <div><dt>"Status"</dt><dd>{status}</dd></div>
                         <div><dt>"Customer"</dt><dd>{customer}</dd></div>
                         <div><dt>"Carrier"</dt><dd>{carrier}</dd></div>
+                        <div><dt>"Hydration"</dt><dd>{hydration_state}</dd></div>
                     </dl>
                 </section>
+                {source_summary.map(|summary| view! {
+                    <section class="operations-inspector-section command-center-source-summary">
+                        <h3>"Source Summary"</h3>
+                        <dl class="inspector-list">
+                            <div><dt>"Title"</dt><dd>{summary.title}</dd></div>
+                            <div><dt>"Status"</dt><dd>{operator_label(&summary.status)}</dd></div>
+                            <div><dt>"Owner"</dt><dd>{summary.owner}</dd></div>
+                            <div><dt>"Severity"</dt><dd>{operator_label(&summary.severity)}</dd></div>
+                            <div><dt>"Due"</dt><dd>{optional_text(summary.due_time)}</dd></div>
+                            <div><dt>"Task"</dt><dd>{optional_text(summary.linked_task_id)}</dd></div>
+                        </dl>
+                    </section>
+                })}
                 <section class="operations-inspector-section">
                     <h3>"Next Action"</h3>
                     <p>{item.next_action}</p>
@@ -3184,6 +6201,231 @@ fn operations_inspector(
                     })}
                 </section>
                 <section class="operations-inspector-section">
+                    <h3>"Resolve Exception"</h3>
+                    <dl class="inspector-list">
+                        <div><dt>"State"</dt><dd>{resolution_label}</dd></div>
+                        <div><dt>"Resolved by"</dt><dd>{resolution_meta}</dd></div>
+                        <div><dt>"Reason"</dt><dd>{optional_text(item.resolution_reason.clone())}</dd></div>
+                        <div><dt>"Evidence"</dt><dd>{optional_text(item.resolution_evidence_link.clone())}</dd></div>
+                    </dl>
+                    {can_resolve_exception.then(|| view! {
+                        <form
+                            class="command-center-resolve-exception-action"
+                            data-resolution-route=command_center_resolve_exception_route(&resolution_item.id)
+                            on:submit=move |event| {
+                                event.prevent_default();
+                                if resolution_disabled() {
+                                    return;
+                                }
+                                resolution_pending.set(true);
+                                let item_snapshot = resolution_item.clone();
+                                let payload = command_center_resolve_exception_payload(
+                                    &resolution_reason_input.get(),
+                                    &resolution_note_input.get(),
+                                    &resolution_evidence_input.get(),
+                                );
+                                let selected_item = selected_item;
+                                let data = data;
+                                let operator_feedback = operator_feedback;
+                                spawn_local(async move {
+                                    match post_command_center_resolve_exception(&item_snapshot.id, payload).await {
+                                        Ok(response) => {
+                                            apply_command_center_resolution_response(data, selected_item, &response);
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "saved",
+                                                "Exception resolved",
+                                                false,
+                                                false,
+                                            )));
+                                        }
+                                        Err(code) => {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "failed",
+                                                command_center_resolve_exception_error_message(&code),
+                                                true,
+                                                code == "operations_command_center_resolution_blockers_open",
+                                            )));
+                                        }
+                                    }
+                                    resolution_pending.set(false);
+                                });
+                            }
+                        >
+                            <input
+                                type="text"
+                                aria-label="Resolution reason"
+                                prop:value=move || resolution_reason_input.get()
+                                on:input=move |event| resolution_reason_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Resolution note"
+                                prop:value=move || resolution_note_input.get()
+                                on:input=move |event| resolution_note_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Evidence link"
+                                placeholder="https://..."
+                                prop:value=move || resolution_evidence_input.get()
+                                on:input=move |event| resolution_evidence_input.set(event_target_value(&event))
+                            />
+                            <button type="submit" disabled=resolution_disabled>"Resolve"</button>
+                        </form>
+                    })}
+                </section>
+                <section class="operations-inspector-section">
+                    <h3>"Retry Handoff"</h3>
+                    <dl class="inspector-list">
+                        <div><dt>"State"</dt><dd>{retry_handoff_label}</dd></div>
+                        <div><dt>"Last retry"</dt><dd>{retry_handoff_meta}</dd></div>
+                        <div><dt>"Eligibility"</dt><dd>{retry_handoff_reason}</dd></div>
+                        <div><dt>"Lock"</dt><dd>{optional_text(item.handoff_retry_locked_until.clone())}</dd></div>
+                    </dl>
+                    {can_retry_handoff.then(|| view! {
+                        <form
+                            class="command-center-retry-handoff-action"
+                            data-retry-handoff-route=command_center_retry_handoff_route(&retry_handoff_item.id)
+                            on:submit=move |event| {
+                                event.prevent_default();
+                                if retry_handoff_disabled() {
+                                    return;
+                                }
+                                retry_handoff_pending.set(true);
+                                let item_snapshot = retry_handoff_item.clone();
+                                let payload = command_center_retry_handoff_payload(&retry_handoff_reason_input.get());
+                                let selected_item = selected_item;
+                                let data = data;
+                                let operator_feedback = operator_feedback;
+                                spawn_local(async move {
+                                    match post_command_center_retry_handoff(&item_snapshot.id, payload).await {
+                                        Ok(response) => {
+                                            apply_command_center_retry_handoff_response(data, selected_item, &response);
+                                            let message = match response.retry_state.as_str() {
+                                                "retry_submitted" => "Retry submitted",
+                                                "skipped" => "Retry skipped",
+                                                "blocked" => "Retry blocked",
+                                                _ => "Retry reviewed",
+                                            };
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "saved",
+                                                message,
+                                                false,
+                                                response.retry_state != "retry_submitted",
+                                            )));
+                                        }
+                                        Err(code) => {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "failed",
+                                                command_center_retry_handoff_error_message(&code),
+                                                true,
+                                                code == "operations_command_center_retry_handoff_locked",
+                                            )));
+                                        }
+                                    }
+                                    retry_handoff_pending.set(false);
+                                });
+                            }
+                        >
+                            <input
+                                type="text"
+                                aria-label="Retry reason"
+                                prop:value=move || retry_handoff_reason_input.get()
+                                on:input=move |event| retry_handoff_reason_input.set(event_target_value(&event))
+                            />
+                            <button type="submit" disabled=retry_handoff_disabled>"Retry"</button>
+                        </form>
+                    })}
+                </section>
+                <section class="operations-inspector-section">
+                    <h3>"Create Task"</h3>
+                    <dl class="inspector-list">
+                        <div><dt>"State"</dt><dd>{linked_task_label}</dd></div>
+                        <div><dt>"Task"</dt><dd>{linked_task_meta}</dd></div>
+                        <div><dt>"Reason"</dt><dd>{optional_text(item.linked_task_reason.clone())}</dd></div>
+                        <div><dt>"Due"</dt><dd>{optional_text(item.linked_task_due_time.clone())}</dd></div>
+                    </dl>
+                    {can_create_linked_task.then(|| view! {
+                        <form
+                            class="command-center-create-linked-task-action"
+                            data-create-linked-task-route=command_center_create_linked_task_route(&create_task_item.id)
+                            on:submit=move |event| {
+                                event.prevent_default();
+                                if create_task_disabled() {
+                                    return;
+                                }
+                                create_task_pending.set(true);
+                                let item_snapshot = create_task_item.clone();
+                                let payload = command_center_create_linked_task_payload(
+                                    &create_task_owner_input.get(),
+                                    &create_task_due_input.get(),
+                                    &create_task_severity_input.get(),
+                                    &create_task_next_action_input.get(),
+                                    &create_task_reason_input.get(),
+                                );
+                                let selected_item = selected_item;
+                                let data = data;
+                                let operator_feedback = operator_feedback;
+                                spawn_local(async move {
+                                    match post_command_center_create_linked_task(&item_snapshot.id, payload).await {
+                                        Ok(response) => {
+                                            apply_command_center_create_linked_task_response(data, selected_item, &response);
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "saved",
+                                                "Task created",
+                                                false,
+                                                false,
+                                            )));
+                                        }
+                                        Err(code) => {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "failed",
+                                                command_center_create_linked_task_error_message(&code),
+                                                true,
+                                                code == "operations_command_center_linked_task_duplicate_open",
+                                            )));
+                                        }
+                                    }
+                                    create_task_pending.set(false);
+                                });
+                            }
+                        >
+                            <input
+                                type="text"
+                                aria-label="Task owner"
+                                prop:value=move || create_task_owner_input.get()
+                                on:input=move |event| create_task_owner_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Task due time"
+                                placeholder="2026-06-11T15:00:00Z"
+                                prop:value=move || create_task_due_input.get()
+                                on:input=move |event| create_task_due_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Task severity"
+                                prop:value=move || create_task_severity_input.get()
+                                on:input=move |event| create_task_severity_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Task next action"
+                                prop:value=move || create_task_next_action_input.get()
+                                on:input=move |event| create_task_next_action_input.set(event_target_value(&event))
+                            />
+                            <input
+                                type="text"
+                                aria-label="Task reason"
+                                prop:value=move || create_task_reason_input.get()
+                                on:input=move |event| create_task_reason_input.set(event_target_value(&event))
+                            />
+                            <button type="submit" disabled=create_task_disabled>"Create task"</button>
+                        </form>
+                    })}
+                </section>
+                <section class="operations-inspector-section">
                     <h3>"Snooze"</h3>
                     <dl class="inspector-list">
                         <div><dt>"State"</dt><dd>{snooze_label}</dd></div>
@@ -3356,23 +6598,24 @@ fn operations_inspector(
                 </section>
                 <section class="operations-inspector-section">
                     <h3>"Related Records"</h3>
-                    <dl class="inspector-list">
-                        <div><dt>"Record"</dt><dd>{record_id}</dd></div>
-                        <div><dt>"Source Module"</dt><dd>{source_module}</dd></div>
-                        <div><dt>"Source Route"</dt><dd>"Open view"</dd></div>
-                    </dl>
+                    {command_center_related_records_view(hydrated_related_records, record_id, source_module)}
                 </section>
                 <section class="operations-inspector-section">
                     <h3>"Audit"</h3>
-                    <p>"Audit evidence is retained with the source record."</p>
+                    {command_center_audit_preview_view(
+                        hydrated_audit,
+                        audit_next_page_path,
+                        audit_export_route,
+                        audit_export_permitted,
+                    )}
                 </section>
                 <section class="operations-inspector-section">
                     <h3>"Activity"</h3>
-                    <p>"Recent activity is available through the Operations activity workflow."</p>
+                    {command_center_activity_preview_view(hydrated_activity, activity_next_page_path)}
                 </section>
                 <section class="operations-inspector-section">
                     <h3>"Permitted Actions"</h3>
-                    <a class="inspector-action" href=source_route>"Open view"</a>
+                    {command_center_permitted_actions_view(hydrated_permitted_actions, source_route)}
                 </section>
             </div>
         }
@@ -3394,11 +6637,295 @@ fn operations_inspector(
     }.into_view()
 }
 
+fn command_center_hydration_state_label(
+    hydration: Option<&CommandCenterSelectedHydration>,
+) -> &'static str {
+    match hydration {
+        None => "Loading detail",
+        Some(hydration) if hydration.stale_selection => "Selection changed",
+        Some(hydration) if hydration.partial_failure => "Partially loaded",
+        Some(hydration) if hydration.redaction_state == "restricted" => "Loaded with redaction",
+        Some(_) => "Loaded",
+    }
+}
+
+fn command_center_related_records_view(
+    records: Vec<CommandCenterRelatedRecord>,
+    fallback_record_id: String,
+    fallback_module: String,
+) -> View {
+    if records.is_empty() {
+        return view! {
+            <dl class="inspector-list">
+                <div><dt>"Record"</dt><dd>{fallback_record_id}</dd></div>
+                <div><dt>"Source Module"</dt><dd>{fallback_module}</dd></div>
+            </dl>
+        }
+        .into_view();
+    }
+
+    let grouped = command_center_group_related_records(records);
+    view! {
+        <div class="command-center-related-records">
+            {grouped.into_iter().map(|(group, records)| {
+                view! {
+                    <section class="command-center-related-group">
+                        <h4>{group}</h4>
+                        <ul>
+                            {records.into_iter().map(|record| {
+                                let label = format!("{} / {}", operator_label(&record.record_type), record.label);
+                                if record.visibility == "visible" && command_center_is_browser_route(&record.browser_route) {
+                                    view! {
+                                        <li>
+                                            <a href=record.browser_route>{label}</a>
+                                            <span>{operator_label(&record.source)}</span>
+                                        </li>
+                                    }.into_view()
+                                } else {
+                                    view! {
+                                        <li>
+                                            <span>{label}</span>
+                                            <span>"Restricted"</span>
+                                        </li>
+                                    }.into_view()
+                                }
+                            }).collect_view()}
+                        </ul>
+                    </section>
+                }
+            }).collect_view()}
+        </div>
+    }
+    .into_view()
+}
+
+fn command_center_permitted_actions_view(
+    actions: Vec<CommandCenterPermittedAction>,
+    fallback_source_route: String,
+) -> View {
+    if actions.is_empty() {
+        return view! {
+            <ul class="command-center-detail-preview">
+                <li>
+                    <a class="inspector-action" href=fallback_source_route>"Open view"</a>
+                    <span>"Available"</span>
+                </li>
+            </ul>
+        }
+        .into_view();
+    }
+
+    view! {
+        <ul class="command-center-detail-preview">
+            {actions.into_iter().map(|action| {
+                let state = command_center_action_state_label(&action.state);
+                let reason = optional_text(Some(action.reason.clone()));
+                if action.route_kind == "browser"
+                    && action.state == "allowed"
+                    && command_center_is_browser_route(&action.route)
+                {
+                    view! {
+                        <li>
+                            <a class="inspector-action" href=action.route>{action.label}</a>
+                            <span>{state}</span>
+                            <span>{reason}</span>
+                        </li>
+                    }.into_view()
+                } else {
+                    view! {
+                        <li>
+                            <strong>{action.label}</strong>
+                            <span>{state}</span>
+                            <span>{reason}</span>
+                        </li>
+                    }.into_view()
+                }
+            }).collect_view()}
+        </ul>
+    }
+    .into_view()
+}
+
+fn command_center_action_state_label(state: &str) -> &'static str {
+    match state {
+        "allowed" => "Available",
+        "disabled" => "Blocked",
+        _ => "Unavailable",
+    }
+}
+
+fn command_center_group_related_records(
+    records: Vec<CommandCenterRelatedRecord>,
+) -> Vec<(String, Vec<CommandCenterRelatedRecord>)> {
+    let mut grouped = BTreeMap::<usize, (String, Vec<CommandCenterRelatedRecord>)>::new();
+    for record in records {
+        let group = if record.group.trim().is_empty() {
+            operator_label(&record.record_type)
+        } else {
+            record.group.clone()
+        };
+        let order = command_center_related_group_order(&group);
+        grouped
+            .entry(order)
+            .or_insert_with(|| (group, Vec::new()))
+            .1
+            .push(record);
+    }
+    grouped.into_values().collect()
+}
+
+fn command_center_related_group_order(group: &str) -> usize {
+    match group {
+        "Loads" => 0,
+        "Tasks" => 1,
+        "Tracking" => 2,
+        "Documents" => 3,
+        "EDI / Tenders" => 4,
+        "Load Boards" => 5,
+        "LTL Orders" => 6,
+        "Customers" => 7,
+        "Carriers" => 8,
+        "Shippers" => 9,
+        "Assets" => 10,
+        "Locations" => 11,
+        _ => 99,
+    }
+}
+
+fn command_center_is_browser_route(route: &str) -> bool {
+    route.starts_with('/') && !route.starts_with("/api/")
+}
+
+fn command_center_activity_preview_view(
+    activity: Vec<CommandCenterActivityEvent>,
+    next_page_path: Option<String>,
+) -> View {
+    if activity.is_empty() {
+        return view! { <p>"No recent activity found for this selection."</p> }.into_view();
+    }
+
+    view! {
+        <div class="command-center-activity-section">
+            <ul class="command-center-detail-preview">
+                {activity.into_iter().take(5).map(|event| {
+                    let detail = format!(
+                        "{} by {} at {}",
+                        operator_label(&event.event_type),
+                        event.actor,
+                        compact_datetime(&event.occurred_at)
+                    );
+                    let source = format!(
+                        "{} / {}",
+                        operator_label(&event.module),
+                        operator_label(&event.record_type)
+                    );
+                    let linked_record = format!("{} {}", operator_label(&event.record_type), event.record_id);
+                    view! {
+                        <li>
+                            <strong>{event.title}</strong>
+                            <span>{detail}</span>
+                            <span>{source}</span>
+                            <a href=event.source_route>"Open source"</a>
+                            <span>{linked_record}</span>
+                        </li>
+                    }
+                }).collect_view()}
+            </ul>
+            {next_page_path.map(|path| view! {
+                <a class="inspector-action" href=path>"More activity"</a>
+            })}
+        </div>
+    }
+    .into_view()
+}
+
+fn command_center_audit_preview_view(
+    audit: Vec<CommandCenterAuditEvent>,
+    next_page_path: Option<String>,
+    export_route: Option<String>,
+    export_permitted: bool,
+) -> View {
+    if audit.is_empty() {
+        return view! { <p>"No audit evidence found for this selection."</p> }.into_view();
+    }
+
+    view! {
+        <div class="command-center-audit-section">
+            <ul class="command-center-detail-preview">
+                {audit.into_iter().take(5).map(|event| {
+                    let heading = format!(
+                        "{} by {} at {}",
+                        operator_label(&event.operation),
+                        event.actor,
+                        compact_datetime(&event.occurred_at)
+                    );
+                    let route = event.route.clone();
+                    let changed_fields = command_center_audit_changed_fields(&event);
+                    let reason = optional_text(event.reason.clone());
+                    let correlation_id = optional_text(event.correlation_id.clone());
+                    let redaction = if event.redaction_state == "restricted" {
+                        "Redacted"
+                    } else {
+                        "Visible"
+                    };
+                    view! {
+                        <li>
+                            <strong>{heading}</strong>
+                            <span>{format!("Route: {route}")}</span>
+                            <span>{format!("Changed fields: {changed_fields}")}</span>
+                            <span>{format!("Reason: {reason}")}</span>
+                            <span>{format!("Correlation: {correlation_id}")}</span>
+                            <span>{redaction}</span>
+                        </li>
+                    }
+                }).collect_view()}
+            </ul>
+            {next_page_path.map(|path| view! {
+                <a class="inspector-action" href=path>"More audit"</a>
+            })}
+            {if export_permitted {
+                export_route.map(|path| view! {
+                    <a class="inspector-action" href=path>"Export audit"</a>
+                })
+            } else {
+                None
+            }}
+        </div>
+    }
+    .into_view()
+}
+
+fn command_center_audit_changed_fields(event: &CommandCenterAuditEvent) -> String {
+    if event.redaction_state == "restricted" {
+        return "Restricted".to_string();
+    }
+    let mut fields = BTreeSet::new();
+    if let Some(values) = event.old_values.as_object() {
+        fields.extend(values.keys().cloned());
+    }
+    if let Some(values) = event.new_values.as_object() {
+        fields.extend(values.keys().cloned());
+    }
+    if fields.is_empty() {
+        "-".to_string()
+    } else {
+        fields
+            .into_iter()
+            .map(|field| operator_label(&field))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 fn optional_text(value: Option<String>) -> String {
     value
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "-".to_string())
+}
+
+fn event_target_checked(event: &ev::Event) -> bool {
+    event_target::<web_sys::HtmlInputElement>(event).checked()
 }
 
 fn compact_datetime(value: &str) -> String {
@@ -3527,6 +7054,27 @@ mod tests {
             last_update_request_template: None,
             last_update_requested_by: None,
             last_update_requested_at: None,
+            resolution_state: "open".to_string(),
+            resolved_by: None,
+            resolved_at: None,
+            resolution_reason: None,
+            resolution_note: None,
+            resolution_evidence_link: None,
+            handoff_retry_state: "not_requested".to_string(),
+            handoff_retry_eligible: false,
+            handoff_retry_blocked_reason: None,
+            handoff_retry_skipped_reason: None,
+            handoff_retry_requested_by: None,
+            handoff_retry_requested_at: None,
+            handoff_retry_locked_until: None,
+            linked_task_state: "none".to_string(),
+            linked_task_id: None,
+            linked_task_route: None,
+            linked_task_owner: None,
+            linked_task_due_time: None,
+            linked_task_reason: None,
+            linked_task_created_by: None,
+            linked_task_created_at: None,
         }
     }
 
@@ -3945,6 +7493,603 @@ mod tests {
     }
 
     #[test]
+    fn command_center_resolve_exception_route_payload_and_permission_are_stable() {
+        let item = command_center_test_item();
+        assert_eq!(
+            command_center_resolve_exception_route(&item.id),
+            "/api/operations/command-center/loads:42/resolve-exception"
+        );
+        assert_eq!(
+            command_center_resolve_exception_route("bad/id?1"),
+            "/api/operations/command-center/bad%2Fid%3F1/resolve-exception"
+        );
+
+        let payload = command_center_resolve_exception_payload(
+            " Carrier confirmed recovery ",
+            " Signed delivery confirmation is attached. ",
+            " https://evidence.example.com/doc ",
+        );
+        assert_eq!(payload.reason, "Carrier confirmed recovery");
+        assert_eq!(
+            payload.resolution_note,
+            "Signed delivery confirmation is attached."
+        );
+        assert_eq!(
+            payload.evidence_link.as_deref(),
+            Some("https://evidence.example.com/doc")
+        );
+
+        let read_only = vec!["search.read".to_string()];
+        let resolver = vec!["operations.command_center.resolve_exception".to_string()];
+        assert!(!operations_permissions_allow_resolve_exception(&read_only));
+        assert!(operations_permissions_allow_resolve_exception(&resolver));
+        assert!(command_center_resolution_blocked(&CommandCenterItem {
+            blocking_state: "blocked".to_string(),
+            blocked_state: "open_blocker".to_string(),
+            ..item.clone()
+        }));
+    }
+
+    #[test]
+    fn command_center_resolve_exception_response_updates_selected_row_context() {
+        let mut item = command_center_test_item();
+        item.status = "failed".to_string();
+        item.blocking_state = "blocked".to_string();
+        item.blocked_state = "open_blocker".to_string();
+        let response = CommandCenterResolveExceptionResponse {
+            item_id: item.id.clone(),
+            record_id: item.record_id.clone(),
+            module: item.module.clone(),
+            resolution_state: "resolved".to_string(),
+            resolved_by: "ops@example.com".to_string(),
+            resolved_at: "2026-06-11T16:00:00Z".to_string(),
+            reason: "Carrier confirmed recovery".to_string(),
+            resolution_note: "Signed confirmation on file".to_string(),
+            evidence_link: Some("https://evidence.example.com/doc".to_string()),
+            status: "resolved".to_string(),
+            blocking_state: "clear".to_string(),
+            blocked_state: "clear".to_string(),
+            next_action: "Resolution recorded".to_string(),
+            activity_recorded: true,
+            source_module_synced: true,
+            selection_preserved: true,
+            filters_preserved: true,
+            pagination_preserved: true,
+        };
+
+        apply_command_center_resolution_to_item(&mut item, &response);
+
+        assert_eq!(item.status, "resolved");
+        assert_eq!(item.blocking_state, "clear");
+        assert_eq!(item.blocked_state, "clear");
+        assert_eq!(item.next_action, "Resolution recorded");
+        assert_eq!(item.resolution_state, "resolved");
+    }
+
+    #[test]
+    fn command_center_resolve_exception_error_copy_is_operator_safe() {
+        assert_eq!(
+            command_center_resolve_exception_error_code(422),
+            "operations_command_center_resolution_blockers_open"
+        );
+        assert_eq!(
+            command_center_resolve_exception_error_message(
+                "operations_command_center_resolution_blockers_open"
+            ),
+            "Resolve the open blockers before closing this work."
+        );
+        assert_eq!(
+            command_center_resolve_exception_error_message("unknown"),
+            "Resolve action failed."
+        );
+    }
+
+    #[test]
+    fn command_center_retry_handoff_route_payload_and_permission_are_stable() {
+        let item = command_center_test_item();
+        assert_eq!(
+            command_center_retry_handoff_route(&item.id),
+            "/api/operations/command-center/loads:42/retry-handoff"
+        );
+        assert_eq!(
+            command_center_retry_handoff_route("bad/id?1"),
+            "/api/operations/command-center/bad%2Fid%3F1/retry-handoff"
+        );
+
+        let payload = command_center_retry_handoff_payload(" Provider recovered ");
+        assert_eq!(payload.reason, "Provider recovered");
+
+        let read_only = vec!["search.read".to_string()];
+        let retrier = vec!["operations.command_center.retry_handoff".to_string()];
+        assert!(!operations_permissions_allow_retry_handoff(&read_only));
+        assert!(operations_permissions_allow_retry_handoff(&retrier));
+    }
+
+    #[test]
+    fn command_center_retry_handoff_response_updates_selected_row_context() {
+        let mut item = command_center_test_item();
+        item.status = "failed_handoff".to_string();
+        item.next_action = "Retry provider handoff".to_string();
+        let response = CommandCenterRetryHandoffResponse {
+            item_id: item.id.clone(),
+            record_id: item.record_id.clone(),
+            module: item.module.clone(),
+            retry_state: "retry_submitted".to_string(),
+            retry_eligible: true,
+            skipped_reason: None,
+            blocked_reason: None,
+            retry_requested_by: "ops@example.com".to_string(),
+            retry_requested_at: "2026-06-11T17:00:00Z".to_string(),
+            retry_locked_until: Some("2026-06-11T17:10:00Z".to_string()),
+            status: "retrying".to_string(),
+            next_action: "Retry submitted".to_string(),
+            activity_recorded: true,
+            selection_preserved: true,
+            filters_preserved: true,
+            pagination_preserved: true,
+        };
+
+        apply_command_center_retry_handoff_to_item(&mut item, &response);
+
+        assert_eq!(item.status, "retrying");
+        assert_eq!(item.next_action, "Retry submitted");
+        assert_eq!(item.handoff_retry_state, "retry_submitted");
+        assert!(item.handoff_retry_eligible);
+        assert_eq!(
+            item.handoff_retry_locked_until.as_deref(),
+            Some("2026-06-11T17:10:00Z")
+        );
+    }
+
+    #[test]
+    fn command_center_retry_handoff_error_copy_is_operator_safe() {
+        assert_eq!(
+            command_center_retry_handoff_error_code(409),
+            "operations_command_center_retry_handoff_locked"
+        );
+        assert_eq!(
+            command_center_retry_handoff_error_message(
+                "operations_command_center_retry_handoff_locked"
+            ),
+            "Retry is already queued for this handoff."
+        );
+        assert_eq!(
+            command_center_retry_handoff_error_message("unknown"),
+            "Retry action failed."
+        );
+    }
+
+    #[test]
+    fn command_center_create_linked_task_route_payload_and_permission_are_stable() {
+        let item = command_center_test_item();
+        assert_eq!(
+            command_center_create_linked_task_route(&item.id),
+            "/api/operations/command-center/loads:42/create-linked-task"
+        );
+        assert_eq!(
+            command_center_create_linked_task_route("bad/id?1"),
+            "/api/operations/command-center/bad%2Fid%3F1/create-linked-task"
+        );
+
+        let payload = command_center_create_linked_task_payload(
+            " Dispatch ",
+            "2026-06-11T15:00:00Z",
+            " high ",
+            " Call carrier ",
+            " Customer asked for follow-up ",
+        );
+        assert_eq!(payload.owner.as_deref(), Some("Dispatch"));
+        assert_eq!(payload.due_time.as_deref(), Some("2026-06-11T15:00:00Z"));
+        assert_eq!(payload.severity.as_deref(), Some("high"));
+        assert_eq!(payload.next_action.as_deref(), Some("Call carrier"));
+        assert_eq!(payload.reason, "Customer asked for follow-up");
+
+        let read_only = vec!["search.read".to_string()];
+        let creator = vec!["operations.command_center.create_linked_task".to_string()];
+        let task_writer = vec!["tasks.write".to_string()];
+        assert!(!operations_permissions_allow_create_linked_task(&read_only));
+        assert!(operations_permissions_allow_create_linked_task(&creator));
+        assert!(operations_permissions_allow_create_linked_task(
+            &task_writer
+        ));
+    }
+
+    #[test]
+    fn command_center_create_linked_task_response_updates_selected_row_context() {
+        let mut item = command_center_test_item();
+        let response = CommandCenterCreateLinkedTaskResponse {
+            item_id: item.id.clone(),
+            record_id: item.record_id.clone(),
+            module: item.module.clone(),
+            source_route: item.source_route.clone(),
+            task_id: "task-1".to_string(),
+            task_route: "/tasks/task-1".to_string(),
+            task_state: "open".to_string(),
+            task_owner: "Dispatcher One".to_string(),
+            due_time: Some("2026-06-11T15:00:00Z".to_string()),
+            severity: "high".to_string(),
+            next_action: "Call carrier".to_string(),
+            reason: "Customer asked for follow-up".to_string(),
+            created_by: "ops@example.com".to_string(),
+            created_at: "2026-06-11T14:30:00Z".to_string(),
+            activity_recorded: true,
+            duplicate_prevention_key: "loads:42:customer asked for follow-up".to_string(),
+            selection_preserved: true,
+            filters_preserved: true,
+            pagination_preserved: true,
+        };
+
+        apply_command_center_create_linked_task_to_item(&mut item, &response);
+
+        assert_eq!(item.linked_task_state, "open");
+        assert_eq!(item.linked_task_id.as_deref(), Some("task-1"));
+        assert_eq!(item.linked_task_route.as_deref(), Some("/tasks/task-1"));
+        assert_eq!(item.linked_task_owner.as_deref(), Some("Dispatcher One"));
+        assert_eq!(
+            item.linked_task_due_time.as_deref(),
+            Some("2026-06-11T15:00:00Z")
+        );
+        assert_eq!(
+            item.linked_task_reason.as_deref(),
+            Some("Customer asked for follow-up")
+        );
+        assert!(response.activity_recorded);
+        assert_eq!(
+            response.duplicate_prevention_key,
+            "loads:42:customer asked for follow-up"
+        );
+    }
+
+    #[test]
+    fn command_center_create_linked_task_error_copy_is_operator_safe() {
+        assert_eq!(
+            command_center_create_linked_task_error_code(409),
+            "operations_command_center_linked_task_duplicate_open"
+        );
+        assert_eq!(
+            command_center_create_linked_task_error_message(
+                "operations_command_center_linked_task_duplicate_open"
+            ),
+            "An open task already exists for this source and reason."
+        );
+        assert_eq!(
+            command_center_create_linked_task_error_message("unknown"),
+            "Task could not be created."
+        );
+    }
+
+    #[test]
+    fn command_center_selected_row_hydration_routes_are_stable() {
+        let item = command_center_test_item();
+        assert_eq!(
+            command_center_selected_activity_route(&item.id),
+            "/api/operations/command-center/loads:42/activity?limit=5"
+        );
+        assert_eq!(
+            command_center_selected_audit_route(&item.id),
+            "/api/operations/command-center/loads:42/audit?limit=5"
+        );
+        assert_eq!(
+            command_center_selected_audit_export_route(&item.id),
+            "/api/operations/command-center/loads:42/audit/export"
+        );
+        assert_eq!(
+            command_center_selected_related_records_route(&item.id),
+            "/api/operations/command-center/loads:42/related-records"
+        );
+        assert_eq!(
+            command_center_selected_permitted_actions_route(&item.id),
+            "/api/operations/command-center/loads:42/permitted-actions"
+        );
+        assert_eq!(
+            command_center_selected_source_summary_route("bad/id?1"),
+            "/api/operations/command-center/bad%2Fid%3F1/source-summary"
+        );
+    }
+
+    #[test]
+    fn command_center_selected_row_hydration_state_tracks_partial_stale_and_redacted() {
+        assert_eq!(command_center_hydration_state_label(None), "Loading detail");
+        assert_eq!(
+            command_center_hydration_state_label(Some(&CommandCenterSelectedHydration {
+                item_id: "loads:42".to_string(),
+                stale_selection: true,
+                ..CommandCenterSelectedHydration::default()
+            })),
+            "Selection changed"
+        );
+        assert_eq!(
+            command_center_hydration_state_label(Some(&CommandCenterSelectedHydration {
+                item_id: "loads:42".to_string(),
+                partial_failure: true,
+                ..CommandCenterSelectedHydration::default()
+            })),
+            "Partially loaded"
+        );
+        assert_eq!(
+            command_center_hydration_state_label(Some(&CommandCenterSelectedHydration {
+                item_id: "loads:42".to_string(),
+                redaction_state: "restricted".to_string(),
+                ..CommandCenterSelectedHydration::default()
+            })),
+            "Loaded with redaction"
+        );
+        assert_eq!(
+            command_center_merge_redaction("visible", "restricted"),
+            "restricted"
+        );
+    }
+
+    #[test]
+    fn command_center_permitted_actions_track_allowed_blocked_and_hidden_states() {
+        let actions = vec![
+            CommandCenterPermittedAction {
+                action_key: "open_view".to_string(),
+                label: "Open view".to_string(),
+                state: "allowed".to_string(),
+                method: "GET".to_string(),
+                route: "/loads/42".to_string(),
+                route_kind: "browser".to_string(),
+                reason: "Open the selected source record.".to_string(),
+            },
+            CommandCenterPermittedAction {
+                action_key: "resolve_exception".to_string(),
+                label: "Resolve exception".to_string(),
+                state: "disabled".to_string(),
+                method: "POST".to_string(),
+                route: "POST /api/operations/command-center/:item_id/resolve-exception".to_string(),
+                route_kind: "api".to_string(),
+                reason: "Resolve open blockers before resolving this exception.".to_string(),
+            },
+        ];
+        let response = CommandCenterPermittedActionsResponse {
+            item_id: "loads:42".to_string(),
+            record_id: "42".to_string(),
+            module: "loads".to_string(),
+            actions: actions.clone(),
+            stale_selection: false,
+        };
+        assert_eq!(response.actions.len(), 2);
+        assert_eq!(command_center_action_state_label("allowed"), "Available");
+        assert_eq!(command_center_action_state_label("disabled"), "Blocked");
+        assert!(command_center_is_browser_route(&response.actions[0].route));
+        assert!(!command_center_is_browser_route(&response.actions[1].route));
+        assert_eq!(response.actions[1].state, "disabled");
+        assert!(response.actions[1].reason.contains("Resolve open blockers"));
+
+        let hydration = CommandCenterSelectedHydration {
+            item_id: "loads:42".to_string(),
+            permitted_actions: actions,
+            ..CommandCenterSelectedHydration::default()
+        };
+        assert!(hydration
+            .permitted_actions
+            .iter()
+            .any(|action| action.action_key == "open_view"));
+        assert!(!hydration
+            .permitted_actions
+            .iter()
+            .any(|action| action.action_key == "assign_owner"));
+    }
+
+    #[test]
+    fn command_center_selected_row_related_records_are_browser_links_only() {
+        let records = vec![
+            CommandCenterRelatedRecord {
+                group: "Loads".to_string(),
+                record_type: "load".to_string(),
+                record_id: "42".to_string(),
+                label: "Load 42".to_string(),
+                browser_route: "/loads/42".to_string(),
+                source: "source_record".to_string(),
+                visibility: "visible".to_string(),
+            },
+            CommandCenterRelatedRecord {
+                group: "Tasks".to_string(),
+                record_type: "task".to_string(),
+                record_id: "task-1".to_string(),
+                label: "Linked task".to_string(),
+                browser_route: "/tasks/task-1".to_string(),
+                source: "linked_task".to_string(),
+                visibility: "visible".to_string(),
+            },
+        ];
+        assert!(records
+            .iter()
+            .all(|record| !record.browser_route.starts_with("/api/")));
+        assert!(records.iter().any(|record| record.record_type == "load"));
+        assert!(records.iter().any(|record| record.record_type == "task"));
+        let grouped = command_center_group_related_records(records);
+        assert_eq!(grouped[0].0, "Loads");
+        assert_eq!(grouped[1].0, "Tasks");
+        assert!(command_center_is_browser_route("/loads/42"));
+        assert!(!command_center_is_browser_route(
+            "/api/operations/command-center/loads:42"
+        ));
+    }
+
+    #[test]
+    fn command_center_selected_row_related_records_group_and_redact_links() {
+        let records = vec![
+            CommandCenterRelatedRecord {
+                group: "Locations".to_string(),
+                record_type: "location".to_string(),
+                record_id: "restricted".to_string(),
+                label: "Restricted".to_string(),
+                browser_route: String::new(),
+                source: "location_context".to_string(),
+                visibility: "redacted".to_string(),
+            },
+            CommandCenterRelatedRecord {
+                group: "Documents".to_string(),
+                record_type: "document".to_string(),
+                record_id: "doc-1".to_string(),
+                label: "POD".to_string(),
+                browser_route: "/documents/doc-1".to_string(),
+                source: "document_context".to_string(),
+                visibility: "visible".to_string(),
+            },
+            CommandCenterRelatedRecord {
+                group: "EDI / Tenders".to_string(),
+                record_type: "tender".to_string(),
+                record_id: "tender-1".to_string(),
+                label: "Tender".to_string(),
+                browser_route: "/edi?record_id=tender-1".to_string(),
+                source: "tender_context".to_string(),
+                visibility: "visible".to_string(),
+            },
+        ];
+        let grouped = command_center_group_related_records(records);
+        assert_eq!(grouped[0].0, "Documents");
+        assert_eq!(grouped[1].0, "EDI / Tenders");
+        assert_eq!(grouped[2].0, "Locations");
+        assert_eq!(grouped[2].1[0].visibility, "redacted");
+        assert!(grouped[2].1[0].browser_route.is_empty());
+    }
+
+    #[test]
+    fn command_center_activity_section_uses_operator_copy_and_next_page_path() {
+        let activity = CommandCenterActivityEvent {
+            module: "loads".to_string(),
+            event_type: "command_center_owner_assigned".to_string(),
+            actor: "ops@example.com".to_string(),
+            route: "POST /api/operations/command-center/:item_id/assign-owner".to_string(),
+            source_route: "/loads/42".to_string(),
+            record_type: "load".to_string(),
+            record_id: "42".to_string(),
+            title: "Owner assigned".to_string(),
+            message: "Owner assigned by ops@example.com".to_string(),
+            occurred_at: "2026-06-11T12:00:00Z".to_string(),
+            redaction_state: "restricted".to_string(),
+        };
+        let hydration = CommandCenterSelectedHydration {
+            item_id: "loads:42".to_string(),
+            activity: vec![activity],
+            activity_next_page_path: Some(
+                "/api/operations/command-center/loads:42/activity?limit=5&cursor=5".to_string(),
+            ),
+            redaction_state: "restricted".to_string(),
+            ..CommandCenterSelectedHydration::default()
+        };
+
+        assert_eq!(hydration.activity.len(), 1);
+        assert_eq!(
+            hydration.activity_next_page_path.as_deref(),
+            Some("/api/operations/command-center/loads:42/activity?limit=5&cursor=5")
+        );
+        assert_eq!(
+            operator_label(&hydration.activity[0].event_type),
+            "Command Center Owner Assigned"
+        );
+        assert_eq!(hydration.activity[0].source_route, "/loads/42");
+        assert_eq!(hydration.activity[0].record_type, "load");
+        assert!(!hydration.activity[0].message.contains('{'));
+    }
+
+    #[test]
+    fn command_center_activity_section_handles_empty_and_partial_states() {
+        let empty = CommandCenterSelectedHydration {
+            item_id: "loads:42".to_string(),
+            activity: Vec::new(),
+            partial_failure: true,
+            ..CommandCenterSelectedHydration::default()
+        };
+        assert!(empty.activity.is_empty());
+        assert_eq!(
+            command_center_hydration_state_label(Some(&empty)),
+            "Partially loaded"
+        );
+
+        let response = CommandCenterSelectedActivityResponse {
+            item_id: "loads:42".to_string(),
+            record_id: "42".to_string(),
+            module: "loads".to_string(),
+            activity: Vec::new(),
+            next_cursor: None,
+            next_page_path: None,
+            redaction_state: "restricted".to_string(),
+            stale_selection: false,
+        };
+        assert!(response.activity.is_empty());
+        assert!(response.next_page_path.is_none());
+        assert_eq!(response.redaction_state, "restricted");
+    }
+
+    #[test]
+    fn command_center_audit_section_tracks_evidence_redaction_and_export_gate() {
+        let visible = CommandCenterAuditEvent {
+            actor: "ops@example.com".to_string(),
+            operation: "updated".to_string(),
+            route: "PATCH /api/operations/exceptions/:exception_id".to_string(),
+            record_type: "exception".to_string(),
+            record_id: "exception-1".to_string(),
+            old_values: serde_json::json!({
+                "owner": "Dispatch",
+                "private_note": "internal only",
+            }),
+            new_values: serde_json::json!({
+                "owner": "Tracking",
+                "margin": "1500.00",
+            }),
+            reason: Some("Shift handoff".to_string()),
+            correlation_id: Some("corr-audit".to_string()),
+            occurred_at: "2026-06-11T12:00:00Z".to_string(),
+            redaction_state: "visible".to_string(),
+        };
+        assert_eq!(
+            command_center_audit_changed_fields(&visible),
+            "Margin, Owner, Private Note"
+        );
+
+        let redacted = CommandCenterAuditEvent {
+            old_values: serde_json::json!({}),
+            new_values: serde_json::json!({}),
+            redaction_state: "restricted".to_string(),
+            ..visible.clone()
+        };
+        assert_eq!(command_center_audit_changed_fields(&redacted), "Restricted");
+
+        let hydration = CommandCenterSelectedHydration {
+            item_id: "loads:42".to_string(),
+            audit: vec![redacted],
+            audit_next_page_path: Some(
+                "/api/operations/command-center/loads:42/audit?limit=5&cursor=5".to_string(),
+            ),
+            audit_export_route: Some(
+                "/api/operations/command-center/loads:42/audit/export".to_string(),
+            ),
+            audit_export_permitted: true,
+            redaction_state: "restricted".to_string(),
+            ..CommandCenterSelectedHydration::default()
+        };
+        assert_eq!(hydration.audit.len(), 1);
+        assert!(hydration.audit_export_permitted);
+        assert_eq!(
+            hydration.audit_next_page_path.as_deref(),
+            Some("/api/operations/command-center/loads:42/audit?limit=5&cursor=5")
+        );
+        assert_eq!(
+            hydration.audit_export_route.as_deref(),
+            Some("/api/operations/command-center/loads:42/audit/export")
+        );
+
+        let denied_response = CommandCenterSelectedAuditResponse {
+            item_id: "loads:42".to_string(),
+            record_id: "42".to_string(),
+            module: "loads".to_string(),
+            audit: Vec::new(),
+            next_cursor: None,
+            next_page_path: None,
+            export_route: None,
+            export_permitted: false,
+            redaction_state: "restricted".to_string(),
+            stale_selection: false,
+        };
+        assert!(!denied_response.export_permitted);
+        assert!(denied_response.export_route.is_none());
+    }
+
+    #[test]
     fn command_center_sort_route_uses_supported_sort_token() {
         assert_eq!(
             command_center_route(
@@ -3966,6 +8111,781 @@ mod tests {
             ),
             "/api/operations/command-center?limit=75&sort=priority_desc"
         );
+    }
+
+    #[test]
+    fn command_center_bulk_selection_tracks_visible_filter_clear_and_skipped_counts() {
+        let filter_signature = command_center_filter_signature(
+            DEFAULT_SORT,
+            "all",
+            None,
+            &OperationsOwnershipFilters::default(),
+        );
+        let queue = vec![command_center_test_item()];
+        let visible_ids = command_center_visible_ids(&queue);
+        let mut selection = CommandCenterBulkSelection::default();
+
+        command_center_select_visible(&mut selection, &visible_ids, &filter_signature);
+        assert_eq!(selection.scope, "visible");
+        assert_eq!(
+            command_center_bulk_selection_summary(&selection),
+            "Selected 1"
+        );
+        assert_eq!(
+            command_center_bulk_selection_scope_label(&selection),
+            "Scope: visible rows"
+        );
+        assert_eq!(selection.skipped_count, 0);
+
+        let refreshed =
+            command_center_reconcile_bulk_selection(&selection, &queue, &filter_signature);
+        assert_eq!(refreshed.selected_ids.len(), 1);
+        assert_eq!(refreshed.skipped_count, 0);
+
+        let empty_refresh =
+            command_center_reconcile_bulk_selection(&selection, &Vec::new(), &filter_signature);
+        assert!(empty_refresh.selected_ids.is_empty());
+        assert_eq!(empty_refresh.skipped_count, 1);
+
+        let cleared = CommandCenterBulkSelection::default();
+        assert!(cleared.selected_ids.is_empty());
+        assert_eq!(
+            command_center_bulk_selection_scope_label(&cleared),
+            "Scope: none"
+        );
+    }
+
+    #[test]
+    fn command_center_bulk_selection_preserves_filter_scope_across_pagination_and_filter_changes() {
+        let filter_signature = command_center_filter_signature(
+            DEFAULT_SORT,
+            "blocked",
+            Some("loads"),
+            &OperationsOwnershipFilters::default(),
+        );
+        let mut first = command_center_test_item();
+        first.id = "loads:1".to_string();
+        let mut second = command_center_test_item();
+        second.id = "loads:2".to_string();
+        let mut selection = CommandCenterBulkSelection::default();
+        command_center_select_filter_scope(
+            &mut selection,
+            &command_center_visible_ids(&[first.clone()]),
+            &filter_signature,
+        );
+        assert_eq!(
+            command_center_bulk_selection_scope_label(&selection),
+            "Scope: all matching filter"
+        );
+
+        let paged = command_center_reconcile_bulk_selection(
+            &selection,
+            &[second.clone()],
+            &filter_signature,
+        );
+        assert!(paged.selected_ids.contains("loads:1"));
+        assert!(paged.selected_ids.contains("loads:2"));
+        assert_eq!(paged.skipped_count, 0);
+
+        let changed_filter = command_center_filter_signature(
+            DEFAULT_SORT,
+            "late_risk",
+            Some("loads"),
+            &OperationsOwnershipFilters::default(),
+        );
+        let filtered_out =
+            command_center_reconcile_bulk_selection(&paged, &[second], &changed_filter);
+        assert!(filtered_out.selected_ids.is_empty());
+        assert_eq!(filtered_out.skipped_count, 2);
+    }
+
+    #[test]
+    fn command_center_bulk_row_toggle_preserves_filter_signature() {
+        let filter_signature = command_center_filter_signature(
+            DEFAULT_SORT,
+            "all",
+            None,
+            &OperationsOwnershipFilters::default(),
+        );
+        let mut selection = CommandCenterBulkSelection::default();
+        command_center_toggle_bulk_row_for_filter(&mut selection, "loads:42", &filter_signature);
+        assert_eq!(selection.scope, "explicit");
+        assert_eq!(selection.filter_signature, filter_signature);
+        assert!(selection.selected_ids.contains("loads:42"));
+
+        command_center_toggle_bulk_row_for_filter(&mut selection, "loads:42", &filter_signature);
+        assert!(selection.selected_ids.is_empty());
+    }
+
+    #[test]
+    fn command_center_refresh_preserves_selected_row_when_it_still_exists() {
+        let selected = command_center_test_item();
+        let mut refreshed = command_center_test_item();
+        refreshed.title = "Load 42 refreshed".to_string();
+        refreshed.next_action = "Review refreshed row".to_string();
+        let mut other = command_center_test_item();
+        other.id = "tasks:99".to_string();
+        other.record_id = "99".to_string();
+
+        let result =
+            command_center_refresh_selected_item(Some(&selected), &[other, refreshed.clone()]);
+
+        assert_eq!(
+            result.selected.as_ref().map(|item| item.id.as_str()),
+            Some("loads:42")
+        );
+        assert_eq!(
+            result.selected.as_ref().map(|item| item.title.as_str()),
+            Some("Load 42 refreshed")
+        );
+        assert!(result.cleared_reason.is_none());
+    }
+
+    #[test]
+    fn command_center_refresh_clears_selected_row_when_missing_or_filtered_out() {
+        let selected = command_center_test_item();
+        let mut refreshed = command_center_test_item();
+        refreshed.id = "tasks:99".to_string();
+        refreshed.record_id = "99".to_string();
+
+        let result = command_center_refresh_selected_item(Some(&selected), &[refreshed]);
+
+        assert!(result.selected.is_none());
+        assert_eq!(
+            result.cleared_reason,
+            Some("Selection cleared because the row is no longer in this view.")
+        );
+    }
+
+    #[test]
+    fn command_center_refresh_pending_guard_prevents_duplicate_requests() {
+        assert!(command_center_refresh_should_start(false));
+        assert!(!command_center_refresh_should_start(true));
+        assert!(!command_center_refresh_should_show_loading(true, true));
+        assert!(command_center_refresh_should_show_loading(true, false));
+        assert!(command_center_refresh_should_show_loading(false, true));
+    }
+
+    #[test]
+    fn command_center_refresh_error_recovery_preserves_existing_queue_context() {
+        assert!(!command_center_refresh_should_replace_error_state(true));
+        assert!(command_center_refresh_should_replace_error_state(false));
+
+        let feedback = command_center_refresh_error_feedback("request_failed");
+        assert_eq!(feedback.state, "retry");
+        assert_eq!(feedback.message, "Refresh failed. Retry available.");
+        assert!(feedback.retry_available);
+        assert!(!feedback.blocked);
+    }
+
+    fn command_center_test_saved_view(
+        view_id: &str,
+        role: &str,
+        module: &str,
+        filters: serde_json::Value,
+        sort: &str,
+    ) -> OperationsSavedView {
+        OperationsSavedView {
+            view_id: view_id.to_string(),
+            role: role.to_string(),
+            label: command_center_saved_view_role_label(role).to_string(),
+            scope: "default".to_string(),
+            module: module.to_string(),
+            filters,
+            sort: sort.to_string(),
+            columns: vec!["module".to_string(), "next_action".to_string()],
+            density: "compact".to_string(),
+            inspector_state: serde_json::json!({ "open": true }),
+        }
+    }
+
+    #[test]
+    fn command_center_role_saved_views_cover_required_defaults_and_restore_selection() {
+        assert_eq!(
+            command_center_role_saved_view_roles(),
+            [
+                "dispatcher",
+                "tracking",
+                "documents",
+                "billing",
+                "manager",
+                "my_work",
+                "all_operations"
+            ]
+        );
+        assert_eq!(
+            command_center_default_saved_view_id(),
+            "all_operations-default"
+        );
+
+        let response = OperationsSavedViewsResponse {
+            route: "GET /api/operations/saved-views".to_string(),
+            default_views: vec![command_center_test_saved_view(
+                "dispatcher-default",
+                "dispatcher",
+                "loads",
+                serde_json::json!({
+                    "queue": "blocked",
+                    "responsible_role": "dispatcher",
+                    "blocked_state": "ownership_blocked"
+                }),
+                "due_asc",
+            )],
+            custom_views: vec![command_center_test_saved_view(
+                "my-work-default",
+                "my_work",
+                "tasks",
+                serde_json::json!({ "queue": "my_work", "assignment_state": "assigned" }),
+                "priority_desc",
+            )],
+            reset_route: "DELETE /api/operations/saved-views/:view_id".to_string(),
+        };
+
+        let views = command_center_saved_views_from_response(response);
+        assert_eq!(views.len(), 2);
+        let restored = views
+            .iter()
+            .find(|view| view.view_id == "dispatcher-default")
+            .map(command_center_saved_view_selection)
+            .expect("dispatcher default view exists");
+        assert_eq!(restored.sort, "due_asc");
+        assert_eq!(restored.queue, "blocked");
+        assert_eq!(restored.module.as_deref(), Some("loads"));
+        assert_eq!(restored.ownership_filters.responsible_role, "dispatcher");
+        assert_eq!(
+            restored.ownership_filters.blocked_state,
+            "ownership_blocked"
+        );
+    }
+
+    #[test]
+    fn command_center_role_saved_views_prevent_shared_changes_without_permission() {
+        let read_only = vec!["search.read".to_string()];
+        let admin = vec!["operations.admin".to_string()];
+
+        assert!(!operations_permissions_allow_shared_saved_views(&read_only));
+        assert!(operations_permissions_allow_shared_saved_views(&admin));
+        assert!(!command_center_saved_view_scope_allowed(
+            "company", &read_only
+        ));
+        assert!(command_center_saved_view_scope_allowed("company", &admin));
+        assert!(command_center_saved_view_scope_allowed("user", &read_only));
+    }
+
+    #[test]
+    fn command_center_role_saved_views_reset_to_all_operations_default() {
+        let preferences = OperationsPreferences {
+            sort: "due_asc".to_string(),
+            default_view_id: None,
+        };
+        let restored = preferences
+            .default_view_id
+            .unwrap_or_else(command_center_default_saved_view_id);
+        assert_eq!(restored, "all_operations-default");
+        assert_eq!(
+            command_center_saved_view_role_label("all_operations"),
+            "All Operations"
+        );
+    }
+
+    #[test]
+    fn command_center_role_saved_views_build_route_queries_from_filters() {
+        let view = command_center_test_saved_view(
+            "tracking-default",
+            "tracking",
+            "tracking",
+            serde_json::json!({
+                "queue": "late_risk",
+                "module": "tracking",
+                "responsible_role": "tracking",
+                "assignment_state": "assigned"
+            }),
+            "due_asc",
+        );
+
+        assert_eq!(
+            command_center_saved_view_route_query(&view),
+            "/api/operations/command-center?limit=75&sort=due_asc&due_window=late_risk&module=tracking&responsible_role=tracking&assignment_state=assigned"
+        );
+    }
+
+    #[test]
+    fn command_center_auto_refresh_pauses_for_editing_bulk_review_and_keyboard_navigation() {
+        assert_eq!(
+            command_center_auto_refresh_decision(true, false, true, false, false),
+            CommandCenterAutoRefreshDecision {
+                should_refresh: false,
+                pause_reason: Some("Paused while editing."),
+            }
+        );
+        assert_eq!(
+            command_center_auto_refresh_decision(true, false, false, true, false),
+            CommandCenterAutoRefreshDecision {
+                should_refresh: false,
+                pause_reason: Some("Paused during bulk review."),
+            }
+        );
+        assert_eq!(
+            command_center_auto_refresh_decision(true, false, false, false, true),
+            CommandCenterAutoRefreshDecision {
+                should_refresh: false,
+                pause_reason: Some("Paused during keyboard navigation."),
+            }
+        );
+        assert!(command_center_editing_target_tag("INPUT"));
+        assert!(command_center_editing_target_tag("SELECT"));
+        assert!(command_center_editing_target_tag("TEXTAREA"));
+        assert!(!command_center_editing_target_tag("BUTTON"));
+        assert!(command_center_keyboard_navigation_key("ArrowDown"));
+        assert!(!command_center_keyboard_navigation_key("Enter"));
+    }
+
+    #[test]
+    fn command_center_auto_refresh_resumes_when_policy_is_clear() {
+        assert_eq!(command_center_auto_refresh_interval_ms(), 60_000);
+        assert_eq!(
+            command_center_auto_refresh_decision(true, false, false, false, false),
+            CommandCenterAutoRefreshDecision {
+                should_refresh: true,
+                pause_reason: None,
+            }
+        );
+        assert_eq!(
+            command_center_auto_refresh_status_state(true, None, None),
+            "on"
+        );
+        assert_eq!(
+            command_center_auto_refresh_status_text(true, None, None),
+            "Auto-refresh on"
+        );
+    }
+
+    #[test]
+    fn command_center_auto_refresh_status_marks_stale_data_degraded() {
+        let freshness = CommandCenterFreshnessSummary {
+            overall_state: "partial".to_string(),
+            generated_at: "2026-06-11T14:15:00Z".to_string(),
+            stale_sources: vec!["tracking".to_string()],
+            ..command_center_default_freshness()
+        };
+
+        assert_eq!(
+            command_center_auto_refresh_status_state(true, None, Some(&freshness)),
+            "degraded"
+        );
+        assert_eq!(
+            command_center_auto_refresh_status_text(true, None, Some(&freshness)),
+            "Auto-refresh on; source freshness degraded."
+        );
+    }
+
+    #[test]
+    fn command_center_auto_refresh_prevents_duplicate_requests() {
+        assert_eq!(
+            command_center_auto_refresh_decision(true, true, false, false, false),
+            CommandCenterAutoRefreshDecision {
+                should_refresh: false,
+                pause_reason: Some("Refresh already in progress."),
+            }
+        );
+        assert_eq!(
+            command_center_auto_refresh_status_state(
+                true,
+                Some("Refresh already in progress."),
+                None
+            ),
+            "paused"
+        );
+        assert_eq!(
+            command_center_auto_refresh_decision(false, false, false, false, false),
+            CommandCenterAutoRefreshDecision {
+                should_refresh: false,
+                pause_reason: Some("Auto-refresh is off."),
+            }
+        );
+    }
+
+    #[test]
+    fn command_center_bulk_review_modal_builds_confirmed_idempotent_payload() {
+        let filter_signature = command_center_filter_signature(
+            DEFAULT_SORT,
+            "all",
+            None,
+            &OperationsOwnershipFilters::default(),
+        );
+        let visible_ids = ["loads:42".to_string()]
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let mut selection = CommandCenterBulkSelection::default();
+        command_center_select_visible(&mut selection, &visible_ids, &filter_signature);
+
+        let mut modal = command_center_bulk_review_modal("assign_owner", &selection, &visible_ids);
+        assert_eq!(modal.action, "assign_owner");
+        assert_eq!(modal.record_ids, vec!["loads:42".to_string()]);
+        assert!(modal
+            .idempotency_key
+            .starts_with("command-center-bulk-review:"));
+        assert!(command_center_bulk_review_submit_disabled(&modal));
+
+        modal.reason = "Shift coverage".to_string();
+        assert!(command_center_bulk_review_submit_disabled(&modal));
+        modal.confirm = true;
+        assert!(!command_center_bulk_review_submit_disabled(&modal));
+
+        let request = command_center_bulk_review_request(&modal);
+        assert_eq!(request.action, "assign_owner");
+        assert_eq!(request.record_ids, vec!["loads:42".to_string()]);
+        assert!(request.confirm);
+        assert_eq!(request.reason.as_deref(), Some("Shift coverage"));
+        assert_eq!(request.idempotency_key, modal.idempotency_key);
+        assert_eq!(OPERATIONS_BULK_REVIEW_ROUTE, "/api/operations/bulk-review");
+    }
+
+    #[test]
+    fn command_center_bulk_review_modal_counts_blocked_permission_denied_and_stale_records() {
+        let mut selection = CommandCenterBulkSelection::default();
+        selection.scope = "explicit".to_string();
+        selection.filter_signature = "filter-a".to_string();
+        selection.selected_ids = ["loads:42".to_string(), "loads:stale".to_string()]
+            .into_iter()
+            .collect();
+        selection.skipped_count = 1;
+        let visible_ids = ["loads:42".to_string()]
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+
+        let mut modal =
+            command_center_bulk_review_modal("resolve_exceptions", &selection, &visible_ids);
+        modal.reason = "Close verified blockers".to_string();
+        modal.confirm = true;
+        modal.response = Some(CommandCenterBulkReviewResponse {
+            route: "POST /api/operations/bulk-review".to_string(),
+            action: "resolve_exceptions".to_string(),
+            confirmed: true,
+            reason: Some("Close verified blockers".to_string()),
+            idempotency_key: modal.idempotency_key.clone(),
+            audit_envelope_id: "audit-1".to_string(),
+            affected_count: 1,
+            skipped_count: 0,
+            blocked_count: 1,
+            per_record_results: vec![
+                CommandCenterBulkReviewRecordResult {
+                    record_id: "loads:42".to_string(),
+                    record_type: "loads".to_string(),
+                    state: "affected".to_string(),
+                    reason: "Eligible for requested bulk action".to_string(),
+                    next_action: "Confirm before mutation".to_string(),
+                },
+                CommandCenterBulkReviewRecordResult {
+                    record_id: "loads:blocked".to_string(),
+                    record_type: "loads".to_string(),
+                    state: "blocked".to_string(),
+                    reason: "Permission denied".to_string(),
+                    next_action: "Ask an Operations admin to review this action".to_string(),
+                },
+            ],
+        });
+
+        assert_eq!(modal.stale_ids, vec!["loads:stale".to_string()]);
+        assert_eq!(
+            command_center_bulk_review_result_count(modal.response.as_ref(), "affected"),
+            1
+        );
+        assert_eq!(
+            command_center_bulk_review_result_count(modal.response.as_ref(), "blocked"),
+            1
+        );
+        assert_eq!(
+            command_center_bulk_review_permission_denied_count(modal.response.as_ref()),
+            1
+        );
+        assert_eq!(
+            command_center_bulk_review_scope_label(&modal.scope),
+            "Selected rows"
+        );
+        assert_eq!(
+            command_center_bulk_review_error_message("operations_bulk_review_not_permitted"),
+            "Bulk review is not permitted."
+        );
+    }
+
+    #[test]
+    fn command_center_bulk_execution_uses_only_review_affected_records() {
+        let mut selection = CommandCenterBulkSelection::default();
+        selection.scope = "explicit".to_string();
+        selection.filter_signature = "filter-a".to_string();
+        selection.selected_ids = [
+            "loads:42".to_string(),
+            "loads:blocked".to_string(),
+            "loads:skipped".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let visible_ids = selection.selected_ids.clone();
+        let mut modal = command_center_bulk_review_modal("retry_handoff", &selection, &visible_ids);
+        modal.reason = "Retry confirmed handoffs".to_string();
+        modal.response = Some(CommandCenterBulkReviewResponse {
+            route: "POST /api/operations/bulk-review".to_string(),
+            action: "retry_handoff".to_string(),
+            confirmed: true,
+            reason: Some("Retry confirmed handoffs".to_string()),
+            idempotency_key: modal.idempotency_key.clone(),
+            audit_envelope_id: "audit-2".to_string(),
+            affected_count: 1,
+            skipped_count: 1,
+            blocked_count: 1,
+            per_record_results: vec![
+                CommandCenterBulkReviewRecordResult {
+                    record_id: "loads:42".to_string(),
+                    record_type: "loads".to_string(),
+                    state: "affected".to_string(),
+                    reason: "Eligible for requested bulk action".to_string(),
+                    next_action: "Confirm before mutation".to_string(),
+                },
+                CommandCenterBulkReviewRecordResult {
+                    record_id: "loads:blocked".to_string(),
+                    record_type: "loads".to_string(),
+                    state: "blocked".to_string(),
+                    reason: "Permission denied".to_string(),
+                    next_action: "Ask an Operations admin to review this action".to_string(),
+                },
+                CommandCenterBulkReviewRecordResult {
+                    record_id: "loads:skipped".to_string(),
+                    record_type: "loads".to_string(),
+                    state: "skipped".to_string(),
+                    reason: "Record is not eligible".to_string(),
+                    next_action: "Review individually".to_string(),
+                },
+            ],
+        });
+
+        assert_eq!(
+            command_center_bulk_review_executable_record_ids(&modal),
+            vec!["loads:42".to_string()]
+        );
+    }
+
+    #[test]
+    fn command_center_bulk_execution_summary_counts_partial_success() {
+        let summary = command_center_bulk_execution_summary(vec![
+            command_center_bulk_execution_result(
+                "loads:1",
+                "resolve_exceptions",
+                "succeeded",
+                "Resolution route applied.",
+                false,
+            ),
+            command_center_bulk_execution_result(
+                "loads:2",
+                "resolve_exceptions",
+                "failed",
+                "Route unavailable.",
+                true,
+            ),
+            command_center_bulk_execution_result(
+                "loads:3",
+                "resolve_exceptions",
+                "stale",
+                "Record disappeared.",
+                true,
+            ),
+            command_center_bulk_execution_result(
+                "loads:4",
+                "resolve_exceptions",
+                "blocked",
+                "Permission denied.",
+                false,
+            ),
+            command_center_bulk_execution_result(
+                "loads:5",
+                "resolve_exceptions",
+                "skipped",
+                "Duplicate open task.",
+                false,
+            ),
+        ]);
+
+        assert_eq!(summary.succeeded_count, 1);
+        assert_eq!(summary.failed_count, 1);
+        assert_eq!(summary.stale_count, 1);
+        assert_eq!(summary.blocked_count, 1);
+        assert_eq!(summary.skipped_count, 1);
+        assert_eq!(summary.results.len(), 5);
+    }
+
+    #[test]
+    fn command_center_bulk_execution_classifies_retry_and_permission_denial() {
+        assert_eq!(
+            command_center_bulk_execution_error_state(
+                "operations_command_center_retry_handoff_not_permitted"
+            ),
+            ("blocked", false)
+        );
+        assert_eq!(
+            command_center_bulk_execution_error_state("operations_command_center_resolution_stale"),
+            ("stale", true)
+        );
+        assert_eq!(
+            command_center_bulk_execution_error_state(
+                "operations_command_center_linked_task_duplicate_open"
+            ),
+            ("skipped", false)
+        );
+        assert_eq!(
+            command_center_bulk_execution_error_state(
+                "operations_command_center_retry_handoff_request_failed"
+            ),
+            ("failed", true)
+        );
+    }
+
+    #[test]
+    fn command_center_bulk_execution_result_label_marks_retryable_results() {
+        let retryable = command_center_bulk_execution_result(
+            "loads:42",
+            "request_update",
+            "failed",
+            "Route unavailable.",
+            true,
+        );
+        let blocked = command_center_bulk_execution_result(
+            "loads:43",
+            "request_update",
+            "blocked",
+            "Permission denied.",
+            false,
+        );
+
+        assert_eq!(
+            command_center_bulk_execution_result_label(&retryable),
+            "Failed / retryable"
+        );
+        assert_eq!(
+            command_center_bulk_execution_result_label(&blocked),
+            "Blocked"
+        );
+    }
+
+    #[test]
+    fn command_center_freshness_header_marks_fresh_state_current() {
+        let freshness = CommandCenterFreshnessSummary {
+            generated_at: "2026-06-11T14:15:00Z".to_string(),
+            ..command_center_default_freshness()
+        };
+
+        assert_eq!(command_center_freshness_status(&freshness), "fresh");
+        assert_eq!(command_center_freshness_label("fresh"), "Current");
+        assert_eq!(
+            command_center_freshness_last_refreshed(&freshness),
+            "2026-06-11 14:15"
+        );
+        assert_eq!(
+            command_center_freshness_short_copy(&freshness),
+            "All sources current."
+        );
+    }
+
+    #[test]
+    fn command_center_freshness_header_marks_stale_sources() {
+        let freshness = CommandCenterFreshnessSummary {
+            overall_state: "partial".to_string(),
+            generated_at: "2026-06-11T14:15:00Z".to_string(),
+            stale_sources: vec!["tracking".to_string()],
+            ..command_center_default_freshness()
+        };
+
+        assert_eq!(command_center_freshness_status(&freshness), "stale");
+        assert_eq!(command_center_freshness_label("stale"), "Stale");
+        assert_eq!(
+            command_center_freshness_source_summary(&freshness.stale_sources),
+            "Tracking"
+        );
+        assert_eq!(
+            command_center_freshness_short_copy(&freshness),
+            "1 source stale; rows remain usable."
+        );
+    }
+
+    #[test]
+    fn command_center_freshness_header_marks_degraded_sources() {
+        let freshness = CommandCenterFreshnessSummary {
+            overall_state: "partial".to_string(),
+            generated_at: "2026-06-11T14:15:00Z".to_string(),
+            degraded_sources: vec!["load_boards".to_string(), "documents".to_string()],
+            ..command_center_default_freshness()
+        };
+
+        assert_eq!(command_center_freshness_status(&freshness), "degraded");
+        assert_eq!(command_center_freshness_label("degraded"), "Degraded");
+        assert_eq!(
+            command_center_freshness_source_summary(&freshness.degraded_sources),
+            "Load Boards, Documents"
+        );
+        assert_eq!(
+            command_center_freshness_short_copy(&freshness),
+            "2 sources delayed; use current rows carefully."
+        );
+    }
+
+    #[test]
+    fn command_center_freshness_header_marks_failed_sources() {
+        let freshness = CommandCenterFreshnessSummary {
+            overall_state: "failed".to_string(),
+            generated_at: "2026-06-11T14:15:00Z".to_string(),
+            failed_sources: vec!["edi_tenders".to_string()],
+            degraded_sources: vec!["documents".to_string()],
+            ..command_center_default_freshness()
+        };
+
+        assert_eq!(command_center_freshness_status(&freshness), "failed");
+        assert_eq!(command_center_freshness_label("failed"), "Failed");
+        assert_eq!(
+            command_center_freshness_source_summary(&freshness.failed_sources),
+            "EDI / Tenders"
+        );
+        assert_eq!(
+            command_center_freshness_short_copy(&freshness),
+            "2 sources need attention."
+        );
+    }
+
+    #[test]
+    fn command_center_freshness_header_marks_partial_refresh_without_browser_guessing() {
+        let freshness = CommandCenterFreshnessSummary {
+            overall_state: "partial".to_string(),
+            generated_at: "2026-06-11T14:15:00Z".to_string(),
+            sources: vec![
+                CommandCenterSourceFreshness {
+                    source: "tracking".to_string(),
+                    state: "fresh".to_string(),
+                    last_seen_at: Some("2026-06-11T14:10:00Z".to_string()),
+                    age_minutes: Some(5),
+                    threshold_minutes: 120,
+                    usable_stale_data: false,
+                    recovered: true,
+                    message: "tracking data is current.".to_string(),
+                },
+                CommandCenterSourceFreshness {
+                    source: "documents".to_string(),
+                    state: "partial".to_string(),
+                    last_seen_at: None,
+                    age_minutes: None,
+                    threshold_minutes: 120,
+                    usable_stale_data: true,
+                    recovered: false,
+                    message: "documents is partially refreshed.".to_string(),
+                },
+            ],
+            ..command_center_default_freshness()
+        };
+
+        assert_eq!(command_center_freshness_status(&freshness), "partial");
+        assert_eq!(command_center_freshness_label("partial"), "Partial");
+        assert_eq!(
+            command_center_freshness_short_copy(&freshness),
+            "Partially refreshed."
+        );
+        assert_eq!(freshness.sources[0].age_minutes, Some(5));
     }
 
     #[test]
@@ -5168,6 +10088,8 @@ mod tests {
         let payload = CommandCenterResponse {
             modules: operations_empty_module_summary_cards(),
             queue: Vec::new(),
+            freshness: command_center_default_freshness(),
+            feature_degradation: CommandCenterFeatureDegradationPolicy::default(),
             next_cursor: None,
         };
 

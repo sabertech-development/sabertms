@@ -66,6 +66,7 @@ const ASSET_AUDIT_MUTATION_ROUTES: &[&str] = &[
     "PUT /api/assets/:id/replacement-planning",
     "PUT /api/assets/:id/security-theft",
     "PUT /api/assets/:id/insurance-claims",
+    "PUT /api/assets/:id/jurisdiction-rules",
     "POST /api/assets/inspection-templates",
     "PATCH /api/assets/inspection-templates/:template_id",
     "POST /api/assets/:id/dvir",
@@ -278,6 +279,7 @@ pub fn asset_routes(state: AppState) -> Router<AppState> {
     // Route contract: .route("/:id/replacement-planning", get(get_asset_replacement_plan).put(update_asset_replacement_plan))
     // Route contract: .route("/:id/security-theft", get(get_asset_security_theft_case).put(update_asset_security_theft_case))
     // Route contract: .route("/:id/insurance-claims", get(get_asset_insurance_claim).put(update_asset_insurance_claim))
+    // Route contract: .route("/:id/jurisdiction-rules", get(get_asset_regulatory_jurisdiction_rule).put(update_asset_regulatory_jurisdiction_rule))
     // Route contract: .route("/inspection-templates", get(list_asset_inspection_checklist_templates).post(create_asset_inspection_checklist_template))
     // Route contract: .route("/inspection-templates/:template_id", patch(update_asset_inspection_checklist_template))
     // Route contract: .route("/:id/dvir", get(list_asset_dvir_reports).post(create_asset_dvir_report))
@@ -431,6 +433,11 @@ pub fn asset_routes(state: AppState) -> Router<AppState> {
         .route(
             "/:id/insurance-claims",
             get(get_asset_insurance_claim).put(update_asset_insurance_claim),
+        )
+        .route(
+            "/:id/jurisdiction-rules",
+            get(get_asset_regulatory_jurisdiction_rule)
+                .put(update_asset_regulatory_jurisdiction_rule),
         )
         .route(
             "/:id/dvir",
@@ -2291,6 +2298,13 @@ fn asset_acceptance_criteria() -> &'static [AssetAcceptanceCriterion] {
             production_review: "Operations owner, finance owner, claims owner, maintenance owner, compliance owner, and security owner review asset insurance claims evidence before production release",
         },
         AssetAcceptanceCriterion {
+            area: "regulatory jurisdiction rules",
+            done_criteria: "Regulatory jurisdiction rules store jurisdiction requirements by asset type, operating region, permit type, inspection rule, and compliance document; evaluate jurisdiction blockers during assignment; surface missing permits or expired requirements; and cover jurisdiction matching without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id/jurisdiction-rules, PUT /api/assets/:id/jurisdiction-rules, Jurisdiction Rules inspector state, asset type, operating region, permit type, inspection rule, compliance document, jurisdiction blockers, assignment blocker state, missing permits, expired requirements, jurisdiction matching, and asset_regulatory_jurisdiction_updated audit evidence",
+            linked_tests: "scripts/assets-regulatory-jurisdiction-rules-check.ps1; asset_regulatory_jurisdiction_matching_contract_covers_asset_type_region_permit_and_expiration",
+            production_review: "Operations owner, compliance owner, dispatch owner, fleet owner, and security owner review regulatory jurisdiction evidence before production release",
+        },
+        AssetAcceptanceCriterion {
             area: "inspection checklist templates",
             done_criteria: "Inspection checklist templates create reusable required checklist templates by asset type, terminal, jurisdiction, or customer requirement with pass/fail fields, photo rules, notes rules, versioning, supersession, and audited template changes without placeholder rows",
             measurable_evidence: "GET /api/assets/inspection-templates, POST /api/assets/inspection-templates, PATCH /api/assets/inspection-templates/:template_id, Inspection Templates inspector state, required checklist items, pass/fail fields, photo required, notes required, template version, supersedes_template_id, and asset_inspection_checklist_template_updated audit evidence",
@@ -2487,6 +2501,8 @@ fn asset_operation_for_route(route: &str) -> &'static str {
         "PUT /api/assets/:id/security-theft" => "asset_security_theft_update",
         "GET /api/assets/:id/insurance-claims" => "asset_insurance_claim_detail",
         "PUT /api/assets/:id/insurance-claims" => "asset_insurance_claim_update",
+        "GET /api/assets/:id/jurisdiction-rules" => "asset_regulatory_jurisdiction_detail",
+        "PUT /api/assets/:id/jurisdiction-rules" => "asset_regulatory_jurisdiction_update",
         "PUT /api/assets/:id/costs" => "asset_cost_update",
         "PUT /api/assets/:id/compliance" => "asset_compliance_update",
         "POST /api/assets/compliance/alerts/sync" => "asset_compliance_alert_sync",
@@ -2909,6 +2925,9 @@ fn asset_idempotency_route(method: &Method, path: &str) -> Option<&'static str> 
         }
         (&Method::PUT, [_, "security-theft"]) => Some("PUT /api/assets/:id/security-theft"),
         (&Method::PUT, [_, "insurance-claims"]) => Some("PUT /api/assets/:id/insurance-claims"),
+        (&Method::PUT, [_, "jurisdiction-rules"]) => {
+            Some("PUT /api/assets/:id/jurisdiction-rules")
+        }
         (&Method::PUT, [_, "costs"]) => Some("PUT /api/assets/:id/costs"),
         (&Method::PUT, [_, "compliance"]) => Some("PUT /api/assets/:id/compliance"),
         (&Method::PUT, [_, "parts-inventory"]) => Some("PUT /api/assets/:id/parts-inventory"),
@@ -3776,6 +3795,7 @@ pub struct AssetDetailResponse {
     pub replacement_plan: Option<AssetReplacementPlanView>,
     pub security_theft: Option<AssetSecurityTheftCaseView>,
     pub insurance_claim: Option<AssetInsuranceClaimView>,
+    pub jurisdiction_rule: Option<AssetRegulatoryJurisdictionRuleView>,
     pub assignments: Vec<AssetAssignmentRecord>,
     pub maintenance: Option<AssetMaintenanceSummaryRecord>,
     pub compliance: Option<AssetComplianceSummaryRecord>,
@@ -6669,6 +6689,97 @@ struct NormalizedAssetInsuranceClaim {
     claim_status: String,
     owner: String,
     resolution: Option<String>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetRegulatoryJurisdictionRuleRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub asset_type: String,
+    pub operating_region: String,
+    pub permit_type: String,
+    pub inspection_rule: String,
+    pub compliance_document_id: Option<String>,
+    pub requirement_status: String,
+    pub missing_permit_blocker: bool,
+    pub expired_requirement_blocker: bool,
+    pub assignment_blocked: bool,
+    pub owner: String,
+    pub resolution: Option<String>,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetRegulatoryJurisdictionRuleView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub asset_type: String,
+    pub operating_region: String,
+    pub permit_type: String,
+    pub inspection_rule: String,
+    pub compliance_document_id: Option<String>,
+    pub compliance_document_route: Option<String>,
+    pub requirement_status: String,
+    pub jurisdiction_blockers: Vec<String>,
+    pub missing_permit_blocker: bool,
+    pub expired_requirement_blocker: bool,
+    pub assignment_blocked: bool,
+    pub jurisdiction_matching: bool,
+    pub owner: String,
+    pub resolution: Option<String>,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetRegulatoryJurisdictionRuleResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub jurisdiction_rule: Option<AssetRegulatoryJurisdictionRuleView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetRegulatoryJurisdictionRuleMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub jurisdiction_rule: AssetRegulatoryJurisdictionRuleView,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetRegulatoryJurisdictionRuleMutationRequest {
+    pub asset_type: Option<String>,
+    pub operating_region: Option<String>,
+    pub permit_type: Option<String>,
+    pub inspection_rule: Option<String>,
+    pub compliance_document_id: Option<String>,
+    pub requirement_status: Option<String>,
+    pub owner: Option<String>,
+    pub resolution: Option<String>,
+    pub notes: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetRegulatoryJurisdictionRule {
+    asset_type: String,
+    operating_region: String,
+    permit_type: String,
+    inspection_rule: String,
+    compliance_document_id: Option<String>,
+    requirement_status: String,
+    missing_permit_blocker: bool,
+    expired_requirement_blocker: bool,
+    assignment_blocked: bool,
+    owner: String,
+    resolution: Option<String>,
+    notes: Option<String>,
     reason: String,
 }
 
@@ -16650,6 +16761,74 @@ fn asset_insurance_claim_audit_snapshot(claim: &AssetInsuranceClaimRecord) -> se
     })
 }
 
+fn asset_regulatory_jurisdiction_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetRegulatoryJurisdictionRuleRecord>,
+    after: &AssetRegulatoryJurisdictionRuleRecord,
+    request: &NormalizedAssetRegulatoryJurisdictionRule,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_regulatory_jurisdiction_audit_snapshot),
+            "after": asset_regulatory_jurisdiction_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": changed_fields,
+            "reason": request.reason,
+            "asset type": after.asset_type.as_str(),
+            "operating region": after.operating_region.as_str(),
+            "permit type": after.permit_type.as_str(),
+            "inspection rule": after.inspection_rule.as_str(),
+            "compliance document": after.compliance_document_id.as_ref(),
+            "jurisdiction blockers": asset_regulatory_jurisdiction_blockers(after),
+            "assignment": after.assignment_blocked,
+            "missing permits": after.missing_permit_blocker,
+            "expired requirements": after.expired_requirement_blocker,
+            "jurisdiction matching": asset_regulatory_jurisdiction_matches(after),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/jurisdiction-rules")
+    .with_operation("asset_regulatory_jurisdiction_updated")
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_regulatory_jurisdiction_audit_snapshot(
+    rule: &AssetRegulatoryJurisdictionRuleRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": rule.id,
+        "asset_id": rule.asset_id,
+        "unit_number": rule.unit_number.as_str(),
+        "asset_type": rule.asset_type.as_str(),
+        "operating_region": rule.operating_region.as_str(),
+        "permit_type": rule.permit_type.as_str(),
+        "inspection_rule": rule.inspection_rule.as_str(),
+        "compliance_document_present": rule.compliance_document_id.is_some(),
+        "requirement_status": rule.requirement_status.as_str(),
+        "missing_permit_blocker": rule.missing_permit_blocker,
+        "expired_requirement_blocker": rule.expired_requirement_blocker,
+        "assignment_blocked": rule.assignment_blocked,
+        "owner": rule.owner.as_str(),
+        "resolution_present": rule.resolution.is_some(),
+        "notes_present": rule.notes.is_some(),
+        "updated_by": rule.updated_by.as_ref(),
+        "updated_at": rule.updated_at.as_ref(),
+    })
+}
+
 async fn get_asset_tire_components(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -18640,6 +18819,164 @@ async fn update_asset_insurance_claim(
         asset_id: id,
         unit_number: after_asset.unit_number.clone(),
         insurance_claim: asset_insurance_claim_view(updated, &user),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_regulatory_jurisdiction_rule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/jurisdiction-rules
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_regulatory_jurisdiction_rule(db, company_name, id).await {
+        Ok(rule) => Json(AssetRegulatoryJurisdictionRuleResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            jurisdiction_rule: rule.map(asset_regulatory_jurisdiction_rule_view),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_regulatory_jurisdiction_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_regulatory_jurisdiction_rule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetRegulatoryJurisdictionRuleMutationRequest>,
+) -> Response {
+    // PUT /api/assets/:id/jurisdiction-rules
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let normalized = match validate_asset_regulatory_jurisdiction_rule_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_regulatory_jurisdiction_rule(db, company_name, id).await {
+        Ok(rule) => rule,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_regulatory_jurisdiction_query_failed",
+            )
+        }
+    };
+    let updated =
+        match upsert_asset_regulatory_jurisdiction_rule(db, company_name, id, &normalized, &user)
+            .await
+        {
+            Ok(rule) => rule,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_regulatory_jurisdiction_update_failed",
+                )
+            }
+        };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let changed_fields = asset_regulatory_jurisdiction_changed_fields(&before, &updated);
+    if write_asset_mutation_audit(
+        db,
+        asset_regulatory_jurisdiction_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &updated,
+            &normalized,
+            &changed_fields,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_regulatory_jurisdiction_audit_failed",
+        );
+    }
+    Json(AssetRegulatoryJurisdictionRuleMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        jurisdiction_rule: asset_regulatory_jurisdiction_rule_view(updated),
         asset: after_asset,
     })
     .into_response()
@@ -28097,6 +28434,177 @@ fn asset_can_view_insurance_claim_financials(user: &AuthUser) -> bool {
         || has_permission(user, "finance.claims")
 }
 
+fn asset_regulatory_jurisdiction_rule_view(
+    record: AssetRegulatoryJurisdictionRuleRecord,
+) -> AssetRegulatoryJurisdictionRuleView {
+    let jurisdiction_blockers = asset_regulatory_jurisdiction_blockers(&record);
+    AssetRegulatoryJurisdictionRuleView {
+        compliance_document_route: record.compliance_document_id.as_deref().map(|document_id| {
+            format!("/assets/{}/documents?selected_id={document_id}", record.asset_id)
+        }),
+        jurisdiction_blockers,
+        jurisdiction_matching: asset_regulatory_jurisdiction_matches(&record),
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        asset_type: record.asset_type,
+        operating_region: record.operating_region,
+        permit_type: record.permit_type,
+        inspection_rule: record.inspection_rule,
+        compliance_document_id: record.compliance_document_id,
+        requirement_status: record.requirement_status,
+        missing_permit_blocker: record.missing_permit_blocker,
+        expired_requirement_blocker: record.expired_requirement_blocker,
+        assignment_blocked: record.assignment_blocked,
+        owner: record.owner,
+        resolution: record.resolution,
+        notes: record.notes,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_regulatory_jurisdiction_rule_request(
+    request: &AssetRegulatoryJurisdictionRuleMutationRequest,
+) -> Result<NormalizedAssetRegulatoryJurisdictionRule, &'static str> {
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_regulatory_jurisdiction_reason_required")?;
+    let asset_type = normalize_asset_text(request.asset_type.as_deref())
+        .ok_or("asset_regulatory_jurisdiction_asset_type_required")?;
+    let operating_region = normalize_asset_text(request.operating_region.as_deref())
+        .ok_or("asset_regulatory_jurisdiction_region_required")?;
+    let permit_type = normalize_asset_text(request.permit_type.as_deref())
+        .ok_or("asset_regulatory_jurisdiction_permit_type_required")?;
+    let inspection_rule = normalize_asset_text(request.inspection_rule.as_deref())
+        .ok_or("asset_regulatory_jurisdiction_inspection_rule_required")?;
+    let owner = normalize_asset_text(request.owner.as_deref())
+        .ok_or("asset_regulatory_jurisdiction_owner_required")?;
+    let requirement_status =
+        normalize_asset_regulatory_requirement_status(request.requirement_status.as_deref())?;
+    let compliance_document_id =
+        normalize_asset_text(request.compliance_document_id.as_deref())
+            .map(|value| value.chars().take(120).collect::<String>());
+    if matches!(requirement_status.as_str(), "compliant" | "waived")
+        && compliance_document_id.is_none()
+        && requirement_status == "compliant"
+    {
+        return Err("asset_regulatory_jurisdiction_document_required");
+    }
+    if matches!(requirement_status.as_str(), "waived")
+        && request
+            .resolution
+            .as_deref()
+            .and_then(|value| normalize_asset_text(Some(value)))
+            .is_none()
+    {
+        return Err("asset_regulatory_jurisdiction_resolution_required");
+    }
+    let missing_permit_blocker =
+        asset_regulatory_jurisdiction_missing_permit(&requirement_status, compliance_document_id.as_deref());
+    let expired_requirement_blocker =
+        asset_regulatory_jurisdiction_expired_requirement(&requirement_status);
+    Ok(NormalizedAssetRegulatoryJurisdictionRule {
+        asset_type: asset_type.chars().take(120).collect(),
+        operating_region: operating_region.chars().take(120).collect(),
+        permit_type: permit_type.chars().take(120).collect(),
+        inspection_rule: inspection_rule.chars().take(240).collect(),
+        compliance_document_id,
+        requirement_status,
+        missing_permit_blocker,
+        expired_requirement_blocker,
+        assignment_blocked: missing_permit_blocker || expired_requirement_blocker,
+        owner: owner.chars().take(160).collect(),
+        resolution: normalize_asset_text(request.resolution.as_deref())
+            .map(|value| value.chars().take(500).collect()),
+        notes: normalize_asset_text(request.notes.as_deref())
+            .map(|value| value.chars().take(500).collect()),
+        reason,
+    })
+}
+
+fn normalize_asset_regulatory_requirement_status(
+    value: Option<&str>,
+) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .unwrap_or_else(|| "missing_permit".to_string())
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "missing_permit" | "expired" | "pending_review" | "compliant" | "waived" => Ok(token),
+        _ => Err("asset_regulatory_jurisdiction_status_invalid"),
+    }
+}
+
+fn asset_regulatory_jurisdiction_missing_permit(
+    requirement_status: &str,
+    compliance_document_id: Option<&str>,
+) -> bool {
+    requirement_status == "missing_permit"
+        || (compliance_document_id.is_none() && requirement_status != "waived")
+}
+
+fn asset_regulatory_jurisdiction_expired_requirement(requirement_status: &str) -> bool {
+    requirement_status == "expired"
+}
+
+fn asset_regulatory_jurisdiction_blockers(
+    record: &AssetRegulatoryJurisdictionRuleRecord,
+) -> Vec<String> {
+    let mut blockers = Vec::new();
+    if record.missing_permit_blocker {
+        blockers.push("missing permits".to_string());
+    }
+    if record.expired_requirement_blocker {
+        blockers.push("expired requirements".to_string());
+    }
+    blockers
+}
+
+fn asset_regulatory_jurisdiction_matches(record: &AssetRegulatoryJurisdictionRuleRecord) -> bool {
+    !record.asset_type.trim().is_empty()
+        && !record.operating_region.trim().is_empty()
+        && !record.permit_type.trim().is_empty()
+        && !record.inspection_rule.trim().is_empty()
+}
+
+fn asset_regulatory_jurisdiction_changed_fields(
+    before: &Option<AssetRegulatoryJurisdictionRuleRecord>,
+    after: &AssetRegulatoryJurisdictionRuleRecord,
+) -> Vec<String> {
+    let Some(before) = before else {
+        return vec![
+            "asset_type".to_string(),
+            "operating_region".to_string(),
+            "permit_type".to_string(),
+            "inspection_rule".to_string(),
+            "compliance_document_id".to_string(),
+            "requirement_status".to_string(),
+            "assignment_blocked".to_string(),
+        ];
+    };
+    let mut fields = Vec::new();
+    macro_rules! push_change {
+        ($field:ident) => {
+            if before.$field != after.$field {
+                fields.push(stringify!($field).to_string());
+            }
+        };
+    }
+    push_change!(asset_type);
+    push_change!(operating_region);
+    push_change!(permit_type);
+    push_change!(inspection_rule);
+    push_change!(compliance_document_id);
+    push_change!(requirement_status);
+    push_change!(missing_permit_blocker);
+    push_change!(expired_requirement_blocker);
+    push_change!(assignment_blocked);
+    push_change!(owner);
+    push_change!(resolution);
+    push_change!(notes);
+    fields
+}
+
 fn validate_asset_depreciation_profile_update_request(
     request: &AssetDepreciationProfileUpdateRequest,
 ) -> Result<NormalizedAssetDepreciationProfileUpdate, &'static str> {
@@ -28464,6 +28972,9 @@ async fn asset_detail_response(
     let insurance_claim = fetch_asset_insurance_claim(db, company_name, asset_id)
         .await?
         .map(|record| asset_insurance_claim_view(record, user));
+    let jurisdiction_rule = fetch_asset_regulatory_jurisdiction_rule(db, company_name, asset_id)
+        .await?
+        .map(asset_regulatory_jurisdiction_rule_view);
     let risk_summary = fetch_asset_risk_evidence(db, company_name, asset_id)
         .await?
         .map(|evidence| {
@@ -28502,6 +29013,7 @@ async fn asset_detail_response(
         replacement_plan,
         security_theft,
         insurance_claim,
+        jurisdiction_rule,
         assignments,
         maintenance,
         compliance,
@@ -37132,6 +37644,115 @@ async fn upsert_asset_insurance_claim(
     .await
 }
 
+async fn fetch_asset_regulatory_jurisdiction_rule(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetRegulatoryJurisdictionRuleRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetRegulatoryJurisdictionRuleRecord>(
+        r#"
+        select arjr.id,
+               arjr.asset_id,
+               a.unit_number,
+               arjr.asset_type,
+               arjr.operating_region,
+               arjr.permit_type,
+               arjr.inspection_rule,
+               arjr.compliance_document_id,
+               arjr.requirement_status,
+               arjr.missing_permit_blocker,
+               arjr.expired_requirement_blocker,
+               arjr.assignment_blocked,
+               arjr.owner,
+               arjr.resolution,
+               arjr.notes,
+               arjr.updated_by,
+               arjr.updated_at::text as updated_at
+        from asset_regulatory_jurisdiction_rules arjr
+        join assets a on a.company_name = arjr.company_name and a.id = arjr.asset_id
+        where arjr.company_name = $1 and arjr.asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_regulatory_jurisdiction_rule(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    rule: &NormalizedAssetRegulatoryJurisdictionRule,
+    user: &AuthUser,
+) -> Result<AssetRegulatoryJurisdictionRuleRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetRegulatoryJurisdictionRuleRecord>(
+        r#"
+        insert into asset_regulatory_jurisdiction_rules (
+            id, company_name, asset_id, asset_type, operating_region, permit_type,
+            inspection_rule, compliance_document_id, requirement_status,
+            missing_permit_blocker, expired_requirement_blocker, assignment_blocked,
+            owner, resolution, notes, updated_by_user_id, updated_by
+        )
+        values (
+            gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8,
+            $9, $10, $11, $12, $13, $14, $15, $16
+        )
+        on conflict (company_name, asset_id) do update set
+            asset_type = excluded.asset_type,
+            operating_region = excluded.operating_region,
+            permit_type = excluded.permit_type,
+            inspection_rule = excluded.inspection_rule,
+            compliance_document_id = excluded.compliance_document_id,
+            requirement_status = excluded.requirement_status,
+            missing_permit_blocker = excluded.missing_permit_blocker,
+            expired_requirement_blocker = excluded.expired_requirement_blocker,
+            assignment_blocked = excluded.assignment_blocked,
+            owner = excluded.owner,
+            resolution = excluded.resolution,
+            notes = excluded.notes,
+            updated_by_user_id = excluded.updated_by_user_id,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning id,
+                  asset_id,
+                  (select unit_number from assets a where a.company_name = asset_regulatory_jurisdiction_rules.company_name and a.id = asset_regulatory_jurisdiction_rules.asset_id) as unit_number,
+                  asset_type,
+                  operating_region,
+                  permit_type,
+                  inspection_rule,
+                  compliance_document_id,
+                  requirement_status,
+                  missing_permit_blocker,
+                  expired_requirement_blocker,
+                  assignment_blocked,
+                  owner,
+                  resolution,
+                  notes,
+                  updated_by,
+                  updated_at::text as updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&rule.asset_type)
+    .bind(&rule.operating_region)
+    .bind(&rule.permit_type)
+    .bind(&rule.inspection_rule)
+    .bind(rule.compliance_document_id.as_deref())
+    .bind(&rule.requirement_status)
+    .bind(rule.missing_permit_blocker)
+    .bind(rule.expired_requirement_blocker)
+    .bind(rule.assignment_blocked)
+    .bind(&rule.owner)
+    .bind(rule.resolution.as_deref())
+    .bind(rule.notes.as_deref())
+    .bind(user.id)
+    .bind(&user.email)
+    .fetch_one(db)
+    .await
+}
+
 async fn fetch_asset_cost_profile(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -41374,6 +41995,7 @@ fn asset_audit_event_type(event: &SearchAuditEvent) -> &'static str {
         operation if operation.contains("replacement_plan") => "replacement_planning",
         operation if operation.contains("security_theft") => "security_theft",
         operation if operation.contains("insurance_claim") => "insurance_claim",
+        operation if operation.contains("regulatory_jurisdiction") => "regulatory_jurisdiction",
         operation if operation.contains("dvir") => "dvir",
         operation if operation.contains("pre_trip_inspection") => "pre_trip_inspection",
         operation if operation.contains("post_trip_inspection") => "post_trip_inspection",
@@ -56141,5 +56763,41 @@ mod tests {
 
         assert!(migration.contains("assets_company_weight_capacity_idx"));
         assert!(migration.contains("assets_company_length_idx"));
+    }
+
+    #[test]
+    fn asset_regulatory_jurisdiction_matching_contract_covers_asset_type_region_permit_and_expiration(
+    ) {
+        let record = super::AssetRegulatoryJurisdictionRuleRecord {
+            id: super::Uuid::nil(),
+            asset_id: super::Uuid::nil(),
+            unit_number: "TRL-700".to_string(),
+            asset_type: "trailer".to_string(),
+            operating_region: "TX".to_string(),
+            permit_type: "oversize".to_string(),
+            inspection_rule: "annual safety inspection".to_string(),
+            compliance_document_id: None,
+            requirement_status: "expired".to_string(),
+            missing_permit_blocker: super::asset_regulatory_jurisdiction_missing_permit(
+                "expired", None,
+            ),
+            expired_requirement_blocker:
+                super::asset_regulatory_jurisdiction_expired_requirement("expired"),
+            assignment_blocked: true,
+            owner: "compliance".to_string(),
+            resolution: None,
+            notes: None,
+            updated_by: None,
+            updated_at: None,
+        };
+
+        assert!(super::asset_regulatory_jurisdiction_matches(&record));
+        assert_eq!(
+            super::asset_regulatory_jurisdiction_blockers(&record),
+            vec![
+                "missing permits".to_string(),
+                "expired requirements".to_string()
+            ]
+        );
     }
 }

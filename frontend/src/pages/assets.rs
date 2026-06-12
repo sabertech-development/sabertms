@@ -115,6 +115,7 @@ const ASSET_INSPECTOR_SECTIONS: &[&str] = &[
     "Replacement Planning",
     "Security/Theft",
     "Insurance Claims",
+    "Jurisdiction Rules",
     "Inspection Templates",
     "DVIR",
     "Pre-trip",
@@ -299,6 +300,8 @@ struct AssetDetailResponse {
     security_theft: Option<AssetSecurityTheftCaseView>,
     #[serde(default)]
     insurance_claim: Option<AssetInsuranceClaimView>,
+    #[serde(default)]
+    jurisdiction_rule: Option<AssetRegulatoryJurisdictionRuleView>,
     #[serde(default, deserialize_with = "empty_vec_on_null")]
     assignments: Vec<AssetAssignmentRow>,
     #[serde(default)]
@@ -1942,6 +1945,51 @@ struct AssetInsuranceClaimView {
     owner: String,
     #[serde(default)]
     resolution: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetRegulatoryJurisdictionRuleView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    asset_type: String,
+    #[serde(default)]
+    operating_region: String,
+    #[serde(default)]
+    permit_type: String,
+    #[serde(default)]
+    inspection_rule: String,
+    #[serde(default)]
+    compliance_document_id: Option<String>,
+    #[serde(default)]
+    compliance_document_route: Option<String>,
+    #[serde(default)]
+    requirement_status: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    jurisdiction_blockers: Vec<String>,
+    #[serde(default)]
+    missing_permit_blocker: bool,
+    #[serde(default)]
+    expired_requirement_blocker: bool,
+    #[serde(default)]
+    assignment_blocked: bool,
+    #[serde(default)]
+    jurisdiction_matching: bool,
+    #[serde(default)]
+    owner: String,
+    #[serde(default)]
+    resolution: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
     #[serde(default)]
     updated_by: Option<String>,
     #[serde(default)]
@@ -4313,6 +4361,9 @@ fn asset_inspector_sections(
                 "Insurance Claims" => detail
                     .map(asset_insurance_claim_detail_rows)
                     .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Jurisdiction Rules" => detail
+                    .map(asset_regulatory_jurisdiction_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
                 "Inspection Templates" => detail
                     .map(asset_inspection_template_detail_rows)
                     .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
@@ -5930,6 +5981,74 @@ fn asset_insurance_claim_detail_rows(detail: &AssetDetailResponse) -> Vec<(Strin
     }
     rows.push(("Updated".to_string(), asset_cell(claim.updated_at.clone())));
     rows
+}
+
+fn asset_regulatory_jurisdiction_detail_rows(
+    detail: &AssetDetailResponse,
+) -> Vec<(String, String)> {
+    let Some(rule) = detail.jurisdiction_rule.as_ref() else {
+        return vec![("Jurisdiction Rules".to_string(), "Not configured".to_string())];
+    };
+    vec![
+        (
+            "Jurisdiction Rules".to_string(),
+            asset_reefer_state_label(&rule.requirement_status),
+        ),
+        (
+            "Asset type".to_string(),
+            asset_cell(Some(rule.asset_type.clone())),
+        ),
+        (
+            "Operating region".to_string(),
+            asset_cell(Some(rule.operating_region.clone())),
+        ),
+        (
+            "Permit type".to_string(),
+            asset_cell(Some(rule.permit_type.clone())),
+        ),
+        (
+            "Inspection rule".to_string(),
+            asset_cell(Some(rule.inspection_rule.clone())),
+        ),
+        (
+            "Compliance document".to_string(),
+            asset_cell(
+                rule.compliance_document_route
+                    .clone()
+                    .or_else(|| rule.compliance_document_id.clone()),
+            ),
+        ),
+        (
+            "Jurisdiction blockers".to_string(),
+            if rule.jurisdiction_blockers.is_empty() {
+                "Clear".to_string()
+            } else {
+                rule.jurisdiction_blockers.join(", ")
+            },
+        ),
+        (
+            "Assignment".to_string(),
+            asset_bool_cell(Some(rule.assignment_blocked), "Blocked", "Clear"),
+        ),
+        (
+            "Missing permits".to_string(),
+            asset_bool_cell(Some(rule.missing_permit_blocker), "Missing", "Clear"),
+        ),
+        (
+            "Expired requirements".to_string(),
+            asset_bool_cell(Some(rule.expired_requirement_blocker), "Expired", "Clear"),
+        ),
+        (
+            "Jurisdiction matching".to_string(),
+            asset_bool_cell(Some(rule.jurisdiction_matching), "Matched", "Incomplete"),
+        ),
+        ("Owner".to_string(), asset_cell(Some(rule.owner.clone()))),
+        (
+            "Resolution".to_string(),
+            asset_cell(rule.resolution.clone()),
+        ),
+        ("Updated".to_string(), asset_cell(rule.updated_at.clone())),
+    ]
 }
 
 fn asset_profile_record_rows(
@@ -7729,6 +7848,7 @@ mod tests {
                 "Replacement Planning",
                 "Security/Theft",
                 "Insurance Claims",
+                "Jurisdiction Rules",
                 "Inspection Templates",
                 "DVIR",
                 "Pre-trip",

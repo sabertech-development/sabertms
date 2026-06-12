@@ -21829,6 +21829,32 @@ struct LocationRailRampSpecificFields {
     audit_state: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LocationFacilityAppointmentSchedulingIntegrationPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    stored_fields: &'static str,
+    workflow_linkage: &'static str,
+    failure_behavior: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocationFacilityAppointmentSchedulingIntegration {
+    integration_key: String,
+    scheduling_provider: Option<String>,
+    portal_url: Option<String>,
+    credentials_reference: Option<String>,
+    enabled_state: bool,
+    supported_appointment_types: Vec<String>,
+    last_sync_state: Option<String>,
+    load_link: Option<String>,
+    tracking_link: Option<String>,
+    scheduling_failures: Vec<String>,
+    audit_state: Option<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct LocationLegalHoldSummary {
     legal_hold_state: String,
@@ -23474,6 +23500,190 @@ fn location_rail_ramp_specific_field_rows(
                 .audit_state
                 .clone()
                 .unwrap_or_else(|| "location_rail_ramp_fields_update".to_string()),
+        ),
+    ]
+}
+
+fn location_facility_appointment_scheduling_integration_policies(
+) -> &'static [LocationFacilityAppointmentSchedulingIntegrationPolicy] {
+    &[
+        LocationFacilityAppointmentSchedulingIntegrationPolicy {
+            control_key: "location_facility_scheduling_store",
+            route_family: "GET /api/locations/:id, PATCH /api/locations/:id, appointment rules, calendar, open loads, load history, Tracking, and New Load appointment planning",
+            stored_fields: "scheduling_provider, portal_url, credentials_reference, enabled_state, supported_appointment_types, last_sync_state, load_link, tracking_link, scheduling_failures, and audit_state",
+            workflow_linkage: "facility scheduling integration is keyed by Location and surfaced when appointment-required facilities are used by Loads and Tracking",
+            failure_behavior: "disabled or missing scheduling integration surfaces a stable failure without exposing credential material",
+            stable_error: "location_facility_scheduling_update",
+            audit_operation: "location_facility_scheduling_update",
+        },
+        LocationFacilityAppointmentSchedulingIntegrationPolicy {
+            control_key: "location_facility_scheduling_credentials_reference",
+            route_family: "appointment rules, calendar, restricted instructions, access rules, carrier dispatch, customer operations, and provider sync workflows",
+            stored_fields: "credentials_reference, scheduling_provider, portal_url, enabled_state, and last_sync_state",
+            workflow_linkage: "credentials are referenced by secret handle only and never copied into load, Tracking, audit, or route documentation payloads",
+            failure_behavior: "missing credential reference surfaces location_facility_scheduling_credentials_required with a redacted provider context",
+            stable_error: "location_facility_scheduling_credentials_required",
+            audit_operation: "location_facility_scheduling_credentials_checked",
+        },
+        LocationFacilityAppointmentSchedulingIntegrationPolicy {
+            control_key: "location_facility_scheduling_load_tracking_link",
+            route_family: "Loads, New Load, open loads, load history, appointment planning, Tracking, detention, risk flag, and task workflows",
+            stored_fields: "load_link, tracking_link, supported_appointment_types, last_sync_state, and scheduling_failures",
+            workflow_linkage: "location_facility_scheduling_linked_to_loads_tracking requires both load and Tracking links before automation is production-ready",
+            failure_behavior: "missing load or Tracking linkage surfaces location_facility_scheduling_link_required before appointment automation commits",
+            stable_error: "location_facility_scheduling_link_required",
+            audit_operation: "location_facility_scheduling_load_tracking_linked",
+        },
+        LocationFacilityAppointmentSchedulingIntegrationPolicy {
+            control_key: "location_facility_scheduling_supported_types",
+            route_family: "appointment rules, calendar, load creation, dispatch, customer operations, carrier operations, and provider sync workflows",
+            stored_fields: "supported_appointment_types, scheduling_provider, portal_url, enabled_state, and last_sync_state",
+            workflow_linkage: "supported appointment types gate pickup, delivery, drop, live load, live unload, and yard appointment requests before provider sync",
+            failure_behavior: "missing supported appointment types surface location_facility_scheduling_type_unsupported",
+            stable_error: "location_facility_scheduling_type_unsupported",
+            audit_operation: "location_facility_scheduling_type_checked",
+        },
+        LocationFacilityAppointmentSchedulingIntegrationPolicy {
+            control_key: "location_facility_scheduling_failure_surface",
+            route_family: "appointment rules, calendar, load detail, Tracking, tasks, risk flags, customer operations, carrier operations, and exception workflows",
+            stored_fields: "scheduling_failures, last_sync_state, scheduling_provider, portal_url, enabled_state, load_link, and tracking_link",
+            workflow_linkage: "scheduling failures surface to Loads and Tracking with provider, sync, route, and correlation evidence but no credentials",
+            failure_behavior: "provider outage, sync failure, disabled integration, missing credentials, and unsupported appointment types surface stable redacted errors",
+            stable_error: "location_facility_scheduling_sync_failed",
+            audit_operation: "location_facility_scheduling_failure_surfaced",
+        },
+        LocationFacilityAppointmentSchedulingIntegrationPolicy {
+            control_key: "location_facility_scheduling_audit",
+            route_family: "all facility scheduling integration reads, writes, sync attempts, failure surfaces, load links, Tracking links, and exports",
+            stored_fields: "before state, after state, actor, route, reason, idempotency key, correlation id, scheduling_provider, portal_url, credentials_reference redaction marker, enabled_state, supported_appointment_types, last_sync_state, load_link, tracking_link, scheduling_failures, and audit_state",
+            workflow_linkage: "audit evidence preserves integration changes and link decisions without exposing credentials or provider secrets",
+            failure_behavior: "integration changes are rejected if audit evidence cannot be recorded or if credentials would be exposed",
+            stable_error: "location_facility_scheduling_audit_failed",
+            audit_operation: "location_facility_scheduling_audit",
+        },
+    ]
+}
+
+fn location_facility_scheduling_credentials_value(
+    value: Option<&str>,
+    has_permission: bool,
+) -> String {
+    if has_permission {
+        value.unwrap_or("Missing credentials reference").to_string()
+    } else {
+        "Restricted".to_string()
+    }
+}
+
+fn location_facility_scheduling_linked_to_loads_tracking(
+    integration: &LocationFacilityAppointmentSchedulingIntegration,
+) -> bool {
+    integration
+        .load_link
+        .as_deref()
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+        && integration
+            .tracking_link
+            .as_deref()
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+}
+
+fn location_facility_scheduling_has_failures(
+    integration: &LocationFacilityAppointmentSchedulingIntegration,
+) -> bool {
+    !integration.scheduling_failures.is_empty()
+}
+
+fn location_facility_appointment_scheduling_integration_rows(
+    integration: Option<&LocationFacilityAppointmentSchedulingIntegration>,
+    has_credentials_permission: bool,
+) -> Vec<(String, String)> {
+    let Some(integration) = integration else {
+        return vec![(
+            "Facility Scheduling".to_string(),
+            "No facility appointment scheduling integration".to_string(),
+        )];
+    };
+
+    vec![
+        (
+            "Integration".to_string(),
+            integration.integration_key.clone(),
+        ),
+        (
+            "Scheduling provider".to_string(),
+            integration
+                .scheduling_provider
+                .clone()
+                .unwrap_or_else(|| "Not configured".to_string()),
+        ),
+        (
+            "Portal URL".to_string(),
+            integration
+                .portal_url
+                .clone()
+                .unwrap_or_else(|| "Not configured".to_string()),
+        ),
+        (
+            "Credentials reference".to_string(),
+            location_facility_scheduling_credentials_value(
+                integration.credentials_reference.as_deref(),
+                has_credentials_permission,
+            ),
+        ),
+        (
+            "Enabled".to_string(),
+            if integration.enabled_state {
+                "Enabled".to_string()
+            } else {
+                "Disabled".to_string()
+            },
+        ),
+        (
+            "Supported appointment types".to_string(),
+            if integration.supported_appointment_types.is_empty() {
+                "No supported appointment types".to_string()
+            } else {
+                integration.supported_appointment_types.join(", ")
+            },
+        ),
+        (
+            "Last sync".to_string(),
+            integration
+                .last_sync_state
+                .clone()
+                .unwrap_or_else(|| "Never synced".to_string()),
+        ),
+        (
+            "Load link".to_string(),
+            integration
+                .load_link
+                .clone()
+                .unwrap_or_else(|| "Missing load link".to_string()),
+        ),
+        (
+            "Tracking link".to_string(),
+            integration
+                .tracking_link
+                .clone()
+                .unwrap_or_else(|| "Missing Tracking link".to_string()),
+        ),
+        (
+            "Scheduling failures".to_string(),
+            if integration.scheduling_failures.is_empty() {
+                "No scheduling failures".to_string()
+            } else {
+                integration.scheduling_failures.join(", ")
+            },
+        ),
+        (
+            "Audit".to_string(),
+            integration
+                .audit_state
+                .clone()
+                .unwrap_or_else(|| "location_facility_scheduling_update".to_string()),
         ),
     ]
 }
@@ -29086,6 +29296,231 @@ mod tests {
             assert!(
                 docs.contains(route) && route_docs.contains(route) && checker.contains(route),
                 "missing Location rail ramp route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn location_facility_appointment_scheduling_integration_contract_stores_links_redacts_and_audits(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs =
+            include_str!("../../../docs/locations-facility-appointment-scheduling-integration.md");
+        let checker = include_str!(
+            "../../../scripts/locations-facility-appointment-scheduling-integration-check.ps1"
+        );
+        let source = include_str!("locations.rs");
+        let policies = super::location_facility_appointment_scheduling_integration_policies();
+
+        assert_eq!(policies.len(), 6);
+
+        for required in [
+            "location_facility_scheduling_store",
+            "location_facility_scheduling_credentials_reference",
+            "location_facility_scheduling_load_tracking_link",
+            "location_facility_scheduling_supported_types",
+            "location_facility_scheduling_failure_surface",
+            "location_facility_scheduling_audit",
+        ] {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == required),
+                "missing Location facility scheduling control {required}"
+            );
+            assert!(source.contains(required));
+            assert!(route_docs.contains(required));
+            assert!(docs.contains(required));
+            assert!(checker.contains(required));
+        }
+
+        for required in [
+            "LocationFacilityAppointmentSchedulingIntegrationPolicy",
+            "LocationFacilityAppointmentSchedulingIntegration",
+            "location_facility_appointment_scheduling_integration_policies",
+            "location_facility_appointment_scheduling_integration_rows",
+            "location_facility_scheduling_credentials_value",
+            "location_facility_scheduling_linked_to_loads_tracking",
+            "location_facility_scheduling_has_failures",
+            "scheduling_provider",
+            "portal_url",
+            "credentials_reference",
+            "enabled_state",
+            "supported_appointment_types",
+            "last_sync_state",
+            "load_link",
+            "tracking_link",
+            "scheduling_failures",
+            "audit_state",
+            "stable_error",
+            "audit_operation",
+            "Store scheduling provider, portal URL, credentials reference, enabled state, supported appointment types, and last sync state",
+            "Link scheduling integration to Loads and Tracking",
+            "Surface scheduling failures without exposing credentials",
+            "Audit integration changes",
+            "location_facility_scheduling_update",
+            "location_facility_scheduling_credentials_required",
+            "location_facility_scheduling_link_required",
+            "location_facility_scheduling_type_unsupported",
+            "location_facility_scheduling_sync_failed",
+            "location_facility_scheduling_audit_failed",
+            "docs/locations-facility-appointment-scheduling-integration.md",
+            "scripts/locations-facility-appointment-scheduling-integration-check.ps1",
+            "Locations facility appointment scheduling integration contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    && route_docs.contains(required)
+                    && docs.contains(required)
+                    && checker.contains(required),
+                "missing Location facility scheduling contract {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(!policy.stored_fields.trim().is_empty());
+            assert!(!policy.workflow_linkage.trim().is_empty());
+            assert!(!policy.failure_behavior.trim().is_empty());
+            assert!(policy
+                .stable_error
+                .starts_with("location_facility_scheduling_"));
+            assert!(policy
+                .audit_operation
+                .starts_with("location_facility_scheduling_"));
+        }
+
+        let integration = LocationFacilityAppointmentSchedulingIntegration {
+            integration_key: "north-dock-scheduler".to_string(),
+            scheduling_provider: Some("Dock Scheduler Pro".to_string()),
+            portal_url: Some("https://appointments.example.test/north-dock".to_string()),
+            credentials_reference: Some("secret:facility-scheduler-north-dock".to_string()),
+            enabled_state: true,
+            supported_appointment_types: vec![
+                "pickup".to_string(),
+                "delivery".to_string(),
+                "live unload".to_string(),
+            ],
+            last_sync_state: Some("synced:2026-06-11T12:00:00Z".to_string()),
+            load_link: Some("loads:appointment-required".to_string()),
+            tracking_link: Some("tracking:appointment-sync".to_string()),
+            scheduling_failures: vec!["provider timeout redacted".to_string()],
+            audit_state: Some("location_facility_scheduling_update".to_string()),
+        };
+
+        assert_eq!(
+            location_facility_scheduling_credentials_value(
+                integration.credentials_reference.as_deref(),
+                false
+            ),
+            "Restricted".to_string()
+        );
+        assert_eq!(
+            location_facility_scheduling_credentials_value(
+                integration.credentials_reference.as_deref(),
+                true
+            ),
+            "secret:facility-scheduler-north-dock".to_string()
+        );
+        assert!(location_facility_scheduling_linked_to_loads_tracking(
+            &integration
+        ));
+        assert!(location_facility_scheduling_has_failures(&integration));
+
+        let redacted_rows =
+            location_facility_appointment_scheduling_integration_rows(Some(&integration), false);
+        assert!(redacted_rows
+            .iter()
+            .any(|(key, value)| key == "Credentials reference" && value == "Restricted"));
+
+        let rows =
+            location_facility_appointment_scheduling_integration_rows(Some(&integration), true);
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Scheduling provider" && value == "Dock Scheduler Pro"));
+        assert!(rows.iter().any(|(key, value)| key == "Portal URL"
+            && value == "https://appointments.example.test/north-dock"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Enabled" && value == "Enabled"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Supported appointment types"
+                && value == "pickup, delivery, live unload"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Last sync" && value == "synced:2026-06-11T12:00:00Z"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Load link" && value == "loads:appointment-required"));
+        assert!(rows
+            .iter()
+            .any(|(key, value)| key == "Tracking link" && value == "tracking:appointment-sync"));
+        assert!(rows.iter().any(
+            |(key, value)| key == "Scheduling failures" && value == "provider timeout redacted"
+        ));
+        assert_eq!(
+            location_facility_appointment_scheduling_integration_rows(None, true)[0],
+            (
+                "Facility Scheduling".to_string(),
+                "No facility appointment scheduling integration".to_string()
+            )
+        );
+
+        for route in [
+            "GET /api/locations?q={query}&limit={limit}",
+            "POST /api/locations",
+            "GET /api/locations/export",
+            "POST /api/locations/import",
+            "POST /api/locations/import/validate",
+            "GET /api/locations/:id",
+            "PATCH /api/locations/:id",
+            "PATCH /api/locations/:id/address-correction",
+            "POST /api/locations/:id/geocode",
+            "POST /api/locations/:id/timezone",
+            "GET /api/locations/:id/risk-flags",
+            "GET /api/locations/:id/data-quality",
+            "GET /api/locations/:id/block",
+            "POST /api/locations/:id/block",
+            "POST /api/locations/:id/block/restore",
+            "GET /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review",
+            "POST /api/locations/:id/needs-review/complete",
+            "GET /api/locations/:id/archive",
+            "POST /api/locations/:id/archive",
+            "POST /api/locations/:id/archive/restore",
+            "GET /api/locations/:id/tasks",
+            "POST /api/locations/:id/tasks",
+            "GET /api/locations/:id/duplicate-candidates",
+            "POST /api/locations/:id/duplicate-review",
+            "POST /api/locations/:id/merge",
+            "GET /api/locations/:id/customers",
+            "PUT /api/locations/:id/customers",
+            "GET /api/locations/:id/carriers",
+            "PUT /api/locations/:id/carriers",
+            "GET /api/locations/:id/load-history",
+            "GET /api/locations/:id/open-loads",
+            "GET /api/locations/:id/documents",
+            "PUT /api/locations/:id/documents",
+            "GET /api/locations/:id/instructions",
+            "PUT /api/locations/:id/instructions",
+            "GET /api/locations/:id/contacts",
+            "POST /api/locations/:id/contacts",
+            "PATCH /api/locations/:id/contacts/:contact_id",
+            "GET /api/locations/:id/hours",
+            "PUT /api/locations/:id/hours",
+            "GET /api/locations/:id/calendar",
+            "PUT /api/locations/:id/calendar",
+            "GET /api/locations/:id/appointment-rules",
+            "PUT /api/locations/:id/appointment-rules",
+            "GET /api/locations/:id/access-rules",
+            "PUT /api/locations/:id/access-rules",
+            "GET /api/locations/:id/geofence",
+            "PUT /api/locations/:id/geofence",
+            "GET /api/locations/:id/restricted-instructions",
+            "PUT /api/locations/:id/restricted-instructions",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Location facility scheduling route {route}"
             );
         }
     }
