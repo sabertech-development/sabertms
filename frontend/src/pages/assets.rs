@@ -5987,7 +5987,10 @@ fn asset_regulatory_jurisdiction_detail_rows(
     detail: &AssetDetailResponse,
 ) -> Vec<(String, String)> {
     let Some(rule) = detail.jurisdiction_rule.as_ref() else {
-        return vec![("Jurisdiction Rules".to_string(), "Not configured".to_string())];
+        return vec![(
+            "Jurisdiction Rules".to_string(),
+            "Not configured".to_string(),
+        )];
     };
     vec![
         (

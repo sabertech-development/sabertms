@@ -2925,9 +2925,7 @@ fn asset_idempotency_route(method: &Method, path: &str) -> Option<&'static str> 
         }
         (&Method::PUT, [_, "security-theft"]) => Some("PUT /api/assets/:id/security-theft"),
         (&Method::PUT, [_, "insurance-claims"]) => Some("PUT /api/assets/:id/insurance-claims"),
-        (&Method::PUT, [_, "jurisdiction-rules"]) => {
-            Some("PUT /api/assets/:id/jurisdiction-rules")
-        }
+        (&Method::PUT, [_, "jurisdiction-rules"]) => Some("PUT /api/assets/:id/jurisdiction-rules"),
         (&Method::PUT, [_, "costs"]) => Some("PUT /api/assets/:id/costs"),
         (&Method::PUT, [_, "compliance"]) => Some("PUT /api/assets/:id/compliance"),
         (&Method::PUT, [_, "parts-inventory"]) => Some("PUT /api/assets/:id/parts-inventory"),
@@ -28440,7 +28438,10 @@ fn asset_regulatory_jurisdiction_rule_view(
     let jurisdiction_blockers = asset_regulatory_jurisdiction_blockers(&record);
     AssetRegulatoryJurisdictionRuleView {
         compliance_document_route: record.compliance_document_id.as_deref().map(|document_id| {
-            format!("/assets/{}/documents?selected_id={document_id}", record.asset_id)
+            format!(
+                "/assets/{}/documents?selected_id={document_id}",
+                record.asset_id
+            )
         }),
         jurisdiction_blockers,
         jurisdiction_matching: asset_regulatory_jurisdiction_matches(&record),
@@ -28481,9 +28482,8 @@ fn validate_asset_regulatory_jurisdiction_rule_request(
         .ok_or("asset_regulatory_jurisdiction_owner_required")?;
     let requirement_status =
         normalize_asset_regulatory_requirement_status(request.requirement_status.as_deref())?;
-    let compliance_document_id =
-        normalize_asset_text(request.compliance_document_id.as_deref())
-            .map(|value| value.chars().take(120).collect::<String>());
+    let compliance_document_id = normalize_asset_text(request.compliance_document_id.as_deref())
+        .map(|value| value.chars().take(120).collect::<String>());
     if matches!(requirement_status.as_str(), "compliant" | "waived")
         && compliance_document_id.is_none()
         && requirement_status == "compliant"
@@ -28499,8 +28499,10 @@ fn validate_asset_regulatory_jurisdiction_rule_request(
     {
         return Err("asset_regulatory_jurisdiction_resolution_required");
     }
-    let missing_permit_blocker =
-        asset_regulatory_jurisdiction_missing_permit(&requirement_status, compliance_document_id.as_deref());
+    let missing_permit_blocker = asset_regulatory_jurisdiction_missing_permit(
+        &requirement_status,
+        compliance_document_id.as_deref(),
+    );
     let expired_requirement_blocker =
         asset_regulatory_jurisdiction_expired_requirement(&requirement_status);
     Ok(NormalizedAssetRegulatoryJurisdictionRule {
@@ -56781,8 +56783,9 @@ mod tests {
             missing_permit_blocker: super::asset_regulatory_jurisdiction_missing_permit(
                 "expired", None,
             ),
-            expired_requirement_blocker:
-                super::asset_regulatory_jurisdiction_expired_requirement("expired"),
+            expired_requirement_blocker: super::asset_regulatory_jurisdiction_expired_requirement(
+                "expired",
+            ),
             assignment_blocked: true,
             owner: "compliance".to_string(),
             resolution: None,

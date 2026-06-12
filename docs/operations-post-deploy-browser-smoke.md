@@ -52,6 +52,37 @@ Open these routes in a browser session after sign-in:
 - `/locations`
 - `/document-templates`
 
+## Command Center Deployed Smoke Proof
+
+Run the dedicated no-local-server Command Center proof against the deployed URL:
+
+```powershell
+$env:PLAYWRIGHT_BASE_URL='https://sabertms.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud'
+$env:PLAYWRIGHT_SKIP_WEB_SERVER='1'
+npm run test:e2e:post-deploy:operations:command-center
+```
+
+The proof lives in `e2e/operations_post_deploy_smoke.spec.ts` and must not start a local web server. `PLAYWRIGHT_SKIP_WEB_SERVER=1` is required for this deployed smoke. It verifies Command Center render, operational metrics, queue tabs, route-backed filters, visible row selection, selected-row inspector rendering, permitted actions coverage, exports, empty state, and degraded state. It fails on blank page, auth loop, raw API text, no-op buttons, WASM panics, `401`, `403`, `500` response loops, and layout overlap.
+
+## Command Center LTL Dependency Smoke Gate
+
+The same deployed proof includes the Command Center LTL dependency smoke gate. It verifies LTL-present, LTL-empty, LTL-degraded, and linked-route behavior without starting a local server. Command Center must remain usable when LTL work is present, absent, stale, or degraded; `/ltl-orders` must render when Command Center links to it; and the Command Center freshness surface must show safe degraded copy when LTL API data is unavailable.
+
+This gate fails when `/ltl-orders` is blank, crashes, exposes raw API text, loops through auth, returns `401`, `403`, or `500`, or blocks Command Center rendering. The LTL API dependency route covered by this Command Center smoke is `GET /api/ltl/orders`; it is mocked in the browser proof for present, empty, and degraded data states.
+
+Smoke-covered route families are:
+
+- `GET /api/auth/session`
+- `GET /api/operations/preferences`
+- `GET /api/operations/command-center`
+- `GET /api/ltl/orders`
+- `POST /api/operations/exports`
+- `GET /api/operations/command-center/:item_id/activity`
+- `GET /api/operations/command-center/:item_id/audit`
+- `GET /api/operations/command-center/:item_id/related-records`
+- `GET /api/operations/command-center/:item_id/permitted-actions`
+- `GET /api/operations/command-center/:item_id/source-summary`
+
 Each route must render without:
 
 - placeholder rows
