@@ -2,6 +2,8 @@
 
 This file is planning scope for the Saber TMS Operations tab. Items are not implementation claims unless the repository already has matching code, migrations, tests, or route documentation proving them. Preserve company-scoped backend data, no demo rows in normal tenants, STLoads as the loadboard of record, authenticated Saber sessions, CSRF and idempotency on mutations, route permission checks, stable errors, and audit evidence.
 
+Command Center scope is frozen as of 2026-06-12. The freeze evidence is `docs/command-center-scope-freeze.md`; Command Center feature changes after this point require production-blocker, security, tenant-isolation, auth, permission, CSRF, idempotency, data-loss, audit, compliance, rollback, or live-stability classification.
+
 43. [ ] Add first-class Search providers for remaining Operations domains.
     - Add direct Search providers for Tracking, EDI/Tenders, Document Templates, Shippers, Assets, and LTL Orders instead of relying only on adjacent route-owned records.
     - Keep each provider company-scoped, permission-gated, indexed, and bounded by the existing Search query, filter, sort, and pagination contract.
