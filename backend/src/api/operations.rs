@@ -2577,44 +2577,54 @@ async fn post_operations_command_center_create_linked_task(
     headers: HeaderMap,
     Json(payload): Json<OperationsCommandCenterCreateLinkedTaskRequest>,
 ) -> Response {
-    let user = match require_user(&headers, &state).await {
+    let user = match require_user(&state, &headers).await {
         Ok(user) => user,
-        Err(response) => return response.into_response(),
-    };
-    let company_name = match user.company_name.as_deref() {
-        Some(company_name) => company_name,
-        None => return error_response(StatusCode::FORBIDDEN, "missing_company_scope"),
+        Err(_) => return operations_error(StatusCode::UNAUTHORIZED, "authentication_required"),
     };
     if !can_create_operations_command_center_linked_task(&user) {
-        return error_response(
+        return operations_error(
             StatusCode::FORBIDDEN,
             "operations_command_center_linked_task_not_permitted",
         );
     }
     if !operations_command_center_create_linked_task_csrf(&headers) {
-        return error_response(
+        return operations_error(
             StatusCode::FORBIDDEN,
             "operations_command_center_linked_task_csrf_required",
         );
     }
-    if let Err(response) = require_idempotency_key(&headers) {
-        return response;
-    }
+    let company_name = match operations_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
     if let Err(code) = validate_operations_command_center_create_linked_task_request(&payload) {
-        return error_response(StatusCode::UNPROCESSABLE_ENTITY, code);
+        return operations_error(StatusCode::BAD_REQUEST, code);
     }
+    let Some(db) = &state.db else {
+        return operations_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
 
     let route = "POST /api/operations/command-center/:item_id/create-linked-task";
-    if let Ok(Some(response)) = replay_operations_idempotency::<
-        OperationsCommandCenterCreateLinkedTaskResponse,
-    >(&state.db, company_name, route, &headers)
+    let idempotency_payload = serde_json::json!({
+        "item_id": item_id.trim(),
+        "request": &payload
+    });
+    let idempotency = match operations_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        route,
+        &idempotency_payload,
+    )
     .await
     {
-        return idempotency_replay_response(response);
-    }
+        Ok(OperationsIdempotencyClaim::Replay(response)) => return response,
+        Ok(OperationsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
 
     match create_operations_command_center_linked_task_in_db(
-        &state.db,
+        db,
         company_name,
         &user,
         &headers,
@@ -2624,20 +2634,26 @@ async fn post_operations_command_center_create_linked_task(
     .await
     {
         Ok(Some(response)) => {
-            let _ =
-                store_operations_idempotency(&state.db, company_name, route, &headers, &response)
-                    .await;
+            if operations_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return operations_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "operations_idempotency_store_failed",
+                );
+            }
             Json(response).into_response()
         }
-        Ok(None) => error_response(
+        Ok(None) => operations_error(
             StatusCode::NOT_FOUND,
             "operations_command_center_item_not_found",
         ),
-        Err(OperationsCommandCenterCreateLinkedTaskError::DuplicateOpenTask) => error_response(
+        Err(OperationsCommandCenterCreateLinkedTaskError::DuplicateOpenTask) => operations_error(
             StatusCode::CONFLICT,
             "operations_command_center_linked_task_duplicate_open",
         ),
-        Err(OperationsCommandCenterCreateLinkedTaskError::Db(_)) => error_response(
+        Err(OperationsCommandCenterCreateLinkedTaskError::Db(_)) => operations_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "operations_command_center_linked_task_failed",
         ),
