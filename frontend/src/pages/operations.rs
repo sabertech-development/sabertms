@@ -3899,7 +3899,9 @@ fn operations_export_control_view(
 async fn post_operations_export(
     payload: OperationsExportRequest,
 ) -> Result<OperationsExportResponse, String> {
+    let idempotency_key = operations_export_idempotency_key(&payload);
     let request = Request::post(OPERATIONS_EXPORTS_ROUTE)
+        .header("idempotency-key", &idempotency_key)
         .json(&payload)
         .map_err(|_| "operations_export_request_failed".to_string())?;
     let response = request
@@ -3917,6 +3919,34 @@ async fn post_operations_export(
     } else {
         Err("operations_export_request_failed".to_string())
     }
+}
+
+fn operations_export_idempotency_key(payload: &OperationsExportRequest) -> String {
+    operations_export_idempotency_key_with_timestamp(payload, operations_export_timestamp_millis())
+}
+
+fn operations_export_timestamp_millis() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() as u64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Utc::now().timestamp_millis().max(0) as u64
+    }
+}
+
+fn operations_export_idempotency_key_with_timestamp(
+    payload: &OperationsExportRequest,
+    timestamp_millis: u64,
+) -> String {
+    format!(
+        "operations-export:{}:{}:{}:{}",
+        operations_export_dataset_token(&payload.dataset),
+        operations_export_format_token(&payload.format),
+        payload.limit.unwrap_or_default().clamp(0, 1000),
+        timestamp_millis
+    )
 }
 
 fn operations_export_payload(dataset: &str, format: &str, limit: i64) -> OperationsExportRequest {
@@ -14334,7 +14364,10 @@ mod tests {
             "OperationsExportResponse",
             "OperationsExportState",
             "operations_export_payload",
+            "operations_export_idempotency_key",
+            "operations_export_idempotency_key_with_timestamp",
             "post_operations_export",
+            ".header(\"idempotency-key\", &idempotency_key)",
             "operations_export_permission_denied_message",
             "operations_export_button_label",
             "operations-export-controls",
@@ -14402,6 +14435,10 @@ mod tests {
         assert_eq!(payload.format, "csv");
         assert_eq!(payload.limit, Some(75));
         assert_eq!(payload.reason, "Operations panel export");
+        assert_eq!(
+            operations_export_idempotency_key_with_timestamp(&payload, 12345),
+            "operations-export:command_center:csv:75:12345"
+        );
 
         assert_eq!(
             operations_export_permission_denied_message(false),
