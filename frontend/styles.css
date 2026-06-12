@@ -3408,6 +3408,42 @@ tr:focus-visible td {
   align-items: center;
 }
 
+.command-center-saved-view-toolbar {
+  display: flex;
+  min-width: min(100%, 620px);
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.command-center-saved-view-active {
+  max-width: 220px;
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  color: var(--ops-text-muted);
+  font-size: 0.82rem;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-center-saved-view-toolbar select {
+  max-width: 240px;
+}
+
+.command-center-saved-view-toolbar button {
+  min-height: 34px;
+  padding-inline: 10px;
+}
+
+.command-center-saved-view-toolbar button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
 .top-actions {
   justify-content: flex-end;
 }
@@ -6162,6 +6198,160 @@ tr:focus-visible td {
 .command-center-freshness-header[data-state="degraded"],
 .command-center-freshness-header[data-state="failed"] {
   border-color: var(--ops-border-warning);
+}
+
+.command-center-sla-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(92px, 1fr));
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.command-center-sla-strip button {
+  min-width: 0;
+  min-height: 44px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  border-radius: var(--ops-control-radius);
+  padding: 7px 10px;
+  text-align: left;
+}
+
+.command-center-sla-strip button span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ops-text-muted);
+  font-size: 0.78rem;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-center-sla-strip button strong {
+  color: var(--ops-text-primary);
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.command-center-sla-strip button.active {
+  border-color: var(--ops-border-active);
+  background: var(--ops-state-selected-bg);
+  box-shadow: var(--ops-tab-active-inset);
+}
+
+.command-center-sla-strip button[data-degraded="true"] {
+  border-color: #8d6e38;
+}
+
+.command-center-sla-strip button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+.command-center-operational-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.command-center-operational-metrics button {
+  min-width: 0;
+  min-height: 46px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  border-radius: var(--ops-control-radius);
+  padding: 7px 10px;
+  text-align: left;
+}
+
+.command-center-operational-metrics button span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ops-text-muted);
+  font-size: 0.76rem;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-center-operational-metrics button strong {
+  color: var(--ops-text-primary);
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.command-center-operational-metrics button.active {
+  border-color: var(--ops-border-active);
+  background: var(--ops-state-selected-bg);
+  box-shadow: var(--ops-tab-active-inset);
+}
+
+.command-center-operational-metrics button[data-degraded="true"] {
+  border-color: #8d6e38;
+}
+
+.command-center-operational-metrics button[data-redacted="true"] strong {
+  color: #d3dde5;
+}
+
+.command-center-operational-metrics button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+.command-center-manager-workload {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.command-center-manager-workload-item,
+.command-center-manager-workload-empty {
+  min-width: 0;
+  min-height: 52px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+  border: 1px solid var(--ops-border-quiet);
+  border-radius: var(--ops-control-radius);
+  background: #111922;
+  padding: 8px 10px;
+}
+
+.command-center-manager-workload-item span,
+.command-center-manager-workload-empty span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ops-text-primary);
+  font-size: 0.82rem;
+  font-weight: 850;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-center-manager-workload-item strong,
+.command-center-manager-workload-empty strong {
+  color: var(--ops-text-primary);
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.command-center-manager-workload-item small {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ops-text-muted);
+  font-size: 0.72rem;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .command-center-refresh-controls {

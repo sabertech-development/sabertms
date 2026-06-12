@@ -1,3 +1,5 @@
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use gloo_net::http::Request;
 use gloo_timers::callback::Interval;
 use leptos::*;
@@ -145,11 +147,29 @@ struct CommandCenterItem {
     assignment_source: String,
     blocked_state: String,
     #[serde(default)]
+    blocker_started_at: Option<String>,
+    #[serde(default)]
+    blocker_age_minutes: Option<i64>,
+    #[serde(default)]
+    blocker_policy_threshold_minutes: Option<i64>,
+    #[serde(default)]
+    blocker_policy_source: String,
+    #[serde(default)]
     sla_timer_kind: String,
     #[serde(default)]
     sla_timer_state: String,
     #[serde(default)]
     sla_timer_due_time: Option<String>,
+    #[serde(default)]
+    sla_timer_minutes_remaining: Option<i64>,
+    #[serde(default)]
+    sla_timer_threshold_minutes: Option<i64>,
+    #[serde(default)]
+    sla_timer_business_calendar: String,
+    #[serde(default)]
+    sla_timer_customer_rule: String,
+    #[serde(default)]
+    sla_timer_reason_code: String,
     #[serde(default)]
     escalation_state: String,
     #[serde(default)]
@@ -268,12 +288,52 @@ struct OperationsSavedView {
     inspector_state: serde_json::Value,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq)]
+struct OperationsSavedViewMutationRequest {
+    view_id: String,
+    role: String,
+    label: String,
+    scope: String,
+    module: String,
+    filters: serde_json::Value,
+    sort: String,
+    columns: Vec<String>,
+    density: String,
+    inspector_state: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct OperationsSavedViewMutationResponse {
+    route: String,
+    view: OperationsSavedView,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct OperationsSavedViewDeleteResponse {
+    route: String,
+    view_id: String,
+    deleted: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CommandCenterSavedViewSelection {
     sort: String,
     queue: String,
     module: Option<String>,
     ownership_filters: OperationsOwnershipFilters,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommandCenterSavedViewToolbarState {
+    active_label: String,
+    reset_enabled: bool,
+    save_enabled: bool,
+    update_enabled: bool,
+    delete_enabled: bool,
+    reset_label: &'static str,
+    save_label: &'static str,
+    update_label: &'static str,
+    delete_label: &'static str,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -795,6 +855,80 @@ struct OperationsOwnershipFilters {
     blocked_state: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CommandCenterSlaPriorityItem {
+    key: &'static str,
+    label: &'static str,
+    count: usize,
+    route_filter: &'static str,
+    degraded: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CommandCenterOperationalMetric {
+    key: &'static str,
+    label: &'static str,
+    count: usize,
+    queue_filter: &'static str,
+    sort: &'static str,
+    degraded: bool,
+    restricted_detail_redacted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommandCenterManagerWorkloadItem {
+    owner: String,
+    label: String,
+    total: usize,
+    unassigned: usize,
+    blocked: usize,
+    exceptions: usize,
+    high_value: usize,
+    customer_priority: usize,
+    restricted_detail_redacted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommandCenterBlockerAgingSignal {
+    age_minutes: Option<i64>,
+    threshold_minutes: i64,
+    aged: bool,
+    escalation_owner: String,
+    next_safe_action: String,
+    stale_data: bool,
+    label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CommandCenterKeyboardRowDecision {
+    Ignore,
+    MoveTo { row_id: String, focus_row: bool },
+    Select { row_id: String, focus_row: bool },
+    ClearSelection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommandCenterKeyboardShortcutAction {
+    Refresh,
+    OpenView,
+    AssignOwner,
+    Escalate,
+    ClearSelection,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommandCenterKeyboardShortcutContext {
+    selected: bool,
+    can_assign_owner: bool,
+    can_escalate: bool,
+    refresh_pending: bool,
+    editing: bool,
+    modal_open: bool,
+    form_active: bool,
+    export_active: bool,
+    bulk_review_active: bool,
+}
+
 #[component]
 pub fn OperationsPage() -> impl IntoView {
     let navigate = use_navigate();
@@ -1147,13 +1281,71 @@ pub fn OperationsPage() -> impl IntoView {
                 }
             }
             on:keydown=move |event| {
-                if command_center_keyboard_navigation_key(&event.key()) {
+                let editing = command_center_keyboard_event_is_editing(&event);
+                let form_active = command_center_form_target_active(&event);
+                let shortcut_context = CommandCenterKeyboardShortcutContext {
+                    selected: selected_item.get_untracked().is_some(),
+                    can_assign_owner: operations_permissions_allow_owner_assignment(
+                        &operations_permissions.get_untracked(),
+                    ),
+                    can_escalate: operations_permissions_allow_escalation(
+                        &operations_permissions.get_untracked(),
+                    ),
+                    refresh_pending: refresh_pending.get_untracked(),
+                    editing,
+                    modal_open: bulk_review_modal.get_untracked().is_some(),
+                    form_active,
+                    export_active: export_states
+                        .get_untracked()
+                        .iter()
+                        .any(|state| state.state == OperationsExportState::Pending),
+                    bulk_review_active: bulk_review_modal.get_untracked().is_some(),
+                };
+                if let Some(action) =
+                    command_center_keyboard_shortcut_action(&event.key(), &shortcut_context)
+                {
+                    event.prevent_default();
+                    match action {
+                        CommandCenterKeyboardShortcutAction::Refresh => {
+                            operator_feedback.set(Some(operator_action_feedback(
+                                "clicked",
+                                "Refresh requested.",
+                                false,
+                                false,
+                            )));
+                            refresh_trigger.set("manual".to_string());
+                            refresh_pending.set(true);
+                            refresh_version.update(|version| *version = version.saturating_add(1));
+                        }
+                        CommandCenterKeyboardShortcutAction::OpenView => {
+                            if let Some(item) = selected_item.get_untracked() {
+                                navigate(&item.source_route, Default::default());
+                            }
+                        }
+                        CommandCenterKeyboardShortcutAction::AssignOwner => {
+                            command_center_focus_first_control(
+                                ".command-center-owner-assignment input",
+                            );
+                        }
+                        CommandCenterKeyboardShortcutAction::Escalate => {
+                            command_center_focus_first_control(
+                                ".command-center-escalation-action input, .command-center-escalation-action select",
+                            );
+                        }
+                        CommandCenterKeyboardShortcutAction::ClearSelection => {
+                            selected_item.set(None);
+                        }
+                    }
+                }
+                if command_center_keyboard_navigation_key(&event.key()) && !editing {
                     auto_refresh_keyboard_navigation.set(true);
                     auto_refresh_pause_reason.set(Some("Paused during keyboard navigation."));
                 }
             }
             on:keyup=move |event| {
-                if command_center_keyboard_navigation_key(&event.key()) {
+                if command_center_keyboard_navigation_key(&event.key())
+                    && !command_center_keyboard_event_is_editing(&event)
+                {
                     auto_refresh_keyboard_navigation.set(false);
                     if auto_refresh_pause_reason.get_untracked()
                         == Some("Paused during keyboard navigation.")
@@ -1172,6 +1364,8 @@ pub fn OperationsPage() -> impl IntoView {
                     <button
                         class="primary-action operator-action-button"
                         type="button"
+                        aria-label=command_center_keyboard_shortcut_label(CommandCenterKeyboardShortcutAction::Refresh)
+                        title=command_center_keyboard_shortcut_label(CommandCenterKeyboardShortcutAction::Refresh)
                         data-action-state=move || operator_action_state(refresh_pending.get(), operator_feedback.get())
                         aria-busy=move || operator_action_busy_label(refresh_pending.get())
                         disabled=move || refresh_pending.get()
@@ -1287,7 +1481,7 @@ pub fn OperationsPage() -> impl IntoView {
             <section class="feature-layout operations-layout-stable">
                 <section class="work-area operations-work-area">
                     <nav class="queue-tabs operations-queue-tabs" aria-label="Operations queues">
-                        {operations_queue_tabs().into_iter().map(|tab| {
+                        {move || operations_queue_tabs_for_permissions(&operations_permissions.get()).into_iter().map(|tab| {
                             let token = tab.token.to_string();
                             let token_for_active = token.clone();
                             let token_for_pressed = token.clone();
@@ -1312,6 +1506,24 @@ pub fn OperationsPage() -> impl IntoView {
                         }).collect_view()}
                     </nav>
                     {move || {
+                        if active_queue.get() == "manager"
+                            && operations_permissions_allow_manager_lane(&operations_permissions.get())
+                        {
+                            data.get()
+                                .map(|payload| {
+                                    command_center_manager_workload_strip_view(
+                                        command_center_manager_workload_summary(&payload.queue),
+                                    )
+                                    .into_view()
+                                })
+                                .unwrap_or_else(|| {
+                                    command_center_manager_workload_strip_view(Vec::new()).into_view()
+                                })
+                        } else {
+                            view! {}.into_view()
+                        }
+                    }}
+                    {move || {
                         data.get()
                             .map(|payload| command_center_freshness_header_view(payload.freshness).into_view())
                             .unwrap_or_else(|| view! {
@@ -1324,98 +1536,505 @@ pub fn OperationsPage() -> impl IntoView {
                                 </section>
                             }.into_view())
                     }}
+                    {move || {
+                        data.get()
+                            .map(|payload| {
+                                let freshness_state = command_center_freshness_status(&payload.freshness);
+                                command_center_operational_metrics_view(
+                                    command_center_operational_metrics(
+                                        &payload.queue,
+                                        Some(freshness_state),
+                                        &operations_permissions.get(),
+                                    ),
+                                    active_queue,
+                                    sort,
+                                ).into_view()
+                            })
+                            .unwrap_or_else(|| view! {
+                                <section class="command-center-operational-metrics command-center-operational-metrics-loading" aria-label="Command Center operational metrics">
+                                    <button type="button" disabled=true><span>"Total open"</span><strong>"-"</strong></button>
+                                    <button type="button" disabled=true><span>"Blockers"</span><strong>"-"</strong></button>
+                                    <button type="button" disabled=true><span>"Overdue"</span><strong>"-"</strong></button>
+                                    <button type="button" disabled=true><span>"Unassigned"</span><strong>"-"</strong></button>
+                                    <button type="button" disabled=true><span>"Stale"</span><strong>"-"</strong></button>
+                                    <button type="button" disabled=true><span>"Failed handoffs"</span><strong>"-"</strong></button>
+                                    <button type="button" disabled=true><span>"Missing documents"</span><strong>"-"</strong></button>
+                                    <button type="button" disabled=true><span>"Billing holds"</span><strong>"-"</strong></button>
+                                </section>
+                            }.into_view())
+                    }}
+                    {move || {
+                        data.get()
+                            .map(|payload| {
+                                let freshness_state = command_center_freshness_status(&payload.freshness);
+                                command_center_sla_priority_strip_view(
+                                    command_center_sla_priority_strip(&payload.queue, Some(freshness_state)),
+                                    active_queue,
+                                    sort,
+                                ).into_view()
+                            })
+                            .unwrap_or_else(|| view! {
+                                <section class="command-center-sla-strip command-center-sla-strip-loading" aria-label="Command Center SLA priorities">
+                                    <button type="button" disabled=true><span>"Overdue"</span><strong>"-"</strong></button>
+                                    <button type="button" disabled=true><span>"Due soon"</span><strong>"-"</strong></button>
+                                    <button type="button" disabled=true><span>"Current"</span><strong>"-"</strong></button>
+                                    <button type="button" disabled=true><span>"Stale"</span><strong>"-"</strong></button>
+                                    <button type="button" disabled=true><span>"Blocked"</span><strong>"-"</strong></button>
+                                </section>
+                            }.into_view())
+                    }}
                     <div class="grid-header">
                         <h2>"Unified Work Queue"</h2>
                         <div class="grid-tools">
-                            <select
-                                aria-label="Command Center saved view"
-                                prop:value=move || active_saved_view_id.get().unwrap_or_else(command_center_default_saved_view_id)
-                                disabled=move || preferences_pending.get() || !saved_views_loaded.get()
-                                on:change=move |event| {
-                                    let selected_view_id = event_target_value(&event);
-                                    if preferences_pending.get_untracked() {
-                                        operator_feedback.set(Some(operator_action_feedback(
-                                            "blocked",
-                                            "Saved view preference is already saving.",
-                                            false,
-                                            true,
-                                        )));
-                                        return;
-                                    }
-                                    let Some(view) = saved_views
-                                        .get_untracked()
-                                        .into_iter()
-                                        .find(|view| view.view_id == selected_view_id)
-                                    else {
-                                        operator_feedback.set(Some(operator_action_feedback(
-                                            "failed",
-                                            "Saved view not available.",
-                                            true,
-                                            false,
-                                        )));
-                                        return;
-                                    };
-                                    let selection = command_center_saved_view_selection(&view);
-                                    active_saved_view_id.set(Some(selected_view_id.clone()));
-                                    saved_view_applied.set(Some(selected_view_id.clone()));
-                                    sort.set(selection.sort.clone());
-                                    active_queue.set(selection.queue);
-                                    active_module.set(selection.module);
-                                    ownership_filters.set(selection.ownership_filters);
-                                    preferences_pending.set(true);
-                                    operator_feedback.set(Some(operator_action_feedback(
-                                        "pending",
-                                        "Saving saved view preference.",
-                                        false,
-                                        false,
-                                    )));
-                                    spawn_local(async move {
-                                        let payload = OperationsPreferences {
-                                            sort: selection.sort,
-                                            default_view_id: Some(selected_view_id),
-                                        };
-                                        if let Ok(request) = Request::put(OPERATIONS_PREFERENCES_ROUTE).json(&payload) {
-                                            match request.send().await {
-                                                Ok(response) if response.ok() => {
-                                                    operator_feedback.set(Some(operator_action_feedback(
-                                                        "saved",
-                                                        "Saved view preference saved.",
-                                                        false,
-                                                        false,
-                                                    )));
-                                                }
-                                                _ => {
-                                                    operator_feedback.set(Some(operator_action_feedback(
-                                                        "failed",
-                                                        "Saved view preference not saved. Retry available.",
-                                                        true,
-                                                        false,
-                                                    )));
-                                                }
-                                            }
-                                        } else {
+                            <div class="command-center-saved-view-toolbar" aria-label="Command Center saved view controls">
+                                <span class="command-center-saved-view-active">
+                                    {move || {
+                                        let active_id = active_saved_view_id.get();
+                                        let active_view = saved_views
+                                            .get()
+                                            .into_iter()
+                                            .find(|view| Some(view.view_id.as_str()) == active_id.as_deref());
+                                        command_center_saved_view_toolbar_state(
+                                            active_view.as_ref(),
+                                            &operations_permissions.get(),
+                                            preferences_pending.get(),
+                                            saved_views_loaded.get(),
+                                        )
+                                        .active_label
+                                    }}
+                                </span>
+                                <select
+                                    aria-label="Command Center saved view"
+                                    title="Command Center saved view"
+                                    prop:value=move || active_saved_view_id.get().unwrap_or_else(command_center_default_saved_view_id)
+                                    disabled=move || preferences_pending.get() || !saved_views_loaded.get()
+                                    on:change=move |event| {
+                                        let selected_view_id = event_target_value(&event);
+                                        if preferences_pending.get_untracked() {
                                             operator_feedback.set(Some(operator_action_feedback(
-                                                "retry",
-                                                "Saved view preference not saved. Retry available.",
+                                                "blocked",
+                                                "Saved view preference is already saving.",
+                                                false,
+                                                true,
+                                            )));
+                                            return;
+                                        }
+                                        let Some(view) = saved_views
+                                            .get_untracked()
+                                            .into_iter()
+                                            .find(|view| view.view_id == selected_view_id)
+                                        else {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "failed",
+                                                "Saved view not available.",
                                                 true,
                                                 false,
                                             )));
-                                        }
-                                        preferences_pending.set(false);
-                                    });
-                                }
-                            >
-                                {move || saved_views.get().into_iter().map(|view| {
-                                    let label = format!(
-                                        "{} - {}",
-                                        command_center_saved_view_role_label(&view.role),
-                                        view.label
-                                    );
-                                    view! {
-                                        <option value=view.view_id>{label}</option>
+                                            return;
+                                        };
+                                        let selection = command_center_saved_view_selection(&view);
+                                        active_saved_view_id.set(Some(selected_view_id.clone()));
+                                        saved_view_applied.set(Some(selected_view_id.clone()));
+                                        sort.set(selection.sort.clone());
+                                        active_queue.set(selection.queue);
+                                        active_module.set(selection.module);
+                                        ownership_filters.set(selection.ownership_filters);
+                                        preferences_pending.set(true);
+                                        operator_feedback.set(Some(operator_action_feedback(
+                                            "pending",
+                                            "Saving saved view preference.",
+                                            false,
+                                            false,
+                                        )));
+                                        spawn_local(async move {
+                                            let payload = OperationsPreferences {
+                                                sort: selection.sort,
+                                                default_view_id: Some(selected_view_id),
+                                            };
+                                            if let Ok(request) = Request::put(OPERATIONS_PREFERENCES_ROUTE).json(&payload) {
+                                                match request.send().await {
+                                                    Ok(response) if response.ok() => {
+                                                        operator_feedback.set(Some(operator_action_feedback(
+                                                            "saved",
+                                                            "Saved view preference saved.",
+                                                            false,
+                                                            false,
+                                                        )));
+                                                    }
+                                                    _ => {
+                                                        operator_feedback.set(Some(operator_action_feedback(
+                                                            "failed",
+                                                            "Saved view preference not saved. Retry available.",
+                                                            true,
+                                                            false,
+                                                        )));
+                                                    }
+                                                }
+                                            } else {
+                                                operator_feedback.set(Some(operator_action_feedback(
+                                                    "retry",
+                                                    "Saved view preference not saved. Retry available.",
+                                                    true,
+                                                    false,
+                                                )));
+                                            }
+                                            preferences_pending.set(false);
+                                        });
                                     }
-                                }).collect_view()}
-                            </select>
+                                >
+                                    {move || saved_views.get().into_iter().map(|view| {
+                                        let label = command_center_saved_view_display_label(&view);
+                                        view! {
+                                            <option value=view.view_id>{label}</option>
+                                        }
+                                    }).collect_view()}
+                                </select>
+                                <button
+                                    type="button"
+                                    aria-label="Reset Command Center saved view"
+                                    title="Reset saved view"
+                                    disabled=move || {
+                                        let active_id = active_saved_view_id.get();
+                                        let active_view = saved_views
+                                            .get()
+                                            .into_iter()
+                                            .find(|view| Some(view.view_id.as_str()) == active_id.as_deref());
+                                        !command_center_saved_view_toolbar_state(
+                                            active_view.as_ref(),
+                                            &operations_permissions.get(),
+                                            preferences_pending.get(),
+                                            saved_views_loaded.get(),
+                                        ).reset_enabled
+                                    }
+                                    on:click=move |_| {
+                                        let default_id = command_center_default_saved_view_id();
+                                        let Some(view) = saved_views
+                                            .get_untracked()
+                                            .into_iter()
+                                            .find(|view| view.view_id == default_id)
+                                        else {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "failed",
+                                                "Default saved view not available.",
+                                                true,
+                                                false,
+                                            )));
+                                            return;
+                                        };
+                                        let selection = command_center_saved_view_selection(&view);
+                                        active_saved_view_id.set(Some(default_id.clone()));
+                                        saved_view_applied.set(Some(default_id.clone()));
+                                        sort.set(selection.sort.clone());
+                                        active_queue.set(selection.queue);
+                                        active_module.set(selection.module);
+                                        ownership_filters.set(selection.ownership_filters);
+                                        preferences_pending.set(true);
+                                        operator_feedback.set(Some(operator_action_feedback(
+                                            "pending",
+                                            "Resetting saved view.",
+                                            false,
+                                            false,
+                                        )));
+                                        spawn_local(async move {
+                                            let payload = OperationsPreferences {
+                                                sort: selection.sort,
+                                                default_view_id: Some(default_id),
+                                            };
+                                            if let Ok(request) = Request::put(OPERATIONS_PREFERENCES_ROUTE).json(&payload) {
+                                                match request.send().await {
+                                                    Ok(response) if response.ok() => {
+                                                        operator_feedback.set(Some(operator_action_feedback(
+                                                            "saved",
+                                                            "Saved view reset.",
+                                                            false,
+                                                            false,
+                                                        )));
+                                                    }
+                                                    _ => {
+                                                        operator_feedback.set(Some(operator_action_feedback(
+                                                            "failed",
+                                                            "Saved view reset failed. Retry available.",
+                                                            true,
+                                                            false,
+                                                        )));
+                                                    }
+                                                }
+                                            }
+                                            preferences_pending.set(false);
+                                        });
+                                    }
+                                >
+                                    "Reset"
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-label="Save Command Center saved view"
+                                    title="Save current view"
+                                    disabled=move || {
+                                        let active_id = active_saved_view_id.get();
+                                        let active_view = saved_views
+                                            .get()
+                                            .into_iter()
+                                            .find(|view| Some(view.view_id.as_str()) == active_id.as_deref());
+                                        !command_center_saved_view_toolbar_state(
+                                            active_view.as_ref(),
+                                            &operations_permissions.get(),
+                                            preferences_pending.get(),
+                                            saved_views_loaded.get(),
+                                        ).save_enabled
+                                    }
+                                    on:click=move |_| {
+                                        if preferences_pending.get_untracked() {
+                                            return;
+                                        }
+                                        let Some(label) = web_sys::window()
+                                            .and_then(|window| window.prompt_with_message("Name this Command Center view").ok().flatten())
+                                            .map(|label| label.trim().to_string())
+                                            .filter(|label| !label.is_empty())
+                                        else {
+                                            return;
+                                        };
+                                        let view_id = format!(
+                                            "{}-{}",
+                                            command_center_saved_view_slug(&label),
+                                            js_sys::Date::now() as u64
+                                        );
+                                        let request_payload = command_center_saved_view_request(
+                                            view_id.clone(),
+                                            label,
+                                            &sort.get_untracked(),
+                                            &active_queue.get_untracked(),
+                                            active_module.get_untracked().as_deref(),
+                                            &ownership_filters.get_untracked(),
+                                            None,
+                                        );
+                                        let idempotency_key = command_center_saved_view_idempotency_key("save", &view_id);
+                                        preferences_pending.set(true);
+                                        operator_feedback.set(Some(operator_action_feedback(
+                                            "pending",
+                                            "Saving current view.",
+                                            false,
+                                            false,
+                                        )));
+                                        spawn_local(async move {
+                                            if let Ok(request) = Request::put(OPERATIONS_SAVED_VIEWS_ROUTE)
+                                                .header("idempotency-key", &idempotency_key)
+                                                .json(&request_payload)
+                                            {
+                                                match request.send().await {
+                                                    Ok(response) if response.ok() => {
+                                                        match response.json::<OperationsSavedViewMutationResponse>().await {
+                                                            Ok(payload) => {
+                                                                saved_views.update(|views| {
+                                                                    views.retain(|view| view.view_id != payload.view.view_id);
+                                                                    views.push(payload.view.clone());
+                                                                });
+                                                                active_saved_view_id.set(Some(payload.view.view_id));
+                                                                operator_feedback.set(Some(operator_action_feedback(
+                                                                    "saved",
+                                                                    "Saved view saved.",
+                                                                    false,
+                                                                    false,
+                                                                )));
+                                                            }
+                                                            Err(_) => operator_feedback.set(Some(operator_action_feedback(
+                                                                "failed",
+                                                                "Saved view response was unreadable.",
+                                                                true,
+                                                                false,
+                                                            ))),
+                                                        }
+                                                    }
+                                                    _ => operator_feedback.set(Some(operator_action_feedback(
+                                                        "failed",
+                                                        "Saved view not saved. Retry available.",
+                                                        true,
+                                                        false,
+                                                    ))),
+                                                }
+                                            }
+                                            preferences_pending.set(false);
+                                        });
+                                    }
+                                >
+                                    "Save"
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-label="Update Command Center active saved view"
+                                    title="Update active view"
+                                    disabled=move || {
+                                        let active_id = active_saved_view_id.get();
+                                        let active_view = saved_views
+                                            .get()
+                                            .into_iter()
+                                            .find(|view| Some(view.view_id.as_str()) == active_id.as_deref());
+                                        !command_center_saved_view_toolbar_state(
+                                            active_view.as_ref(),
+                                            &operations_permissions.get(),
+                                            preferences_pending.get(),
+                                            saved_views_loaded.get(),
+                                        ).update_enabled
+                                    }
+                                    on:click=move |_| {
+                                        let active_id = active_saved_view_id.get_untracked();
+                                        let Some(active_view) = saved_views
+                                            .get_untracked()
+                                            .into_iter()
+                                            .find(|view| Some(view.view_id.as_str()) == active_id.as_deref())
+                                        else {
+                                            return;
+                                        };
+                                        if !command_center_saved_view_can_mutate(&active_view, &operations_permissions.get_untracked()) {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "blocked",
+                                                "Saved view update is not permitted.",
+                                                false,
+                                                true,
+                                            )));
+                                            return;
+                                        }
+                                        let request_payload = command_center_saved_view_request(
+                                            active_view.view_id.clone(),
+                                            active_view.label.clone(),
+                                            &sort.get_untracked(),
+                                            &active_queue.get_untracked(),
+                                            active_module.get_untracked().as_deref(),
+                                            &ownership_filters.get_untracked(),
+                                            Some(&active_view),
+                                        );
+                                        let idempotency_key = command_center_saved_view_idempotency_key("update", &active_view.view_id);
+                                        preferences_pending.set(true);
+                                        operator_feedback.set(Some(operator_action_feedback(
+                                            "pending",
+                                            "Updating active view.",
+                                            false,
+                                            false,
+                                        )));
+                                        spawn_local(async move {
+                                            if let Ok(request) = Request::put(OPERATIONS_SAVED_VIEWS_ROUTE)
+                                                .header("idempotency-key", &idempotency_key)
+                                                .json(&request_payload)
+                                            {
+                                                match request.send().await {
+                                                    Ok(response) if response.ok() => {
+                                                        match response.json::<OperationsSavedViewMutationResponse>().await {
+                                                            Ok(payload) => {
+                                                                saved_views.update(|views| {
+                                                                    views.retain(|view| view.view_id != payload.view.view_id);
+                                                                    views.push(payload.view);
+                                                                });
+                                                                operator_feedback.set(Some(operator_action_feedback(
+                                                                    "saved",
+                                                                    "Saved view updated.",
+                                                                    false,
+                                                                    false,
+                                                                )));
+                                                            }
+                                                            Err(_) => operator_feedback.set(Some(operator_action_feedback(
+                                                                "failed",
+                                                                "Saved view response was unreadable.",
+                                                                true,
+                                                                false,
+                                                            ))),
+                                                        }
+                                                    }
+                                                    _ => operator_feedback.set(Some(operator_action_feedback(
+                                                        "failed",
+                                                        "Saved view not updated. Retry available.",
+                                                        true,
+                                                        false,
+                                                    ))),
+                                                }
+                                            }
+                                            preferences_pending.set(false);
+                                        });
+                                    }
+                                >
+                                    "Update"
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-label="Delete Command Center active saved view"
+                                    title="Delete active view"
+                                    disabled=move || {
+                                        let active_id = active_saved_view_id.get();
+                                        let active_view = saved_views
+                                            .get()
+                                            .into_iter()
+                                            .find(|view| Some(view.view_id.as_str()) == active_id.as_deref());
+                                        !command_center_saved_view_toolbar_state(
+                                            active_view.as_ref(),
+                                            &operations_permissions.get(),
+                                            preferences_pending.get(),
+                                            saved_views_loaded.get(),
+                                        ).delete_enabled
+                                    }
+                                    on:click=move |_| {
+                                        let active_id = active_saved_view_id.get_untracked();
+                                        let Some(active_view) = saved_views
+                                            .get_untracked()
+                                            .into_iter()
+                                            .find(|view| Some(view.view_id.as_str()) == active_id.as_deref())
+                                        else {
+                                            return;
+                                        };
+                                        if !command_center_saved_view_can_mutate(&active_view, &operations_permissions.get_untracked()) {
+                                            operator_feedback.set(Some(operator_action_feedback(
+                                                "blocked",
+                                                "Saved view delete is not permitted.",
+                                                false,
+                                                true,
+                                            )));
+                                            return;
+                                        }
+                                        let confirmed = web_sys::window()
+                                            .and_then(|window| window.confirm_with_message("Delete the active Command Center saved view?").ok())
+                                            .unwrap_or(false);
+                                        if !confirmed {
+                                            return;
+                                        }
+                                        let view_id = active_view.view_id.clone();
+                                        let idempotency_key = command_center_saved_view_idempotency_key("delete", &view_id);
+                                        preferences_pending.set(true);
+                                        operator_feedback.set(Some(operator_action_feedback(
+                                            "pending",
+                                            "Deleting saved view.",
+                                            false,
+                                            false,
+                                        )));
+                                        spawn_local(async move {
+                                            let delete_route = format!("{OPERATIONS_SAVED_VIEWS_ROUTE}/{view_id}");
+                                            match Request::delete(&delete_route)
+                                                .header("idempotency-key", &idempotency_key)
+                                                .send()
+                                                .await
+                                            {
+                                                Ok(response) if response.ok() => {
+                                                    let _ = response.json::<OperationsSavedViewDeleteResponse>().await;
+                                                    saved_views.update(|views| views.retain(|view| view.view_id != view_id));
+                                                    active_saved_view_id.set(Some(command_center_default_saved_view_id()));
+                                                    operator_feedback.set(Some(operator_action_feedback(
+                                                        "saved",
+                                                        "Saved view deleted.",
+                                                        false,
+                                                        false,
+                                                    )));
+                                                }
+                                                _ => operator_feedback.set(Some(operator_action_feedback(
+                                                    "failed",
+                                                    "Saved view not deleted. Retry available.",
+                                                    true,
+                                                    false,
+                                                ))),
+                                            }
+                                            preferences_pending.set(false);
+                                        });
+                                    }
+                                >
+                                    "Delete"
+                                </button>
+                            </div>
                             <select
                                 aria-label="Sort operations work"
                                 prop:value=move || sort.get()
@@ -1606,66 +2225,104 @@ struct OperationsQueueTab {
     token: &'static str,
     label: &'static str,
     sort_token: Option<&'static str>,
+    manager_only: bool,
 }
 
-fn operations_queue_tabs() -> [OperationsQueueTab; 11] {
+fn operations_queue_tabs() -> [OperationsQueueTab; 14] {
     [
         OperationsQueueTab {
             token: "all",
             label: "All",
             sort_token: None,
+            manager_only: false,
         },
         OperationsQueueTab {
             token: "my_work",
             label: "My Work",
             sort_token: Some("owner_asc"),
+            manager_only: false,
+        },
+        OperationsQueueTab {
+            token: "unassigned_work",
+            label: "Unassigned",
+            sort_token: Some("owner_asc"),
+            manager_only: false,
+        },
+        OperationsQueueTab {
+            token: "manager",
+            label: "Manager",
+            sort_token: Some("manager_priority"),
+            manager_only: true,
         },
         OperationsQueueTab {
             token: "exceptions",
             label: "Exceptions",
             sort_token: None,
+            manager_only: false,
         },
         OperationsQueueTab {
             token: "blocked",
             label: "Blocked",
             sort_token: None,
+            manager_only: false,
+        },
+        OperationsQueueTab {
+            token: "blocker_aging",
+            label: "Aging Blockers",
+            sort_token: Some("blocker_age_desc"),
+            manager_only: false,
         },
         OperationsQueueTab {
             token: "late_risk",
             label: "Late Risk",
             sort_token: Some("due_asc"),
+            manager_only: false,
         },
         OperationsQueueTab {
             token: "stale",
             label: "Stale",
             sort_token: Some("due_asc"),
+            manager_only: false,
         },
         OperationsQueueTab {
             token: "failed_handoffs",
             label: "Failed Handoffs",
             sort_token: Some("due_asc"),
+            manager_only: false,
         },
         OperationsQueueTab {
             token: "missing_documents",
             label: "Missing Documents",
             sort_token: Some("due_asc"),
+            manager_only: false,
         },
         OperationsQueueTab {
             token: "billing_holds",
             label: "Billing Holds",
             sort_token: Some("due_asc"),
+            manager_only: false,
         },
         OperationsQueueTab {
             token: "data_quality",
             label: "Data Quality",
             sort_token: Some("due_asc"),
+            manager_only: false,
         },
         OperationsQueueTab {
             token: "supervisor_review",
             label: "Supervisor Review",
             sort_token: Some("due_asc"),
+            manager_only: false,
         },
     ]
+}
+
+fn operations_queue_tabs_for_permissions(permissions: &[String]) -> Vec<OperationsQueueTab> {
+    let manager_allowed = operations_permissions_allow_manager_lane(permissions);
+    operations_queue_tabs()
+        .into_iter()
+        .filter(|tab| !tab.manager_only || manager_allowed)
+        .collect()
 }
 
 fn command_center_route(
@@ -1675,14 +2332,28 @@ fn command_center_route(
     ownership_filters: &OperationsOwnershipFilters,
     cursor: Option<i64>,
 ) -> String {
+    let sort = match queue {
+        "manager" => "manager_priority",
+        "unassigned_work" => "owner_asc",
+        "blocker_aging" => "blocker_age_desc",
+        _ => sort,
+    };
     let mut route = format!(
         "{COMMAND_CENTER_BASE_ROUTE}&sort={}",
         operations_sort_token(sort)
     );
     match queue {
         "my_work" => route.push_str("&owner=me"),
+        "unassigned_work" => route.push_str(
+            "&owner=unassigned&assignment_state=manual_assignment_required&assignment_source=fallback_queue",
+        ),
+        "manager" => route.push_str("&manager_lane=true&assignment_state=manual_assignment_required&assignment_source=fallback_queue&unresolved_blockers=true&due_window=late_risk&customer_priority=critical&revenue_impact=high"),
         "exceptions" => route.push_str("&module=edi_tenders&unresolved_blockers=true"),
         "blocked" => route.push_str("&unresolved_blockers=true"),
+        "blocker_aging" => route.push_str("&unresolved_blockers=true&blocker_age=aging"),
+        "overdue" => route.push_str("&due_window=overdue"),
+        "due_soon" => route.push_str("&due_window=due_soon"),
+        "current" => route.push_str("&due_window=today"),
         "late_risk" => route.push_str("&due_window=late_risk"),
         "stale" => route.push_str("&due_window=stale"),
         "failed_handoffs" => route.push_str("&module=load_boards&severity=failed_handoff"),
@@ -1759,10 +2430,548 @@ fn operations_sort_token(value: &str) -> &'static str {
     match value.trim() {
         "due_asc" => "due_asc",
         "owner_asc" => "owner_asc",
+        "manager_priority" => "manager_priority",
+        "blocker_age_desc" => "blocker_age_desc",
         "customer_priority_desc" => "customer_priority_desc",
         "revenue_desc" => "revenue_desc",
         "module_asc" => "module_asc",
         _ => DEFAULT_SORT,
+    }
+}
+
+fn command_center_sla_priority_queue_for_filter(filter: &str) -> Option<&'static str> {
+    match filter {
+        "overdue" => Some("overdue"),
+        "due_soon" => Some("due_soon"),
+        "today" | "current" => Some("current"),
+        "stale" => Some("stale"),
+        "blocked" => Some("blocked"),
+        _ => None,
+    }
+}
+
+fn command_center_sla_state(item: &CommandCenterItem) -> &'static str {
+    match item.sla_timer_state.trim() {
+        "overdue" => "overdue",
+        "due_soon" | "at_risk" | "watch" => "due_soon",
+        "stale" => "stale",
+        "current" | "normal" | "clear" => "current",
+        _ => match item.sla_risk.trim() {
+            "overdue" => "overdue",
+            "due_soon" | "at_risk" | "watch" => "due_soon",
+            "stale" => "stale",
+            _ => "current",
+        },
+    }
+}
+
+fn command_center_item_is_blocked(item: &CommandCenterItem) -> bool {
+    matches!(
+        item.blocking_state.trim(),
+        "blocked" | "open_blocker" | "blocking" | "hold"
+    ) || matches!(
+        item.blocked_state.trim(),
+        "blocked" | "ownership_blocked" | "compliance_blocked" | "billing_hold" | "hold"
+    )
+}
+
+fn command_center_sla_priority_strip(
+    items: &[CommandCenterItem],
+    freshness_state: Option<&str>,
+) -> Vec<CommandCenterSlaPriorityItem> {
+    let overdue = items
+        .iter()
+        .filter(|item| command_center_sla_state(item) == "overdue")
+        .count();
+    let due_soon = items
+        .iter()
+        .filter(|item| command_center_sla_state(item) == "due_soon")
+        .count();
+    let current = items
+        .iter()
+        .filter(|item| command_center_sla_state(item) == "current")
+        .count();
+    let stale = items
+        .iter()
+        .filter(|item| command_center_sla_state(item) == "stale")
+        .count();
+    let blocked = items
+        .iter()
+        .filter(|item| command_center_item_is_blocked(item))
+        .count();
+    let degraded = matches!(freshness_state, Some("stale" | "degraded" | "failed"));
+    vec![
+        CommandCenterSlaPriorityItem {
+            key: "overdue",
+            label: "Overdue",
+            count: overdue,
+            route_filter: "overdue",
+            degraded: false,
+        },
+        CommandCenterSlaPriorityItem {
+            key: "due_soon",
+            label: "Due soon",
+            count: due_soon,
+            route_filter: "due_soon",
+            degraded: false,
+        },
+        CommandCenterSlaPriorityItem {
+            key: "current",
+            label: "Current",
+            count: current,
+            route_filter: "today",
+            degraded: false,
+        },
+        CommandCenterSlaPriorityItem {
+            key: "stale",
+            label: "Stale",
+            count: stale,
+            route_filter: "stale",
+            degraded,
+        },
+        CommandCenterSlaPriorityItem {
+            key: "blocked",
+            label: "Blocked",
+            count: blocked,
+            route_filter: "blocked",
+            degraded: false,
+        },
+    ]
+}
+
+fn command_center_sla_priority_strip_view(
+    items: Vec<CommandCenterSlaPriorityItem>,
+    active_queue: RwSignal<String>,
+    sort: RwSignal<String>,
+) -> impl IntoView {
+    view! {
+        <section class="command-center-sla-strip" aria-label="Command Center SLA priorities">
+            {items.into_iter().map(|item| {
+                let queue = command_center_sla_priority_queue_for_filter(item.route_filter)
+                    .unwrap_or("all")
+                    .to_string();
+                let queue_for_active = queue.clone();
+                let queue_for_click = queue.clone();
+                view! {
+                    <button
+                        type="button"
+                        class:active=move || active_queue.get() == queue_for_active
+                        data-sla-priority=item.key
+                        data-degraded=item.degraded.to_string()
+                        aria-label=format!("{} SLA priority, {} records", item.label, item.count)
+                        aria-pressed=move || active_queue.get() == queue
+                        on:click=move |_| {
+                            active_queue.set(queue_for_click.clone());
+                            sort.set("due_asc".to_string());
+                        }
+                    >
+                        <span>{item.label}</span>
+                        <strong>{item.count}</strong>
+                    </button>
+                }
+            }).collect_view()}
+        </section>
+    }
+}
+
+fn command_center_operational_metric_queue(metric: &str) -> Option<&'static str> {
+    match metric {
+        "total_open" => Some("all"),
+        "blockers" => Some("blocked"),
+        "overdue" => Some("overdue"),
+        "unassigned" => Some("unassigned_work"),
+        "stale" => Some("stale"),
+        "failed_handoffs" => Some("failed_handoffs"),
+        "missing_documents" => Some("missing_documents"),
+        "billing_holds" => Some("billing_holds"),
+        _ => None,
+    }
+}
+
+fn command_center_operational_metrics(
+    items: &[CommandCenterItem],
+    freshness_state: Option<&str>,
+    permissions: &[String],
+) -> Vec<CommandCenterOperationalMetric> {
+    let restricted_detail_redacted = !operations_permissions_allow_admin(permissions);
+    let degraded = matches!(freshness_state, Some("stale" | "degraded" | "failed"));
+    let total_open = items
+        .iter()
+        .filter(|item| command_center_item_is_open(item))
+        .count();
+    let blockers = items
+        .iter()
+        .filter(|item| command_center_item_is_blocked(item))
+        .count();
+    let overdue = items
+        .iter()
+        .filter(|item| command_center_sla_state(item) == "overdue")
+        .count();
+    let unassigned = items
+        .iter()
+        .filter(|item| command_center_manager_item_unassigned(item))
+        .count();
+    let stale = items
+        .iter()
+        .filter(|item| command_center_sla_state(item) == "stale")
+        .count();
+    let failed_handoffs = items
+        .iter()
+        .filter(|item| command_center_item_is_failed_handoff(item))
+        .count();
+    let missing_documents = items
+        .iter()
+        .filter(|item| command_center_item_is_missing_document(item))
+        .count();
+    let billing_holds = items
+        .iter()
+        .filter(|item| command_center_item_is_billing_hold(item))
+        .count();
+
+    vec![
+        CommandCenterOperationalMetric {
+            key: "total_open",
+            label: "Total open",
+            count: total_open,
+            queue_filter: "all",
+            sort: DEFAULT_SORT,
+            degraded: false,
+            restricted_detail_redacted,
+        },
+        CommandCenterOperationalMetric {
+            key: "blockers",
+            label: "Blockers",
+            count: blockers,
+            queue_filter: "blocked",
+            sort: DEFAULT_SORT,
+            degraded: false,
+            restricted_detail_redacted,
+        },
+        CommandCenterOperationalMetric {
+            key: "overdue",
+            label: "Overdue",
+            count: overdue,
+            queue_filter: "overdue",
+            sort: "due_asc",
+            degraded: false,
+            restricted_detail_redacted,
+        },
+        CommandCenterOperationalMetric {
+            key: "unassigned",
+            label: "Unassigned",
+            count: unassigned,
+            queue_filter: "unassigned_work",
+            sort: "owner_asc",
+            degraded: false,
+            restricted_detail_redacted,
+        },
+        CommandCenterOperationalMetric {
+            key: "stale",
+            label: "Stale",
+            count: stale,
+            queue_filter: "stale",
+            sort: "due_asc",
+            degraded,
+            restricted_detail_redacted,
+        },
+        CommandCenterOperationalMetric {
+            key: "failed_handoffs",
+            label: "Failed handoffs",
+            count: failed_handoffs,
+            queue_filter: "failed_handoffs",
+            sort: "due_asc",
+            degraded: false,
+            restricted_detail_redacted,
+        },
+        CommandCenterOperationalMetric {
+            key: "missing_documents",
+            label: "Missing documents",
+            count: missing_documents,
+            queue_filter: "missing_documents",
+            sort: "due_asc",
+            degraded: false,
+            restricted_detail_redacted,
+        },
+        CommandCenterOperationalMetric {
+            key: "billing_holds",
+            label: "Billing holds",
+            count: billing_holds,
+            queue_filter: "billing_holds",
+            sort: "due_asc",
+            degraded: false,
+            restricted_detail_redacted,
+        },
+    ]
+}
+
+fn command_center_operational_metrics_view(
+    metrics: Vec<CommandCenterOperationalMetric>,
+    active_queue: RwSignal<String>,
+    sort: RwSignal<String>,
+) -> impl IntoView {
+    view! {
+        <section class="command-center-operational-metrics" aria-label="Command Center operational metrics">
+            {metrics.into_iter().map(|metric| {
+                let queue = command_center_operational_metric_queue(metric.key)
+                    .unwrap_or(metric.queue_filter)
+                    .to_string();
+                let queue_for_active = queue.clone();
+                let queue_for_click = queue.clone();
+                let metric_sort = metric.sort.to_string();
+                view! {
+                    <button
+                        type="button"
+                        class:active=move || active_queue.get() == queue_for_active
+                        data-operational-metric=metric.key
+                        data-degraded=metric.degraded.to_string()
+                        data-redacted=metric.restricted_detail_redacted.to_string()
+                        aria-label=format!("{} operational metric, {} records", metric.label, metric.count)
+                        aria-pressed=move || active_queue.get() == queue
+                        on:click=move |_| {
+                            active_queue.set(queue_for_click.clone());
+                            sort.set(metric_sort.clone());
+                        }
+                    >
+                        <span>{metric.label}</span>
+                        <strong>{metric.count}</strong>
+                    </button>
+                }
+            }).collect_view()}
+        </section>
+    }
+}
+
+fn command_center_item_is_open(item: &CommandCenterItem) -> bool {
+    !matches!(
+        item.status.trim(),
+        "closed" | "resolved" | "cancelled" | "canceled" | "archived"
+    ) && !matches!(
+        item.resolution_state.trim(),
+        "resolved" | "closed" | "cancelled" | "canceled"
+    )
+}
+
+fn command_center_item_is_failed_handoff(item: &CommandCenterItem) -> bool {
+    (item.module == "load_boards" && item.severity == "failed_handoff")
+        || item.handoff_retry_state == "failed"
+        || item.status == "failed_handoff"
+}
+
+fn command_center_item_is_missing_document(item: &CommandCenterItem) -> bool {
+    item.module == "documents"
+        && (command_center_item_is_blocked(item)
+            || matches!(
+                item.severity.trim(),
+                "missing_document" | "missing_documents" | "document_missing"
+            ))
+}
+
+fn command_center_item_is_billing_hold(item: &CommandCenterItem) -> bool {
+    (item.module == "billing" || item.responsible_role == "billing")
+        && matches!(
+            item.blocked_state.trim(),
+            "ownership_blocked" | "billing_hold" | "hold" | "blocked"
+        )
+}
+
+fn command_center_manager_workload_summary(
+    items: &[CommandCenterItem],
+) -> Vec<CommandCenterManagerWorkloadItem> {
+    let mut workloads = BTreeMap::<String, CommandCenterManagerWorkloadItem>::new();
+    for item in items {
+        let owner = command_center_manager_owner_label(item);
+        let entry =
+            workloads
+                .entry(owner.clone())
+                .or_insert_with(|| CommandCenterManagerWorkloadItem {
+                    owner: owner.clone(),
+                    label: owner.clone(),
+                    total: 0,
+                    unassigned: 0,
+                    blocked: 0,
+                    exceptions: 0,
+                    high_value: 0,
+                    customer_priority: 0,
+                    restricted_detail_redacted: true,
+                });
+
+        entry.total += 1;
+        if command_center_manager_item_unassigned(item) {
+            entry.unassigned += 1;
+        }
+        if command_center_item_is_blocked(item) {
+            entry.blocked += 1;
+        }
+        if command_center_manager_item_exception(item) {
+            entry.exceptions += 1;
+        }
+        if command_center_manager_item_high_value(item) {
+            entry.high_value += 1;
+        }
+        if command_center_manager_item_customer_priority(item) {
+            entry.customer_priority += 1;
+        }
+    }
+
+    let mut workloads = workloads.into_values().collect::<Vec<_>>();
+    workloads.sort_by(|left, right| {
+        right
+            .total
+            .cmp(&left.total)
+            .then_with(|| right.blocked.cmp(&left.blocked))
+            .then_with(|| left.owner.cmp(&right.owner))
+    });
+    workloads
+}
+
+fn command_center_manager_owner_label(item: &CommandCenterItem) -> String {
+    let owner = item.assigned_owner.trim();
+    if owner.is_empty()
+        || owner.eq_ignore_ascii_case("unassigned")
+        || command_center_manager_item_unassigned(item)
+    {
+        "Unassigned".to_string()
+    } else {
+        owner.to_string()
+    }
+}
+
+fn command_center_manager_item_unassigned(item: &CommandCenterItem) -> bool {
+    item.assigned_owner.trim().is_empty()
+        || item.assigned_owner.eq_ignore_ascii_case("unassigned")
+        || item.assignment_state == "manual_assignment_required"
+        || item.assignment_source == "fallback_queue"
+}
+
+fn command_center_unassigned_lane_assignment_available(
+    queue: &str,
+    item: &CommandCenterItem,
+    permissions: &[String],
+) -> bool {
+    queue == "unassigned_work"
+        && command_center_manager_item_unassigned(item)
+        && operations_permissions_allow_owner_assignment(permissions)
+}
+
+fn command_center_blocker_aging_signal(
+    item: &CommandCenterItem,
+    now: DateTime<Utc>,
+    freshness_state: Option<&str>,
+) -> CommandCenterBlockerAgingSignal {
+    let threshold_minutes = item
+        .blocker_policy_threshold_minutes
+        .filter(|value| *value > 0)
+        .unwrap_or_else(|| command_center_blocker_policy_threshold_minutes(&item.module));
+    let age_minutes = item.blocker_age_minutes.or_else(|| {
+        item.blocker_started_at
+            .as_deref()
+            .and_then(command_center_parse_rfc3339)
+            .map(|started_at| now.signed_duration_since(started_at).num_minutes().max(0))
+    });
+    let aged = command_center_item_is_blocked(item)
+        && age_minutes
+            .map(|age_minutes| age_minutes >= threshold_minutes)
+            .unwrap_or(false);
+    let escalation_owner = item
+        .escalation_owner
+        .clone()
+        .filter(|owner| !owner.trim().is_empty())
+        .unwrap_or_else(|| "Not assigned".to_string());
+    let next_safe_action = item
+        .next_action
+        .trim()
+        .is_empty()
+        .then(|| "Review blocker owner".to_string())
+        .unwrap_or_else(|| item.next_action.clone());
+    let stale_data = matches!(
+        freshness_state,
+        Some("stale" | "degraded" | "failed" | "partial")
+    ) || command_center_sla_state(item) == "stale";
+    let age_label = age_minutes
+        .map(|age_minutes| format!("{age_minutes} min blocked"))
+        .unwrap_or_else(|| "Age unavailable".to_string());
+    let label = format!("{age_label} / {threshold_minutes} min policy / {escalation_owner}");
+
+    CommandCenterBlockerAgingSignal {
+        age_minutes,
+        threshold_minutes,
+        aged,
+        escalation_owner,
+        next_safe_action,
+        stale_data,
+        label,
+    }
+}
+
+fn command_center_blocker_policy_threshold_minutes(module: &str) -> i64 {
+    match module.trim() {
+        "tracking" | "load_boards" => 60,
+        "edi_tenders" => 45,
+        "billing" => 90,
+        "loads" => 120,
+        "tasks" => 180,
+        "documents" => 240,
+        _ => 120,
+    }
+}
+
+fn command_center_manager_item_exception(item: &CommandCenterItem) -> bool {
+    item.module == "edi_tenders"
+        || item.severity == "exception"
+        || item.status == "exception"
+        || item.blocking_state == "exception"
+}
+
+fn command_center_manager_item_high_value(item: &CommandCenterItem) -> bool {
+    item.revenue_impact
+        .chars()
+        .filter(|character| character.is_ascii_digit())
+        .collect::<String>()
+        .parse::<i64>()
+        .map(|value| value >= 250_000)
+        .unwrap_or(false)
+        || matches!(
+            item.revenue_impact.trim().to_ascii_lowercase().as_str(),
+            "high" | "restricted" | "high_value"
+        )
+}
+
+fn command_center_manager_item_customer_priority(item: &CommandCenterItem) -> bool {
+    matches!(
+        item.customer_priority.trim().to_ascii_lowercase().as_str(),
+        "critical" | "vip" | "expedite" | "high"
+    )
+}
+
+fn command_center_manager_workload_strip_view(
+    workloads: Vec<CommandCenterManagerWorkloadItem>,
+) -> impl IntoView {
+    view! {
+        <section class="command-center-manager-workload" aria-label="Manager owner workload">
+            {if workloads.is_empty() {
+                view! {
+                    <div class="command-center-manager-workload-empty">
+                        <span>"Owner workload"</span>
+                        <strong>"No records"</strong>
+                    </div>
+                }.into_view()
+            } else {
+                workloads.into_iter().take(6).map(|item| {
+                    view! {
+                        <div class="command-center-manager-workload-item">
+                            <span>{item.label}</span>
+                            <strong>{item.total}</strong>
+                            <small>{format!(
+                                "{} unassigned / {} blocked / {} exceptions",
+                                item.unassigned,
+                                item.blocked,
+                                item.exceptions
+                            )}</small>
+                        </div>
+                    }
+                }).collect_view()
+            }}
+        </section>
     }
 }
 
@@ -2177,6 +3386,12 @@ fn operations_permissions_allow_admin(permissions: &[String]) -> bool {
         || operations_permissions_contain(permissions, "search.admin")
 }
 
+fn operations_permissions_allow_manager_lane(permissions: &[String]) -> bool {
+    operations_permissions_allow_admin(permissions)
+        || operations_permissions_contain(permissions, "operations.manager")
+        || operations_permissions_contain(permissions, "operations.command_center.manager")
+}
+
 fn operations_permissions_contain(permissions: &[String], needle: &str) -> bool {
     permissions
         .iter()
@@ -2460,7 +3675,7 @@ fn operations_queue_token(value: &str) -> &'static str {
     match value.trim() {
         "blocked" => "blocked",
         "due_soon" => "due_soon",
-        "unassigned" => "unassigned",
+        "unassigned" | "unassigned_work" => "unassigned_work",
         "revenue" => "revenue",
         _ => "all",
     }
@@ -2521,6 +3736,165 @@ fn command_center_saved_view_role_label(role: &str) -> &'static str {
         "my_work" => "My Work",
         "all_operations" => "All Operations",
         _ => "Operations",
+    }
+}
+
+fn command_center_saved_view_display_label(view: &OperationsSavedView) -> String {
+    format!(
+        "{} - {}",
+        command_center_saved_view_role_label(&view.role),
+        view.label.trim()
+    )
+}
+
+fn command_center_saved_view_is_default(view: &OperationsSavedView) -> bool {
+    view.scope == "default" || view.view_id.ends_with("-default")
+}
+
+fn command_center_saved_view_can_mutate(
+    view: &OperationsSavedView,
+    permissions: &[String],
+) -> bool {
+    !command_center_saved_view_is_default(view)
+        && command_center_saved_view_scope_allowed(&view.scope, permissions)
+}
+
+fn command_center_saved_view_toolbar_state(
+    active_view: Option<&OperationsSavedView>,
+    permissions: &[String],
+    pending: bool,
+    loaded: bool,
+) -> CommandCenterSavedViewToolbarState {
+    let active_label = active_view
+        .map(command_center_saved_view_display_label)
+        .unwrap_or_else(|| "All Operations - All Operations".to_string());
+    let can_mutate_active = active_view
+        .map(|view| command_center_saved_view_can_mutate(view, permissions))
+        .unwrap_or(false);
+    let enabled = loaded && !pending;
+    CommandCenterSavedViewToolbarState {
+        active_label,
+        reset_enabled: enabled,
+        save_enabled: enabled,
+        update_enabled: enabled && can_mutate_active,
+        delete_enabled: enabled && can_mutate_active,
+        reset_label: "Reset saved view",
+        save_label: "Save current view",
+        update_label: "Update active view",
+        delete_label: "Delete active view",
+    }
+}
+
+fn command_center_saved_view_current_filters(
+    queue: &str,
+    module: Option<&str>,
+    ownership_filters: &OperationsOwnershipFilters,
+) -> serde_json::Value {
+    let mut filters = serde_json::Map::new();
+    if !queue.trim().is_empty() && queue != "all" {
+        filters.insert("queue".to_string(), serde_json::json!(queue.trim()));
+    }
+    if let Some(module) = module.map(str::trim).filter(|module| !module.is_empty()) {
+        filters.insert("module".to_string(), serde_json::json!(module));
+    }
+    for (key, value) in [
+        (
+            "responsible_role",
+            ownership_filters.responsible_role.as_str(),
+        ),
+        (
+            "assignment_state",
+            ownership_filters.assignment_state.as_str(),
+        ),
+        (
+            "assignment_source",
+            ownership_filters.assignment_source.as_str(),
+        ),
+        ("blocked_state", ownership_filters.blocked_state.as_str()),
+    ] {
+        let value = ownership_filter_token(value);
+        if !value.is_empty() {
+            filters.insert(key.to_string(), serde_json::json!(value));
+        }
+    }
+    serde_json::Value::Object(filters)
+}
+
+fn command_center_saved_view_slug(label: &str) -> String {
+    let slug = label
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if slug.is_empty() {
+        "command-center-view".to_string()
+    } else {
+        slug.chars().take(48).collect()
+    }
+}
+
+fn command_center_saved_view_idempotency_key(action: &str, view_id: &str) -> String {
+    format!(
+        "command-center-saved-view:{}:{}",
+        action,
+        view_id
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
+            .take(80)
+            .collect::<String>()
+    )
+}
+
+fn command_center_saved_view_request(
+    view_id: String,
+    label: String,
+    sort: &str,
+    queue: &str,
+    module: Option<&str>,
+    ownership_filters: &OperationsOwnershipFilters,
+    existing: Option<&OperationsSavedView>,
+) -> OperationsSavedViewMutationRequest {
+    let filters = command_center_saved_view_current_filters(queue, module, ownership_filters);
+    OperationsSavedViewMutationRequest {
+        view_id,
+        role: existing
+            .map(|view| view.role.clone())
+            .unwrap_or_else(|| "all_operations".to_string()),
+        label: label.trim().to_string(),
+        scope: existing
+            .map(|view| view.scope.clone())
+            .unwrap_or_else(|| "user".to_string()),
+        module: module
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| existing.map(|view| view.module.clone()))
+            .unwrap_or_else(|| "all".to_string()),
+        filters,
+        sort: operations_sort_token(sort).to_string(),
+        columns: existing
+            .map(|view| view.columns.clone())
+            .filter(|columns| !columns.is_empty())
+            .unwrap_or_else(|| {
+                vec![
+                    "module".to_string(),
+                    "customer".to_string(),
+                    "owner".to_string(),
+                    "next_action".to_string(),
+                ]
+            }),
+        density: existing
+            .map(|view| view.density.clone())
+            .filter(|density| !density.trim().is_empty())
+            .unwrap_or_else(|| "compact".to_string()),
+        inspector_state: existing
+            .map(|view| view.inspector_state.clone())
+            .unwrap_or_else(|| serde_json::json!({ "open": true })),
     }
 }
 
@@ -4146,6 +5520,10 @@ fn operations_large_data_contract_payload(row_count: usize) -> CommandCenterResp
                     "clear"
                 }
                 .to_string(),
+                blocker_started_at: None,
+                blocker_age_minutes: None,
+                blocker_policy_threshold_minutes: None,
+                blocker_policy_source: String::new(),
                 escalation_owner: None,
                 escalation_reason_code: None,
                 escalation_reason: None,
@@ -4162,6 +5540,11 @@ fn operations_large_data_contract_payload(row_count: usize) -> CommandCenterResp
                     (index % 28) + 1,
                     index % 24
                 )),
+                sla_timer_minutes_remaining: None,
+                sla_timer_threshold_minutes: None,
+                sla_timer_business_calendar: "America/Chicago".to_string(),
+                sla_timer_customer_rule: String::new(),
+                sla_timer_reason_code: String::new(),
                 escalation_state: if index % 8 == 0 {
                     "supervisor_review"
                 } else {
@@ -4553,19 +5936,174 @@ fn command_center_keyboard_navigation_key(key: &str) -> bool {
             | "End"
             | "PageUp"
             | "PageDown"
+            | "Enter"
+            | " "
+            | "Escape"
     )
 }
 
-fn command_center_editing_target_tag(tag: &str) -> bool {
-    matches!(tag, "INPUT" | "SELECT" | "TEXTAREA")
+fn command_center_editing_target_tag(tag: &str, content_editable: bool) -> bool {
+    content_editable || matches!(tag, "INPUT" | "SELECT" | "TEXTAREA")
 }
 
 fn command_center_focus_event_is_editing(event: &ev::FocusEvent) -> bool {
     event
         .target()
         .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
-        .map(|target| command_center_editing_target_tag(&target.tag_name()))
+        .map(|target| {
+            command_center_editing_target_tag(
+                &target.tag_name(),
+                target
+                    .get_attribute("contenteditable")
+                    .is_some_and(|value| value != "false"),
+            )
+        })
         .unwrap_or(false)
+}
+
+fn command_center_keyboard_event_is_editing(event: &ev::KeyboardEvent) -> bool {
+    event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .map(|target| {
+            command_center_editing_target_tag(
+                &target.tag_name(),
+                target
+                    .get_attribute("contenteditable")
+                    .is_some_and(|value| value != "false"),
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn command_center_keyboard_row_decision(
+    key: &str,
+    selected_id: Option<&str>,
+    row_ids: &[String],
+    editing_target: bool,
+) -> CommandCenterKeyboardRowDecision {
+    if editing_target || row_ids.is_empty() {
+        return CommandCenterKeyboardRowDecision::Ignore;
+    }
+
+    let current_index = selected_id
+        .and_then(|selected_id| row_ids.iter().position(|row_id| row_id == selected_id))
+        .unwrap_or(0);
+    let last_index = row_ids.len().saturating_sub(1);
+    match key {
+        "ArrowDown" => CommandCenterKeyboardRowDecision::MoveTo {
+            row_id: row_ids[(current_index + 1).min(last_index)].clone(),
+            focus_row: true,
+        },
+        "ArrowUp" => CommandCenterKeyboardRowDecision::MoveTo {
+            row_id: row_ids[current_index.saturating_sub(1)].clone(),
+            focus_row: true,
+        },
+        "Home" => CommandCenterKeyboardRowDecision::MoveTo {
+            row_id: row_ids[0].clone(),
+            focus_row: true,
+        },
+        "End" => CommandCenterKeyboardRowDecision::MoveTo {
+            row_id: row_ids[last_index].clone(),
+            focus_row: true,
+        },
+        "Enter" | " " => CommandCenterKeyboardRowDecision::Select {
+            row_id: selected_id
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| row_ids[current_index].clone()),
+            focus_row: false,
+        },
+        "Escape" => CommandCenterKeyboardRowDecision::ClearSelection,
+        _ => CommandCenterKeyboardRowDecision::Ignore,
+    }
+}
+
+fn command_center_focus_return_row_id(
+    selected_id: Option<&str>,
+    row_ids: &[String],
+) -> Option<String> {
+    selected_id
+        .filter(|selected_id| row_ids.iter().any(|row_id| row_id == selected_id))
+        .map(ToOwned::to_owned)
+        .or_else(|| row_ids.first().cloned())
+}
+
+fn command_center_focus_row_by_id(row_id: &str) {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let rows = document.get_elements_by_class_name("command-center-row");
+    for index in 0..rows.length() {
+        let Some(row) = rows.item(index) else {
+            continue;
+        };
+        if row.get_attribute("data-record-id").as_deref() == Some(row_id) {
+            if let Ok(element) = row.dyn_into::<web_sys::HtmlElement>() {
+                let _ = element.focus();
+            }
+            break;
+        }
+    }
+}
+
+fn command_center_keyboard_shortcut_action(
+    key: &str,
+    context: &CommandCenterKeyboardShortcutContext,
+) -> Option<CommandCenterKeyboardShortcutAction> {
+    if context.editing
+        || context.modal_open
+        || context.form_active
+        || context.export_active
+        || context.bulk_review_active
+        || context.refresh_pending
+    {
+        return None;
+    }
+
+    match key {
+        "r" | "R" => Some(CommandCenterKeyboardShortcutAction::Refresh),
+        "o" | "O" if context.selected => Some(CommandCenterKeyboardShortcutAction::OpenView),
+        "a" | "A" if context.selected && context.can_assign_owner => {
+            Some(CommandCenterKeyboardShortcutAction::AssignOwner)
+        }
+        "e" | "E" if context.selected && context.can_escalate => {
+            Some(CommandCenterKeyboardShortcutAction::Escalate)
+        }
+        "Escape" if context.selected => Some(CommandCenterKeyboardShortcutAction::ClearSelection),
+        _ => None,
+    }
+}
+
+fn command_center_keyboard_shortcut_label(
+    action: CommandCenterKeyboardShortcutAction,
+) -> &'static str {
+    match action {
+        CommandCenterKeyboardShortcutAction::Refresh => "Refresh (R)",
+        CommandCenterKeyboardShortcutAction::OpenView => "Open view (O)",
+        CommandCenterKeyboardShortcutAction::AssignOwner => "Assign owner (A)",
+        CommandCenterKeyboardShortcutAction::Escalate => "Escalate (E)",
+        CommandCenterKeyboardShortcutAction::ClearSelection => "Clear selection (Esc)",
+    }
+}
+
+fn command_center_form_target_active(event: &ev::KeyboardEvent) -> bool {
+    event
+        .target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .and_then(|target| target.closest("form").ok().flatten())
+        .is_some()
+}
+
+fn command_center_focus_first_control(selector: &str) {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let Ok(Some(element)) = document.query_selector(selector) else {
+        return;
+    };
+    if let Ok(element) = element.dyn_into::<web_sys::HtmlElement>() {
+        let _ = element.focus();
+    }
 }
 
 fn command_center_select_visible(
@@ -5518,6 +7056,11 @@ fn command_center_table(
     if queue.is_empty() {
         return operations_standard_state_view(operations_standard_state("empty")).into_view();
     }
+    let visible_items = queue.clone();
+    let row_ids = visible_items
+        .iter()
+        .map(|item| item.id.clone())
+        .collect::<Vec<_>>();
 
     view! {
         <div class="table-wrap operations-table-scroll">
@@ -5545,9 +7088,8 @@ fn command_center_table(
                     </tr>
                 </thead>
                 <tbody>
-                    {queue.into_iter().map(|item| {
+                    {queue.into_iter().enumerate().map(|(_row_index, item)| {
                         let selected_for_click = item.clone();
-                        let selected_for_key = item.clone();
                         let selected_record_id_for_class = item.id.clone();
                         let selected_record_id_for_aria = item.id.clone();
                         let record_id = item.id.clone();
@@ -5567,7 +7109,12 @@ fn command_center_table(
                             &item.blocked_state,
                         );
                         let due = optional_text(item.due_time.clone());
-                        let compact_due = compact_datetime(&due);
+                        let business_sla = command_center_business_sla_label(&item);
+                        let compact_due = if item.sla_timer_due_time.is_some() {
+                            business_sla.text.clone()
+                        } else {
+                            compact_datetime(&due)
+                        };
                         let customer = optional_text(item.customer.clone());
                         let carrier = optional_text(item.carrier.clone());
                         let priority = operator_label(&item.customer_priority);
@@ -5578,6 +7125,8 @@ fn command_center_table(
                         let item_id_for_checked = item.id.clone();
                         let item_id_for_toggle = item.id.clone();
                         let filter_signature_for_toggle = filter_signature.clone();
+                        let row_ids_for_key = row_ids.clone();
+                        let visible_items_for_key = visible_items.clone();
 
                         view! {
                             <tr
@@ -5589,10 +7138,36 @@ fn command_center_table(
                                 aria-selected=move || selected_item.get().as_ref().map(|selected| selected.id.as_str()) == Some(selected_record_id_for_aria.as_str())
                                 on:click=move |_| selected_item.set(Some(selected_for_click.clone()))
                                 on:keydown=move |event| {
-                                    let key = event.key();
-                                    if key == "Enter" || key == " " {
-                                        event.prevent_default();
-                                        selected_item.set(Some(selected_for_key.clone()));
+                                    let decision = command_center_keyboard_row_decision(
+                                        &event.key(),
+                                        selected_item.get_untracked().as_ref().map(|item| item.id.as_str()),
+                                        &row_ids_for_key,
+                                        command_center_keyboard_event_is_editing(&event),
+                                    );
+                                    match decision {
+                                        CommandCenterKeyboardRowDecision::MoveTo { row_id, focus_row } => {
+                                            event.prevent_default();
+                                            if let Some(item) = visible_items_for_key.iter().find(|item| item.id == row_id) {
+                                                selected_item.set(Some(item.clone()));
+                                            }
+                                            if focus_row {
+                                                command_center_focus_row_by_id(&row_id);
+                                            }
+                                        }
+                                        CommandCenterKeyboardRowDecision::Select { row_id, focus_row } => {
+                                            event.prevent_default();
+                                            if let Some(item) = visible_items_for_key.iter().find(|item| item.id == row_id) {
+                                                selected_item.set(Some(item.clone()));
+                                            }
+                                            if focus_row {
+                                                command_center_focus_row_by_id(&row_id);
+                                            }
+                                        }
+                                        CommandCenterKeyboardRowDecision::ClearSelection => {
+                                            event.prevent_default();
+                                            selected_item.set(None);
+                                        }
+                                        CommandCenterKeyboardRowDecision::Ignore => {}
                                     }
                                 }
                             >
@@ -5630,7 +7205,7 @@ fn command_center_table(
                                     <span>{owner}</span>
                                     <span class="muted-line">{ownership_detail}</span>
                                 </td>
-                                <td class="command-center-cell" title=due>{compact_due}</td>
+                                <td class="command-center-cell" title=compact_due.clone()>{compact_due}</td>
                                 <td class="command-center-cell command-center-action-cell" title=format!("{next_action} - {priority} - {revenue} - {blocker}")>
                                     <span>{next_action}</span>
                                     <span class="muted-line">{format!("{priority} / {blocker}")}</span>
@@ -5704,11 +7279,14 @@ fn operations_inspector(
             .as_ref()
             .map(|hydration| hydration.audit_export_permitted)
             .unwrap_or(false);
-        let sla_timer = sla_timer_label(
-            &item.sla_timer_kind,
-            &item.sla_timer_state,
-            item.sla_timer_due_time.as_deref(),
-        );
+        let sla_timer = command_center_business_sla_label(&item).text;
+        let sla_explanation = command_center_sla_explanation(&item);
+        let freshness_state = data
+            .get()
+            .as_ref()
+            .map(|payload| command_center_freshness_status(&payload.freshness).to_string());
+        let blocker_aging =
+            command_center_blocker_aging_signal(&item, Utc::now(), freshness_state.as_deref());
         let escalation = operator_label(&item.escalation_state);
         let ownership_detail = ownership_detail_label(
             &item.responsible_role,
@@ -6007,6 +7585,7 @@ fn operations_inspector(
                                     match post_command_center_owner_assignment(&item_snapshot.id, payload).await {
                                         Ok(response) => {
                                             apply_command_center_assignment_response(data, selected_item, &response);
+                                            command_center_focus_row_by_id(&response.item_id);
                                             operator_feedback.set(Some(operator_action_feedback(
                                                 "saved",
                                                 "Owner assignment saved",
@@ -6039,7 +7618,14 @@ fn operations_inspector(
                                 prop:value=move || reason_input.get()
                                 on:input=move |event| reason_input.set(event_target_value(&event))
                             />
-                            <button type="submit" disabled=assignment_disabled>"Assign"</button>
+                            <button
+                                type="submit"
+                                disabled=assignment_disabled
+                                title=command_center_keyboard_shortcut_label(CommandCenterKeyboardShortcutAction::AssignOwner)
+                                aria-label=command_center_keyboard_shortcut_label(CommandCenterKeyboardShortcutAction::AssignOwner)
+                            >
+                                "Assign"
+                            </button>
                         </form>
                     })}
                 </section>
@@ -6076,6 +7662,7 @@ fn operations_inspector(
                                     match post_command_center_mark_reviewed(&item_snapshot.id, payload).await {
                                         Ok(response) => {
                                             apply_command_center_review_response(data, selected_item, &response);
+                                            command_center_focus_row_by_id(&response.item_id);
                                             operator_feedback.set(Some(operator_action_feedback(
                                                 "saved",
                                                 "Work marked reviewed",
@@ -6139,6 +7726,7 @@ fn operations_inspector(
                                     match post_command_center_request_update(&item_snapshot.id, payload).await {
                                         Ok(response) => {
                                             apply_command_center_request_update_response(data, selected_item, &response);
+                                            command_center_focus_row_by_id(&response.item_id);
                                             operator_feedback.set(Some(operator_action_feedback(
                                                 "saved",
                                                 "Update requested",
@@ -6231,6 +7819,7 @@ fn operations_inspector(
                                     match post_command_center_resolve_exception(&item_snapshot.id, payload).await {
                                         Ok(response) => {
                                             apply_command_center_resolution_response(data, selected_item, &response);
+                                            command_center_focus_row_by_id(&response.item_id);
                                             operator_feedback.set(Some(operator_action_feedback(
                                                 "saved",
                                                 "Exception resolved",
@@ -6301,6 +7890,7 @@ fn operations_inspector(
                                     match post_command_center_retry_handoff(&item_snapshot.id, payload).await {
                                         Ok(response) => {
                                             apply_command_center_retry_handoff_response(data, selected_item, &response);
+                                            command_center_focus_row_by_id(&response.item_id);
                                             let message = match response.retry_state.as_str() {
                                                 "retry_submitted" => "Retry submitted",
                                                 "skipped" => "Retry skipped",
@@ -6370,6 +7960,7 @@ fn operations_inspector(
                                     match post_command_center_create_linked_task(&item_snapshot.id, payload).await {
                                         Ok(response) => {
                                             apply_command_center_create_linked_task_response(data, selected_item, &response);
+                                            command_center_focus_row_by_id(&response.item_id);
                                             operator_feedback.set(Some(operator_action_feedback(
                                                 "saved",
                                                 "Task created",
@@ -6454,6 +8045,7 @@ fn operations_inspector(
                                     match post_command_center_snooze(&item_snapshot.id, payload).await {
                                         Ok(response) => {
                                             apply_command_center_snooze_response(data, selected_item, &response);
+                                            command_center_focus_row_by_id(&response.item_id);
                                             operator_feedback.set(Some(operator_action_feedback(
                                                 "saved",
                                                 "Work snoozed",
@@ -6497,6 +8089,7 @@ fn operations_inspector(
                         <div><dt>"Due"</dt><dd>{compact_datetime(&due)}</dd></div>
                         <div><dt>"State"</dt><dd>{sla}</dd></div>
                         <div><dt>"Timer"</dt><dd>{sla_timer}</dd></div>
+                        <div><dt>"Why"</dt><dd>{sla_explanation.text}</dd></div>
                     </dl>
                 </section>
                 <section class="operations-inspector-section">
@@ -6505,8 +8098,10 @@ fn operations_inspector(
                         <div><dt>"Urgency"</dt><dd>{urgency}</dd></div>
                         <div><dt>"Priority"</dt><dd>{priority}</dd></div>
                         <div><dt>"Blocker"</dt><dd>{blocker}</dd></div>
+                        <div><dt>"Age"</dt><dd>{blocker_aging.label.clone()}</dd></div>
                         <div><dt>"Escalation"</dt><dd>{escalation}</dd></div>
                         <div><dt>"Manager"</dt><dd>{optional_text(item.escalation_owner.clone())}</dd></div>
+                        <div><dt>"Safe Action"</dt><dd>{blocker_aging.next_safe_action.clone()}</dd></div>
                         <div><dt>"Due"</dt><dd>{compact_datetime(&optional_text(item.escalation_due_time.clone()))}</dd></div>
                     </dl>
                     {can_escalate.then(|| view! {
@@ -6535,6 +8130,7 @@ fn operations_inspector(
                                     match post_command_center_escalation(&item_snapshot.id, payload).await {
                                         Ok(response) => {
                                             apply_command_center_escalation_response(data, selected_item, &response);
+                                            command_center_focus_row_by_id(&response.item_id);
                                             operator_feedback.set(Some(operator_action_feedback(
                                                 "saved",
                                                 "Escalation sent",
@@ -6592,7 +8188,14 @@ fn operations_inspector(
                                 prop:value=move || escalation_due_input.get()
                                 on:input=move |event| escalation_due_input.set(event_target_value(&event))
                             />
-                            <button type="submit" disabled=escalation_disabled>"Escalate"</button>
+                            <button
+                                type="submit"
+                                disabled=escalation_disabled
+                                title=command_center_keyboard_shortcut_label(CommandCenterKeyboardShortcutAction::Escalate)
+                                aria-label=command_center_keyboard_shortcut_label(CommandCenterKeyboardShortcutAction::Escalate)
+                            >
+                                "Escalate"
+                            </button>
                         </form>
                     })}
                 </section>
@@ -6707,7 +8310,14 @@ fn command_center_permitted_actions_view(
         return view! {
             <ul class="command-center-detail-preview">
                 <li>
-                    <a class="inspector-action" href=fallback_source_route>"Open view"</a>
+                    <a
+                        class="inspector-action"
+                        href=fallback_source_route
+                        title=command_center_keyboard_shortcut_label(CommandCenterKeyboardShortcutAction::OpenView)
+                        aria-label=command_center_keyboard_shortcut_label(CommandCenterKeyboardShortcutAction::OpenView)
+                    >
+                        "Open view"
+                    </a>
                     <span>"Available"</span>
                 </li>
             </ul>
@@ -6726,7 +8336,14 @@ fn command_center_permitted_actions_view(
                 {
                     view! {
                         <li>
-                            <a class="inspector-action" href=action.route>{action.label}</a>
+                            <a
+                                class="inspector-action"
+                                href=action.route
+                                title=command_center_keyboard_shortcut_label(CommandCenterKeyboardShortcutAction::OpenView)
+                                aria-label=command_center_keyboard_shortcut_label(CommandCenterKeyboardShortcutAction::OpenView)
+                            >
+                                {action.label}
+                            </a>
                             <span>{state}</span>
                             <span>{reason}</span>
                         </li>
@@ -6947,19 +8564,253 @@ fn compact_datetime(value: &str) -> String {
     }
 }
 
-fn sla_timer_label(kind: &str, state: &str, due_time: Option<&str>) -> String {
-    let kind = operator_label(kind);
-    let state = operator_label(state);
-    let due = due_time
-        .map(compact_datetime)
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "-".to_string());
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommandCenterBusinessSlaLabel {
+    text: String,
+    missing_timezone: bool,
+}
 
-    if due == "-" {
-        format!("{kind} / {state}")
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CommandCenterSlaExplanation {
+    text: String,
+    redacted: bool,
+}
+
+fn command_center_business_sla_label(item: &CommandCenterItem) -> CommandCenterBusinessSlaLabel {
+    let (timezone, missing_timezone) = command_center_sla_timezone(item);
+    let kind = command_center_sla_kind_label(&item.sla_timer_kind);
+    let state = operator_label(&item.sla_timer_state).to_lowercase();
+    let due = item
+        .sla_timer_due_time
+        .as_deref()
+        .and_then(command_center_parse_rfc3339)
+        .map(|due| command_center_format_business_time(due, timezone))
+        .or_else(|| {
+            item.sla_timer_due_time
+                .as_deref()
+                .map(compact_datetime)
+                .filter(|value| !value.trim().is_empty() && value != "-")
+        });
+
+    let text = if let Some(due) = due {
+        format!("{kind} {state} {due}")
     } else {
-        format!("{kind} / {state} / {due}")
+        format!("{kind} {state}")
+    };
+
+    CommandCenterBusinessSlaLabel {
+        text,
+        missing_timezone,
     }
+}
+
+fn command_center_sla_explanation(item: &CommandCenterItem) -> CommandCenterSlaExplanation {
+    let kind = command_center_sla_kind_label(&item.sla_timer_kind);
+    let state = operator_label(&item.sla_timer_state);
+    let (timezone, _) = command_center_sla_timezone(item);
+    let due = item
+        .sla_timer_due_time
+        .as_deref()
+        .and_then(command_center_parse_rfc3339)
+        .map(|due| command_center_format_business_time(due, timezone));
+    let calendar_source = command_center_sla_calendar_source(item);
+    let source_module = command_center_sla_source_module_label(item);
+    let blocker = command_center_sla_blocker_label(item);
+    let reason = item
+        .sla_timer_reason_code
+        .trim()
+        .is_empty()
+        .then(String::new)
+        .unwrap_or_else(|| operator_label(&item.sla_timer_reason_code));
+    let billing_redacted = command_center_sla_restricted_billing_redacted(item);
+
+    let mut sentences = Vec::new();
+    if !kind.trim().is_empty() && !state.trim().is_empty() {
+        match due {
+            Some(due) => sentences.push(format!(
+                "{state} from {kind} due at {due} using {calendar_source} calendar."
+            )),
+            None => sentences.push(format!("{state} from {kind}.")),
+        }
+    }
+    if let Some(source_module) = source_module {
+        sentences.push(format!("Source module is {source_module}."));
+    }
+    if let Some(blocker) = blocker {
+        sentences.push(format!("Blocked by {blocker}."));
+    }
+    if !reason.is_empty() {
+        sentences.push(format!("Reason is {reason}."));
+    }
+    if billing_redacted {
+        sentences.push("Restricted billing detail redacted.".to_string());
+    }
+
+    CommandCenterSlaExplanation {
+        text: if sentences.is_empty() {
+            "SLA explanation unavailable.".to_string()
+        } else {
+            sentences.join(" ")
+        },
+        redacted: billing_redacted,
+    }
+}
+
+fn command_center_sla_calendar_source(item: &CommandCenterItem) -> &'static str {
+    for rule in [
+        item.sla_timer_customer_rule.as_str(),
+        item.sla_timer_business_calendar.as_str(),
+    ] {
+        let normalized = rule.trim().to_ascii_lowercase();
+        if normalized.starts_with("customer:") || normalized.starts_with("customer=") {
+            return "customer";
+        }
+        if normalized.starts_with("facility:") || normalized.starts_with("facility=") {
+            return "facility";
+        }
+        if normalized.starts_with("company:") || normalized.starts_with("company=") {
+            return "company";
+        }
+    }
+
+    "company"
+}
+
+fn command_center_sla_source_module_label(item: &CommandCenterItem) -> Option<String> {
+    let label = item.label.trim();
+    if !label.is_empty() {
+        return Some(operator_label(label));
+    }
+    let module = item.module.trim();
+    if module.is_empty() {
+        None
+    } else {
+        Some(operator_label(module))
+    }
+}
+
+fn command_center_sla_blocker_label(item: &CommandCenterItem) -> Option<String> {
+    let mut blockers = Vec::new();
+    for blocker in [item.blocking_state.as_str(), item.blocked_state.as_str()] {
+        let normalized = blocker.trim();
+        if normalized.is_empty()
+            || matches!(
+                normalized,
+                "clear" | "none" | "not_blocked" | "no_blocker" | "resolved"
+            )
+        {
+            continue;
+        }
+        blockers.push(operator_label(normalized));
+    }
+
+    if blockers.is_empty() {
+        None
+    } else {
+        Some(blockers.join(" / "))
+    }
+}
+
+fn command_center_sla_restricted_billing_redacted(item: &CommandCenterItem) -> bool {
+    let billing_context = item.module == "billing"
+        || item.responsible_role == "billing"
+        || item.sla_timer_kind.contains("billing");
+    billing_context && !item.revenue_impact.trim().is_empty() && item.revenue_impact != "-"
+}
+
+fn command_center_sla_kind_label(kind: &str) -> String {
+    match kind {
+        "pickup" | "pickup_risk" => "Pickup risk".to_string(),
+        "delivery" | "delivery_risk" => "Delivery risk".to_string(),
+        "tender" | "tender_response" => "Tender response".to_string(),
+        "document" | "document_deadline" => "Document deadline".to_string(),
+        "billing" | "billing_packet" | "billing_packet_deadline" => {
+            "Billing packet deadline".to_string()
+        }
+        "carrier" | "carrier_response" => "Carrier response".to_string(),
+        _ => operator_label(kind),
+    }
+}
+
+fn command_center_sla_timezone(item: &CommandCenterItem) -> (Tz, bool) {
+    for candidate in [
+        item.sla_timer_customer_rule.as_str(),
+        item.sla_timer_business_calendar.as_str(),
+    ] {
+        if let Some(timezone) = command_center_parse_timezone_rule(candidate) {
+            return (timezone, false);
+        }
+    }
+
+    (chrono_tz::UTC, true)
+}
+
+fn command_center_parse_timezone_rule(rule: &str) -> Option<Tz> {
+    let trimmed = rule.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Ok(timezone) = trimmed.parse::<Tz>() {
+        return Some(timezone);
+    }
+
+    for delimiter in [':', '='] {
+        if let Some((prefix, value)) = trimmed.split_once(delimiter) {
+            if matches!(
+                prefix.trim().to_ascii_lowercase().as_str(),
+                "customer" | "facility" | "company" | "timezone" | "tz"
+            ) {
+                if let Some(timezone) = command_center_parse_timezone_rule(value) {
+                    return Some(timezone);
+                }
+            }
+        }
+    }
+
+    match trimmed
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .as_str()
+    {
+        "america_chicago" | "central" | "central_time" | "us_central" | "us_operations"
+        | "company" | "standard" => Some(chrono_tz::America::Chicago),
+        "america_new_york" | "eastern" | "eastern_time" | "us_eastern" | "customer_eastern" => {
+            Some(chrono_tz::America::New_York)
+        }
+        "america_denver" | "mountain" | "mountain_time" | "us_mountain" | "facility_mountain" => {
+            Some(chrono_tz::America::Denver)
+        }
+        "america_los_angeles" | "pacific" | "pacific_time" | "us_pacific" | "facility_pacific" => {
+            Some(chrono_tz::America::Los_Angeles)
+        }
+        "utc" | "z" => Some(chrono_tz::UTC),
+        _ => None,
+    }
+}
+
+fn command_center_parse_rfc3339(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value.trim())
+        .map(|due| due.with_timezone(&Utc))
+        .ok()
+}
+
+fn command_center_format_business_time(due: DateTime<Utc>, timezone: Tz) -> String {
+    let local = due.with_timezone(&timezone);
+    let hour = local
+        .format("%I")
+        .to_string()
+        .trim_start_matches('0')
+        .to_string();
+    let hour = if hour.is_empty() { "12" } else { &hour };
+
+    format!(
+        "{}:{} {} {}",
+        hour,
+        local.format("%M"),
+        local.format("%p"),
+        local.format("%Z")
+    )
 }
 
 fn ownership_detail_label(
@@ -7029,9 +8880,18 @@ mod tests {
             assignment_state: "manual_assignment_required".to_string(),
             assignment_source: "fallback_queue".to_string(),
             blocked_state: "ownership_blocked".to_string(),
+            blocker_started_at: None,
+            blocker_age_minutes: None,
+            blocker_policy_threshold_minutes: None,
+            blocker_policy_source: String::new(),
             sla_timer_kind: "pickup".to_string(),
             sla_timer_state: "due_soon".to_string(),
             sla_timer_due_time: None,
+            sla_timer_minutes_remaining: None,
+            sla_timer_threshold_minutes: None,
+            sla_timer_business_calendar: String::new(),
+            sla_timer_customer_rule: String::new(),
+            sla_timer_reason_code: String::new(),
             escalation_state: "clear".to_string(),
             escalation_owner: None,
             escalation_reason_code: None,
@@ -8410,6 +10270,500 @@ mod tests {
     }
 
     #[test]
+    fn command_center_saved_view_toolbar_state_exposes_visible_permission_safe_actions() {
+        let default_view = command_center_test_saved_view(
+            "dispatcher-default",
+            "dispatcher",
+            "loads",
+            serde_json::json!({ "queue": "blocked" }),
+            "due_asc",
+        );
+        let mut custom_view = command_center_test_saved_view(
+            "dispatch-hot-list",
+            "dispatcher",
+            "loads",
+            serde_json::json!({ "queue": "late_risk" }),
+            "priority_desc",
+        );
+        custom_view.scope = "user".to_string();
+        custom_view.label = "Dispatch Hot List".to_string();
+
+        let read_permissions = vec!["search.read".to_string()];
+        let custom_state = command_center_saved_view_toolbar_state(
+            Some(&custom_view),
+            &read_permissions,
+            false,
+            true,
+        );
+        assert_eq!(custom_state.active_label, "Dispatcher - Dispatch Hot List");
+        assert!(custom_state.reset_enabled);
+        assert!(custom_state.save_enabled);
+        assert!(custom_state.update_enabled);
+        assert!(custom_state.delete_enabled);
+        assert_eq!(custom_state.update_label, "Update active view");
+        assert_eq!(custom_state.delete_label, "Delete active view");
+
+        let default_state = command_center_saved_view_toolbar_state(
+            Some(&default_view),
+            &read_permissions,
+            false,
+            true,
+        );
+        assert_eq!(default_state.active_label, "Dispatcher - Dispatcher");
+        assert!(default_state.reset_enabled);
+        assert!(default_state.save_enabled);
+        assert!(!default_state.update_enabled);
+        assert!(!default_state.delete_enabled);
+
+        let mut shared_view = custom_view.clone();
+        shared_view.scope = "company".to_string();
+        let shared_without_admin = command_center_saved_view_toolbar_state(
+            Some(&shared_view),
+            &read_permissions,
+            false,
+            true,
+        );
+        assert!(!shared_without_admin.update_enabled);
+        assert!(!shared_without_admin.delete_enabled);
+
+        let admin_permissions = vec!["operations.admin".to_string()];
+        let shared_with_admin = command_center_saved_view_toolbar_state(
+            Some(&shared_view),
+            &admin_permissions,
+            false,
+            true,
+        );
+        assert!(shared_with_admin.update_enabled);
+        assert!(shared_with_admin.delete_enabled);
+
+        let pending_state = command_center_saved_view_toolbar_state(
+            Some(&custom_view),
+            &admin_permissions,
+            true,
+            true,
+        );
+        assert!(!pending_state.reset_enabled);
+        assert!(!pending_state.save_enabled);
+        assert!(!pending_state.update_enabled);
+        assert!(!pending_state.delete_enabled);
+    }
+
+    #[test]
+    fn command_center_saved_view_toolbar_builds_route_backed_save_and_update_payloads() {
+        let ownership_filters = OperationsOwnershipFilters {
+            responsible_role: "dispatcher".to_string(),
+            assignment_state: "assigned".to_string(),
+            assignment_source: "record_owner".to_string(),
+            blocked_state: "ownership_blocked".to_string(),
+        };
+        let save_request = command_center_saved_view_request(
+            "dispatch-hot-list".to_string(),
+            " Dispatch Hot List ".to_string(),
+            "due_asc",
+            "blocked",
+            Some("loads"),
+            &ownership_filters,
+            None,
+        );
+        assert_eq!(save_request.view_id, "dispatch-hot-list");
+        assert_eq!(save_request.label, "Dispatch Hot List");
+        assert_eq!(save_request.scope, "user");
+        assert_eq!(save_request.module, "loads");
+        assert_eq!(save_request.sort, "due_asc");
+        assert_eq!(save_request.filters["queue"], "blocked");
+        assert_eq!(save_request.filters["responsible_role"], "dispatcher");
+        assert_eq!(save_request.filters["assignment_state"], "assigned");
+        assert_eq!(save_request.filters["assignment_source"], "record_owner");
+        assert_eq!(save_request.filters["blocked_state"], "ownership_blocked");
+        assert!(save_request.columns.contains(&"next_action".to_string()));
+
+        let mut existing = command_center_test_saved_view(
+            "shared-hot-list",
+            "manager",
+            "all",
+            serde_json::json!({ "queue": "all" }),
+            "priority_desc",
+        );
+        existing.scope = "company".to_string();
+        existing.columns = vec!["customer".to_string(), "owner".to_string()];
+        existing.density = "comfortable".to_string();
+        let update_request = command_center_saved_view_request(
+            existing.view_id.clone(),
+            existing.label.clone(),
+            "owner_asc",
+            "my_work",
+            None,
+            &OperationsOwnershipFilters::default(),
+            Some(&existing),
+        );
+        assert_eq!(update_request.view_id, "shared-hot-list");
+        assert_eq!(update_request.role, "manager");
+        assert_eq!(update_request.scope, "company");
+        assert_eq!(update_request.module, "all");
+        assert_eq!(update_request.sort, "owner_asc");
+        assert_eq!(update_request.filters["queue"], "my_work");
+        assert_eq!(update_request.columns, existing.columns);
+        assert_eq!(update_request.density, "comfortable");
+        assert_eq!(
+            command_center_saved_view_slug(" Dispatch Hot List! "),
+            "dispatch-hot-list"
+        );
+        assert_eq!(
+            command_center_saved_view_idempotency_key("save", "dispatch hot/list"),
+            "command-center-saved-view:save:dispatchhotlist"
+        );
+    }
+
+    #[test]
+    fn command_center_sla_priority_strip_counts_backend_rows_and_uses_route_filters() {
+        let mut overdue = command_center_test_item();
+        overdue.id = "loads:overdue".to_string();
+        overdue.sla_timer_state = "overdue".to_string();
+        overdue.sla_risk = "overdue".to_string();
+
+        let mut due_soon = command_center_test_item();
+        due_soon.id = "tasks:soon".to_string();
+        due_soon.sla_timer_state = "due_soon".to_string();
+        due_soon.sla_risk = "due_soon".to_string();
+        due_soon.blocking_state = "clear".to_string();
+        due_soon.blocked_state = "clear".to_string();
+
+        let mut current = command_center_test_item();
+        current.id = "tracking:current".to_string();
+        current.sla_timer_state = "current".to_string();
+        current.sla_risk = "normal".to_string();
+        current.blocking_state = "clear".to_string();
+        current.blocked_state = "clear".to_string();
+
+        let mut stale = command_center_test_item();
+        stale.id = "tracking:stale".to_string();
+        stale.sla_timer_state = "stale".to_string();
+        stale.sla_risk = "watch".to_string();
+        stale.blocking_state = "clear".to_string();
+        stale.blocked_state = "clear".to_string();
+
+        let items = vec![overdue, due_soon, current, stale];
+        let strip = command_center_sla_priority_strip(&items, Some("stale"));
+        assert_eq!(
+            strip
+                .iter()
+                .map(|item| (item.key, item.count))
+                .collect::<Vec<_>>(),
+            vec![
+                ("overdue", 1),
+                ("due_soon", 1),
+                ("current", 1),
+                ("stale", 1),
+                ("blocked", 1)
+            ]
+        );
+        assert_eq!(
+            strip
+                .iter()
+                .map(|item| item.route_filter)
+                .collect::<Vec<_>>(),
+            vec!["overdue", "due_soon", "today", "stale", "blocked"]
+        );
+        assert!(strip
+            .iter()
+            .any(|item| item.key == "stale" && item.degraded));
+        assert_eq!(
+            command_center_sla_priority_queue_for_filter("blocked"),
+            Some("blocked")
+        );
+        assert_eq!(
+            command_center_sla_priority_queue_for_filter("due_soon"),
+            Some("due_soon")
+        );
+        assert_eq!(
+            command_center_route(
+                DEFAULT_SORT,
+                "due_soon",
+                None,
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
+            "/api/operations/command-center?limit=75&sort=priority_desc&due_window=due_soon"
+        );
+        assert_eq!(
+            command_center_route(
+                DEFAULT_SORT,
+                "overdue",
+                None,
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
+            "/api/operations/command-center?limit=75&sort=priority_desc&due_window=overdue"
+        );
+
+        let empty = command_center_sla_priority_strip(&[], None);
+        assert!(empty.iter().all(|item| item.count == 0));
+        assert!(empty.iter().all(|item| !item.degraded));
+    }
+
+    #[test]
+    fn command_center_operational_metrics_count_backend_rows_and_apply_route_filters() {
+        let mut open = command_center_test_item();
+        open.id = "loads:open".to_string();
+        open.status = "open".to_string();
+        open.resolution_state = "open".to_string();
+        open.sla_timer_state = "current".to_string();
+        open.sla_risk = "normal".to_string();
+        open.assignment_state = "assigned".to_string();
+        open.assignment_source = "record_owner".to_string();
+        open.blocking_state = "clear".to_string();
+        open.blocked_state = "clear".to_string();
+
+        let mut blocked = command_center_test_item();
+        blocked.id = "tasks:blocker".to_string();
+        blocked.status = "blocked".to_string();
+        blocked.resolution_state = "open".to_string();
+        blocked.assignment_state = "assigned".to_string();
+        blocked.assignment_source = "record_owner".to_string();
+        blocked.sla_timer_state = "current".to_string();
+        blocked.sla_risk = "normal".to_string();
+
+        let mut overdue = command_center_test_item();
+        overdue.id = "tracking:overdue".to_string();
+        overdue.status = "open".to_string();
+        overdue.resolution_state = "open".to_string();
+        overdue.sla_timer_state = "overdue".to_string();
+        overdue.sla_risk = "overdue".to_string();
+        overdue.assignment_state = "assigned".to_string();
+        overdue.assignment_source = "record_owner".to_string();
+        overdue.blocking_state = "clear".to_string();
+        overdue.blocked_state = "clear".to_string();
+
+        let mut unassigned = command_center_test_item();
+        unassigned.id = "loads:unassigned".to_string();
+        unassigned.status = "open".to_string();
+        unassigned.resolution_state = "open".to_string();
+        unassigned.assigned_owner = "Unassigned".to_string();
+        unassigned.sla_timer_state = "current".to_string();
+        unassigned.sla_risk = "normal".to_string();
+        unassigned.blocking_state = "clear".to_string();
+        unassigned.blocked_state = "clear".to_string();
+
+        let mut stale = command_center_test_item();
+        stale.id = "tracking:stale".to_string();
+        stale.status = "open".to_string();
+        stale.resolution_state = "open".to_string();
+        stale.sla_timer_state = "stale".to_string();
+        stale.sla_risk = "stale".to_string();
+        stale.assignment_state = "assigned".to_string();
+        stale.assignment_source = "record_owner".to_string();
+        stale.blocking_state = "clear".to_string();
+        stale.blocked_state = "clear".to_string();
+
+        let mut failed_handoff = command_center_test_item();
+        failed_handoff.id = "load_boards:failed".to_string();
+        failed_handoff.module = "load_boards".to_string();
+        failed_handoff.status = "open".to_string();
+        failed_handoff.resolution_state = "open".to_string();
+        failed_handoff.severity = "failed_handoff".to_string();
+        failed_handoff.assignment_state = "assigned".to_string();
+        failed_handoff.assignment_source = "record_owner".to_string();
+        failed_handoff.sla_timer_state = "current".to_string();
+        failed_handoff.sla_risk = "normal".to_string();
+        failed_handoff.blocking_state = "clear".to_string();
+        failed_handoff.blocked_state = "clear".to_string();
+
+        let mut missing_documents = command_center_test_item();
+        missing_documents.id = "documents:missing".to_string();
+        missing_documents.module = "documents".to_string();
+        missing_documents.status = "open".to_string();
+        missing_documents.resolution_state = "open".to_string();
+        missing_documents.assignment_state = "assigned".to_string();
+        missing_documents.assignment_source = "record_owner".to_string();
+        missing_documents.sla_timer_state = "current".to_string();
+        missing_documents.sla_risk = "normal".to_string();
+
+        let mut billing_hold = command_center_test_item();
+        billing_hold.id = "billing:hold".to_string();
+        billing_hold.module = "billing".to_string();
+        billing_hold.status = "open".to_string();
+        billing_hold.resolution_state = "open".to_string();
+        billing_hold.responsible_role = "billing".to_string();
+        billing_hold.assignment_state = "assigned".to_string();
+        billing_hold.assignment_source = "record_owner".to_string();
+        billing_hold.sla_timer_state = "current".to_string();
+        billing_hold.sla_risk = "normal".to_string();
+
+        let permissions = vec!["operations.read".to_string()];
+        let metrics = command_center_operational_metrics(
+            &[
+                open,
+                blocked,
+                overdue,
+                unassigned,
+                stale,
+                failed_handoff,
+                missing_documents,
+                billing_hold,
+            ],
+            Some("stale"),
+            &permissions,
+        );
+        assert_eq!(
+            metrics
+                .iter()
+                .map(|item| (item.key, item.count, item.queue_filter))
+                .collect::<Vec<_>>(),
+            vec![
+                ("total_open", 8, "all"),
+                ("blockers", 3, "blocked"),
+                ("overdue", 1, "overdue"),
+                ("unassigned", 1, "unassigned_work"),
+                ("stale", 1, "stale"),
+                ("failed_handoffs", 1, "failed_handoffs"),
+                ("missing_documents", 1, "missing_documents"),
+                ("billing_holds", 1, "billing_holds"),
+            ]
+        );
+        assert!(metrics
+            .iter()
+            .any(|item| item.key == "stale" && item.degraded));
+        assert!(metrics.iter().all(|item| item.restricted_detail_redacted));
+
+        let admin_permissions = vec!["operations.admin".to_string()];
+        let admin_metrics = command_center_operational_metrics(&[], None, &admin_permissions);
+        assert!(admin_metrics.iter().all(|item| item.count == 0));
+        assert!(admin_metrics
+            .iter()
+            .all(|item| !item.restricted_detail_redacted));
+        assert_eq!(
+            command_center_operational_metric_queue("billing_holds"),
+            Some("billing_holds")
+        );
+        assert_eq!(
+            command_center_route(
+                DEFAULT_SORT,
+                "unassigned_work",
+                None,
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
+            "/api/operations/command-center?limit=75&sort=owner_asc&owner=unassigned&assignment_state=manual_assignment_required&assignment_source=fallback_queue"
+        );
+    }
+
+    #[test]
+    fn command_center_business_hours_sla_labels_convert_timezones_and_fallback() {
+        let mut pickup = command_center_test_item();
+        pickup.sla_timer_kind = "pickup_risk".to_string();
+        pickup.sla_timer_state = "due_soon".to_string();
+        pickup.sla_timer_due_time = Some("2026-06-11T15:30:00Z".to_string());
+        pickup.sla_timer_business_calendar = "America/Chicago".to_string();
+        assert_eq!(
+            command_center_business_sla_label(&pickup).text,
+            "Pickup risk due soon 10:30 AM CDT"
+        );
+
+        let mut delivery = command_center_test_item();
+        delivery.sla_timer_kind = "delivery_risk".to_string();
+        delivery.sla_timer_state = "overdue".to_string();
+        delivery.sla_timer_due_time = Some("2026-06-11T15:30:00Z".to_string());
+        delivery.sla_timer_business_calendar = "customer:America/New_York".to_string();
+        assert_eq!(
+            command_center_business_sla_label(&delivery).text,
+            "Delivery risk overdue 11:30 AM EDT"
+        );
+
+        let mut tender = command_center_test_item();
+        tender.sla_timer_kind = "tender_response".to_string();
+        tender.sla_timer_state = "current".to_string();
+        tender.sla_timer_due_time = Some("2026-06-11T15:30:00Z".to_string());
+        tender.sla_timer_business_calendar = "facility:America/Denver".to_string();
+        assert_eq!(
+            command_center_business_sla_label(&tender).text,
+            "Tender response current 9:30 AM MDT"
+        );
+
+        let mut document = command_center_test_item();
+        document.sla_timer_kind = "document_deadline".to_string();
+        document.sla_timer_state = "due_soon".to_string();
+        document.sla_timer_due_time = Some("2026-06-11T15:30:00Z".to_string());
+        let document_label = command_center_business_sla_label(&document);
+        assert_eq!(
+            document_label.text,
+            "Document deadline due soon 3:30 PM UTC"
+        );
+        assert!(document_label.missing_timezone);
+
+        let mut billing = command_center_test_item();
+        billing.sla_timer_kind = "billing_packet_deadline".to_string();
+        billing.sla_timer_state = "overdue".to_string();
+        billing.sla_timer_due_time = Some("2026-06-11T15:30:00Z".to_string());
+        billing.sla_timer_business_calendar = "company:America/Los_Angeles".to_string();
+        assert_eq!(
+            command_center_business_sla_label(&billing).text,
+            "Billing packet deadline overdue 8:30 AM PDT"
+        );
+
+        let mut carrier = command_center_test_item();
+        carrier.sla_timer_kind = "carrier_response".to_string();
+        carrier.sla_timer_state = "current".to_string();
+        carrier.sla_timer_due_time = Some("2026-06-11T15:30:00Z".to_string());
+        carrier.sla_timer_business_calendar = "America/Phoenix".to_string();
+        assert_eq!(
+            command_center_business_sla_label(&carrier).text,
+            "Carrier response current 8:30 AM MST"
+        );
+    }
+
+    #[test]
+    fn command_center_sla_explanation_uses_safe_selected_row_signals() {
+        let mut item = command_center_test_item();
+        item.module = "billing".to_string();
+        item.label = "Billing".to_string();
+        item.sla_timer_kind = "billing_packet_deadline".to_string();
+        item.sla_timer_state = "overdue".to_string();
+        item.sla_timer_due_time = Some("2026-06-11T15:30:00Z".to_string());
+        item.sla_timer_business_calendar = "company:America/Los_Angeles".to_string();
+        item.sla_timer_reason_code = "missing_packet".to_string();
+        item.blocking_state = "blocked".to_string();
+        item.blocked_state = "ownership_blocked".to_string();
+        item.customer = Some("Sensitive Customer".to_string());
+        item.carrier = Some("Sensitive Carrier".to_string());
+        item.revenue_impact = "2500.00".to_string();
+
+        let explanation = command_center_sla_explanation(&item);
+
+        assert_eq!(
+            explanation.text,
+            "Overdue from Billing packet deadline due at 8:30 AM PDT using company calendar. Source module is Billing. Blocked by Blocked / Ownership Blocked. Reason is Missing Packet. Restricted billing detail redacted."
+        );
+        assert!(explanation.redacted);
+        assert!(!explanation.text.contains("Sensitive Customer"));
+        assert!(!explanation.text.contains("Sensitive Carrier"));
+        assert!(!explanation.text.contains("2500.00"));
+    }
+
+    #[test]
+    fn command_center_sla_explanation_handles_missing_signals() {
+        let mut item = command_center_test_item();
+        item.module = String::new();
+        item.label = String::new();
+        item.sla_timer_kind = String::new();
+        item.sla_timer_state = String::new();
+        item.sla_timer_due_time = None;
+        item.sla_timer_business_calendar = String::new();
+        item.sla_timer_customer_rule = String::new();
+        item.sla_timer_reason_code = String::new();
+        item.blocking_state = String::new();
+        item.blocked_state = String::new();
+        item.customer = Some("Hidden Customer".to_string());
+        item.carrier = Some("Hidden Carrier".to_string());
+
+        let explanation = command_center_sla_explanation(&item);
+
+        assert_eq!(explanation.text, "SLA explanation unavailable.");
+        assert!(!explanation.redacted);
+        assert!(!explanation.text.contains("Hidden Customer"));
+        assert!(!explanation.text.contains("Hidden Carrier"));
+    }
+
+    #[test]
     fn command_center_auto_refresh_pauses_for_editing_bulk_review_and_keyboard_navigation() {
         assert_eq!(
             command_center_auto_refresh_decision(true, false, true, false, false),
@@ -8432,12 +10786,176 @@ mod tests {
                 pause_reason: Some("Paused during keyboard navigation."),
             }
         );
-        assert!(command_center_editing_target_tag("INPUT"));
-        assert!(command_center_editing_target_tag("SELECT"));
-        assert!(command_center_editing_target_tag("TEXTAREA"));
-        assert!(!command_center_editing_target_tag("BUTTON"));
+        assert!(command_center_editing_target_tag("INPUT", false));
+        assert!(command_center_editing_target_tag("SELECT", false));
+        assert!(command_center_editing_target_tag("TEXTAREA", false));
+        assert!(command_center_editing_target_tag("DIV", true));
+        assert!(!command_center_editing_target_tag("BUTTON", false));
         assert!(command_center_keyboard_navigation_key("ArrowDown"));
-        assert!(!command_center_keyboard_navigation_key("Enter"));
+        assert!(command_center_keyboard_navigation_key("Enter"));
+        assert!(command_center_keyboard_navigation_key("Escape"));
+    }
+
+    #[test]
+    fn command_center_keyboard_row_navigation_moves_selects_clears_and_preserves_input_safety() {
+        let row_ids = vec![
+            "loads:1".to_string(),
+            "tasks:2".to_string(),
+            "tracking:3".to_string(),
+        ];
+
+        assert_eq!(
+            command_center_keyboard_row_decision("ArrowDown", Some("loads:1"), &row_ids, false),
+            CommandCenterKeyboardRowDecision::MoveTo {
+                row_id: "tasks:2".to_string(),
+                focus_row: true
+            }
+        );
+        assert_eq!(
+            command_center_keyboard_row_decision("ArrowUp", Some("loads:1"), &row_ids, false),
+            CommandCenterKeyboardRowDecision::MoveTo {
+                row_id: "loads:1".to_string(),
+                focus_row: true
+            }
+        );
+        assert_eq!(
+            command_center_keyboard_row_decision("End", Some("loads:1"), &row_ids, false),
+            CommandCenterKeyboardRowDecision::MoveTo {
+                row_id: "tracking:3".to_string(),
+                focus_row: true
+            }
+        );
+        assert_eq!(
+            command_center_keyboard_row_decision("Home", Some("tracking:3"), &row_ids, false),
+            CommandCenterKeyboardRowDecision::MoveTo {
+                row_id: "loads:1".to_string(),
+                focus_row: true
+            }
+        );
+        assert_eq!(
+            command_center_keyboard_row_decision("Enter", Some("tasks:2"), &row_ids, false),
+            CommandCenterKeyboardRowDecision::Select {
+                row_id: "tasks:2".to_string(),
+                focus_row: false
+            }
+        );
+        assert_eq!(
+            command_center_keyboard_row_decision(" ", Some("tasks:2"), &row_ids, false),
+            CommandCenterKeyboardRowDecision::Select {
+                row_id: "tasks:2".to_string(),
+                focus_row: false
+            }
+        );
+        assert_eq!(
+            command_center_keyboard_row_decision("Escape", Some("tasks:2"), &row_ids, false),
+            CommandCenterKeyboardRowDecision::ClearSelection
+        );
+        assert_eq!(
+            command_center_keyboard_row_decision("ArrowDown", Some("loads:1"), &row_ids, true),
+            CommandCenterKeyboardRowDecision::Ignore
+        );
+        assert_eq!(
+            command_center_focus_return_row_id(Some("tasks:2"), &row_ids),
+            Some("tasks:2".to_string())
+        );
+    }
+
+    #[test]
+    fn command_center_keyboard_action_shortcuts_are_permission_safe_and_gated() {
+        let allowed = CommandCenterKeyboardShortcutContext {
+            selected: true,
+            can_assign_owner: true,
+            can_escalate: true,
+            refresh_pending: false,
+            editing: false,
+            modal_open: false,
+            form_active: false,
+            export_active: false,
+            bulk_review_active: false,
+        };
+
+        assert_eq!(
+            command_center_keyboard_shortcut_action("r", &allowed),
+            Some(CommandCenterKeyboardShortcutAction::Refresh)
+        );
+        assert_eq!(
+            command_center_keyboard_shortcut_action("O", &allowed),
+            Some(CommandCenterKeyboardShortcutAction::OpenView)
+        );
+        assert_eq!(
+            command_center_keyboard_shortcut_action("a", &allowed),
+            Some(CommandCenterKeyboardShortcutAction::AssignOwner)
+        );
+        assert_eq!(
+            command_center_keyboard_shortcut_action("e", &allowed),
+            Some(CommandCenterKeyboardShortcutAction::Escalate)
+        );
+        assert_eq!(
+            command_center_keyboard_shortcut_action("Escape", &allowed),
+            Some(CommandCenterKeyboardShortcutAction::ClearSelection)
+        );
+
+        let read_only = CommandCenterKeyboardShortcutContext {
+            can_assign_owner: false,
+            can_escalate: false,
+            ..allowed.clone()
+        };
+        assert_eq!(
+            command_center_keyboard_shortcut_action("a", &read_only),
+            None
+        );
+        assert_eq!(
+            command_center_keyboard_shortcut_action("e", &read_only),
+            None
+        );
+
+        let no_selection = CommandCenterKeyboardShortcutContext {
+            selected: false,
+            ..allowed.clone()
+        };
+        assert_eq!(
+            command_center_keyboard_shortcut_action("o", &no_selection),
+            None
+        );
+        assert_eq!(
+            command_center_keyboard_shortcut_action("Escape", &no_selection),
+            None
+        );
+
+        for gated in [
+            CommandCenterKeyboardShortcutContext {
+                editing: true,
+                ..allowed.clone()
+            },
+            CommandCenterKeyboardShortcutContext {
+                form_active: true,
+                ..allowed.clone()
+            },
+            CommandCenterKeyboardShortcutContext {
+                export_active: true,
+                ..allowed.clone()
+            },
+            CommandCenterKeyboardShortcutContext {
+                bulk_review_active: true,
+                ..allowed.clone()
+            },
+            CommandCenterKeyboardShortcutContext {
+                modal_open: true,
+                ..allowed.clone()
+            },
+            CommandCenterKeyboardShortcutContext {
+                refresh_pending: true,
+                ..allowed.clone()
+            },
+        ] {
+            assert_eq!(command_center_keyboard_shortcut_action("r", &gated), None);
+            assert_eq!(command_center_keyboard_shortcut_action("a", &gated), None);
+        }
+
+        assert_eq!(
+            command_center_keyboard_shortcut_label(CommandCenterKeyboardShortcutAction::Refresh),
+            "Refresh (R)"
+        );
     }
 
     #[test]
@@ -8891,12 +11409,15 @@ mod tests {
     #[test]
     fn command_center_tabs_build_real_filter_routes() {
         let tabs = operations_queue_tabs();
-        assert_eq!(tabs.len(), 11);
+        assert_eq!(tabs.len(), 14);
         for token in [
             "all",
             "my_work",
+            "unassigned_work",
+            "manager",
             "exceptions",
             "blocked",
+            "blocker_aging",
             "late_risk",
             "stale",
             "failed_handoffs",
@@ -8923,6 +11444,16 @@ mod tests {
         assert_eq!(
             command_center_route(
                 DEFAULT_SORT,
+                "blocker_aging",
+                None,
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
+            "/api/operations/command-center?limit=75&sort=blocker_age_desc&unresolved_blockers=true&blocker_age=aging"
+        );
+        assert_eq!(
+            command_center_route(
+                DEFAULT_SORT,
                 "late_risk",
                 None,
                 &OperationsOwnershipFilters::default(),
@@ -8939,6 +11470,16 @@ mod tests {
                 None,
             ),
             "/api/operations/command-center?limit=75&sort=priority_desc&owner=me&module=tasks"
+        );
+        assert_eq!(
+            command_center_route(
+                DEFAULT_SORT,
+                "unassigned_work",
+                None,
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
+            "/api/operations/command-center?limit=75&sort=owner_asc&owner=unassigned&assignment_state=manual_assignment_required&assignment_source=fallback_queue"
         );
         assert_eq!(
             command_center_route(
@@ -8960,6 +11501,167 @@ mod tests {
             ),
             "/api/operations/command-center?limit=75&sort=priority_desc&responsible_role=billing&blocked_state=ownership_blocked"
         );
+        assert_eq!(
+            command_center_route(
+                DEFAULT_SORT,
+                "manager",
+                None,
+                &OperationsOwnershipFilters::default(),
+                None,
+            ),
+            "/api/operations/command-center?limit=75&sort=manager_priority&manager_lane=true&assignment_state=manual_assignment_required&assignment_source=fallback_queue&unresolved_blockers=true&due_window=late_risk&customer_priority=critical&revenue_impact=high"
+        );
+    }
+
+    #[test]
+    fn command_center_blocker_aging_lane_uses_policy_thresholds_escalation_and_stale_state() {
+        let now = command_center_parse_rfc3339("2026-06-11T18:00:00Z").unwrap();
+        let mut tracking = command_center_test_item();
+        tracking.module = "tracking".to_string();
+        tracking.label = "Tracking".to_string();
+        tracking.blocking_state = "blocked".to_string();
+        tracking.blocked_state = "open_blocker".to_string();
+        tracking.blocker_started_at = Some("2026-06-11T16:45:00Z".to_string());
+        tracking.escalation_owner = Some("Ops Manager".to_string());
+        tracking.next_action = "Escalate stale tracking update".to_string();
+
+        let signal = command_center_blocker_aging_signal(&tracking, now, Some("fresh"));
+        assert_eq!(signal.age_minutes, Some(75));
+        assert_eq!(signal.threshold_minutes, 60);
+        assert!(signal.aged);
+        assert_eq!(signal.escalation_owner, "Ops Manager");
+        assert_eq!(signal.next_safe_action, "Escalate stale tracking update");
+        assert!(!signal.stale_data);
+        assert_eq!(signal.label, "75 min blocked / 60 min policy / Ops Manager");
+
+        let mut documents = command_center_test_item();
+        documents.module = "documents".to_string();
+        documents.label = "Documents".to_string();
+        documents.blocking_state = "blocked".to_string();
+        documents.blocked_state = "open_blocker".to_string();
+        documents.blocker_age_minutes = Some(90);
+        documents.blocker_policy_threshold_minutes = Some(240);
+        documents.escalation_owner = None;
+        documents.next_action = String::new();
+        let pending = command_center_blocker_aging_signal(&documents, now, Some("stale"));
+        assert_eq!(pending.age_minutes, Some(90));
+        assert_eq!(pending.threshold_minutes, 240);
+        assert!(!pending.aged);
+        assert_eq!(pending.escalation_owner, "Not assigned");
+        assert_eq!(pending.next_safe_action, "Review blocker owner");
+        assert!(pending.stale_data);
+    }
+
+    #[test]
+    fn command_center_unassigned_lane_supports_assignment_and_audit_routes() {
+        let mut item = command_center_test_item();
+        item.assigned_owner = "Unassigned".to_string();
+        item.assignment_state = "manual_assignment_required".to_string();
+        item.assignment_source = "fallback_queue".to_string();
+
+        let assignee = vec!["operations.command_center.assign_owner".to_string()];
+        assert!(command_center_unassigned_lane_assignment_available(
+            "unassigned_work",
+            &item,
+            &assignee
+        ));
+        assert!(!command_center_unassigned_lane_assignment_available(
+            "all", &item, &assignee
+        ));
+        assert!(!command_center_unassigned_lane_assignment_available(
+            "unassigned_work",
+            &item,
+            &["search.read".to_string()]
+        ));
+
+        let payload = command_center_assign_owner_payload(&item, " Dispatch Lead ", " Cover now ");
+        assert_eq!(payload.owner, "Dispatch Lead");
+        assert_eq!(payload.reason, "Cover now");
+        assert_eq!(payload.expected_owner.as_deref(), Some("Unassigned"));
+        assert_eq!(
+            command_center_assign_owner_route(&item.id),
+            "/api/operations/command-center/loads:42/assign-owner"
+        );
+        assert_eq!(
+            command_center_selected_audit_route(&item.id),
+            "/api/operations/command-center/loads:42/audit?limit=5"
+        );
+    }
+
+    #[test]
+    fn command_center_manager_lane_requires_permission_and_redacts_workload_detail() {
+        let read_only = vec!["search.read".to_string()];
+        let manager = vec!["operations.manager".to_string()];
+        assert!(!operations_permissions_allow_manager_lane(&read_only));
+        assert!(operations_permissions_allow_manager_lane(&manager));
+        assert_eq!(
+            operations_queue_tabs_for_permissions(&read_only)
+                .iter()
+                .map(|tab| tab.token)
+                .collect::<Vec<_>>(),
+            operations_queue_tabs()
+                .into_iter()
+                .filter(|tab| tab.token != "manager")
+                .map(|tab| tab.token)
+                .collect::<Vec<_>>()
+        );
+        assert!(operations_queue_tabs_for_permissions(&manager)
+            .iter()
+            .any(|tab| tab.token == "manager"));
+
+        let mut unassigned = command_center_test_item();
+        unassigned.id = "loads:unassigned".to_string();
+        unassigned.assigned_owner = "Unassigned".to_string();
+        unassigned.assignment_state = "manual_assignment_required".to_string();
+        unassigned.assignment_source = "fallback_queue".to_string();
+        unassigned.blocking_state = "clear".to_string();
+        unassigned.blocked_state = "clear".to_string();
+        unassigned.revenue_impact = "5000.00".to_string();
+        unassigned.customer_priority = "critical".to_string();
+
+        let mut blocked = command_center_test_item();
+        blocked.id = "tasks:blocker".to_string();
+        blocked.assigned_owner = "Dispatcher One".to_string();
+        blocked.assignment_state = "assigned".to_string();
+        blocked.assignment_source = "record_owner".to_string();
+        blocked.blocking_state = "blocked".to_string();
+        blocked.blocked_state = "ownership_blocked".to_string();
+
+        let mut exception = command_center_test_item();
+        exception.id = "edi:exception".to_string();
+        exception.assigned_owner = "Dispatcher One".to_string();
+        exception.assignment_state = "assigned".to_string();
+        exception.assignment_source = "record_owner".to_string();
+        exception.module = "edi_tenders".to_string();
+        exception.severity = "exception".to_string();
+        exception.customer = Some("Sensitive Customer".to_string());
+        exception.carrier = Some("Sensitive Carrier".to_string());
+
+        let workload = command_center_manager_workload_summary(&[
+            unassigned.clone(),
+            blocked.clone(),
+            exception.clone(),
+        ]);
+        assert_eq!(
+            workload
+                .iter()
+                .map(|item| (
+                    item.owner.as_str(),
+                    item.total,
+                    item.unassigned,
+                    item.blocked,
+                    item.exceptions
+                ))
+                .collect::<Vec<_>>(),
+            vec![("Dispatcher One", 2, 0, 2, 1), ("Unassigned", 1, 1, 0, 0)]
+        );
+        assert!(workload.iter().all(|item| item.restricted_detail_redacted));
+        assert!(workload
+            .iter()
+            .all(|item| !item.label.contains("Sensitive Customer")));
+        assert!(workload
+            .iter()
+            .all(|item| !item.label.contains("Sensitive Carrier")));
     }
 
     #[test]
