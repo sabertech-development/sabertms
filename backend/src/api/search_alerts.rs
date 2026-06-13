@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::{
     api::{
         auth::{api_error, require_user, AuthUser},
+        search::filter_historical_results,
         search_types::SearchScope,
     },
     middleware::rate_limit::RateLimitTier,
@@ -614,7 +615,7 @@ async fn evaluate_alert(
 ) -> Result<usize, &'static str> {
     let filters =
         serde_json::from_str::<serde_json::Value>(&record.filters_json).unwrap_or_default();
-    let query_spec = SearchQuerySpec::from_input(SearchQueryInput {
+    let mut query_spec = SearchQuerySpec::from_input(SearchQueryInput {
         q: Some(record.query.as_str()),
         status: filter_text(&filters, "status").as_deref(),
         date_from: filter_text(&filters, "date_from").as_deref(),
@@ -622,10 +623,12 @@ async fn evaluate_alert(
         limit: Some(ALERT_MATCH_LIMIT),
         cursor: Some("0"),
         sort: filter_text(&filters, "sort").as_deref(),
+        include_history: filter_text(&filters, "include_history").as_deref(),
     })
     .map_err(|error| error.code)?
     .ok_or("empty_alert_query")?
     .for_company(user.company_name.as_deref());
+    query_spec.include_history = query_spec.include_history && has_alert_historical_access(user);
     let scope = SearchScope::from_raw(Some(record.scope.as_str()));
 
     if !authorize_alert_scope(user, scope) {
@@ -642,6 +645,8 @@ async fn evaluate_alert(
             .search(db, &query_spec)
             .await
             .map_err(|_| "search_alert_provider_failed")?;
+        let provider_results =
+            filter_historical_results(provider_results, query_spec.include_history);
         matched_count = matched_count.saturating_add(provider_results.len());
 
         if matched_count >= ALERT_MATCH_LIMIT.parse::<usize>().unwrap_or(100) {
@@ -750,6 +755,10 @@ fn has_permission(user: &AuthUser, permission: &str) -> bool {
     user.permissions
         .iter()
         .any(|value| value.eq_ignore_ascii_case(permission))
+}
+
+fn has_alert_historical_access(user: &AuthUser) -> bool {
+    has_permission(user, "search.history") || has_permission(user, "search.admin")
 }
 
 async fn write_alert_audit(
@@ -925,6 +934,33 @@ mod tests {
         );
         assert_eq!(super::filter_text(&filters, "date_from"), None);
         assert_eq!(super::filter_text(&filters, "missing"), None);
+    }
+
+    #[test]
+    fn alert_historical_filters_require_history_permission() {
+        let read_only = test_user(vec!["search.read"]);
+        let history = test_user(vec!["search.read", "search.history"]);
+        let admin = test_user(vec!["search.read", "search.admin"]);
+        let filters = serde_json::json!({
+            "include_history": "1"
+        });
+        let query = crate::search::query::SearchQuerySpec::from_input(
+            crate::search::query::SearchQueryInput {
+                q: Some("SBR"),
+                include_history: super::filter_text(&filters, "include_history").as_deref(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!(query.include_history);
+        assert!(!super::has_alert_historical_access(&read_only));
+        assert!(super::has_alert_historical_access(&history));
+        assert!(super::has_alert_historical_access(&admin));
+        let source = include_str!("search_alerts.rs");
+        assert!(source.contains("filter_historical_results"));
+        assert!(source.contains("has_alert_historical_access"));
     }
 
     fn test_user(permissions: Vec<&str>) -> crate::api::auth::AuthUser {

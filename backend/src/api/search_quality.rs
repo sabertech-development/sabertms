@@ -17,12 +17,14 @@ use crate::{
 
 pub(crate) const SEARCH_QUALITY_ROUTE: &str = "/";
 pub(crate) const SEARCH_QUALITY_FEEDBACK_ROUTE: &str = "/feedback";
+pub(crate) const SEARCH_QUALITY_RECOVERY_ROUTE: &str = "/recovery";
 pub(crate) const SEARCH_QUALITY_PERMISSION: &str = "search.admin";
 pub(crate) const SEARCH_FEEDBACK_PERMISSION: &str = "search.read";
 const DEFAULT_WINDOW_HOURS: i32 = 24;
 const MAX_WINDOW_HOURS: i32 = 24 * 30;
 const SLOW_SEARCH_THRESHOLD_MS: i32 = 1_500;
 const SEARCH_FEEDBACK_EVENT_TYPE: &str = "result_feedback";
+const SEARCH_RECOVERY_EVENT_TYPE: &str = "no_result_recovery";
 const SEARCH_FEEDBACK_PROVIDER: &str = "operator";
 const SEARCH_FEEDBACK_DEDUPE_MINUTES: i32 = 10;
 
@@ -30,6 +32,7 @@ pub fn search_quality_routes() -> Router<AppState> {
     Router::new()
         .route(SEARCH_QUALITY_ROUTE, get(search_quality))
         .route(SEARCH_QUALITY_FEEDBACK_ROUTE, post(create_search_feedback))
+        .route(SEARCH_QUALITY_RECOVERY_ROUTE, post(create_search_recovery))
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,6 +64,17 @@ struct SearchFeedbackRequest {
     idempotency_key: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct SearchRecoveryRequest {
+    query: Option<String>,
+    scope: Option<String>,
+    action: String,
+    recovery_href: Option<String>,
+    active_filters: Vec<String>,
+    correlation_id: Option<String>,
+    idempotency_key: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 struct SearchFeedbackResponse {
     status: &'static str,
@@ -86,6 +100,27 @@ struct ValidatedSearchFeedback {
     reason: SearchFeedbackReason,
     correlation_id: Option<String>,
     idempotency_key: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ValidatedSearchRecovery {
+    query: String,
+    query_redacted: bool,
+    scope: String,
+    action: SearchRecoveryAction,
+    recovery_href: Option<String>,
+    active_filters: Vec<String>,
+    correlation_id: Option<String>,
+    idempotency_key: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchRecoveryAction {
+    Retry,
+    ClearFilters,
+    BroadenScope,
+    CheckRelatedIdentifiers,
+    OpenRecent,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -306,6 +341,53 @@ async fn create_search_feedback(
     .into_response()
 }
 
+async fn create_search_recovery(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<SearchRecoveryRequest>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if !has_search_feedback_access(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let recovery = match validate_search_recovery_request(request) {
+        Ok(recovery) => recovery,
+        Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
+    };
+
+    let event = SearchQualityEvent {
+        user_id: Some(user.id),
+        company_name: user.company_name.clone(),
+        event_type: SEARCH_RECOVERY_EVENT_TYPE.to_string(),
+        scope: recovery.scope.clone(),
+        provider: SEARCH_FEEDBACK_PROVIDER.to_string(),
+        details: search_recovery_details(&recovery),
+        duration_ms: 0,
+    };
+
+    if write_search_quality_event(db, event).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "search_recovery_create_failed",
+        );
+    }
+
+    Json(SearchFeedbackResponse {
+        status: "recorded",
+        duplicate: false,
+    })
+    .into_response()
+}
+
 fn has_search_quality_access(user: &AuthUser) -> bool {
     user.permissions
         .iter()
@@ -322,6 +404,29 @@ fn quality_window_hours(hours: Option<i32>) -> i32 {
     hours
         .unwrap_or(DEFAULT_WINDOW_HOURS)
         .clamp(1, MAX_WINDOW_HOURS)
+}
+
+impl SearchRecoveryAction {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "retry" => Some(Self::Retry),
+            "clear_filters" => Some(Self::ClearFilters),
+            "broaden_scope" => Some(Self::BroadenScope),
+            "check_related_identifiers" => Some(Self::CheckRelatedIdentifiers),
+            "open_recent" => Some(Self::OpenRecent),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Retry => "retry",
+            Self::ClearFilters => "clear_filters",
+            Self::BroadenScope => "broaden_scope",
+            Self::CheckRelatedIdentifiers => "check_related_identifiers",
+            Self::OpenRecent => "open_recent",
+        }
+    }
 }
 
 impl SearchFeedbackReason {
@@ -345,6 +450,49 @@ impl SearchFeedbackReason {
             Self::NotUseful => "not_useful",
         }
     }
+}
+
+fn validate_search_recovery_request(
+    request: SearchRecoveryRequest,
+) -> Result<ValidatedSearchRecovery, &'static str> {
+    let action =
+        SearchRecoveryAction::parse(&request.action).ok_or("search_recovery_action_invalid")?;
+    let scope = request
+        .scope
+        .as_deref()
+        .and_then(|scope| safe_feedback_token(scope, 80))
+        .unwrap_or_else(|| "all".to_string());
+    let (query, query_redacted) = safe_feedback_query(request.query.as_deref());
+    let recovery_href = request
+        .recovery_href
+        .as_deref()
+        .map(safe_recovery_href)
+        .transpose()?;
+    let active_filters = request
+        .active_filters
+        .into_iter()
+        .take(12)
+        .filter_map(|filter| safe_feedback_token(&filter, 80))
+        .collect::<Vec<_>>();
+    let correlation_id = request
+        .correlation_id
+        .as_deref()
+        .and_then(|value| safe_feedback_token(value, 120));
+    let idempotency_key = request
+        .idempotency_key
+        .as_deref()
+        .and_then(|value| safe_feedback_token(value, 120));
+
+    Ok(ValidatedSearchRecovery {
+        query,
+        query_redacted,
+        scope,
+        action,
+        recovery_href,
+        active_filters,
+        correlation_id,
+        idempotency_key,
+    })
 }
 
 fn validate_search_feedback_request(
@@ -381,6 +529,24 @@ fn validate_search_feedback_request(
         correlation_id,
         idempotency_key,
     })
+}
+
+fn safe_recovery_href(value: &str) -> Result<String, &'static str> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.starts_with("/api/")
+        || !trimmed.starts_with("/search")
+        || trimmed.len() > 240
+        || contains_restricted_feedback_text(trimmed)
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+    {
+        return Err("search_recovery_href_invalid");
+    }
+
+    Ok(trimmed.to_string())
 }
 
 fn safe_feedback_query(value: Option<&str>) -> (String, bool) {
@@ -455,6 +621,20 @@ fn search_feedback_details(feedback: &ValidatedSearchFeedback) -> serde_json::Va
         "correlation_id": feedback.correlation_id,
         "idempotency_key": feedback.idempotency_key,
         "guard": "operator_search_feedback",
+    })
+}
+
+fn search_recovery_details(recovery: &ValidatedSearchRecovery) -> serde_json::Value {
+    serde_json::json!({
+        "query": recovery.query,
+        "query_redacted": recovery.query_redacted,
+        "scope": recovery.scope,
+        "action": recovery.action.as_str(),
+        "recovery_href": recovery.recovery_href,
+        "active_filters": recovery.active_filters,
+        "correlation_id": recovery.correlation_id,
+        "idempotency_key": recovery.idempotency_key,
+        "guard": "operator_no_result_recovery",
     })
 }
 
@@ -754,6 +934,67 @@ mod tests {
     }
 
     #[test]
+    fn search_recovery_validation_redacts_query_and_records_safe_choice() {
+        let request = SearchRecoveryRequest {
+            query: Some("private note password latitude 40".to_string()),
+            scope: Some("loads".to_string()),
+            action: "broaden_scope".to_string(),
+            recovery_href: Some("/search?q=SBR&scope=all".to_string()),
+            active_filters: vec![
+                "scope=loads".to_string(),
+                "status=entered".to_string(),
+                "/api/internal".to_string(),
+            ],
+            correlation_id: Some("corr-123".to_string()),
+            idempotency_key: Some("idem-123".to_string()),
+        };
+
+        let recovery = validate_search_recovery_request(request).expect("valid recovery");
+        let details = search_recovery_details(&recovery);
+        let details_text = details.to_string();
+
+        assert_eq!(details["query"], "[redacted]");
+        assert_eq!(details["query_redacted"], true);
+        assert_eq!(details["action"], "broaden_scope");
+        assert_eq!(details["guard"], "operator_no_result_recovery");
+        assert_eq!(details["active_filters"][0], "scope=loads");
+        assert!(!details_text.contains("private note"));
+        assert!(!details_text.contains("password"));
+        assert!(!details_text.contains("/api/internal"));
+    }
+
+    #[test]
+    fn search_recovery_validation_rejects_unsafe_action_and_href() {
+        let invalid_action = SearchRecoveryRequest {
+            query: Some("SBR".to_string()),
+            scope: Some("loads".to_string()),
+            action: "dump_stack_trace".to_string(),
+            recovery_href: Some("/search?q=SBR".to_string()),
+            active_filters: Vec::new(),
+            correlation_id: None,
+            idempotency_key: None,
+        };
+        assert_eq!(
+            validate_search_recovery_request(invalid_action),
+            Err("search_recovery_action_invalid")
+        );
+
+        let invalid_href = SearchRecoveryRequest {
+            query: Some("SBR".to_string()),
+            scope: Some("loads".to_string()),
+            action: "clear_filters".to_string(),
+            recovery_href: Some("/api/search?q=SBR".to_string()),
+            active_filters: Vec::new(),
+            correlation_id: None,
+            idempotency_key: None,
+        };
+        assert_eq!(
+            validate_search_recovery_request(invalid_href),
+            Err("search_recovery_href_invalid")
+        );
+    }
+
+    #[test]
     fn search_feedback_duplicate_detection_is_user_company_and_reason_scoped() {
         let source = include_str!("search_quality.rs");
 
@@ -769,7 +1010,10 @@ mod tests {
         let routes = include_str!("../../../apiroutes.md");
 
         assert!(routes.contains("POST /api/search/quality/feedback"));
+        assert!(routes.contains("POST /api/search/quality/recovery"));
         assert!(routes.contains("result_feedback"));
+        assert!(routes.contains("no_result_recovery"));
         assert!(routes.contains("operator_search_feedback"));
+        assert!(routes.contains("operator_no_result_recovery"));
     }
 }

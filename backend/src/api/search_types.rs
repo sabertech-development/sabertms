@@ -139,6 +139,10 @@ pub struct SearchResult {
     pub status: String,
     pub reference: String,
     pub updated: DateTime<Utc>,
+    #[serde(default = "SearchFreshness::unknown")]
+    pub freshness: SearchFreshness,
+    #[serde(default = "SearchConfidence::related")]
+    pub confidence: SearchConfidence,
     pub summary: String,
     pub match_reason: String,
     pub href: String,
@@ -150,6 +154,55 @@ pub struct SearchResult {
     pub matched_fields: Option<Vec<MatchedField>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<SearchAction>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SearchConfidence {
+    pub label: String,
+    pub detail: String,
+}
+
+impl SearchConfidence {
+    pub fn exact() -> Self {
+        Self {
+            label: "Exact match".to_string(),
+            detail: "Matched a primary identifier.".to_string(),
+        }
+    }
+
+    pub fn strong() -> Self {
+        Self {
+            label: "Strong match".to_string(),
+            detail: "Matched important record fields.".to_string(),
+        }
+    }
+
+    pub fn related() -> Self {
+        Self {
+            label: "Related match".to_string(),
+            detail: "Matched related record context.".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SearchFreshness {
+    pub state: String,
+    pub label: String,
+    pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_updated_at: Option<DateTime<Utc>>,
+}
+
+impl SearchFreshness {
+    pub fn unknown() -> Self {
+        Self {
+            state: "unknown".to_string(),
+            label: "Freshness unknown".to_string(),
+            detail: "Freshness has not been evaluated.".to_string(),
+            last_updated_at: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

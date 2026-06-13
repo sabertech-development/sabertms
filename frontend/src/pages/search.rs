@@ -15,6 +15,10 @@ struct SearchResult {
     status: String,
     reference: String,
     updated: String,
+    #[serde(default)]
+    freshness: Option<SearchFreshness>,
+    #[serde(default)]
+    confidence: Option<SearchConfidence>,
     summary: String,
     match_reason: String,
     href: String,
@@ -23,6 +27,20 @@ struct SearchResult {
     score: Option<f32>,
     matched_fields: Option<Vec<MatchedField>>,
     actions: Option<Vec<SearchAction>>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct SearchFreshness {
+    state: String,
+    label: String,
+    detail: String,
+    last_updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct SearchConfidence {
+    label: String,
+    detail: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -86,6 +104,17 @@ struct SearchFeedbackRequest {
     idempotency_key: String,
 }
 
+#[derive(Clone, Debug, Serialize)]
+struct SearchRecoveryRequest {
+    query: String,
+    scope: String,
+    action: String,
+    recovery_href: Option<String>,
+    active_filters: Vec<String>,
+    correlation_id: String,
+    idempotency_key: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SearchFeedbackReason {
     WrongResult,
@@ -128,6 +157,7 @@ struct SearchParams {
     limit: String,
     cursor: String,
     sort: String,
+    history: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,6 +172,8 @@ struct SearchEmptyAction {
     label: String,
     href: Option<String>,
     kind: EmptyActionKind,
+    telemetry_action: SearchRecoveryAction,
+    primary: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,6 +204,7 @@ enum SearchPanelKind {
     SavedViews,
     Recent,
     Alerts,
+    Health,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +231,7 @@ enum SearchPanelTrigger {
     SavedViews,
     Recent,
     Alerts,
+    Health,
     KeyboardHelp,
 }
 
@@ -207,6 +241,7 @@ impl SearchPanelTrigger {
             Self::SavedViews => "saved-views-toggle",
             Self::Recent => "recent-searches-toggle",
             Self::Alerts => "search-alerts-toggle",
+            Self::Health => "search-health-toggle",
             Self::KeyboardHelp => "search-keyboard-help-toggle",
         }
     }
@@ -216,6 +251,7 @@ impl SearchPanelTrigger {
             Self::SavedViews => "Saved Views",
             Self::Recent => "Recent",
             Self::Alerts => "Alerts",
+            Self::Health => "Health",
             Self::KeyboardHelp => "Keys",
         }
     }
@@ -226,6 +262,28 @@ enum EmptyActionKind {
     FocusSearch,
     Retry,
     Navigate,
+    OpenRecent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchRecoveryAction {
+    Retry,
+    ClearFilters,
+    BroadenScope,
+    CheckRelatedIdentifiers,
+    OpenRecent,
+}
+
+impl SearchRecoveryAction {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Retry => "retry",
+            Self::ClearFilters => "clear_filters",
+            Self::BroadenScope => "broaden_scope",
+            Self::CheckRelatedIdentifiers => "check_related_identifiers",
+            Self::OpenRecent => "open_recent",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,6 +319,7 @@ enum SearchPanelLoadingKind {
     Recent,
     Alerts,
     AlertTest,
+    Health,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -486,6 +545,10 @@ struct InspectorViewModel {
     status: String,
     reference: String,
     updated: String,
+    confidence: String,
+    confidence_detail: String,
+    freshness: String,
+    freshness_detail: String,
     latest_activity: String,
     source_link: InspectorLink,
     related_links: Vec<InspectorLink>,
@@ -517,6 +580,22 @@ struct SavedSearchView {
     sort: String,
     pinned: bool,
     is_default: bool,
+    #[serde(default = "default_saved_view_scope")]
+    view_scope: String,
+    #[serde(default)]
+    owner_label: String,
+    #[serde(default)]
+    team_key: Option<String>,
+    #[serde(default = "default_saved_view_editable")]
+    editable: bool,
+    #[serde(default)]
+    modified_by_label: String,
+    #[serde(default)]
+    modified_at: String,
+    #[serde(default = "default_saved_view_source")]
+    default_source: String,
+    #[serde(default)]
+    change_reason: String,
     last_used_at: Option<String>,
     created_at: String,
     updated_at: String,
@@ -531,6 +610,10 @@ struct SavedSearchViewRequest {
     sort: String,
     pinned: bool,
     is_default: bool,
+    view_scope: String,
+    team_key: Option<String>,
+    default_source: String,
+    change_reason: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -565,6 +648,57 @@ struct SearchAlertRequest {
     enabled: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ExportReviewState {
+    row_count: usize,
+    selected_count: usize,
+    included_scopes: Vec<String>,
+    date_filter_summary: String,
+    include_history: bool,
+    redaction_status: String,
+    file_format: String,
+    permission_restrictions: Vec<String>,
+    confirmation_required: bool,
+    risk_reasons: Vec<String>,
+    summary: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExportReviewAction {
+    Confirmed,
+    Canceled,
+    Denied,
+    Failed,
+}
+
+impl ExportReviewAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Canceled => "canceled",
+            Self::Denied => "denied",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct ExportReviewRequest {
+    action: String,
+    scope: String,
+    query: Option<String>,
+    format: String,
+    row_count: usize,
+    selected_count: usize,
+    included_scopes: Vec<String>,
+    include_history: bool,
+    redaction_status: String,
+    permission_restrictions: Vec<String>,
+    confirmation_required: bool,
+    risk_reasons: Vec<String>,
+    correlation_id: String,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 struct SearchAlertTestResponse {
@@ -572,6 +706,29 @@ struct SearchAlertTestResponse {
     matched_count: usize,
     checked_at: String,
     alert: SearchAlert,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+struct SearchHealthResponse {
+    service_state: String,
+    service_message: String,
+    index_freshness: String,
+    last_successful_refresh: Option<String>,
+    details_available: bool,
+    delayed_integrations: Vec<String>,
+    degraded_sources: Vec<String>,
+    providers: Vec<SearchProviderHealth>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+struct SearchProviderHealth {
+    provider: String,
+    display_name: String,
+    state: String,
+    message: String,
+    last_event_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -661,6 +818,7 @@ pub fn SearchPage() -> impl IntoView {
     let limit = create_rw_signal("50".to_string());
     let cursor = create_rw_signal(String::new());
     let sort = create_rw_signal("updated_desc".to_string());
+    let history_mode = create_rw_signal("active".to_string());
     let next_cursor = create_rw_signal(None::<String>);
     let results = create_rw_signal(Vec::<SearchResult>::new());
     let selected = create_rw_signal(None::<SearchResult>);
@@ -672,7 +830,12 @@ pub fn SearchPage() -> impl IntoView {
     let saved_views_loading = create_rw_signal(false);
     let saved_views_error = create_rw_signal(None::<String>);
     let saved_view_name = create_rw_signal(String::new());
+    let saved_view_scope = create_rw_signal("personal".to_string());
     let alerts_open = create_rw_signal(false);
+    let health_open = create_rw_signal(false);
+    let search_health = create_rw_signal(None::<SearchHealthResponse>);
+    let health_loading = create_rw_signal(false);
+    let health_error = create_rw_signal(None::<String>);
     let keyboard_help_open = create_rw_signal(false);
     let search_alerts = create_rw_signal(Vec::<SearchAlert>::new());
     let alerts_loading = create_rw_signal(false);
@@ -687,9 +850,11 @@ pub fn SearchPage() -> impl IntoView {
     let is_loading = create_rw_signal(false);
     let search_request_token = create_rw_signal(0_u64);
     let error = create_rw_signal(None::<String>);
+    let search_warnings = create_rw_signal(Vec::<SearchWarning>::new());
     let export_loading = create_rw_signal(false);
     let export_error = create_rw_signal(None::<String>);
     let export_format = create_rw_signal("csv".to_string());
+    let export_review = create_rw_signal(None::<ExportReviewState>);
     let copy_feedback = create_rw_signal(None::<String>);
     let permissions_loaded = create_rw_signal(false);
     let user_permissions = create_rw_signal(Vec::<String>::new());
@@ -700,6 +865,7 @@ pub fn SearchPage() -> impl IntoView {
     let auth_navigate = navigate.clone();
     let saved_views_auth_navigate = navigate.clone();
     let alerts_auth_navigate = navigate.clone();
+    let health_auth_navigate = navigate.clone();
     let recent_auth_navigate = navigate.clone();
     let keyboard_navigate = navigate.clone();
 
@@ -816,6 +982,44 @@ pub fn SearchPage() -> impl IntoView {
             }
 
             alerts_loading.set(false);
+        });
+    });
+
+    let load_search_health = Rc::new(move || {
+        health_loading.set(true);
+        health_error.set(None);
+        let auth_navigate = health_auth_navigate.clone();
+
+        spawn_local(async move {
+            match Request::get("/api/search/health").send().await {
+                Ok(response) if response.ok() => {
+                    match response.json::<SearchHealthResponse>().await {
+                        Ok(response) => search_health.set(Some(response)),
+                        Err(_) => health_error.set(Some("Search health unavailable".to_string())),
+                    }
+                }
+                Ok(response) => {
+                    let status = response.status();
+                    if status == 401 || status == 403 {
+                        auth_navigate("/login", Default::default());
+                    } else {
+                        let operational_error = response
+                            .json::<ApiErrorResponse>()
+                            .await
+                            .ok()
+                            .map(OperationalError::from)
+                            .unwrap_or_else(|| OperationalError::from_status(status));
+                        health_error.set(Some(panel_error_message(
+                            status,
+                            "Search health unavailable",
+                            Some(&operational_error),
+                        )));
+                    }
+                }
+                Err(_) => health_error.set(Some("Search health unavailable".to_string())),
+            }
+
+            health_loading.set(false);
         });
     });
 
@@ -951,6 +1155,7 @@ pub fn SearchPage() -> impl IntoView {
                         selected.set(search_response.results.first().cloned());
                         next_cursor.set(search_response.next_cursor);
                         error.set(search_response.warnings.first().map(search_warning_message));
+                        search_warnings.set(search_response.warnings);
                         results.set(search_response.results);
                         if should_record_recent {
                             record_recent_search(params.clone(), recent_reload.clone());
@@ -1016,6 +1221,12 @@ pub fn SearchPage() -> impl IntoView {
             .unwrap_or_else(|| "50".to_string());
         let next_cursor = params.get("cursor").cloned().unwrap_or_default();
         let next_sort = normalize_sort(params.get("sort").map(String::as_str));
+        let next_history = normalize_history_mode(
+            params
+                .get("include_history")
+                .map(String::as_str)
+                .or_else(|| params.get("history").map(String::as_str)),
+        );
 
         if query.get_untracked() != next_query {
             query.set(next_query.clone());
@@ -1031,6 +1242,7 @@ pub fn SearchPage() -> impl IntoView {
         limit.set(next_limit.clone());
         cursor.set(next_cursor.clone());
         sort.set(next_sort.clone());
+        history_mode.set(next_history.clone());
 
         execute_search_for_effect(SearchParams {
             query: next_query,
@@ -1041,6 +1253,7 @@ pub fn SearchPage() -> impl IntoView {
             limit: next_limit,
             cursor: next_cursor,
             sort: next_sort,
+            history: next_history,
         });
     });
 
@@ -1058,6 +1271,7 @@ pub fn SearchPage() -> impl IntoView {
                 limit,
                 cursor,
                 sort,
+                history_mode,
             )),
             Default::default(),
         );
@@ -1065,6 +1279,7 @@ pub fn SearchPage() -> impl IntoView {
 
     let button_navigate = navigate.clone();
     let select_navigate = navigate.clone();
+    let history_navigate = navigate.clone();
     let all_navigate = navigate.clone();
     let loads_navigate = navigate.clone();
     let events_navigate = navigate.clone();
@@ -1088,8 +1303,10 @@ pub fn SearchPage() -> impl IntoView {
     let load_saved_views_for_toggle = load_saved_views.clone();
     let alerts_base_navigate = navigate.clone();
     let load_alerts_for_toggle = load_search_alerts.clone();
+    let load_health_for_toggle = load_search_health.clone();
     let recent_base_navigate = navigate.clone();
     let load_recent_for_toggle = load_recent_searches.clone();
+    let load_recent_for_empty_state = load_recent_searches.clone();
     let set_density = move |next: SearchDensity| {
         density.set(next);
         write_search_density(&density_key.get_untracked(), next);
@@ -1112,8 +1329,13 @@ pub fn SearchPage() -> impl IntoView {
             limit,
             cursor,
             sort,
+            history_mode,
         );
-        let request = saved_view_request(saved_view_name.get_untracked(), &params);
+        let request = saved_view_request_with_scope(
+            saved_view_name.get_untracked(),
+            &params,
+            &saved_view_scope.get_untracked(),
+        );
         let save_view_reload = save_view_reload.clone();
 
         saved_views_loading.set(true);
@@ -1167,6 +1389,7 @@ pub fn SearchPage() -> impl IntoView {
             limit,
             cursor,
             sort,
+            history_mode,
         );
         let request = search_alert_request(alert_name.get_untracked(), true, &params);
         let save_alert_reload = save_alert_reload.clone();
@@ -1196,6 +1419,7 @@ pub fn SearchPage() -> impl IntoView {
     let saved_views_error_retry = load_saved_views.clone();
     let recent_error_retry = load_recent_searches.clone();
     let alerts_error_retry = load_search_alerts.clone();
+    let health_error_retry = load_search_health.clone();
     let dirty_save_reload = load_saved_views.clone();
     let dirty_save_as_reload = load_saved_views.clone();
     let dirty_discard_navigate = navigate.clone();
@@ -1214,17 +1438,27 @@ pub fn SearchPage() -> impl IntoView {
             .get_untracked()
             .map(|result| vec![result.id])
             .unwrap_or_default();
+        let export_params = current_params(
+            query,
+            scope,
+            status_filter,
+            date_from,
+            date_to,
+            limit,
+            cursor,
+            sort,
+            history_mode,
+        );
+        let failure_review = export_review_state(
+            &export_params,
+            results.get_untracked().len(),
+            selected_ids.len(),
+            export_format.get_untracked(),
+            &export_review_included_scopes(&results.get_untracked(), &export_params),
+            &export_permission_restrictions(&search_warnings.get_untracked()),
+        );
         let url = search_export_url_with_selected_ids_and_format(
-            &current_params(
-                query,
-                scope,
-                status_filter,
-                date_from,
-                date_to,
-                limit,
-                cursor,
-                sort,
-            ),
+            &export_params,
             &selected_ids,
             &export_format.get_untracked(),
         );
@@ -1242,10 +1476,22 @@ pub fn SearchPage() -> impl IntoView {
                     match response.text().await {
                         Ok(csv) => {
                             if !download_text_file(&filename, &csv) {
+                                record_export_review_event(
+                                    export_params.clone(),
+                                    failure_review.clone(),
+                                    ExportReviewAction::Failed,
+                                );
                                 export_error.set(Some("Export download unavailable".to_string()));
                             }
                         }
-                        Err(_) => export_error.set(Some("Export unavailable".to_string())),
+                        Err(_) => {
+                            record_export_review_event(
+                                export_params.clone(),
+                                failure_review.clone(),
+                                ExportReviewAction::Failed,
+                            );
+                            export_error.set(Some("Export unavailable".to_string()));
+                        }
                     }
                 }
                 Ok(response) if response.status() == 429 => {
@@ -1255,6 +1501,11 @@ pub fn SearchPage() -> impl IntoView {
                         .ok()
                         .map(OperationalError::from)
                         .unwrap_or_else(|| OperationalError::from_status(429));
+                    record_export_review_event(
+                        export_params.clone(),
+                        failure_review.clone(),
+                        ExportReviewAction::Failed,
+                    );
                     export_error.set(Some(export_error_message(429, Some(&operational_error))));
                 }
                 Ok(response) if response.status() == 503 => {
@@ -1264,6 +1515,11 @@ pub fn SearchPage() -> impl IntoView {
                         .ok()
                         .map(OperationalError::from)
                         .unwrap_or_else(|| OperationalError::from_status(503));
+                    record_export_review_event(
+                        export_params.clone(),
+                        failure_review.clone(),
+                        ExportReviewAction::Failed,
+                    );
                     export_error.set(Some(export_error_message(503, Some(&operational_error))));
                 }
                 Ok(response) => {
@@ -1274,13 +1530,75 @@ pub fn SearchPage() -> impl IntoView {
                         .ok()
                         .map(OperationalError::from)
                         .unwrap_or_else(|| OperationalError::from_status(status));
+                    record_export_review_event(
+                        export_params.clone(),
+                        failure_review.clone(),
+                        ExportReviewAction::Failed,
+                    );
                     export_error.set(Some(export_error_message(status, Some(&operational_error))));
                 }
-                Err(_) => export_error.set(Some("Export unavailable".to_string())),
+                Err(_) => {
+                    record_export_review_event(
+                        export_params.clone(),
+                        failure_review.clone(),
+                        ExportReviewAction::Failed,
+                    );
+                    export_error.set(Some("Export unavailable".to_string()));
+                }
             }
 
             export_loading.set(false);
         });
+    });
+    let open_export_review = Rc::new(move || {
+        if permissions_loaded.get_untracked()
+            && !can_export_search(&user_permissions.get_untracked())
+        {
+            let params = current_params(
+                query,
+                scope,
+                status_filter,
+                date_from,
+                date_to,
+                limit,
+                cursor,
+                sort,
+                history_mode,
+            );
+            let review = export_review_state(
+                &params,
+                results.get_untracked().len(),
+                selected.get_untracked().as_ref().map(|_| 1).unwrap_or(0),
+                export_format.get_untracked(),
+                &export_review_included_scopes(&results.get_untracked(), &params),
+                &export_permission_restrictions(&search_warnings.get_untracked()),
+            );
+            record_export_review_event(params, review, ExportReviewAction::Denied);
+            export_error.set(Some("Export unavailable".to_string()));
+            return;
+        }
+        let params = current_params(
+            query,
+            scope,
+            status_filter,
+            date_from,
+            date_to,
+            limit,
+            cursor,
+            sort,
+            history_mode,
+        );
+        let selected_count = selected.get_untracked().as_ref().map(|_| 1).unwrap_or(0);
+        let review = export_review_state(
+            &params,
+            results.get_untracked().len(),
+            selected_count,
+            export_format.get_untracked(),
+            &export_review_included_scopes(&results.get_untracked(), &params),
+            &export_permission_restrictions(&search_warnings.get_untracked()),
+        );
+        export_error.set(None);
+        export_review.set(Some(review));
     });
     let clear_search = Rc::new(move || {
         query.set(String::new());
@@ -1293,10 +1611,13 @@ pub fn SearchPage() -> impl IntoView {
         selected.set(None);
         selected_index.set(None);
         error.set(None);
+        search_warnings.set(Vec::new());
+        export_review.set(None);
         clear_navigate("/search", Default::default());
     });
-    let keyboard_run_export = run_export.clone();
-    let button_run_export = run_export.clone();
+    let keyboard_run_export = open_export_review.clone();
+    let button_run_export = open_export_review.clone();
+    let confirmed_run_export = run_export.clone();
     let keyboard_clear_search = clear_search.clone();
     let button_clear_search = clear_search.clone();
 
@@ -1331,12 +1652,14 @@ pub fn SearchPage() -> impl IntoView {
                             saved_views_open.get_untracked(),
                             recent_open.get_untracked(),
                             alerts_open.get_untracked(),
+                            health_open.get_untracked(),
                         ) {
                             match trigger {
                                 SearchPanelTrigger::KeyboardHelp => keyboard_help_open.set(false),
                                 SearchPanelTrigger::SavedViews => saved_views_open.set(false),
                                 SearchPanelTrigger::Recent => recent_open.set(false),
                                 SearchPanelTrigger::Alerts => alerts_open.set(false),
+                                SearchPanelTrigger::Health => health_open.set(false),
                             }
                             focus_element_by_id(trigger.control_id());
                         } else {
@@ -1392,7 +1715,7 @@ pub fn SearchPage() -> impl IntoView {
                 </div>
                 <button class="primary-action" type="button" disabled=move || is_loading.get() on:click=move |_| {
                     cursor.set(String::new());
-                    button_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                    button_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                 }>
                     {move || if is_loading.get() { "Searching" } else { "Search" }}
                 </button>
@@ -1416,7 +1739,7 @@ pub fn SearchPage() -> impl IntoView {
                         on:change=move |event| {
                             scope.set(normalize_scope(Some(&event_target_value(&event))));
                             cursor.set(String::new());
-                            select_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            history_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         }
                     >
                         <option value="all">"All indexed records"</option>
@@ -1450,6 +1773,25 @@ pub fn SearchPage() -> impl IntoView {
                     />
                 </label>
                 <label>
+                    <span>"Records"</span>
+                    <select
+                        prop:value=move || history_mode.get()
+                        disabled=move || permissions_loaded.get() && !can_include_historical_records(&user_permissions.get())
+                        on:change=move |event| {
+                            if permissions_loaded.get_untracked() && !can_include_historical_records(&user_permissions.get_untracked()) {
+                                history_mode.set("active".to_string());
+                                return;
+                            }
+                            history_mode.set(normalize_history_mode(Some(&event_target_value(&event))));
+                            cursor.set(String::new());
+                            select_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
+                        }
+                    >
+                        <option value="active">"Active only"</option>
+                        <option value="all">"Include archived/closed"</option>
+                    </select>
+                </label>
+                <label>
                     <span>"From"</span>
                     <input type="date" prop:value=move || date_from.get() on:input=move |event| date_from.set(event_target_value(&event))/>
                 </label>
@@ -1479,110 +1821,110 @@ pub fn SearchPage() -> impl IntoView {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "all") { return; }
                             scope.set("all".into());
                             cursor.set(String::new());
-                            all_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            all_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "all")>"All"</button>
                         <button class:active=move || scope.get() == "loads" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "loads") { return; }
                             scope.set("loads".into());
                             cursor.set(String::new());
-                            loads_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            loads_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "loads")>"Loads"</button>
                         <button class:active=move || scope.get() == "events" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "events") { return; }
                             scope.set("events".into());
                             cursor.set(String::new());
-                            events_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            events_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "events")>"Events"</button>
                         <button class:active=move || scope.get() == "network" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "network") { return; }
                             scope.set("network".into());
                             cursor.set(String::new());
-                            network_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            network_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "network")>"Network"</button>
                         <button class:active=move || scope.get() == "customers" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "customers") { return; }
                             scope.set("customers".into());
                             cursor.set(String::new());
-                            customers_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            customers_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "customers")>"Customers"</button>
                         <button class:active=move || scope.get() == "carriers" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "carriers") { return; }
                             scope.set("carriers".into());
                             cursor.set(String::new());
-                            carriers_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            carriers_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "carriers")>"Carriers"</button>
                         <button class:active=move || scope.get() == "locations" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "locations") { return; }
                             scope.set("locations".into());
                             cursor.set(String::new());
-                            locations_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            locations_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "locations")>"Locations"</button>
                         <button class:active=move || scope.get() == "contacts" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "contacts") { return; }
                             scope.set("contacts".into());
                             cursor.set(String::new());
-                            documents_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            documents_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "contacts")>"Contacts"</button>
                         <button class:active=move || scope.get() == "documents" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "documents") { return; }
                             scope.set("documents".into());
                             cursor.set(String::new());
-                            tasks_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            tasks_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "documents")>"Documents"</button>
                         <button class:active=move || scope.get() == "tasks" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "tasks") { return; }
                             scope.set("tasks".into());
                             cursor.set(String::new());
-                            tracking_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            tracking_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "tasks")>"Tasks"</button>
                         <button class:active=move || scope.get() == "tracking" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "tracking") { return; }
                             scope.set("tracking".into());
                             cursor.set(String::new());
-                            ltl_orders_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            ltl_orders_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "tracking")>"Tracking"</button>
                         <button class:active=move || scope.get() == "ltl_orders" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "ltl_orders") { return; }
                             scope.set("ltl_orders".into());
                             cursor.set(String::new());
-                            tenders_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            tenders_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "ltl_orders")>"LTL"</button>
                         <button class:active=move || scope.get() == "tenders" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "tenders") { return; }
                             scope.set("tenders".into());
                             cursor.set(String::new());
-                            assets_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            assets_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "tenders")>"EDI"</button>
                         <button class:active=move || scope.get() == "assets" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "assets") { return; }
                             scope.set("assets".into());
                             cursor.set(String::new());
-                            shippers_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            shippers_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "assets")>"Assets"</button>
                         <button class:active=move || scope.get() == "shippers" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "shippers") { return; }
                             scope.set("shippers".into());
                             cursor.set(String::new());
-                            invoices_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            invoices_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "shippers")>"Shippers"</button>
                         <button class:active=move || scope.get() == "invoices" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "invoices") { return; }
                             scope.set("invoices".into());
                             cursor.set(String::new());
-                            loadboard_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            loadboard_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "invoices")>"Invoices"</button>
                         <button class:active=move || scope.get() == "loadboard" on:click=move |_| {
                             if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "loadboard") { return; }
                             scope.set("loadboard".into());
                             cursor.set(String::new());
-                            contacts_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                            contacts_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "loadboard")>"Load Boards"</button>
                     </nav>
                     <div class="grid-header">
                         <h2 aria-live="polite" aria-atomic="true">{move || format!("{} results", results.get().len())}</h2>
                         <div class="grid-tools">
                             <span class="filter-count">
-                                {move || format!("{} filters", active_filter_count(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)))}
+                                {move || format!("{} filters", active_filter_count(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)))}
                             </span>
                             <div class="density-toggle" role="group" aria-label="Result density">
                                 <button
@@ -1624,6 +1966,7 @@ pub fn SearchPage() -> impl IntoView {
                                     if saved_views_open.get_untracked() {
                                         alerts_open.set(false);
                                         recent_open.set(false);
+                                        health_open.set(false);
                                         load_saved_views_for_toggle();
                                     }
                                 }
@@ -1644,6 +1987,7 @@ pub fn SearchPage() -> impl IntoView {
                                     if recent_open.get_untracked() {
                                         saved_views_open.set(false);
                                         alerts_open.set(false);
+                                        health_open.set(false);
                                         load_recent_for_toggle();
                                     }
                                 }
@@ -1664,11 +2008,33 @@ pub fn SearchPage() -> impl IntoView {
                                     if alerts_open.get_untracked() {
                                         saved_views_open.set(false);
                                         recent_open.set(false);
+                                        health_open.set(false);
                                         load_alerts_for_toggle();
                                     }
                                 }
                             >
                                 "Alerts"
+                            </button>
+                            <button
+                                id=SearchPanelTrigger::Health.control_id()
+                                type="button"
+                                aria-expanded=move || aria_expanded(health_open.get())
+                                aria-controls="search-health-panel"
+                                aria-label=move || panel_toggle_label(SearchPanelTrigger::Health, health_open.get())
+                                disabled=move || permissions_loaded.get() && !can_view_search_health(&user_permissions.get())
+                                class:permission-disabled=move || permissions_loaded.get() && !can_view_search_health(&user_permissions.get())
+                                on:click=move |_| {
+                                    if permissions_loaded.get_untracked() && !can_view_search_health(&user_permissions.get_untracked()) { return; }
+                                    health_open.update(|open| *open = !*open);
+                                    if health_open.get_untracked() {
+                                        saved_views_open.set(false);
+                                        recent_open.set(false);
+                                        alerts_open.set(false);
+                                        load_health_for_toggle();
+                                    }
+                                }
+                            >
+                                "Health"
                             </button>
                             <button
                                 id=SearchPanelTrigger::KeyboardHelp.control_id()
@@ -1727,6 +2093,45 @@ pub fn SearchPage() -> impl IntoView {
                     {move || export_error.get().map(|message| view! {
                         <div class="search-alert" role="alert">{message}</div>
                     })}
+                    {move || export_review.get().map(|review| {
+                        let confirm_review = review.clone();
+                        let cancel_review = review.clone();
+                        let confirm_export = confirmed_run_export.clone();
+                        let confirm_params = current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode);
+                        let cancel_params = confirm_params.clone();
+                        view! {
+                            <section class="export-review-panel" role="dialog" aria-label="Search export review">
+                                <div>
+                                    <strong>"Review Export"</strong>
+                                    <span>{review.summary.clone()}</span>
+                                </div>
+                                <dl>
+                                    <div><dt>"Rows"</dt><dd>{formatted_count(review.row_count)}</dd></div>
+                                    <div><dt>"Selected"</dt><dd>{formatted_count(review.selected_count)}</dd></div>
+                                    <div><dt>"Scopes"</dt><dd>{review.included_scopes.join(", ")}</dd></div>
+                                    <div><dt>"Dates"</dt><dd>{review.date_filter_summary.clone()}</dd></div>
+                                    <div><dt>"Records"</dt><dd>{if review.include_history { "Archived included" } else { "Active only" }}</dd></div>
+                                    <div><dt>"Redaction"</dt><dd>{review.redaction_status.clone()}</dd></div>
+                                    <div><dt>"Format"</dt><dd>{review.file_format.to_ascii_uppercase()}</dd></div>
+                                    <div><dt>"Restrictions"</dt><dd>{if review.permission_restrictions.is_empty() { "None".to_string() } else { review.permission_restrictions.join(", ") }}</dd></div>
+                                </dl>
+                                {review.confirmation_required.then(|| view! {
+                                    <p class="export-review-warning">{format!("Confirmation required: {}", review.risk_reasons.join(", "))}</p>
+                                })}
+                                <div class="export-review-actions">
+                                    <button type="button" class="primary-action" disabled=move || export_loading.get() on:click=move |_| {
+                                        record_export_review_event(confirm_params.clone(), confirm_review.clone(), ExportReviewAction::Confirmed);
+                                        export_review.set(None);
+                                        confirm_export();
+                                    }>"Confirm Export"</button>
+                                    <button type="button" disabled=move || export_loading.get() on:click=move |_| {
+                                        record_export_review_event(cancel_params.clone(), cancel_review.clone(), ExportReviewAction::Canceled);
+                                        export_review.set(None);
+                                    }>"Cancel Export"</button>
+                                </div>
+                            </section>
+                        }
+                    })}
                     {move || keyboard_help_open.get().then(|| view! {
                         <section
                             id="search-keyboard-help"
@@ -1743,7 +2148,7 @@ pub fn SearchPage() -> impl IntoView {
                         </section>
                     })}
                     {move || {
-                        let chips = active_filter_chips(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort));
+                        let chips = active_filter_chips(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode));
                         (!chips.is_empty()).then(|| view! {
                             <div class="active-filter-row" aria-label="Active search filters">
                                 {chips.into_iter().map(|chip| view! {
@@ -1757,7 +2162,7 @@ pub fn SearchPage() -> impl IntoView {
                         })
                     }}
                     {move || is_loading.get().then(|| {
-                        let current = current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort);
+                        let current = current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode);
                         let loading = search_loading_kind(&current, results.get().len());
                         view! {
                             <div class="search-progress" role="status" aria-live="polite">
@@ -1781,12 +2186,13 @@ pub fn SearchPage() -> impl IntoView {
                             </thead>
                             <tbody>
                                 {move || {
-                                    let current = current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort);
-                                    let empty_state = search_empty_state(
+                                    let current = current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode);
+                                    let empty_state = search_empty_state_with_permissions(
                                         &current,
                                         is_loading.get(),
                                         error.get().as_deref(),
                                         results.get().len(),
+                                        &user_permissions.get(),
                                     );
 
                                     if is_loading.get() && results.get().is_empty() {
@@ -1809,6 +2215,7 @@ pub fn SearchPage() -> impl IntoView {
                                         let focus_search = search_input;
                                         let retry_search = execute_search.clone();
                                         let retry_params = current.clone();
+                                        let open_recent_reload = load_recent_for_empty_state.clone();
                                         view! {
                                             <tr>
                                                 <td colspan="7" class="empty-row">
@@ -1817,12 +2224,17 @@ pub fn SearchPage() -> impl IntoView {
                                                         <span>{state.detail}</span>
                                                         <div class="search-empty-actions">
                                                             {state.actions.into_iter().map(|action| {
+                                                                let telemetry_params = current.clone();
+                                                                let telemetry_action = action.telemetry_action;
+                                                                let telemetry_href = action.href.clone();
+                                                                let action_class = if action.primary { "empty-action primary" } else { "empty-action" };
                                                                 match action.kind {
                                                                     EmptyActionKind::FocusSearch => view! {
                                                                         <button
                                                                             type="button"
-                                                                            class="empty-action primary"
+                                                                            class=action_class
                                                                             on:click=move |_| {
+                                                                                record_no_result_recovery(telemetry_params.clone(), telemetry_action, telemetry_href.clone());
                                                                                 if let Some(input) = focus_search.get() {
                                                                                     let _ = input.focus();
                                                                                 }
@@ -1837,18 +2249,45 @@ pub fn SearchPage() -> impl IntoView {
                                                                         view! {
                                                                             <button
                                                                                 type="button"
-                                                                                class="empty-action primary"
-                                                                                on:click=move |_| retry(params.clone())
+                                                                                class=action_class
+                                                                                on:click=move |_| {
+                                                                                    record_no_result_recovery(telemetry_params.clone(), telemetry_action, telemetry_href.clone());
+                                                                                    retry(params.clone());
+                                                                                }
                                                                             >
                                                                                 {action.label}
                                                                             </button>
                                                                         }.into_view()
                                                                     }
                                                                     EmptyActionKind::Navigate => view! {
-                                                                        <a class="empty-action" href=action.href.unwrap_or_else(|| "/search".to_string())>
+                                                                        <a
+                                                                            class=action_class
+                                                                            href=action.href.clone().unwrap_or_else(|| "/search".to_string())
+                                                                            on:click=move |_| record_no_result_recovery(telemetry_params.clone(), telemetry_action, telemetry_href.clone())
+                                                                        >
                                                                             {action.label}
                                                                         </a>
                                                                     }.into_view(),
+                                                                    EmptyActionKind::OpenRecent => {
+                                                                        let reload = open_recent_reload.clone();
+                                                                        view! {
+                                                                            <button
+                                                                                type="button"
+                                                                                class=action_class
+                                                                                on:click=move |_| {
+                                                                                    record_no_result_recovery(telemetry_params.clone(), telemetry_action, telemetry_href.clone());
+                                                                                    recent_open.set(true);
+                                                                                    saved_views_open.set(false);
+                                                                                    alerts_open.set(false);
+                                                                                    health_open.set(false);
+                                                                                    reload();
+                                                                                    focus_element_by_id(SearchPanelTrigger::Recent.control_id());
+                                                                                }
+                                                                            >
+                                                                                {action.label}
+                                                                            </button>
+                                                                        }.into_view()
+                                                                    }
                                                                 }
                                                             }).collect_view()}
                                                         </div>
@@ -1914,6 +2353,9 @@ pub fn SearchPage() -> impl IntoView {
                                                                         <HighlightedText text=row_result.title.clone() term=query.get()/>
                                                                     </button>
                                                                     <div class="matched-preview">
+                                                                        <span class="match-confidence">{confidence_label(&row_result)}</span>
+                                                                    </div>
+                                                                    <div class="matched-preview">
                                                                         {row_match_reason_parts.map(|(label, value)| view! {
                                                                             <span class="match-reason"><b>{label}</b>{": "}<HighlightedText text=value term=query.get()/></span>
                                                                         })}
@@ -1930,7 +2372,7 @@ pub fn SearchPage() -> impl IntoView {
                                                                                     title=reason.title()
                                                                                     on:click=move |event| {
                                                                                         event.stop_propagation();
-                                                                                        let params = current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort);
+                                                                                        let params = current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode);
                                                                                         send_search_feedback(result.clone(), params, reason, copy_feedback);
                                                                                     }
                                                                                 >
@@ -1944,7 +2386,10 @@ pub fn SearchPage() -> impl IntoView {
                                                                 <td data-label="Source">{row_result.source.label()}</td>
                                                                 <td data-label="Status"><span class="status-chip">{row_result.status.clone()}</span></td>
                                                                 <td data-label="Reference">{row_result.reference.clone()}</td>
-                                                                <td data-label="Updated">{compact_date(&row_result.updated)}</td>
+                                                                <td data-label="Updated">
+                                                                    <span>{compact_date(&row_result.updated)}</span>
+                                                                    <em>{freshness_label(&row_result)}</em>
+                                                                </td>
                                                                 <td data-label="Open"><a class="table-link" href=row_result.href.clone()>"Open"</a></td>
                                                             </tr>
                                                         }
@@ -1963,7 +2408,7 @@ pub fn SearchPage() -> impl IntoView {
                             <div class="grid-tools search-pagination">
                                 <button type="button" on:click=move |_| {
                                     cursor.set(next.clone());
-                                    load_more_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)), Default::default());
+                                    load_more_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                                 }>"Next Page"</button>
                             </div>
                         }
@@ -1986,7 +2431,7 @@ pub fn SearchPage() -> impl IntoView {
                         let model = inspector_view_model(&item);
                         let actions = selected_result_actions(
                             &item,
-                            &search_export_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort)),
+                            &search_export_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)),
                             &user_permissions.get(),
                         );
                         view! {
@@ -2046,7 +2491,17 @@ pub fn SearchPage() -> impl IntoView {
                                 <div><dt>"Status"</dt><dd>{model.status.clone()}</dd></div>
                                 <div><dt>"Reference"</dt><dd>{model.reference.clone()}</dd></div>
                                 <div><dt>"Updated"</dt><dd>{model.updated.clone()}</dd></div>
+                                <div><dt>"Confidence"</dt><dd>{model.confidence.clone()}</dd></div>
+                                <div><dt>"Freshness"</dt><dd>{model.freshness.clone()}</dd></div>
                             </dl>
+                            <section class="search-inspector-section">
+                                <h3>"Confidence"</h3>
+                                <p>{model.confidence_detail.clone()}</p>
+                            </section>
+                            <section class="search-inspector-section">
+                                <h3>"Freshness"</h3>
+                                <p>{model.freshness_detail.clone()}</p>
+                            </section>
                             <section class="search-inspector-section">
                                 <h3>"Source Record"</h3>
                                 <a class="inspector-source-link" href=model.source_link.href.clone()>{model.source_link.label.clone()}</a>
@@ -2127,6 +2582,15 @@ pub fn SearchPage() -> impl IntoView {
                             prop:value=move || saved_view_name.get()
                             on:input=move |event| saved_view_name.set(event_target_value(&event))
                         />
+                        <select
+                            aria-label="Saved view visibility"
+                            prop:value=move || saved_view_scope.get()
+                            on:change=move |event| saved_view_scope.set(normalize_saved_view_scope(&event_target_value(&event)).to_string())
+                        >
+                            <option value="personal">"Personal"</option>
+                            <option value="team">"Team"</option>
+                            <option value="company">"Company"</option>
+                        </select>
                         <button
                             type="button"
                             class="primary-action"
@@ -2136,7 +2600,7 @@ pub fn SearchPage() -> impl IntoView {
                         >"Save View"</button>
                     </div>
                     {move || active_saved_view.get().and_then(|view| {
-                        let params = current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort);
+                        let params = current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode);
                         saved_view_is_dirty(&view, &params).then(|| {
                             let save_view_record = view.clone();
                             let discard_view = view.clone();
@@ -2145,13 +2609,14 @@ pub fn SearchPage() -> impl IntoView {
                             let save_reload = dirty_save_reload.clone();
                             let save_as_reload = dirty_save_as_reload.clone();
                             let discard_navigate = dirty_discard_navigate.clone();
+                            let save_editable = can_edit_saved_view(&save_view_record);
                             view! {
                                 <div class="saved-view-dirty" role="status">
                                     <strong>{format!("{} changed", view.name)}</strong>
                                     <span>"Unsaved view changes"</span>
                                     <div>
-                                        <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
-                                            if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
+                                        <button type="button" disabled=move || !save_editable || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
+                                            if !save_editable || permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
                                             let request = saved_view_request_from_current(&save_view_record, &save_params);
                                             let view_id = save_view_record.id.clone();
                                             let reload = save_reload.clone();
@@ -2186,7 +2651,7 @@ pub fn SearchPage() -> impl IntoView {
                                         }>"Save Changes"</button>
                                         <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
                                             if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
-                                            let request = saved_view_request(saved_view_name.get_untracked(), &save_as_params);
+                                            let request = saved_view_request_with_scope(saved_view_name.get_untracked(), &save_as_params, &saved_view_scope.get_untracked());
                                             let reload = save_as_reload.clone();
                                             saved_views_loading.set(true);
                                             saved_views_error.set(None);
@@ -2264,13 +2729,20 @@ pub fn SearchPage() -> impl IntoView {
                                     let rename_reload = load_saved_views.clone();
                                     let pin_reload = load_saved_views.clone();
                                     let default_reload = load_saved_views.clone();
+                                    let reset_reload = load_saved_views.clone();
                                     let delete_reload = load_saved_views.clone();
                                     let apply_view = view_record.clone();
                                     let rename_view = view_record.clone();
                                     let pin_view = view_record.clone();
                                     let default_view = view_record.clone();
+                                    let reset_view = view_record.clone();
                                     let delete_view = view_record.clone();
                                     let apply_reload = load_saved_views.clone();
+                                    let pin_editable = can_edit_saved_view(&pin_view);
+                                    let default_editable = can_edit_saved_view(&default_view);
+                                    let reset_editable = can_edit_saved_view(&reset_view);
+                                    let rename_editable = can_edit_saved_view(&rename_view);
+                                    let delete_editable = can_edit_saved_view(&delete_view);
                                     view! {
                                         <article class="saved-view-item">
                                             <div>
@@ -2279,6 +2751,11 @@ pub fn SearchPage() -> impl IntoView {
                                                 <div class="saved-view-badges">
                                                     {view_record.is_default.then(|| view! { <em>"Default"</em> })}
                                                     {view_record.pinned.then(|| view! { <em>"Pinned"</em> })}
+                                                    <em>{saved_view_scope_label(&view_record)}</em>
+                                                    <em>{saved_view_owner_label(&view_record)}</em>
+                                                    <em>{saved_view_modified_label(&view_record)}</em>
+                                                    <em>{saved_view_default_source_label(&view_record)}</em>
+                                                    {(!can_edit_saved_view(&view_record)).then(|| view! { <em>"Read only"</em> })}
                                                     {active_saved_view.get().as_ref().is_some_and(|active| active.id == view_record.id).then(|| view! { <em>"Active"</em> })}
                                                     {saved_view_last_used_label(&view_record).map(|label| view! { <em>{label}</em> })}
                                                 </div>
@@ -2302,8 +2779,8 @@ pub fn SearchPage() -> impl IntoView {
                                                         }
                                                     });
                                                 }>"Apply View"</button>
-                                                <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
-                                                    if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
+                                                <button type="button" disabled=move || !pin_editable || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
+                                                    if !pin_editable || permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
                                                     let request = saved_view_request_for_state(&pin_view, !pin_view.pinned, pin_view.is_default);
                                                     let view_id = pin_view.id.clone();
                                                     let update_reload = pin_reload.clone();
@@ -2330,8 +2807,8 @@ pub fn SearchPage() -> impl IntoView {
                                                         }
                                                     });
                                                 }>{if view_record.pinned { "Unpin" } else { "Pin" }}</button>
-                                                <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
-                                                    if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
+                                                <button type="button" disabled=move || !default_editable || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
+                                                    if !default_editable || permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
                                                     let request = saved_view_request_for_state(&default_view, default_view.pinned, !default_view.is_default);
                                                     let view_id = default_view.id.clone();
                                                     let update_reload = default_reload.clone();
@@ -2358,8 +2835,36 @@ pub fn SearchPage() -> impl IntoView {
                                                         }
                                                     });
                                                 }>{if view_record.is_default { "Clear Default" } else { "Default" }}</button>
-                                                <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
-                                                    if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
+                                                <button type="button" disabled=move || !reset_editable || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
+                                                    if !reset_editable || permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
+                                                    let request = saved_view_reset_request();
+                                                    let view_id = reset_view.id.clone();
+                                                    let update_reload = reset_reload.clone();
+                                                    saved_views_loading.set(true);
+                                                    saved_views_error.set(None);
+                                                    spawn_local(async move {
+                                                        let body = serde_json::to_string(&request).unwrap_or_default();
+                                                        match Request::post(&format!("/api/search/views/{}/reset", view_id))
+                                                            .header("Content-Type", "application/json")
+                                                            .body(body)
+                                                            .expect("valid saved view reset request")
+                                                            .send()
+                                                            .await
+                                                        {
+                                                            Ok(response) if response.ok() => update_reload(),
+                                                            Ok(response) => {
+                                                                saved_views_loading.set(false);
+                                                                saved_views_error.set(Some(saved_view_error_message(response.status(), "Reset failed")));
+                                                            }
+                                                            Err(_) => {
+                                                                saved_views_loading.set(false);
+                                                                saved_views_error.set(Some("Reset failed".to_string()));
+                                                            }
+                                                        }
+                                                    });
+                                                }>"Reset"</button>
+                                                <button type="button" disabled=move || !rename_editable || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
+                                                    if !rename_editable || permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
                                                     let name = saved_view_name.get_untracked();
                                                     let request = saved_view_request_for_view(&rename_view, name);
                                                     let view_id = rename_view.id.clone();
@@ -2390,8 +2895,8 @@ pub fn SearchPage() -> impl IntoView {
                                                         }
                                                     });
                                                 }>"Rename View"</button>
-                                                <button type="button" disabled=move || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
-                                                    if permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
+                                                <button type="button" disabled=move || !delete_editable || permissions_loaded.get() && !can_use_saved_views(&user_permissions.get()) on:click=move |_| {
+                                                    if !delete_editable || permissions_loaded.get_untracked() && !can_use_saved_views(&user_permissions.get_untracked()) { return; }
                                                     saved_views_loading.set(true);
                                                     saved_views_error.set(None);
                                                     let view_id = delete_view.id.clone();
@@ -2712,6 +3217,100 @@ pub fn SearchPage() -> impl IntoView {
                         }}
                     </div>
                 </aside>
+
+                <aside
+                    id="search-health-panel"
+                    class="saved-views-panel search-panel-tablet"
+                    class:open=move || health_open.get()
+                    aria-label="Search health"
+                    aria-hidden=move || aria_hidden(health_open.get())
+                >
+                    <div class="inspector-header">
+                        <p class="eyebrow">"Health"</p>
+                        <button
+                            type="button"
+                            aria-label="Hide search health and return to Health"
+                            on:click=move |_| {
+                                health_open.set(false);
+                                focus_element_by_id(SearchPanelTrigger::Health.control_id());
+                            }
+                        >"Hide"</button>
+                    </div>
+                    {move || health_error.get().map(|message| view! {
+                        <div class="panel-error" role="alert">
+                            <strong>{panel_error_title(SearchPanelKind::Health)}</strong>
+                            <span>{message}</span>
+                            <div>
+                                {panel_recovery_actions(SearchPanelKind::Health).into_iter().map(|action| {
+                                    match action.kind {
+                                        PanelRecoveryKind::Retry => {
+                                            let retry = health_error_retry.clone();
+                                            view! { <button type="button" on:click=move |_| retry()>{action.label}</button> }.into_view()
+                                        }
+                                        PanelRecoveryKind::Close => view! {
+                                            <button type="button" on:click=move |_| {
+                                                health_open.set(false);
+                                                focus_element_by_id(SearchPanelTrigger::Health.control_id());
+                                            }>{action.label}</button>
+                                        }.into_view(),
+                                        PanelRecoveryKind::Clear => view! {
+                                            <button type="button" on:click=move |_| health_error.set(None)>{action.label}</button>
+                                        }.into_view(),
+                                    }
+                                }).collect_view()}
+                            </div>
+                        </div>
+                    })}
+                    <div class="saved-view-list">
+                        {move || {
+                            if health_loading.get() && search_health.get().is_none() {
+                                view! { <div class="preview-message loading-message">{panel_loading_label(SearchPanelLoadingKind::Health)}</div> }.into_view()
+                            } else if let Some(health) = search_health.get() {
+                                view! {
+                                    <article class="saved-view-item search-health-summary">
+                                        <div>
+                                            <strong>{search_health_state_label(&health.service_state)}</strong>
+                                            <span>{health.service_message.clone()}</span>
+                                            <div class="saved-view-badges">
+                                                <em>{format!("Freshness {}", search_health_state_label(&health.index_freshness))}</em>
+                                                {health.last_successful_refresh.as_ref().map(|value| view! {
+                                                    <em>{format!("Last refresh {}", compact_date(value))}</em>
+                                                })}
+                                                {(!health.details_available).then(|| view! { <em>"Details restricted"</em> })}
+                                            </div>
+                                        </div>
+                                    </article>
+                                    {search_health_list("Delayed integrations", health.delayed_integrations.clone())}
+                                    {search_health_list("Degraded sources", health.degraded_sources.clone())}
+                                    {if health.details_available {
+                                        if health.providers.is_empty() {
+                                            view! { <div class="preview-message">"No provider health details"</div> }.into_view()
+                                        } else {
+                                            health.providers.into_iter().map(|provider| view! {
+                                                <article class="saved-view-item">
+                                                    <div>
+                                                        <strong>{provider.display_name.clone()}</strong>
+                                                        <span>{provider.message.clone()}</span>
+                                                        <div class="saved-view-badges">
+                                                            <em>{search_health_state_label(&provider.state)}</em>
+                                                            {provider.last_event_at.as_ref().map(|value| view! {
+                                                                <em>{format!("Signal {}", compact_date(value))}</em>
+                                                            })}
+                                                        </div>
+                                                    </div>
+                                                </article>
+                                            }).collect_view().into_view()
+                                        }
+                                    } else {
+                                        view! { <div class="preview-message">"Provider details restricted"</div> }.into_view()
+                                    }}
+                                }.into_view()
+                            } else {
+                                view! { <div class="preview-message">"Open Health to check Search service state"</div> }.into_view()
+                            }
+                        }}
+                    </div>
+                </aside>
             </section>
         </section>
     }
@@ -2790,6 +3389,10 @@ fn inspector_view_model(result: &SearchResult) -> InspectorViewModel {
         status: safe_inspector_text(&result.status),
         reference: safe_inspector_text(&result.reference),
         updated: compact_date(&result.updated),
+        confidence: confidence_label(result),
+        confidence_detail: confidence_detail(result),
+        freshness: freshness_label(result),
+        freshness_detail: freshness_detail(result),
         latest_activity: latest_activity_label(result),
         source_link: InspectorLink {
             label: source_record_label(result.result_type).to_string(),
@@ -2802,6 +3405,54 @@ fn inspector_view_model(result: &SearchResult) -> InspectorViewModel {
         )),
         summary: safe_inspector_text(&result.summary),
         fields,
+    }
+}
+
+fn confidence_label(result: &SearchResult) -> String {
+    result
+        .confidence
+        .as_ref()
+        .map(|confidence| confidence.label.trim())
+        .filter(|label| !label.is_empty())
+        .unwrap_or("Related match")
+        .to_string()
+}
+
+fn confidence_detail(result: &SearchResult) -> String {
+    result
+        .confidence
+        .as_ref()
+        .map(|confidence| confidence.detail.trim())
+        .filter(|detail| !detail.is_empty())
+        .unwrap_or("Matched related record context.")
+        .to_string()
+}
+
+fn freshness_label(result: &SearchResult) -> String {
+    result
+        .freshness
+        .as_ref()
+        .map(|freshness| freshness.label.trim())
+        .filter(|label| !label.is_empty())
+        .unwrap_or("Freshness unknown")
+        .to_string()
+}
+
+fn freshness_detail(result: &SearchResult) -> String {
+    let Some(freshness) = &result.freshness else {
+        return "Freshness has not been evaluated.".to_string();
+    };
+    let detail = freshness.detail.trim();
+    let updated = freshness
+        .last_updated_at
+        .as_deref()
+        .map(compact_date)
+        .filter(|value| !value.is_empty());
+    match (detail.is_empty(), updated) {
+        (false, Some(updated)) => format!("{detail} Last update {updated}."),
+        (false, None) => detail.to_string(),
+        (true, Some(updated)) => format!("Last update {updated}."),
+        (true, None) => "Freshness has not been evaluated.".to_string(),
     }
 }
 
@@ -3164,6 +3815,7 @@ fn search_panel_to_close(
     saved_views_open: bool,
     recent_open: bool,
     alerts_open: bool,
+    health_open: bool,
 ) -> Option<SearchPanelTrigger> {
     if keyboard_help_open {
         Some(SearchPanelTrigger::KeyboardHelp)
@@ -3173,6 +3825,8 @@ fn search_panel_to_close(
         Some(SearchPanelTrigger::Recent)
     } else if alerts_open {
         Some(SearchPanelTrigger::Alerts)
+    } else if health_open {
+        Some(SearchPanelTrigger::Health)
     } else {
         None
     }
@@ -3290,6 +3944,7 @@ fn current_params(
     limit: RwSignal<String>,
     cursor: RwSignal<String>,
     sort: RwSignal<String>,
+    history_mode: RwSignal<String>,
 ) -> SearchParams {
     SearchParams {
         query: query.get_untracked(),
@@ -3300,6 +3955,7 @@ fn current_params(
         limit: limit.get_untracked(),
         cursor: cursor.get_untracked(),
         sort: sort.get_untracked(),
+        history: normalize_history_mode(Some(&history_mode.get_untracked())),
     }
 }
 
@@ -3344,6 +4000,157 @@ fn search_export_url_with_selected_ids_and_format(
         url.push_str(&urlencoding::encode(&format));
     }
     url
+}
+
+fn export_review_state(
+    params: &SearchParams,
+    row_count: usize,
+    selected_count: usize,
+    file_format: String,
+    included_scopes: &[String],
+    permission_restrictions: &[String],
+) -> ExportReviewState {
+    let include_history = include_history_enabled(params);
+    let date_filter_summary = export_date_filter_summary(params);
+    let redaction_status = "Redacted".to_string();
+    let mut risk_reasons = Vec::new();
+    if normalize_scope(Some(&params.scope)) == "all" {
+        risk_reasons.push("broad export".to_string());
+    }
+    if !permission_restrictions.is_empty() {
+        risk_reasons.push("restricted scopes".to_string());
+    }
+    if row_count >= 1_000 {
+        risk_reasons.push("high row count".to_string());
+    }
+    if include_history {
+        risk_reasons.push("archived records included".to_string());
+    }
+    let confirmation_required = !risk_reasons.is_empty();
+    let included = if included_scopes.is_empty() {
+        vec![normalize_scope(Some(&params.scope))]
+    } else {
+        included_scopes.to_vec()
+    };
+    let summary = format!(
+        "{} rows | {} selected | {} | {} | {} | {}",
+        formatted_count(row_count),
+        selected_count,
+        included.join(", "),
+        date_filter_summary,
+        if include_history {
+            "Archived included"
+        } else {
+            "Active only"
+        },
+        redaction_status
+    );
+
+    ExportReviewState {
+        row_count,
+        selected_count,
+        included_scopes: included,
+        date_filter_summary,
+        include_history,
+        redaction_status,
+        file_format: normalize_export_format(&file_format),
+        permission_restrictions: permission_restrictions.to_vec(),
+        confirmation_required,
+        risk_reasons,
+        summary,
+    }
+}
+
+fn export_review_request(
+    params: &SearchParams,
+    review: &ExportReviewState,
+    action: ExportReviewAction,
+) -> ExportReviewRequest {
+    ExportReviewRequest {
+        action: action.as_str().to_string(),
+        scope: normalize_scope(Some(&params.scope)),
+        query: (!params.query.trim().is_empty()).then(|| params.query.trim().to_string()),
+        format: normalize_export_format(&review.file_format),
+        row_count: review.row_count,
+        selected_count: review.selected_count,
+        included_scopes: review.included_scopes.clone(),
+        include_history: review.include_history,
+        redaction_status: review.redaction_status.clone(),
+        permission_restrictions: review.permission_restrictions.clone(),
+        confirmation_required: review.confirmation_required,
+        risk_reasons: review.risk_reasons.clone(),
+        correlation_id: format!(
+            "export-review-{}-{}",
+            normalize_scope(Some(&params.scope)),
+            review.row_count
+        ),
+    }
+}
+
+fn export_date_filter_summary(params: &SearchParams) -> String {
+    match (
+        params.date_from.trim().is_empty(),
+        params.date_to.trim().is_empty(),
+    ) {
+        (false, false) => format!("{} to {}", params.date_from.trim(), params.date_to.trim()),
+        (false, true) => format!("From {}", params.date_from.trim()),
+        (true, false) => format!("To {}", params.date_to.trim()),
+        (true, true) => "No date filter".to_string(),
+    }
+}
+
+fn formatted_count(value: usize) -> String {
+    let value = value.to_string();
+    let mut output = String::new();
+    for (index, ch) in value.chars().rev().enumerate() {
+        if index > 0 && index % 3 == 0 {
+            output.push(',');
+        }
+        output.push(ch);
+    }
+    output.chars().rev().collect()
+}
+
+fn export_review_included_scopes(results: &[SearchResult], params: &SearchParams) -> Vec<String> {
+    let mut scopes = results
+        .iter()
+        .map(|result| result.result_type.label().to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    scopes.sort();
+    scopes.dedup();
+    if scopes.is_empty() {
+        scopes.push(normalize_scope(Some(&params.scope)));
+    }
+    scopes
+}
+
+fn export_permission_restrictions(warnings: &[SearchWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|warning| warning.code == "restricted_results_hidden")
+        .map(|_| "restricted scopes hidden".to_string())
+        .collect()
+}
+
+fn record_export_review_event(
+    params: SearchParams,
+    review: ExportReviewState,
+    action: ExportReviewAction,
+) {
+    let request = export_review_request(&params, &review, action);
+    spawn_local(async move {
+        let Ok(body) = serde_json::to_string(&request) else {
+            return;
+        };
+        let builder = match Request::post("/api/search/export/review")
+            .header("Content-Type", "application/json")
+            .body(body)
+        {
+            Ok(builder) => builder,
+            Err(_) => return,
+        };
+        let _ = builder.send().await;
+    });
 }
 
 fn normalize_export_format(value: &str) -> String {
@@ -3558,6 +4365,7 @@ fn search_warning_message(warning: &SearchWarning) -> String {
         "stloads_partial_results" => "STLoads returned partial results".to_string(),
         "stloads_unavailable" => "STLoads unavailable".to_string(),
         "stloads_rate_limited" => "STLoads temporarily limited".to_string(),
+        "restricted_results_hidden" => "Some results are restricted".to_string(),
         _ => warning.message.clone(),
     }
 }
@@ -3567,6 +4375,16 @@ fn search_empty_state(
     is_loading: bool,
     error: Option<&str>,
     result_count: usize,
+) -> Option<SearchEmptyState> {
+    search_empty_state_with_permissions(params, is_loading, error, result_count, &[])
+}
+
+fn search_empty_state_with_permissions(
+    params: &SearchParams,
+    is_loading: bool,
+    error: Option<&str>,
+    result_count: usize,
+    permissions: &[String],
 ) -> Option<SearchEmptyState> {
     if result_count > 0 {
         return None;
@@ -3588,20 +4406,34 @@ fn search_empty_state(
             title: error.to_string(),
             detail: search_error_recovery_detail(error, is_remote),
             actions: vec![
-                SearchEmptyAction {
-                    label: "Retry".to_string(),
-                    href: Some(search_url(params)),
-                    kind: EmptyActionKind::Retry,
-                },
-                SearchEmptyAction {
-                    label: if is_remote {
-                        "Search All".to_string()
+                empty_action(
+                    "Retry",
+                    Some(search_url(params)),
+                    EmptyActionKind::Retry,
+                    SearchRecoveryAction::Retry,
+                    true,
+                ),
+                empty_action(
+                    if is_remote {
+                        "Broaden Scope"
                     } else {
-                        "Clear Filters".to_string()
+                        "Clear Filters"
                     },
-                    href: Some(empty_state_clear_url(params, is_remote)),
-                    kind: EmptyActionKind::Navigate,
-                },
+                    Some(
+                        if is_remote && can_use_scope_or_unknown(permissions, "all") {
+                            empty_state_all_scope_url(params)
+                        } else {
+                            empty_state_clear_filters_url(params)
+                        },
+                    ),
+                    EmptyActionKind::Navigate,
+                    if is_remote {
+                        SearchRecoveryAction::BroadenScope
+                    } else {
+                        SearchRecoveryAction::ClearFilters
+                    },
+                    false,
+                ),
             ],
         });
     }
@@ -3610,49 +4442,103 @@ fn search_empty_state(
         return Some(SearchEmptyState {
             title: "Ready to search".to_string(),
             detail: "Enter a load, carrier, customer, or location.".to_string(),
-            actions: vec![SearchEmptyAction {
-                label: "Focus Search".to_string(),
-                href: None,
-                kind: EmptyActionKind::FocusSearch,
-            }],
+            actions: vec![empty_action(
+                "Focus Search",
+                None,
+                EmptyActionKind::FocusSearch,
+                SearchRecoveryAction::CheckRelatedIdentifiers,
+                true,
+            )],
         });
     }
 
     if !params.query.trim().is_empty() && normalize_scope(Some(&params.scope)) == "loadboard" {
         return Some(SearchEmptyState {
             title: "No loadboard matches".to_string(),
-            detail: "Broaden to All or clear filters.".to_string(),
-            actions: vec![
-                SearchEmptyAction {
-                    label: "Search All".to_string(),
-                    href: Some(empty_state_all_scope_url(params)),
-                    kind: EmptyActionKind::Navigate,
-                },
-                SearchEmptyAction {
-                    label: "Clear Filters".to_string(),
-                    href: Some("/search".to_string()),
-                    kind: EmptyActionKind::Navigate,
-                },
-            ],
+            detail: "Try the same identifier across all Search records or clear filters."
+                .to_string(),
+            actions: no_result_recovery_actions(params, permissions, true),
         });
     }
 
     Some(SearchEmptyState {
         title: "No matching records".to_string(),
-        detail: "Clear filters or broaden the scope.".to_string(),
-        actions: vec![
-            SearchEmptyAction {
-                label: "Clear Filters".to_string(),
-                href: Some("/search".to_string()),
-                kind: EmptyActionKind::Navigate,
-            },
-            SearchEmptyAction {
-                label: "Search All".to_string(),
-                href: Some(empty_state_all_scope_url(params)),
-                kind: EmptyActionKind::Navigate,
-            },
-        ],
+        detail: "Try the identifier without filters, broaden scope, or reopen a recent search."
+            .to_string(),
+        actions: no_result_recovery_actions(params, permissions, false),
     })
+}
+
+fn no_result_recovery_actions(
+    params: &SearchParams,
+    permissions: &[String],
+    prefer_broaden: bool,
+) -> Vec<SearchEmptyAction> {
+    let mut actions = Vec::new();
+    let clear = empty_action(
+        "Clear Filters",
+        Some(empty_state_clear_filters_url(params)),
+        EmptyActionKind::Navigate,
+        SearchRecoveryAction::ClearFilters,
+        !prefer_broaden,
+    );
+    let broaden = can_use_scope_or_unknown(permissions, "all").then(|| {
+        empty_action(
+            "Broaden Scope",
+            Some(empty_state_all_scope_url(params)),
+            EmptyActionKind::Navigate,
+            SearchRecoveryAction::BroadenScope,
+            prefer_broaden,
+        )
+    });
+    let related = (!params.query.trim().is_empty()).then(|| {
+        empty_action(
+            "Check Related IDs",
+            Some(empty_state_related_identifier_url(params)),
+            EmptyActionKind::Navigate,
+            SearchRecoveryAction::CheckRelatedIdentifiers,
+            false,
+        )
+    });
+
+    if prefer_broaden {
+        if let Some(action) = broaden {
+            actions.push(action);
+        }
+        actions.push(clear);
+    } else {
+        actions.push(clear);
+        if let Some(action) = broaden {
+            actions.push(action);
+        }
+    }
+    if let Some(action) = related {
+        actions.push(action);
+    }
+    actions.push(empty_action(
+        "Recent Searches",
+        None,
+        EmptyActionKind::OpenRecent,
+        SearchRecoveryAction::OpenRecent,
+        false,
+    ));
+    actions
+}
+
+fn empty_action(
+    label: &str,
+    href: Option<String>,
+    kind: EmptyActionKind,
+    telemetry_action: SearchRecoveryAction,
+    primary: bool,
+) -> SearchEmptyAction {
+    SearchEmptyAction {
+        label: label.to_string(),
+        href,
+        kind,
+        telemetry_action,
+        primary,
+    }
 }
 
 fn search_loading_kind(params: &SearchParams, result_count: usize) -> SearchLoadingKind {
@@ -3675,6 +4561,7 @@ fn panel_loading_label(kind: SearchPanelLoadingKind) -> &'static str {
         SearchPanelLoadingKind::Recent => "Loading recent searches",
         SearchPanelLoadingKind::Alerts => "Loading alerts",
         SearchPanelLoadingKind::AlertTest => "Testing alert",
+        SearchPanelLoadingKind::Health => "Checking Search health",
     }
 }
 
@@ -3694,7 +4581,10 @@ fn panel_recovery_actions(kind: SearchPanelKind) -> Vec<PanelRecoveryAction> {
             label: "Clear Selection",
             kind: PanelRecoveryKind::Clear,
         }],
-        SearchPanelKind::SavedViews | SearchPanelKind::Recent | SearchPanelKind::Alerts => vec![
+        SearchPanelKind::SavedViews
+        | SearchPanelKind::Recent
+        | SearchPanelKind::Alerts
+        | SearchPanelKind::Health => vec![
             PanelRecoveryAction {
                 label: "Retry",
                 kind: PanelRecoveryKind::Retry,
@@ -3714,14 +4604,37 @@ fn panel_error_title(kind: SearchPanelKind) -> &'static str {
         SearchPanelKind::SavedViews => "Saved views unavailable",
         SearchPanelKind::Recent => "Recent searches unavailable",
         SearchPanelKind::Alerts => "Alerts unavailable",
+        SearchPanelKind::Health => "Search health unavailable",
     }
 }
 
-fn empty_state_clear_url(params: &SearchParams, force_all_scope: bool) -> String {
-    if force_all_scope {
-        empty_state_all_scope_url(params)
-    } else {
-        "/search".to_string()
+fn search_health_state_label(state: &str) -> &'static str {
+    match state.trim().to_ascii_lowercase().as_str() {
+        "healthy" | "current" => "Healthy",
+        "stale" => "Stale",
+        "degraded" | "delayed" => "Degraded",
+        "failed" => "Failed",
+        "unavailable" => "Unavailable",
+        _ => "Unknown",
+    }
+}
+
+fn search_health_list(title: &'static str, items: Vec<String>) -> impl IntoView {
+    view! {
+        <article class="saved-view-item">
+            <div>
+                <strong>{title}</strong>
+                {if items.is_empty() {
+                    view! { <span>"None reported"</span> }.into_view()
+                } else {
+                    view! {
+                        <div class="saved-view-badges">
+                            {items.into_iter().map(|item| view! { <em>{item}</em> }).collect_view()}
+                        </div>
+                    }.into_view()
+                }}
+            </div>
+        </article>
     }
 }
 
@@ -3730,6 +4643,44 @@ fn empty_state_all_scope_url(params: &SearchParams) -> String {
     next.scope = "all".to_string();
     next.cursor.clear();
     search_url(&next)
+}
+
+fn empty_state_clear_filters_url(params: &SearchParams) -> String {
+    let mut next = params.clone();
+    next.scope = "all".to_string();
+    next.status.clear();
+    next.date_from.clear();
+    next.date_to.clear();
+    next.cursor.clear();
+    search_url(&next)
+}
+
+fn empty_state_related_identifier_url(params: &SearchParams) -> String {
+    let mut next = params.clone();
+    next.scope = "all".to_string();
+    next.status.clear();
+    next.date_from.clear();
+    next.date_to.clear();
+    next.cursor.clear();
+    next.sort = "relevance".to_string();
+    search_url(&next)
+}
+
+fn can_use_scope_or_unknown(permissions: &[String], scope: &str) -> bool {
+    permissions.is_empty() || can_use_scope(permissions, scope)
+}
+
+fn normalize_history_mode(raw: Option<&str>) -> String {
+    match raw.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "include" | "include_history" | "history" | "all" => {
+            "all".to_string()
+        }
+        _ => "active".to_string(),
+    }
+}
+
+fn include_history_enabled(params: &SearchParams) -> bool {
+    normalize_history_mode(Some(&params.history)) == "all"
 }
 
 fn search_url(params: &SearchParams) -> String {
@@ -3750,6 +4701,9 @@ fn search_url(params: &SearchParams) -> String {
     if normalized_sort != "updated_desc" {
         push_param(&mut pairs, "sort", &normalized_sort);
     }
+    if include_history_enabled(params) {
+        push_param(&mut pairs, "include_history", "1");
+    }
 
     if pairs.is_empty() {
         "/search".to_string()
@@ -3768,7 +4722,15 @@ fn should_apply_default_view_query(query_string: &str) -> bool {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         matches!(
             key,
-            "q" | "scope" | "status" | "date_from" | "date_to" | "limit" | "cursor" | "sort"
+            "q" | "scope"
+                | "status"
+                | "date_from"
+                | "date_to"
+                | "limit"
+                | "cursor"
+                | "sort"
+                | "history"
+                | "include_history"
         ) && !value.trim().is_empty()
     })
 }
@@ -3780,7 +4742,15 @@ fn push_param(pairs: &mut Vec<String>, key: &str, value: &str) {
 }
 
 fn saved_view_request(name: String, params: &SearchParams) -> SavedSearchViewRequest {
-    saved_view_request_with_state(name, params, false, false)
+    saved_view_request_with_scope(name, params, "personal")
+}
+
+fn saved_view_request_with_scope(
+    name: String,
+    params: &SearchParams,
+    view_scope: &str,
+) -> SavedSearchViewRequest {
+    saved_view_request_with_state_and_scope(name, params, false, false, view_scope, None)
 }
 
 fn saved_view_request_with_state(
@@ -3788,6 +4758,17 @@ fn saved_view_request_with_state(
     params: &SearchParams,
     pinned: bool,
     is_default: bool,
+) -> SavedSearchViewRequest {
+    saved_view_request_with_state_and_scope(name, params, pinned, is_default, "personal", None)
+}
+
+fn saved_view_request_with_state_and_scope(
+    name: String,
+    params: &SearchParams,
+    pinned: bool,
+    is_default: bool,
+    view_scope: &str,
+    team_key: Option<String>,
 ) -> SavedSearchViewRequest {
     SavedSearchViewRequest {
         name: if name.trim().is_empty() {
@@ -3801,6 +4782,10 @@ fn saved_view_request_with_state(
         sort: normalize_sort(Some(&params.sort)),
         pinned,
         is_default,
+        view_scope: normalize_saved_view_scope(view_scope).to_string(),
+        team_key,
+        default_source: "user".to_string(),
+        change_reason: saved_view_change_reason("created"),
     }
 }
 
@@ -3820,6 +4805,10 @@ fn saved_view_request_for_view(
         sort: normalize_sort(Some(&view.sort)),
         pinned: view.pinned,
         is_default: view.is_default,
+        view_scope: normalize_saved_view_scope(&view.view_scope).to_string(),
+        team_key: view.team_key.clone(),
+        default_source: normalize_saved_view_default_source(&view.default_source).to_string(),
+        change_reason: saved_view_change_reason("renamed"),
     }
 }
 
@@ -3836,6 +4825,14 @@ fn saved_view_request_for_state(
         sort: normalize_sort(Some(&view.sort)),
         pinned,
         is_default,
+        view_scope: normalize_saved_view_scope(&view.view_scope).to_string(),
+        team_key: view.team_key.clone(),
+        default_source: normalize_saved_view_default_source(&view.default_source).to_string(),
+        change_reason: if pinned != view.pinned {
+            saved_view_change_reason("pin state changed")
+        } else {
+            saved_view_change_reason("default state changed")
+        },
     }
 }
 
@@ -3851,7 +4848,17 @@ fn saved_view_request_from_current(
         sort: normalize_sort(Some(&params.sort)),
         pinned: view.pinned,
         is_default: view.is_default,
+        view_scope: normalize_saved_view_scope(&view.view_scope).to_string(),
+        team_key: view.team_key.clone(),
+        default_source: normalize_saved_view_default_source(&view.default_source).to_string(),
+        change_reason: saved_view_change_reason("saved current filters"),
     }
+}
+
+fn saved_view_reset_request() -> serde_json::Value {
+    serde_json::json!({
+        "change_reason": saved_view_change_reason("reset to default")
+    })
 }
 
 fn saved_view_is_dirty(view: &SavedSearchView, params: &SearchParams) -> bool {
@@ -3923,12 +4930,83 @@ where
     });
 }
 
+fn record_no_result_recovery(
+    params: SearchParams,
+    action: SearchRecoveryAction,
+    recovery_href: Option<String>,
+) {
+    let request = SearchRecoveryRequest {
+        query: safe_feedback_query(&params.query),
+        scope: normalize_scope(Some(&params.scope)),
+        action: action.code().to_string(),
+        recovery_href: recovery_href.filter(|href| href.starts_with("/search")),
+        active_filters: no_result_active_filter_names(&params),
+        correlation_id: search_correlation_id("no-result-recovery", 0),
+        idempotency_key: search_recovery_idempotency_key(&params, action),
+    };
+
+    spawn_local(async move {
+        let Ok(body) = serde_json::to_string(&request) else {
+            return;
+        };
+        let builder = match Request::post("/api/search/quality/recovery")
+            .header("Content-Type", "application/json")
+            .body(body)
+        {
+            Ok(builder) => builder,
+            Err(_) => return,
+        };
+        let _ = builder.send().await;
+    });
+}
+
+fn no_result_active_filter_names(params: &SearchParams) -> Vec<String> {
+    let mut filters = Vec::new();
+    if !params.status.trim().is_empty() {
+        filters.push("status".to_string());
+    }
+    if !params.date_from.trim().is_empty() {
+        filters.push("date_from".to_string());
+    }
+    if !params.date_to.trim().is_empty() {
+        filters.push("date_to".to_string());
+    }
+    if normalize_scope(Some(&params.scope)) != "all" {
+        filters.push("scope".to_string());
+    }
+    if normalize_sort(Some(&params.sort)) != "updated_desc" {
+        filters.push("sort".to_string());
+    }
+    if include_history_enabled(params) {
+        filters.push("include_history".to_string());
+    }
+    filters
+}
+
+fn search_recovery_idempotency_key(params: &SearchParams, action: SearchRecoveryAction) -> String {
+    let query = params
+        .query
+        .trim()
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .take(32)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    format!(
+        "no-result-{}-{}-{}",
+        action.code(),
+        normalize_scope(Some(&params.scope)),
+        if query.is_empty() { "empty" } else { &query }
+    )
+}
+
 fn filters_from_params(params: &SearchParams) -> serde_json::Value {
     serde_json::json!({
         "status": params.status.trim(),
         "date_from": params.date_from.trim(),
         "date_to": params.date_to.trim(),
         "limit": params.limit.trim(),
+        "include_history": if include_history_enabled(params) { "1" } else { "" },
     })
 }
 
@@ -3963,6 +5041,11 @@ fn params_from_saved_view(view: &SavedSearchView) -> SearchParams {
             .to_string(),
         cursor: String::new(),
         sort: normalize_sort(Some(&view.sort)),
+        history: normalize_history_mode(
+            view.filters
+                .get("include_history")
+                .and_then(serde_json::Value::as_str),
+        ),
     }
 }
 
@@ -3997,6 +5080,12 @@ fn params_from_search_alert(alert: &SearchAlert) -> SearchParams {
             .to_string(),
         cursor: String::new(),
         sort: "updated_desc".to_string(),
+        history: normalize_history_mode(
+            alert
+                .filters
+                .get("include_history")
+                .and_then(serde_json::Value::as_str),
+        ),
     }
 }
 
@@ -4031,6 +5120,12 @@ fn params_from_recent_search(recent: &RecentSearch) -> SearchParams {
             .to_string(),
         cursor: String::new(),
         sort: normalize_sort(Some(&recent.sort)),
+        history: normalize_history_mode(
+            recent
+                .filters
+                .get("include_history")
+                .and_then(serde_json::Value::as_str),
+        ),
     }
 }
 
@@ -4041,6 +5136,8 @@ fn saved_view_summary(view: &SavedSearchView) -> String {
     } else {
         view.query.clone()
     };
+    let sharing = saved_view_scope_label(view).to_ascii_lowercase();
+    let owner = saved_view_owner_label(view);
 
     let fallback_timestamp = compact_date(if view.updated_at.is_empty() {
         &view.created_at
@@ -4052,10 +5149,83 @@ fn saved_view_summary(view: &SavedSearchView) -> String {
 
     let prefix = saved_view_flags(view);
     if timestamp.is_empty() {
-        format!("{prefix}{scope} | {query}")
+        format!("{prefix}{sharing} | {owner} | {scope} | {query}")
     } else {
-        format!("{prefix}{scope} | {query} | {timestamp}")
+        format!("{prefix}{sharing} | {owner} | {scope} | {query} | {timestamp}")
     }
+}
+
+fn normalize_saved_view_scope(scope: &str) -> &'static str {
+    match scope.trim().to_ascii_lowercase().as_str() {
+        "team" => "team",
+        "company" => "company",
+        _ => "personal",
+    }
+}
+
+fn normalize_saved_view_default_source(source: &str) -> &'static str {
+    match source.trim().to_ascii_lowercase().as_str() {
+        "system" => "system",
+        _ => "user",
+    }
+}
+
+fn default_saved_view_source() -> String {
+    "user".to_string()
+}
+
+fn saved_view_change_reason(action: &str) -> String {
+    let action = action.trim();
+    if action.is_empty() {
+        "Saved view governance update".to_string()
+    } else {
+        format!("Saved view {action}")
+    }
+}
+
+fn saved_view_scope_label(view: &SavedSearchView) -> &'static str {
+    match normalize_saved_view_scope(&view.view_scope) {
+        "team" => "Team",
+        "company" => "Company",
+        _ => "Personal",
+    }
+}
+
+fn saved_view_owner_label(view: &SavedSearchView) -> String {
+    if view.owner_label.trim().is_empty() {
+        "Owner unavailable".to_string()
+    } else {
+        format!("Owner {}", view.owner_label.trim())
+    }
+}
+
+fn saved_view_modified_label(view: &SavedSearchView) -> String {
+    let actor = if view.modified_by_label.trim().is_empty() {
+        saved_view_owner_label(view)
+    } else {
+        format!("Modified by {}", view.modified_by_label.trim())
+    };
+    let timestamp = compact_date(if view.modified_at.trim().is_empty() {
+        &view.updated_at
+    } else {
+        &view.modified_at
+    });
+    if timestamp.is_empty() {
+        actor
+    } else {
+        format!("{actor} {timestamp}")
+    }
+}
+
+fn saved_view_default_source_label(view: &SavedSearchView) -> &'static str {
+    match normalize_saved_view_default_source(&view.default_source) {
+        "system" => "System default",
+        _ => "User default",
+    }
+}
+
+fn can_edit_saved_view(view: &SavedSearchView) -> bool {
+    view.editable
 }
 
 fn saved_view_last_used_label(view: &SavedSearchView) -> Option<String> {
@@ -4225,6 +5395,17 @@ fn active_filter_chips(params: &SearchParams) -> Vec<ActiveFilterChip> {
         chips.push(filter_chip(params, "Sort", sort_label(&sort), |next| {
             next.sort = "updated_desc".to_string();
         }));
+    }
+
+    if include_history_enabled(params) {
+        chips.push(filter_chip(
+            params,
+            "Records",
+            "Historical included",
+            |next| {
+                next.history = "active".to_string();
+            },
+        ));
     }
 
     if params.limit.trim() != "50" {
@@ -4408,6 +5589,14 @@ fn can_use_search_alerts(permissions: &[String]) -> bool {
     has_permission(permissions, "search.read")
 }
 
+fn can_view_search_health(permissions: &[String]) -> bool {
+    has_permission(permissions, "search.read")
+}
+
+fn can_include_historical_records(permissions: &[String]) -> bool {
+    has_permission(permissions, "search.history") || has_permission(permissions, "search.admin")
+}
+
 fn can_use_loadboard_actions(permissions: &[String]) -> bool {
     has_permission(permissions, "search.loads")
 }
@@ -4505,6 +5694,14 @@ fn result_type_entity(result_type: SearchResultType) -> &'static str {
 
 fn default_search_contract_version() -> String {
     "search.v1".to_string()
+}
+
+fn default_saved_view_scope() -> String {
+    "personal".to_string()
+}
+
+fn default_saved_view_editable() -> bool {
+    true
 }
 
 fn search_correlation_id(operation: &str, request_token: u64) -> String {
@@ -4742,6 +5939,31 @@ mod tests {
             limit: "50".to_string(),
             cursor: String::new(),
             sort: "updated_desc".to_string(),
+            history: "active".to_string(),
+        }
+    }
+
+    fn saved_search_view_fixture() -> SavedSearchView {
+        SavedSearchView {
+            id: "view-1".to_string(),
+            name: "Entered Loads".to_string(),
+            query: "SBR".to_string(),
+            scope: "loads".to_string(),
+            filters: serde_json::json!({}),
+            sort: "updated_desc".to_string(),
+            pinned: false,
+            is_default: false,
+            view_scope: "personal".to_string(),
+            owner_label: "Ops".to_string(),
+            team_key: None,
+            editable: true,
+            modified_by_label: "Ops".to_string(),
+            modified_at: "2026-05-23T01:00:00Z".to_string(),
+            default_source: "user".to_string(),
+            change_reason: "Initial saved view".to_string(),
+            last_used_at: None,
+            created_at: String::new(),
+            updated_at: String::new(),
         }
     }
 
@@ -4756,6 +5978,16 @@ mod tests {
             status: "entered".to_string(),
             reference: "SBR-100".to_string(),
             updated: "2026-05-23T01:00:00Z".to_string(),
+            freshness: Some(SearchFreshness {
+                state: "live".to_string(),
+                label: "Live".to_string(),
+                detail: "Recently updated from the source system.".to_string(),
+                last_updated_at: Some("2026-05-23T01:00:00Z".to_string()),
+            }),
+            confidence: Some(SearchConfidence {
+                label: "Exact match".to_string(),
+                detail: "Matched a primary identifier.".to_string(),
+            }),
             summary: "Summary".to_string(),
             match_reason: "Matched Load Number: SBR-100".to_string(),
             href: "/loads/result-1".to_string(),
@@ -4895,8 +6127,9 @@ mod tests {
         params.scope = "loads".to_string();
         params.status = "entered".to_string();
         params.sort = "status".to_string();
+        params.history = "all".to_string();
 
-        assert_eq!(active_filter_count(&params), 4);
+        assert_eq!(active_filter_count(&params), 5);
     }
 
     #[test]
@@ -4909,6 +6142,7 @@ mod tests {
         params.date_to = "2026-05-23".to_string();
         params.limit = "25".to_string();
         params.sort = "relevance".to_string();
+        params.history = "all".to_string();
         params.cursor = "50".to_string();
 
         let chips = active_filter_chips(&params);
@@ -4926,13 +6160,18 @@ mod tests {
                 "From=2026-05-01",
                 "To=2026-05-23",
                 "Sort=Relevance",
+                "Records=Historical included",
                 "Limit=25"
             ]
         );
-        assert_eq!(chips[0].href, "/search?scope=loadboard&status=posted&date_from=2026-05-01&date_to=2026-05-23&limit=25&sort=relevance");
+        assert_eq!(chips[0].href, "/search?scope=loadboard&status=posted&date_from=2026-05-01&date_to=2026-05-23&limit=25&sort=relevance&include_history=1");
         assert_eq!(
             chips[1].href,
-            "/search?q=Dallas&status=posted&date_from=2026-05-01&date_to=2026-05-23&limit=25&sort=relevance"
+            "/search?q=Dallas&status=posted&date_from=2026-05-01&date_to=2026-05-23&limit=25&sort=relevance&include_history=1"
+        );
+        assert_eq!(
+            chips[7].href,
+            "/search?q=Dallas&scope=loadboard&status=posted&date_from=2026-05-01&date_to=2026-05-23&limit=25&sort=relevance"
         );
         assert!(chips.iter().all(|chip| !chip.href.contains("cursor=")));
     }
@@ -5103,14 +6342,57 @@ mod tests {
         params.status = "entered".to_string();
         params.date_from = "2026-05-01".to_string();
         params.limit = "25".to_string();
+        params.history = "all".to_string();
 
-        let request = saved_view_request("  Hot Loads  ".to_string(), &params);
+        let request = saved_view_request_with_scope("  Hot Loads  ".to_string(), &params, "team");
 
         assert_eq!(request.name, "Hot Loads");
         assert_eq!(request.scope, "loads");
+        assert_eq!(request.view_scope, "team");
         assert_eq!(request.filters["status"], "entered");
         assert_eq!(request.filters["date_from"], "2026-05-01");
         assert_eq!(request.filters["limit"], "25");
+        assert_eq!(request.filters["include_history"], "1");
+        assert_eq!(request.default_source, "user");
+        assert_eq!(request.change_reason, "Saved view created");
+    }
+
+    #[test]
+    fn saved_view_scope_labels_and_editability_are_operator_facing() {
+        let mut personal = saved_search_view_fixture();
+        personal.view_scope = "personal".to_string();
+        personal.editable = true;
+        let mut company = saved_search_view_fixture();
+        company.view_scope = "company".to_string();
+        company.owner_label = "Ops Lead".to_string();
+        company.editable = false;
+
+        assert_eq!(saved_view_scope_label(&personal), "Personal");
+        assert_eq!(saved_view_scope_label(&company), "Company");
+        assert_eq!(saved_view_owner_label(&company), "Owner Ops Lead");
+        assert!(can_edit_saved_view(&personal));
+        assert!(!can_edit_saved_view(&company));
+        assert!(saved_view_summary(&company).contains("company"));
+        assert!(saved_view_summary(&company).contains("Owner Ops Lead"));
+    }
+
+    #[test]
+    fn saved_view_governance_labels_are_operator_facing() {
+        let mut view = saved_search_view_fixture();
+        view.modified_by_label = "Ops Manager".to_string();
+        view.modified_at = "2026-05-23T15:30:00Z".to_string();
+        view.default_source = "system".to_string();
+        view.change_reason = "Saved view reset to default".to_string();
+
+        assert_eq!(
+            saved_view_modified_label(&view),
+            "Modified by Ops Manager 2026-05-23 15:30:00"
+        );
+        assert_eq!(saved_view_default_source_label(&view), "System default");
+        assert_eq!(
+            saved_view_reset_request()["change_reason"].as_str(),
+            Some("Saved view reset to default")
+        );
     }
 
     #[test]
@@ -5124,11 +6406,20 @@ mod tests {
                 "status": "entered",
                 "date_from": "2026-05-01",
                 "date_to": "",
-                "limit": "25"
+                "limit": "25",
+                "include_history": "1"
             }),
             sort: "status".to_string(),
             pinned: false,
             is_default: false,
+            view_scope: "personal".to_string(),
+            owner_label: "Ops".to_string(),
+            team_key: None,
+            editable: true,
+            modified_by_label: "Ops".to_string(),
+            modified_at: "2026-05-23T01:00:00Z".to_string(),
+            default_source: "user".to_string(),
+            change_reason: "Initial saved view".to_string(),
             last_used_at: None,
             created_at: String::new(),
             updated_at: String::new(),
@@ -5136,7 +6427,7 @@ mod tests {
 
         assert_eq!(
             search_url(&params_from_saved_view(&view)),
-            "/search?q=SBR&scope=loads&status=entered&date_from=2026-05-01&limit=25&sort=status"
+            "/search?q=SBR&scope=loads&status=entered&date_from=2026-05-01&limit=25&sort=status&include_history=1"
         );
     }
 
@@ -5160,11 +6451,20 @@ mod tests {
                 "status": "entered",
                 "date_from": "2026-05-01",
                 "date_to": "",
-                "limit": "25"
+                "limit": "25",
+                "include_history": "1"
             }),
             sort: "status".to_string(),
             pinned: false,
             is_default: false,
+            view_scope: "personal".to_string(),
+            owner_label: "Ops".to_string(),
+            team_key: None,
+            editable: true,
+            modified_by_label: "Ops".to_string(),
+            modified_at: "2026-05-23T01:00:00Z".to_string(),
+            default_source: "user".to_string(),
+            change_reason: "Initial saved view".to_string(),
             last_used_at: None,
             created_at: String::new(),
             updated_at: String::new(),
@@ -5189,6 +6489,14 @@ mod tests {
             sort: "status".to_string(),
             pinned: true,
             is_default: true,
+            view_scope: "team".to_string(),
+            owner_label: "Ops Lead".to_string(),
+            team_key: Some("dispatch".to_string()),
+            editable: true,
+            modified_by_label: "Ops Lead".to_string(),
+            modified_at: "2026-05-23T01:00:00Z".to_string(),
+            default_source: "user".to_string(),
+            change_reason: "Initial saved view".to_string(),
             last_used_at: None,
             created_at: String::new(),
             updated_at: String::new(),
@@ -5197,6 +6505,7 @@ mod tests {
         params.query = "Dallas".to_string();
         params.scope = "customers".to_string();
         params.status = "active".to_string();
+        params.history = "all".to_string();
 
         let request = saved_view_request_from_current(&view, &params);
 
@@ -5204,9 +6513,12 @@ mod tests {
         assert_eq!(request.query, "Dallas");
         assert_eq!(request.scope, "customers");
         assert_eq!(request.filters["status"], "active");
+        assert_eq!(request.filters["include_history"], "1");
         assert_eq!(request.sort, "updated_desc");
         assert!(request.pinned);
         assert!(request.is_default);
+        assert_eq!(request.view_scope, "team");
+        assert_eq!(request.change_reason, "Saved view saved current filters");
     }
 
     #[test]
@@ -5220,6 +6532,14 @@ mod tests {
             sort: "updated_desc".to_string(),
             pinned: true,
             is_default: true,
+            view_scope: "personal".to_string(),
+            owner_label: "Ops".to_string(),
+            team_key: None,
+            editable: true,
+            modified_by_label: "Ops".to_string(),
+            modified_at: "2026-05-23T01:00:00Z".to_string(),
+            default_source: "system".to_string(),
+            change_reason: "Saved view reset to default".to_string(),
             last_used_at: Some("2026-05-23T15:00:00Z".to_string()),
             created_at: String::new(),
             updated_at: String::new(),
@@ -5231,6 +6551,17 @@ mod tests {
         );
         assert!(saved_view_summary(&view).contains("default | pinned"));
         assert!(saved_view_summary(&view).contains("Used 2026-05-23"));
+        assert_eq!(saved_view_default_source_label(&view), "System default");
+    }
+
+    #[test]
+    fn saved_view_governance_routes_are_rendered_from_saved_view_panel() {
+        let source = include_str!("search.rs");
+
+        assert!(source.contains("/api/search/views/{}/reset"));
+        assert!(source.contains("saved_view_reset_request"));
+        assert!(source.contains("Modified by"));
+        assert!(source.contains("System default"));
     }
 
     #[test]
@@ -5250,6 +6581,7 @@ mod tests {
         assert!(should_apply_default_view_query(""));
         assert!(should_apply_default_view_query("?panel=saved"));
         assert!(!should_apply_default_view_query("?q=SBR"));
+        assert!(!should_apply_default_view_query("?include_history=1"));
     }
 
     #[test]
@@ -5258,6 +6590,7 @@ mod tests {
         params.scope = "loads".to_string();
         params.status = "entered".to_string();
         params.limit = "25".to_string();
+        params.history = "all".to_string();
 
         let request = search_alert_request("  Entered Loads  ".to_string(), false, &params);
 
@@ -5265,6 +6598,7 @@ mod tests {
         assert_eq!(request.scope, "loads");
         assert_eq!(request.filters["status"], "entered");
         assert_eq!(request.filters["limit"], "25");
+        assert_eq!(request.filters["include_history"], "1");
         assert!(!request.enabled);
     }
 
@@ -5279,7 +6613,8 @@ mod tests {
                 "status": "entered",
                 "date_from": "2026-05-01",
                 "date_to": "",
-                "limit": "25"
+                "limit": "25",
+                "include_history": "1"
             }),
             enabled: true,
             last_checked_at: None,
@@ -5293,7 +6628,7 @@ mod tests {
 
         assert_eq!(
             search_url(&params_from_search_alert(&alert)),
-            "/search?q=SBR&scope=loads&status=entered&date_from=2026-05-01&limit=25"
+            "/search?q=SBR&scope=loads&status=entered&date_from=2026-05-01&limit=25&include_history=1"
         );
     }
 
@@ -5307,7 +6642,8 @@ mod tests {
                 "status": "open",
                 "date_from": "",
                 "date_to": "",
-                "limit": "25"
+                "limit": "25",
+                "include_history": "1"
             }),
             sort: "relevance".to_string(),
             last_used_at: "2026-05-23T01:00:00Z".to_string(),
@@ -5319,7 +6655,7 @@ mod tests {
         assert_eq!(params.cursor, "");
         assert_eq!(
             search_url(&params),
-            "/search?q=Dallas&scope=loads&status=open&limit=25&sort=relevance"
+            "/search?q=Dallas&scope=loads&status=open&limit=25&sort=relevance&include_history=1"
         );
     }
 
@@ -5330,10 +6666,11 @@ mod tests {
         params.scope = "loads".to_string();
         params.status = "entered".to_string();
         params.cursor = "100".to_string();
+        params.history = "all".to_string();
 
         assert_eq!(
             search_export_url(&params),
-            "/api/search/export?q=SBR&scope=loads&status=entered"
+            "/api/search/export?q=SBR&scope=loads&status=entered&include_history=1"
         );
     }
 
@@ -5365,6 +6702,77 @@ mod tests {
             ),
             "/api/search/export?q=SBR&scope=loads&selected_ids=load-1&format=xlsx"
         );
+    }
+
+    #[test]
+    fn export_review_content_names_counts_filters_redaction_and_permissions() {
+        let mut params = params();
+        params.query = "SBR".to_string();
+        params.scope = "all".to_string();
+        params.date_from = "2026-05-01".to_string();
+        params.history = "all".to_string();
+
+        let review = export_review_state(
+            &params,
+            1_250,
+            2,
+            normalize_export_format("xlsx"),
+            &["loads".to_string(), "documents".to_string()],
+            &["restricted scopes hidden".to_string()],
+        );
+
+        assert_eq!(review.row_count, 1_250);
+        assert_eq!(review.selected_count, 2);
+        assert_eq!(review.file_format, "xlsx");
+        assert!(review.summary.contains("1,250 rows"));
+        assert!(review.summary.contains("2 selected"));
+        assert!(review.summary.contains("2026-05-01"));
+        assert!(review.summary.contains("Archived included"));
+        assert!(review.summary.contains("Redacted"));
+        assert!(review.confirmation_required);
+        assert!(review.risk_reasons.contains(&"broad export".to_string()));
+        assert!(review.risk_reasons.contains(&"high row count".to_string()));
+        assert!(review
+            .permission_restrictions
+            .contains(&"restricted scopes hidden".to_string()));
+    }
+
+    #[test]
+    fn export_review_payload_records_confirm_cancel_deny_and_failure() {
+        let mut params = params();
+        params.scope = "loads".to_string();
+        let review = export_review_state(
+            &params,
+            25,
+            0,
+            "csv".to_string(),
+            &["loads".to_string()],
+            &[],
+        );
+
+        let confirmed = export_review_request(&params, &review, ExportReviewAction::Confirmed);
+        let canceled = export_review_request(&params, &review, ExportReviewAction::Canceled);
+        let denied = export_review_request(&params, &review, ExportReviewAction::Denied);
+        let failed = export_review_request(&params, &review, ExportReviewAction::Failed);
+
+        assert_eq!(confirmed.action, "confirmed");
+        assert_eq!(canceled.action, "canceled");
+        assert_eq!(denied.action, "denied");
+        assert_eq!(failed.action, "failed");
+        assert_eq!(confirmed.scope, "loads");
+        assert_eq!(confirmed.row_count, 25);
+        assert!(!confirmed.confirmation_required);
+        assert_eq!(confirmed.correlation_id, "export-review-loads-25");
+    }
+
+    #[test]
+    fn export_review_controls_are_rendered_before_download() {
+        let source = include_str!("search.rs");
+
+        assert!(source.contains("export-review-panel"));
+        assert!(source.contains("/api/search/export/review"));
+        assert!(source.contains("Confirm Export"));
+        assert!(source.contains("Cancel Export"));
     }
 
     #[test]
@@ -5496,9 +6904,18 @@ mod tests {
 
         assert!(can_use_saved_views(&read_only));
         assert!(can_use_search_alerts(&read_only));
+        assert!(can_view_search_health(&read_only));
+        assert!(!can_include_historical_records(&read_only));
         assert!(can_export_search(&read_only));
         assert!(!can_use_loadboard_actions(&read_only));
         assert!(!can_use_scope(&read_only, "loadboard"));
+
+        assert!(can_include_historical_records(&[String::from(
+            "search.history"
+        )]));
+        assert!(can_include_historical_records(&[String::from(
+            "search.admin"
+        )]));
 
         assert!(can_use_loadboard_actions(&load_user));
         assert!(can_use_scope(&load_user, "loads"));
@@ -5534,10 +6951,15 @@ mod tests {
             "search-alerts-toggle"
         );
         assert_eq!(
+            SearchPanelTrigger::Health.control_id(),
+            "search-health-toggle"
+        );
+        assert_eq!(
             SearchPanelTrigger::KeyboardHelp.control_id(),
             "search-keyboard-help-toggle"
         );
         assert_eq!(SearchPanelTrigger::SavedViews.label(), "Saved Views");
+        assert_eq!(SearchPanelTrigger::Health.label(), "Health");
         assert_eq!(SearchPanelTrigger::KeyboardHelp.label(), "Keys");
     }
 
@@ -5686,6 +7108,23 @@ mod tests {
     }
 
     #[test]
+    fn search_warning_message_redacts_restricted_result_details() {
+        let warning = SearchWarning {
+            code: "restricted_results_hidden".to_string(),
+            source: "permissions".to_string(),
+            message: "17 customer and invoice records are hidden for ACME".to_string(),
+        };
+
+        assert_eq!(
+            search_warning_message(&warning),
+            "Some results are restricted"
+        );
+        assert!(!search_warning_message(&warning).contains("17"));
+        assert!(!search_warning_message(&warning).contains("customer"));
+        assert!(!search_warning_message(&warning).contains("ACME"));
+    }
+
+    #[test]
     fn search_loading_kind_distinguishes_initial_refresh_pagination_and_stloads() {
         let mut params = params();
         params.query = "SBR".to_string();
@@ -5746,12 +7185,29 @@ mod tests {
             panel_loading_label(SearchPanelLoadingKind::AlertTest),
             "Testing alert"
         );
+        assert_eq!(
+            panel_loading_label(SearchPanelLoadingKind::Health),
+            "Checking Search health"
+        );
     }
 
     #[test]
     fn panel_recovery_actions_are_scoped_to_failed_panel() {
         assert_eq!(
             panel_recovery_actions(SearchPanelKind::SavedViews),
+            vec![
+                PanelRecoveryAction {
+                    label: "Retry",
+                    kind: PanelRecoveryKind::Retry
+                },
+                PanelRecoveryAction {
+                    label: "Close",
+                    kind: PanelRecoveryKind::Close
+                }
+            ]
+        );
+        assert_eq!(
+            panel_recovery_actions(SearchPanelKind::Health),
             vec![
                 PanelRecoveryAction {
                     label: "Retry",
@@ -5799,6 +7255,21 @@ mod tests {
             panel_error_title(SearchPanelKind::Alerts),
             "Alerts unavailable"
         );
+        assert_eq!(
+            panel_error_title(SearchPanelKind::Health),
+            "Search health unavailable"
+        );
+    }
+
+    #[test]
+    fn search_health_state_labels_are_plain_english() {
+        assert_eq!(search_health_state_label("healthy"), "Healthy");
+        assert_eq!(search_health_state_label("current"), "Healthy");
+        assert_eq!(search_health_state_label("stale"), "Stale");
+        assert_eq!(search_health_state_label("delayed"), "Degraded");
+        assert_eq!(search_health_state_label("failed"), "Failed");
+        assert_eq!(search_health_state_label("unavailable"), "Unavailable");
+        assert_eq!(search_health_state_label("raw_stack_trace"), "Unknown");
     }
 
     #[test]
@@ -5825,6 +7296,10 @@ mod tests {
             "Enter a load, carrier, customer, or location."
         );
         assert_eq!(state.actions[0].kind, EmptyActionKind::FocusSearch);
+        assert_eq!(
+            state.actions[0].telemetry_action,
+            SearchRecoveryAction::CheckRelatedIdentifiers
+        );
     }
 
     #[test]
@@ -5833,19 +7308,54 @@ mod tests {
         params.scope = "loads".to_string();
         params.status = "entered".to_string();
 
-        let state = search_empty_state(&params, false, None, 0).unwrap();
+        let permissions = vec!["search.read".to_string()];
+        let state =
+            search_empty_state_with_permissions(&params, false, None, 0, &permissions).unwrap();
 
         assert_eq!(state.title, "No matching records");
         assert!(state
             .actions
             .iter()
             .any(|action| action.label == "Clear Filters"
-                && action.href.as_deref() == Some("/search")));
+                && action.telemetry_action == SearchRecoveryAction::ClearFilters
+                && action.href.as_deref() == Some("/search?q=SBR")));
         assert!(state
             .actions
             .iter()
-            .any(|action| action.label == "Search All"
+            .any(|action| action.label == "Broaden Scope"
+                && action.telemetry_action == SearchRecoveryAction::BroadenScope
                 && action.href.as_deref() == Some("/search?q=SBR&status=entered")));
+        assert!(state
+            .actions
+            .iter()
+            .any(|action| action.label == "Check Related IDs"
+                && action.telemetry_action == SearchRecoveryAction::CheckRelatedIdentifiers
+                && action.href.as_deref() == Some("/search?q=SBR&sort=relevance")));
+        assert!(state
+            .actions
+            .iter()
+            .any(|action| action.kind == EmptyActionKind::OpenRecent
+                && action.telemetry_action == SearchRecoveryAction::OpenRecent));
+    }
+
+    #[test]
+    fn empty_state_hides_restricted_broaden_action() {
+        let mut params = params();
+        params.scope = "customers".to_string();
+        params.status = "active".to_string();
+        let permissions = vec!["search.loads".to_string()];
+
+        let state =
+            search_empty_state_with_permissions(&params, false, None, 0, &permissions).unwrap();
+
+        assert!(state
+            .actions
+            .iter()
+            .all(|action| action.telemetry_action != SearchRecoveryAction::BroadenScope));
+        assert!(state
+            .actions
+            .iter()
+            .any(|action| action.telemetry_action == SearchRecoveryAction::ClearFilters));
     }
 
     #[test]
@@ -5864,8 +7374,30 @@ mod tests {
         assert!(state
             .actions
             .iter()
-            .any(|action| action.label == "Search All"
+            .any(|action| action.label == "Broaden Scope"
+                && action.telemetry_action == SearchRecoveryAction::BroadenScope
                 && action.href.as_deref() == Some("/search?q=SBR")));
+    }
+
+    #[test]
+    fn no_result_recovery_payload_uses_safe_filter_names_and_route() {
+        let mut params = params();
+        params.scope = "loads".to_string();
+        params.status = "entered".to_string();
+        params.date_from = "2026-05-01".to_string();
+        params.sort = "relevance".to_string();
+
+        assert_eq!(
+            no_result_active_filter_names(&params),
+            vec!["status", "date_from", "scope", "sort"]
+        );
+        assert_eq!(
+            search_recovery_idempotency_key(&params, SearchRecoveryAction::BroadenScope),
+            "no-result-broaden_scope-loads-sbr"
+        );
+        let source = include_str!("search.rs");
+        assert!(source.contains("/api/search/quality/recovery"));
+        assert!(source.contains("no-result-recovery"));
     }
 
     #[test]
@@ -5937,6 +7469,67 @@ mod tests {
     }
 
     #[test]
+    fn freshness_labels_and_details_are_operator_facing() {
+        let mut result = search_result(SearchResultType::Load, None);
+        result.freshness = Some(SearchFreshness {
+            state: "cached".to_string(),
+            label: "Cached".to_string(),
+            detail: "Last update is older than one day.".to_string(),
+            last_updated_at: Some("2026-05-20T10:30:00Z".to_string()),
+        });
+
+        assert_eq!(freshness_label(&result), "Cached");
+        assert_eq!(
+            freshness_detail(&result),
+            "Last update is older than one day. Last update 2026-05-20 10:30:00."
+        );
+        let model = inspector_view_model(&result);
+        assert_eq!(model.freshness, "Cached");
+        assert!(model.freshness_detail.contains("older than one day"));
+    }
+
+    #[test]
+    fn freshness_falls_back_for_older_search_contracts() {
+        let mut result = search_result(SearchResultType::Load, None);
+        result.freshness = None;
+
+        assert_eq!(freshness_label(&result), "Freshness unknown");
+        assert_eq!(
+            freshness_detail(&result),
+            "Freshness has not been evaluated."
+        );
+    }
+
+    #[test]
+    fn confidence_labels_are_operator_facing_and_score_free() {
+        let mut result = search_result(SearchResultType::Load, None);
+        result.score = Some(0.9876);
+        result.confidence = Some(SearchConfidence {
+            label: "Strong match".to_string(),
+            detail: "Matched important record fields.".to_string(),
+        });
+
+        let model = inspector_view_model(&result);
+
+        assert_eq!(confidence_label(&result), "Strong match");
+        assert_eq!(model.confidence, "Strong match");
+        assert_eq!(model.confidence_detail, "Matched important record fields.");
+        assert!(!format!("{model:?}").contains("0.9876"));
+    }
+
+    #[test]
+    fn confidence_falls_back_for_older_search_contracts() {
+        let mut result = search_result(SearchResultType::Load, None);
+        result.confidence = None;
+
+        assert_eq!(confidence_label(&result), "Related match");
+        assert_eq!(
+            confidence_detail(&result),
+            "Matched related record context."
+        );
+    }
+
+    #[test]
     fn inspector_view_model_provides_source_and_related_links() {
         let mut result = search_result(SearchResultType::LtlOrder, None);
         result.href = "/ltl-orders/order-1".to_string();
@@ -5995,6 +7588,31 @@ mod tests {
         );
         assert!(links.iter().all(|link| !link.href.starts_with("/api/")));
         assert!(links.iter().all(|link| !link.href.contains("method=POST")));
+    }
+
+    #[test]
+    fn duplicate_activity_counts_create_inspector_relationship_links() {
+        let mut result = search_result(SearchResultType::Load, None);
+        result.activity.counts = vec![
+            SearchActivityCount {
+                label: "document duplicates".to_string(),
+                value: 1,
+            },
+            SearchActivityCount {
+                label: "tracking duplicates".to_string(),
+                value: 1,
+            },
+            SearchActivityCount {
+                label: "duplicate candidates".to_string(),
+                value: 2,
+            },
+        ];
+
+        let links = related_record_links(&result);
+
+        assert!(links.iter().any(|link| link.label == "Documents"));
+        assert!(links.iter().any(|link| link.label == "Tracking"));
+        assert!(links.iter().all(|link| !link.href.starts_with("/api/")));
     }
 
     #[test]
@@ -6219,22 +7837,29 @@ mod tests {
     #[test]
     fn search_panel_close_priority_restores_trigger_focus() {
         assert_eq!(
-            search_panel_to_close(true, true, true, true),
+            search_panel_to_close(true, true, true, true, true),
             Some(SearchPanelTrigger::KeyboardHelp)
         );
         assert_eq!(
-            search_panel_to_close(false, true, true, true),
+            search_panel_to_close(false, true, true, true, true),
             Some(SearchPanelTrigger::SavedViews)
         );
         assert_eq!(
-            search_panel_to_close(false, false, true, true),
+            search_panel_to_close(false, false, true, true, true),
             Some(SearchPanelTrigger::Recent)
         );
         assert_eq!(
-            search_panel_to_close(false, false, false, true),
+            search_panel_to_close(false, false, false, true, true),
             Some(SearchPanelTrigger::Alerts)
         );
-        assert_eq!(search_panel_to_close(false, false, false, false), None);
+        assert_eq!(
+            search_panel_to_close(false, false, false, false, true),
+            Some(SearchPanelTrigger::Health)
+        );
+        assert_eq!(
+            search_panel_to_close(false, false, false, false, false),
+            None
+        );
     }
 
     #[test]

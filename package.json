@@ -8,6 +8,9 @@
     "test:e2e:operations:cold": "powershell -ExecutionPolicy Bypass -File scripts/operations-local-smoke.ps1 -Suite operations",
     "test:e2e:post-deploy:operations": "powershell -ExecutionPolicy Bypass -File scripts/operations-post-deploy-browser-smoke-check.ps1",
     "test:e2e:post-deploy:operations:command-center": "playwright test e2e/operations_post_deploy_smoke.spec.ts",
+    "test:e2e:post-deploy:search": "powershell -ExecutionPolicy Bypass -File scripts/search-post-deploy-browser-smoke-check.ps1",
+    "test:e2e:post-deploy:search:browser": "playwright test e2e/search_post_deploy_smoke.spec.ts",
+    "test:search:release-gate": "powershell -ExecutionPolicy Bypass -File scripts/search-production-acceptance-gate.ps1",
     "test:command-center:release-gate": "powershell -ExecutionPolicy Bypass -File scripts/command-center-final-release-acceptance-gate.ps1",
     "test:e2e:post-deploy:ltl": "playwright test e2e/ltl_post_deploy_smoke.spec.ts"
   },

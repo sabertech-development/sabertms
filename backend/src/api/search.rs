@@ -6,6 +6,7 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
+use sqlx::Row;
 use std::{
     collections::HashSet,
     time::{Duration, Instant},
@@ -18,7 +19,10 @@ use crate::{
         auth::api_error_with_correlation,
         auth::{require_user, AuthUser},
         search_quality::{write_search_quality_event, SearchQualityEvent},
-        search_types::{SearchResponse, SearchResult, SearchScope, SearchWarning},
+        search_types::{
+            MatchedField, SearchActivityCount, SearchConfidence, SearchFreshness, SearchResponse,
+            SearchResult, SearchResultSource, SearchResultType, SearchScope, SearchWarning,
+        },
     },
     middleware::rate_limit::RateLimitTier,
     search::{
@@ -36,6 +40,8 @@ const EXPORT_MAX_ROWS: usize = 1_000;
 pub fn search_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(search))
+        .route("/health", get(search_health))
+        .route("/export/review", post(record_export_review))
         .route("/export", get(export_search))
         .route("/open", post(record_open_result))
 }
@@ -52,6 +58,7 @@ pub struct SearchQuery {
     pub cursor: Option<String>,
     pub sort: Option<String>,
     pub selected_ids: Option<String>,
+    pub include_history: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +72,114 @@ struct OpenResultAuditRequest {
 #[derive(Debug, Serialize)]
 struct OpenResultAuditResponse {
     status: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SearchExportReviewAction {
+    Confirmed,
+    Canceled,
+    Denied,
+    Failed,
+}
+
+impl SearchExportReviewAction {
+    fn from_raw(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "confirmed" => Self::Confirmed,
+            "canceled" | "cancelled" => Self::Canceled,
+            "denied" => Self::Denied,
+            "failed" => Self::Failed,
+            _ => Self::Failed,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Canceled => "canceled",
+            Self::Denied => "denied",
+            Self::Failed => "failed",
+        }
+    }
+
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Confirmed => "export_review_confirmed",
+            Self::Canceled => "export_review_canceled",
+            Self::Denied => "export_review_denied",
+            Self::Failed => "export_review_failed",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchExportReviewRequest {
+    action: String,
+    scope: String,
+    query: Option<String>,
+    format: String,
+    row_count: usize,
+    selected_count: usize,
+    #[serde(default)]
+    included_scopes: Vec<String>,
+    #[serde(default)]
+    include_history: bool,
+    redaction_status: String,
+    #[serde(default)]
+    permission_restrictions: Vec<String>,
+    #[serde(default)]
+    confirmation_required: bool,
+    #[serde(default)]
+    risk_reasons: Vec<String>,
+    correlation_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct SearchExportReviewResponse {
+    status: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct SearchHealthResponse {
+    service_state: &'static str,
+    service_message: &'static str,
+    index_freshness: &'static str,
+    last_successful_refresh: Option<String>,
+    details_available: bool,
+    delayed_integrations: Vec<String>,
+    degraded_sources: Vec<String>,
+    providers: Vec<SearchProviderHealth>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct SearchProviderHealth {
+    provider: String,
+    display_name: String,
+    state: &'static str,
+    message: &'static str,
+    last_event_at: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct SearchHealthSignals {
+    database_state: SearchHealthDatabaseState,
+    last_successful_refresh: Option<chrono::DateTime<chrono::Utc>>,
+    provider_events: Vec<SearchHealthProviderEvent>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SearchHealthDatabaseState {
+    Healthy,
+    Degraded,
+    NotConfigured,
+}
+
+#[derive(Clone, Debug)]
+struct SearchHealthProviderEvent {
+    provider: String,
+    event_type: String,
+    last_seen_at: chrono::DateTime<chrono::Utc>,
+    count: i64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,6 +198,13 @@ impl SearchExportFormat {
             .to_ascii_lowercase()
             .as_str()
         {
+            "xls" | "xlsx" | "excel" => Self::Excel,
+            _ => Self::Csv,
+        }
+    }
+
+    fn from_raw(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
             "xls" | "xlsx" | "excel" => Self::Excel,
             _ => Self::Csv,
         }
@@ -217,6 +339,7 @@ async fn search_inner(
         limit: query.limit.as_deref(),
         cursor: query.cursor.as_deref(),
         sort: query.sort.as_deref(),
+        include_history: query.include_history.as_deref(),
     });
 
     let Some(query_spec) = (match query_spec {
@@ -238,10 +361,21 @@ async fn search_inner(
             duration_ms = started.elapsed().as_millis(),
             "search response assembled"
         );
-        audit_successful_search(&state, &user, &query, scope, 0, started, &correlation_id).await;
+        audit_successful_search(
+            &state,
+            &user,
+            &query,
+            scope,
+            0,
+            false,
+            started,
+            &correlation_id,
+        )
+        .await;
         return Json(SearchResponse::empty()).into_response();
     };
     let mut query_spec = query_spec.for_company(user.company_name.as_deref());
+    query_spec.include_history = query_spec.include_history && has_search_historical_access(&user);
 
     if let Err(error_code) = validate_search_performance_guards(scope, &query_spec) {
         audit_rejected_search(&state, Some(&user), &query, scope, started, &correlation_id).await;
@@ -287,8 +421,16 @@ async fn search_inner(
             return response;
         }
     };
+    let restricted_results_hidden = collection.restricted_results_hidden;
     let mut results = collection.results;
-    let warnings = collection.warnings;
+    let mut warnings = collection.warnings;
+    if restricted_results_hidden {
+        warnings.push(restricted_results_warning());
+    }
+    results = filter_historical_results(results, query_spec.include_history);
+    results = deduplicate_search_results(results);
+    apply_result_confidence(&mut results, &query_spec);
+    apply_result_freshness(&mut results, &warnings);
 
     sort_results(&mut results, query_spec.sort);
     let response_started = Instant::now();
@@ -316,6 +458,7 @@ async fn search_inner(
         &query,
         scope,
         response.results.len(),
+        restricted_results_hidden,
         started,
         &correlation_id,
     )
@@ -386,6 +529,7 @@ async fn export_search(
         limit: query.limit.as_deref(),
         cursor: query.cursor.as_deref(),
         sort: query.sort.as_deref(),
+        include_history: query.include_history.as_deref(),
     });
 
     let Some(query_spec) = (match query_spec {
@@ -408,6 +552,7 @@ async fn export_search(
             export_format,
             0,
             &[],
+            false,
             started,
             &correlation_id,
         )
@@ -415,7 +560,8 @@ async fn export_search(
         let generated_at = chrono::Utc::now().to_rfc3339();
         return export_response(Vec::new(), scope, &query, export_format, &generated_at);
     };
-    let query_spec = query_spec.for_company(user.company_name.as_deref());
+    let mut query_spec = query_spec.for_company(user.company_name.as_deref());
+    query_spec.include_history = query_spec.include_history && has_search_historical_access(&user);
 
     if let Err(error_code) = validate_search_performance_guards(scope, &query_spec) {
         audit_rejected_export(&state, Some(&user), &query, scope, started, &correlation_id).await;
@@ -452,6 +598,8 @@ async fn export_search(
             return response;
         }
     };
+    let restricted_results_hidden = collection.restricted_results_hidden;
+    let warnings = collection.warnings;
     let mut results = collection.results;
     let selected_ids = selected_record_ids(&query);
     if !selected_ids.is_empty() {
@@ -461,6 +609,10 @@ async fn export_search(
             .collect::<HashSet<_>>();
         results.retain(|result| selected.contains(result.id.as_str()));
     }
+    results = filter_historical_results(results, query_spec.include_history);
+    results = deduplicate_search_results(results);
+    apply_result_confidence(&mut results, &query_spec);
+    apply_result_freshness(&mut results, &warnings);
 
     sort_results(&mut results, query_spec.sort);
     let response = paginate_results(results, 0, EXPORT_MAX_ROWS);
@@ -474,6 +626,7 @@ async fn export_search(
         export_format,
         result_count,
         &result_types,
+        restricted_results_hidden,
         started,
         &correlation_id,
     )
@@ -487,6 +640,63 @@ async fn export_search(
         export_format,
         &generated_at,
     )
+}
+
+async fn record_export_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<SearchExportReviewRequest>,
+) -> Response {
+    let started = Instant::now();
+    let fallback_correlation_id = correlation_id_for_request(&headers);
+    let correlation_id = request
+        .correlation_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(&fallback_correlation_id)
+        .to_string();
+    let action = SearchExportReviewAction::from_raw(&request.action);
+    let requested_scope = SearchScope::from_raw(Some(&request.scope));
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => {
+            audit_export_review(
+                &state,
+                None,
+                &request,
+                SearchExportReviewAction::Denied,
+                started,
+                &correlation_id,
+            )
+            .await;
+            return response;
+        }
+    };
+
+    if let Err(response) = authorize_search_scope(&user, requested_scope, Some(&correlation_id)) {
+        audit_export_review(
+            &state,
+            Some(&user),
+            &request,
+            SearchExportReviewAction::Denied,
+            started,
+            &correlation_id,
+        )
+        .await;
+        return response;
+    }
+
+    audit_export_review(
+        &state,
+        Some(&user),
+        &request,
+        action,
+        started,
+        &correlation_id,
+    )
+    .await;
+
+    Json(SearchExportReviewResponse { status: "recorded" }).into_response()
 }
 
 async fn record_open_result(
@@ -528,6 +738,304 @@ async fn record_open_result(
     Json(OpenResultAuditResponse { status: "recorded" }).into_response()
 }
 
+async fn search_health(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let correlation_id = correlation_id_for_request(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if !has_search_access(&user) {
+        return api_error_with_correlation(
+            StatusCode::FORBIDDEN,
+            "insufficient_permissions",
+            Some(&correlation_id),
+        );
+    }
+
+    let detail_permitted = has_search_health_detail_access(&user);
+    let provider_names = registered_providers()
+        .iter()
+        .map(|provider| provider.name().to_string())
+        .collect::<Vec<_>>();
+    let signals = match &state.db {
+        Some(db) => search_health_signals(db, user.company_name.as_deref()).await,
+        None => SearchHealthSignals {
+            database_state: SearchHealthDatabaseState::NotConfigured,
+            last_successful_refresh: None,
+            provider_events: Vec::new(),
+        },
+    };
+
+    Json(build_search_health_response(
+        chrono::Utc::now(),
+        signals,
+        provider_names,
+        detail_permitted,
+    ))
+    .into_response()
+}
+
+async fn search_health_signals(
+    db: &sqlx::PgPool,
+    company_name: Option<&str>,
+) -> SearchHealthSignals {
+    let last_successful_refresh = sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+        r#"
+        select max(created_at)
+        from search_audit_log
+        where operation in ('search', 'export', 'open_result')
+          and ($1::text is null or company_name = $1)
+        "#,
+    )
+    .bind(company_name)
+    .fetch_optional(db)
+    .await;
+
+    let provider_events = sqlx::query(
+        r#"
+        select provider, event_type, max(created_at) as last_seen_at, count(*)::bigint as count
+        from search_quality_events
+        where created_at >= now() - interval '2 hours'
+          and ($1::text is null or company_name = $1)
+        group by provider, event_type
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await;
+
+    match (last_successful_refresh, provider_events) {
+        (Ok(last_successful_refresh), Ok(rows)) => SearchHealthSignals {
+            database_state: SearchHealthDatabaseState::Healthy,
+            last_successful_refresh,
+            provider_events: rows
+                .into_iter()
+                .filter_map(|row| {
+                    let provider: Option<String> = row.try_get("provider").ok();
+                    let event_type: Option<String> = row.try_get("event_type").ok();
+                    let last_seen_at: Option<chrono::DateTime<chrono::Utc>> =
+                        row.try_get("last_seen_at").ok();
+                    let count: Option<i64> = row.try_get("count").ok();
+                    Some(SearchHealthProviderEvent {
+                        provider: provider?,
+                        event_type: event_type?,
+                        last_seen_at: last_seen_at?,
+                        count: count.unwrap_or_default(),
+                    })
+                })
+                .collect(),
+        },
+        _ => SearchHealthSignals {
+            database_state: SearchHealthDatabaseState::Degraded,
+            last_successful_refresh: None,
+            provider_events: Vec::new(),
+        },
+    }
+}
+
+fn build_search_health_response(
+    now: chrono::DateTime<chrono::Utc>,
+    signals: SearchHealthSignals,
+    provider_names: Vec<String>,
+    detail_permitted: bool,
+) -> SearchHealthResponse {
+    if signals.database_state == SearchHealthDatabaseState::NotConfigured {
+        return SearchHealthResponse {
+            service_state: "unavailable",
+            service_message: "Search health cannot reach the local search store.",
+            index_freshness: "unavailable",
+            last_successful_refresh: None,
+            details_available: detail_permitted,
+            delayed_integrations: vec!["Local search store is not configured".to_string()],
+            degraded_sources: vec!["Local Search".to_string()],
+            providers: detail_permitted
+                .then(|| {
+                    provider_names
+                        .into_iter()
+                        .map(|provider| provider_health(&provider, "unavailable", None))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+    }
+
+    let stale = signals
+        .last_successful_refresh
+        .map(|last| now.signed_duration_since(last).num_minutes() > 30)
+        .unwrap_or(true);
+    let provider_failures = signals
+        .provider_events
+        .iter()
+        .filter(|event| search_health_event_is_failure(&event.event_type))
+        .collect::<Vec<_>>();
+    let provider_delays = signals
+        .provider_events
+        .iter()
+        .filter(|event| search_health_event_is_delay(&event.event_type))
+        .collect::<Vec<_>>();
+    let failed_provider_count = provider_failures
+        .iter()
+        .map(|event| event.provider.as_str())
+        .collect::<HashSet<_>>()
+        .len();
+    let all_providers_failed =
+        !provider_names.is_empty() && failed_provider_count >= provider_names.len();
+    let database_degraded = signals.database_state == SearchHealthDatabaseState::Degraded;
+
+    let service_state = if all_providers_failed {
+        "failed"
+    } else if database_degraded || !provider_failures.is_empty() {
+        "degraded"
+    } else if stale || !provider_delays.is_empty() {
+        "stale"
+    } else {
+        "healthy"
+    };
+    let service_message = match service_state {
+        "healthy" => "Search is current and local results are ready.",
+        "stale" => "Search is usable, but freshness signals need attention.",
+        "degraded" => "Search remains usable with one or more degraded sources.",
+        "failed" => "Search providers are failing and results may be incomplete.",
+        _ => "Search health is unavailable.",
+    };
+    let index_freshness = if stale {
+        "stale"
+    } else if database_degraded {
+        "delayed"
+    } else {
+        "current"
+    };
+    let mut delayed_integrations = Vec::new();
+    if stale {
+        delayed_integrations.push("No recent successful Search refresh recorded".to_string());
+    }
+    if database_degraded {
+        delayed_integrations.push("Search telemetry is delayed".to_string());
+    }
+    delayed_integrations.extend(
+        provider_delays
+            .iter()
+            .map(|event| format!("{} is delayed", provider_display_name(&event.provider))),
+    );
+    delayed_integrations.sort();
+    delayed_integrations.dedup();
+
+    let mut degraded_sources = provider_failures
+        .iter()
+        .map(|event| provider_display_name(&event.provider))
+        .collect::<Vec<_>>();
+    if database_degraded {
+        degraded_sources.push("Search telemetry".to_string());
+    }
+    degraded_sources.sort();
+    degraded_sources.dedup();
+
+    let providers = if detail_permitted {
+        provider_names
+            .into_iter()
+            .map(|provider| {
+                let failure = provider_failures
+                    .iter()
+                    .find(|event| event.provider == provider)
+                    .copied();
+                let delay = provider_delays
+                    .iter()
+                    .find(|event| event.provider == provider)
+                    .copied();
+                let state = if failure.is_some() {
+                    "failed"
+                } else if delay.is_some() || stale {
+                    "stale"
+                } else {
+                    "healthy"
+                };
+                let last = failure
+                    .or(delay)
+                    .map(|event| event.last_seen_at.to_rfc3339());
+                provider_health(&provider, state, last)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    SearchHealthResponse {
+        service_state,
+        service_message,
+        index_freshness,
+        last_successful_refresh: signals
+            .last_successful_refresh
+            .map(|value| value.to_rfc3339()),
+        details_available: detail_permitted,
+        delayed_integrations,
+        degraded_sources: if detail_permitted {
+            degraded_sources
+        } else if degraded_sources.is_empty() {
+            Vec::new()
+        } else {
+            vec!["Restricted source detail".to_string()]
+        },
+        providers,
+    }
+}
+
+fn provider_health(
+    provider: &str,
+    state: &'static str,
+    last_event_at: Option<String>,
+) -> SearchProviderHealth {
+    let message = match state {
+        "healthy" => "Provider is responding normally.",
+        "stale" => "Provider has delayed freshness signals.",
+        "failed" => "Provider recently reported a safe failure signal.",
+        "unavailable" => "Provider health is unavailable.",
+        _ => "Provider state is unknown.",
+    };
+
+    SearchProviderHealth {
+        provider: provider.to_string(),
+        display_name: provider_display_name(provider),
+        state,
+        message,
+        last_event_at,
+    }
+}
+
+fn provider_display_name(provider: &str) -> String {
+    match provider {
+        "stloads" | "remote_loadboard" => "STLoads".to_string(),
+        "ltl_orders" => "LTL Orders".to_string(),
+        "document_templates" => "Document Templates".to_string(),
+        value => value
+            .split('_')
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+fn search_health_event_is_failure(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "provider_failed"
+            | "search_provider_failed"
+            | "remote_provider_failed"
+            | "provider_timeout"
+    )
+}
+
+fn search_health_event_is_delay(event_type: &str) -> bool {
+    matches!(event_type, "slow_provider" | "rate_limited")
+}
+
 async fn collect_search_results(
     db: &sqlx::PgPool,
     state: &AppState,
@@ -539,10 +1047,15 @@ async fn collect_search_results(
 ) -> Result<SearchCollection, Response> {
     let mut results = Vec::new();
     let mut warnings = Vec::new();
+    let mut restricted_results_hidden = false;
 
     for provider in registered_providers() {
         let _provider_scope = provider.scope();
-        if !provider.includes_scope(scope) || !has_permission(user, provider.permission()) {
+        if !provider.includes_scope(scope) {
+            continue;
+        }
+        if !has_permission(user, provider.permission()) {
+            restricted_results_hidden = true;
             continue;
         }
 
@@ -652,7 +1165,11 @@ async fn collect_search_results(
             )
             .await;
             warnings.push(remote_loadboard_warning("rate_limited", 0));
-            return Ok(SearchCollection { results, warnings });
+            return Ok(SearchCollection {
+                results,
+                warnings,
+                restricted_results_hidden,
+            });
         }
 
         let provider_started = Instant::now();
@@ -710,12 +1227,17 @@ async fn collect_search_results(
         }
     }
 
-    Ok(SearchCollection { results, warnings })
+    Ok(SearchCollection {
+        results,
+        warnings,
+        restricted_results_hidden,
+    })
 }
 
 struct SearchCollection {
     results: Vec<SearchResult>,
     warnings: Vec<SearchWarning>,
+    restricted_results_hidden: bool,
 }
 
 async fn audit_successful_search(
@@ -724,6 +1246,7 @@ async fn audit_successful_search(
     query: &SearchQuery,
     scope: SearchScope,
     result_count: usize,
+    restricted_results_hidden: bool,
     started: Instant,
     correlation_id: &str,
 ) {
@@ -735,7 +1258,7 @@ async fn audit_successful_search(
         Some(user.id),
         query.q.as_deref(),
         scope_label(scope),
-        audit_filters_for_query(query),
+        audit_filters_for_query_with_restriction(query, restricted_results_hidden),
         result_count,
         started.elapsed().as_millis(),
     )
@@ -784,6 +1307,7 @@ async fn audit_successful_export(
     format: SearchExportFormat,
     result_count: usize,
     result_types: &[String],
+    restricted_results_hidden: bool,
     started: Instant,
     correlation_id: &str,
 ) {
@@ -795,7 +1319,13 @@ async fn audit_successful_export(
         Some(user.id),
         query.q.as_deref(),
         &format!("export:{}", scope_label(scope)),
-        audit_filters_for_export(query, scope, format, result_types),
+        audit_filters_for_export_with_restriction(
+            query,
+            scope,
+            format,
+            result_types,
+            restricted_results_hidden,
+        ),
         result_count,
         started.elapsed().as_millis(),
     )
@@ -836,13 +1366,133 @@ async fn audit_rejected_export(
     let _ = write_search_audit(db, event).await;
 }
 
+async fn audit_export_review(
+    state: &AppState,
+    user: Option<&AuthUser>,
+    request: &SearchExportReviewRequest,
+    action: SearchExportReviewAction,
+    started: Instant,
+    correlation_id: &str,
+) {
+    let Some(db) = &state.db else {
+        return;
+    };
+
+    let event = if matches!(
+        action,
+        SearchExportReviewAction::Denied | SearchExportReviewAction::Failed
+    ) {
+        SearchAuditEvent::rejected(
+            user.map(|user| user.id),
+            request.query.as_deref(),
+            &format!(
+                "export_review:{}",
+                scope_label(SearchScope::from_raw(Some(&request.scope)))
+            ),
+            audit_filters_for_export_review(request, action),
+            started.elapsed().as_millis(),
+        )
+    } else {
+        SearchAuditEvent::new(
+            user.map(|user| user.id),
+            request.query.as_deref(),
+            &format!(
+                "export_review:{}",
+                scope_label(SearchScope::from_raw(Some(&request.scope)))
+            ),
+            audit_filters_for_export_review(request, action),
+            request.row_count,
+            started.elapsed().as_millis(),
+        )
+    }
+    .for_company(user.and_then(|user| user.company_name.as_deref()))
+    .with_route("POST /api/search/export/review")
+    .with_operation(action.operation())
+    .with_source("saber_tms")
+    .with_correlation_id(Some(correlation_id));
+
+    let _ = write_search_audit(db, event).await;
+}
+
 fn audit_filters_for_export(
     query: &SearchQuery,
     scope: SearchScope,
     format: SearchExportFormat,
     result_types: &[String],
 ) -> serde_json::Value {
-    let mut filters = audit_filters_for_query(query);
+    audit_filters_for_export_with_restriction(query, scope, format, result_types, false)
+}
+
+fn audit_filters_for_export_review(
+    request: &SearchExportReviewRequest,
+    action: SearchExportReviewAction,
+) -> serde_json::Value {
+    let mut filters = serde_json::Map::new();
+    filters.insert(
+        "operation".to_string(),
+        serde_json::Value::String("export_review".to_string()),
+    );
+    filters.insert(
+        "review_action".to_string(),
+        serde_json::Value::String(action.as_str().to_string()),
+    );
+    filters.insert(
+        "scope".to_string(),
+        serde_json::Value::String(
+            scope_label(SearchScope::from_raw(Some(&request.scope))).to_string(),
+        ),
+    );
+    filters.insert(
+        "format".to_string(),
+        serde_json::Value::String(
+            SearchExportFormat::from_raw(&request.format)
+                .label()
+                .to_string(),
+        ),
+    );
+    filters.insert(
+        "row_count".to_string(),
+        serde_json::Value::Number(serde_json::Number::from(request.row_count)),
+    );
+    filters.insert(
+        "selected_count".to_string(),
+        serde_json::Value::Number(serde_json::Number::from(request.selected_count)),
+    );
+    filters.insert(
+        "included_scopes".to_string(),
+        serde_json::json!(safe_export_review_values(&request.included_scopes)),
+    );
+    filters.insert(
+        "include_history".to_string(),
+        serde_json::Value::Bool(request.include_history),
+    );
+    filters.insert(
+        "redaction_status".to_string(),
+        serde_json::Value::String(safe_export_review_text(&request.redaction_status)),
+    );
+    filters.insert(
+        "permission_restrictions".to_string(),
+        serde_json::json!(safe_export_review_values(&request.permission_restrictions)),
+    );
+    filters.insert(
+        "confirmation_required".to_string(),
+        serde_json::Value::Bool(request.confirmation_required),
+    );
+    filters.insert(
+        "risk_reasons".to_string(),
+        serde_json::json!(safe_export_review_values(&request.risk_reasons)),
+    );
+    serde_json::Value::Object(filters)
+}
+
+fn audit_filters_for_export_with_restriction(
+    query: &SearchQuery,
+    scope: SearchScope,
+    format: SearchExportFormat,
+    result_types: &[String],
+    restricted_results_hidden: bool,
+) -> serde_json::Value {
+    let mut filters = audit_filters_for_query_with_restriction(query, restricted_results_hidden);
     if let Some(filters) = filters.as_object_mut() {
         filters.insert(
             "operation".to_string(),
@@ -888,15 +1538,50 @@ fn selected_record_ids(query: &SearchQuery) -> Vec<String> {
         .collect()
 }
 
+fn safe_export_review_values(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .map(|value| safe_export_review_text(value))
+        .filter(|value| !value.is_empty())
+        .take(12)
+        .collect()
+}
+
+fn safe_export_review_text(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(120)
+        .collect::<String>()
+}
+
 fn audit_filters_for_query(query: &SearchQuery) -> serde_json::Value {
-    audit_filters(&[
+    audit_filters_for_query_with_restriction(query, false)
+}
+
+fn audit_filters_for_query_with_restriction(
+    query: &SearchQuery,
+    restricted_results_hidden: bool,
+) -> serde_json::Value {
+    let mut filters = audit_filters(&[
         ("status", query.status.as_deref()),
         ("date_from", query.date_from.as_deref()),
         ("date_to", query.date_to.as_deref()),
         ("limit", query.limit.as_deref()),
         ("cursor", query.cursor.as_deref()),
         ("sort", query.sort.as_deref()),
-    ])
+        ("include_history", query.include_history.as_deref()),
+    ]);
+    if restricted_results_hidden {
+        if let Some(filters) = filters.as_object_mut() {
+            filters.insert(
+                "restricted_results".to_string(),
+                serde_json::Value::String("hidden".to_string()),
+            );
+        }
+    }
+    filters
 }
 
 fn observable_filter_names(query: &SearchQuery) -> Vec<&'static str> {
@@ -907,6 +1592,7 @@ fn observable_filter_names(query: &SearchQuery) -> Vec<&'static str> {
         ("limit", query.limit.as_deref()),
         ("cursor", query.cursor.as_deref()),
         ("sort", query.sort.as_deref()),
+        ("include_history", query.include_history.as_deref()),
     ]
     .into_iter()
     .filter_map(|(name, value)| {
@@ -944,6 +1630,20 @@ fn scope_label(scope: SearchScope) -> &'static str {
 
 fn has_search_access(user: &AuthUser) -> bool {
     has_permission(user, "search.read")
+}
+
+fn has_search_health_detail_access(user: &AuthUser) -> bool {
+    has_permission(user, "search.health") || has_permission(user, "search.admin")
+}
+
+fn has_search_historical_access(user: &AuthUser) -> bool {
+    has_permission(user, "search.history") || has_permission(user, "search.admin")
+}
+
+fn has_restricted_provider_visibility(user: &AuthUser, scope: SearchScope) -> bool {
+    registered_providers().iter().any(|provider| {
+        provider.includes_scope(scope) && !has_permission(user, provider.permission())
+    })
 }
 
 fn should_search_remote_loadboard(
@@ -1007,6 +1707,14 @@ fn remote_loadboard_warning(kind: &str, skipped_results: usize) -> SearchWarning
         code: code.to_string(),
         source: "stloads".to_string(),
         message,
+    }
+}
+
+fn restricted_results_warning() -> SearchWarning {
+    SearchWarning {
+        code: "restricted_results_hidden".to_string(),
+        source: "permissions".to_string(),
+        message: "Some results are restricted.".to_string(),
     }
 }
 
@@ -1187,10 +1895,542 @@ fn filter_result_actions(user: &AuthUser, result: &mut SearchResult) {
     }
 }
 
+pub(crate) fn filter_historical_results(
+    results: Vec<SearchResult>,
+    include_history: bool,
+) -> Vec<SearchResult> {
+    if include_history {
+        results
+    } else {
+        results
+            .into_iter()
+            .filter(|result| !is_historical_status(&result.status))
+            .collect()
+    }
+}
+
+pub(crate) fn is_historical_status(status: &str) -> bool {
+    let normalized = status
+        .trim()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+
+    matches!(
+        normalized.as_str(),
+        "archived"
+            | "archive"
+            | "closed"
+            | "close"
+            | "completed"
+            | "complete"
+            | "cancelled"
+            | "canceled"
+            | "rejected"
+            | "void"
+            | "inactive"
+            | "deleted"
+            | "retired"
+    )
+}
+
+fn deduplicate_search_results(results: Vec<SearchResult>) -> Vec<SearchResult> {
+    let mut deduped: Vec<SearchResult> = Vec::new();
+
+    for result in results {
+        let Some(key) = duplicate_result_key(&result) else {
+            deduped.push(result);
+            continue;
+        };
+
+        if let Some(existing_index) = deduped
+            .iter()
+            .position(|existing| duplicate_result_key(existing).as_ref() == Some(&key))
+        {
+            let existing = deduped.remove(existing_index);
+            let merged = merge_duplicate_results(existing, result);
+            deduped.insert(existing_index, merged);
+        } else {
+            deduped.push(result);
+        }
+    }
+
+    deduped
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SearchDuplicateKey {
+    record_key: String,
+    action_key: String,
+}
+
+fn duplicate_result_key(result: &SearchResult) -> Option<SearchDuplicateKey> {
+    if !duplicate_supported_type(result.result_type) {
+        return None;
+    }
+
+    let record_key = duplicate_record_key(result)?;
+    Some(SearchDuplicateKey {
+        record_key,
+        action_key: duplicate_action_key(result),
+    })
+}
+
+fn duplicate_record_key(result: &SearchResult) -> Option<String> {
+    for value in [&result.reference, &result.title, &result.id] {
+        if let Some(key) = normalized_duplicate_identifier(value) {
+            return Some(key);
+        }
+    }
+
+    None
+}
+
+fn normalized_duplicate_identifier(value: &str) -> Option<String> {
+    let normalized = value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_uppercase())
+        .collect::<String>();
+
+    (normalized.len() >= 3).then_some(normalized)
+}
+
+fn duplicate_action_key(result: &SearchResult) -> String {
+    let mut actions = result
+        .actions
+        .as_ref()
+        .map(|actions| {
+            actions
+                .iter()
+                .map(|action| {
+                    format!(
+                        "{}:{}:{}",
+                        action.method.trim().to_ascii_uppercase(),
+                        action.kind.trim().to_ascii_lowercase(),
+                        action.label.trim().to_ascii_lowercase()
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| vec!["read".to_string()]);
+    actions.sort();
+    actions.dedup();
+
+    format!(
+        "{}|{}|{}",
+        result_type_duplicate_action_family(result.result_type),
+        result_source_label(result.source),
+        actions.join(",")
+    )
+}
+
+fn duplicate_supported_type(result_type: SearchResultType) -> bool {
+    matches!(
+        result_type,
+        SearchResultType::Load
+            | SearchResultType::Tracking
+            | SearchResultType::Document
+            | SearchResultType::Task
+            | SearchResultType::LtlOrder
+            | SearchResultType::Tender
+            | SearchResultType::LoadboardPost
+            | SearchResultType::Customer
+            | SearchResultType::Carrier
+            | SearchResultType::Shipper
+    )
+}
+
+fn result_type_duplicate_action_family(result_type: SearchResultType) -> &'static str {
+    match result_type {
+        SearchResultType::Load
+        | SearchResultType::Tracking
+        | SearchResultType::Document
+        | SearchResultType::Task
+        | SearchResultType::LtlOrder
+        | SearchResultType::Tender
+        | SearchResultType::LoadboardPost => "operations_record",
+        SearchResultType::Customer | SearchResultType::Shipper => "shipper_customer_record",
+        SearchResultType::Carrier => "carrier_record",
+        _ => result_type_label(result_type),
+    }
+}
+
+fn merge_duplicate_results(left: SearchResult, right: SearchResult) -> SearchResult {
+    let (mut primary, duplicate) = if duplicate_primary_rank(&right) < duplicate_primary_rank(&left)
+    {
+        (right, left)
+    } else {
+        (left, right)
+    };
+
+    primary.source = merged_result_source(primary.source, duplicate.source);
+    if duplicate.updated > primary.updated {
+        primary.updated = duplicate.updated;
+    }
+    if duplicate.activity.last_touched_at > primary.activity.last_touched_at {
+        primary.activity.last_touched_at = duplicate.activity.last_touched_at;
+        primary.activity.last_update_source = duplicate.activity.last_update_source;
+    }
+    primary.summary = duplicate_summary(&primary.summary, &duplicate);
+    primary.match_reason = duplicate_match_reason(&primary.match_reason, &duplicate);
+    primary.activity.counts = merge_activity_counts(
+        primary.activity.counts,
+        duplicate.activity.counts,
+        duplicate.result_type,
+    );
+    primary.matched_fields = merge_matched_fields(primary.matched_fields, duplicate.matched_fields);
+    primary.actions = merge_search_actions(primary.actions, duplicate.actions);
+    primary.score = match (primary.score, duplicate.score) {
+        (Some(left), Some(right)) => Some(left.max(right)),
+        (Some(score), None) | (None, Some(score)) => Some(score),
+        (None, None) => None,
+    };
+    primary
+}
+
+fn duplicate_primary_rank(result: &SearchResult) -> usize {
+    match result.result_type {
+        SearchResultType::Load => 0,
+        SearchResultType::LtlOrder => 1,
+        SearchResultType::Tender => 2,
+        SearchResultType::Tracking => 3,
+        SearchResultType::Task => 4,
+        SearchResultType::Document => 5,
+        SearchResultType::LoadboardPost => 6,
+        SearchResultType::Customer => 7,
+        SearchResultType::Shipper => 8,
+        SearchResultType::Carrier => 9,
+        _ => 10,
+    }
+}
+
+fn merge_activity_counts(
+    mut primary: Vec<SearchActivityCount>,
+    duplicate: Vec<SearchActivityCount>,
+    duplicate_type: SearchResultType,
+) -> Vec<SearchActivityCount> {
+    for count in duplicate {
+        upsert_activity_count(&mut primary, &count.label, count.value);
+    }
+    upsert_activity_count(
+        &mut primary,
+        duplicate_result_count_label(duplicate_type),
+        1,
+    );
+    upsert_activity_count(&mut primary, "duplicate candidates", 1);
+    primary
+}
+
+fn upsert_activity_count(counts: &mut Vec<SearchActivityCount>, label: &str, value: usize) {
+    if value == 0 {
+        return;
+    }
+
+    if let Some(existing) = counts
+        .iter_mut()
+        .find(|count| count.label.eq_ignore_ascii_case(label))
+    {
+        existing.value = existing.value.saturating_add(value);
+    } else {
+        counts.push(SearchActivityCount {
+            label: label.to_string(),
+            value,
+        });
+    }
+}
+
+fn duplicate_result_count_label(result_type: SearchResultType) -> &'static str {
+    match result_type {
+        SearchResultType::Load => "duplicate loads",
+        SearchResultType::Tracking => "tracking duplicates",
+        SearchResultType::Document => "document duplicates",
+        SearchResultType::Task => "task duplicates",
+        SearchResultType::LtlOrder => "ltl order duplicates",
+        SearchResultType::Tender => "tender duplicates",
+        SearchResultType::LoadboardPost => "loadboard duplicates",
+        SearchResultType::Customer => "customer duplicates",
+        SearchResultType::Carrier => "carrier duplicates",
+        SearchResultType::Shipper => "shipper duplicates",
+        _ => "duplicate records",
+    }
+}
+
+fn merge_matched_fields(
+    primary: Option<Vec<MatchedField>>,
+    duplicate: Option<Vec<MatchedField>>,
+) -> Option<Vec<MatchedField>> {
+    let mut fields = primary.unwrap_or_default();
+    for field in duplicate.unwrap_or_default() {
+        if !fields.iter().any(|existing| {
+            existing.label.eq_ignore_ascii_case(&field.label) && existing.value == field.value
+        }) {
+            fields.push(field);
+        }
+    }
+    (!fields.is_empty()).then_some(fields)
+}
+
+fn merge_search_actions(
+    primary: Option<Vec<crate::api::search_types::SearchAction>>,
+    duplicate: Option<Vec<crate::api::search_types::SearchAction>>,
+) -> Option<Vec<crate::api::search_types::SearchAction>> {
+    let mut actions = primary.unwrap_or_default();
+    for action in duplicate.unwrap_or_default() {
+        if !actions.iter().any(|existing| {
+            existing.label == action.label
+                && existing.href == action.href
+                && existing.method == action.method
+                && existing.kind == action.kind
+        }) {
+            actions.push(action);
+        }
+    }
+    (!actions.is_empty()).then_some(actions)
+}
+
+fn merged_result_source(
+    left: crate::api::search_types::SearchResultSource,
+    right: crate::api::search_types::SearchResultSource,
+) -> crate::api::search_types::SearchResultSource {
+    if left == right {
+        left
+    } else {
+        crate::api::search_types::SearchResultSource::Merged
+    }
+}
+
+fn duplicate_summary(primary_summary: &str, duplicate: &SearchResult) -> String {
+    let primary_summary = primary_summary.trim();
+    let duplicate_type = result_type_label(duplicate.result_type);
+    if primary_summary.is_empty() {
+        format!("Merged duplicate {duplicate_type} result.")
+    } else if primary_summary.contains("Merged duplicate") {
+        primary_summary.to_string()
+    } else {
+        format!("{primary_summary} Merged duplicate {duplicate_type} result.")
+    }
+}
+
+fn duplicate_match_reason(primary_reason: &str, duplicate: &SearchResult) -> String {
+    let primary_reason = primary_reason.trim();
+    let duplicate_type = result_type_label(duplicate.result_type);
+    if primary_reason.is_empty() {
+        format!(
+            "Matched duplicate {duplicate_type} record {}",
+            duplicate.reference
+        )
+    } else if primary_reason.contains("duplicate") {
+        primary_reason.to_string()
+    } else {
+        format!(
+            "{primary_reason}; duplicate {duplicate_type} record {}",
+            duplicate.reference
+        )
+    }
+}
+
+fn apply_result_freshness(results: &mut [SearchResult], warnings: &[SearchWarning]) {
+    let now = chrono::Utc::now();
+    let degraded_stloads = warnings.iter().any(|warning| {
+        warning.source.eq_ignore_ascii_case("stloads")
+            && matches!(
+                warning.code.as_str(),
+                "stloads_unavailable" | "stloads_rate_limited" | "stloads_partial_results"
+            )
+    });
+
+    for result in results {
+        result.freshness = result_freshness(result, now, degraded_stloads);
+    }
+}
+
+fn result_freshness(
+    result: &SearchResult,
+    now: chrono::DateTime<chrono::Utc>,
+    degraded_stloads: bool,
+) -> SearchFreshness {
+    if result.source == SearchResultSource::Stloads && degraded_stloads {
+        return SearchFreshness {
+            state: "degraded".to_string(),
+            label: "Degraded".to_string(),
+            detail: "Provider is degraded; verify before acting.".to_string(),
+            last_updated_at: Some(result.updated),
+        };
+    }
+
+    let age = now.signed_duration_since(result.updated);
+    if age.num_days() >= 7 {
+        SearchFreshness {
+            state: "stale".to_string(),
+            label: "Stale".to_string(),
+            detail: "Last update is older than seven days.".to_string(),
+            last_updated_at: Some(result.updated),
+        }
+    } else if age.num_hours() >= 24 {
+        SearchFreshness {
+            state: "cached".to_string(),
+            label: "Cached".to_string(),
+            detail: "Last update is older than one day.".to_string(),
+            last_updated_at: Some(result.updated),
+        }
+    } else {
+        SearchFreshness {
+            state: "live".to_string(),
+            label: "Live".to_string(),
+            detail: "Recently updated from the source system.".to_string(),
+            last_updated_at: Some(result.updated),
+        }
+    }
+}
+
+fn apply_result_confidence(results: &mut [SearchResult], query_spec: &SearchQuerySpec) {
+    for result in results {
+        result.confidence = result_confidence(result, query_spec);
+    }
+}
+
+fn result_confidence(result: &SearchResult, query_spec: &SearchQuerySpec) -> SearchConfidence {
+    if has_exact_identifier_match(result, query_spec) {
+        SearchConfidence::exact()
+    } else if has_strong_field_match(result) {
+        SearchConfidence::strong()
+    } else {
+        SearchConfidence::related()
+    }
+}
+
+fn confidence_rank(result: &SearchResult) -> u8 {
+    match result.confidence.label.as_str() {
+        "Exact match" => 0,
+        "Strong match" => 1,
+        _ => 2,
+    }
+}
+
+fn has_exact_identifier_match(result: &SearchResult, query_spec: &SearchQuerySpec) -> bool {
+    let query = normalized_identifier(&query_spec.term);
+    if query.len() < 2 {
+        return false;
+    }
+
+    identifier_values(result)
+        .into_iter()
+        .map(|value| normalized_identifier(&value))
+        .any(|value| !value.is_empty() && value == query)
+}
+
+fn has_strong_field_match(result: &SearchResult) -> bool {
+    result
+        .matched_fields
+        .as_ref()
+        .map(|fields| {
+            fields.iter().any(|field| {
+                let label = field.label.to_ascii_lowercase();
+                !confidence_restricted_field_label(&label)
+                    && (strong_confidence_label(&label)
+                        || identifier_confidence_label(&label)
+                        || field.value.trim().len() >= 4)
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn identifier_values(result: &SearchResult) -> Vec<String> {
+    let mut values = vec![
+        result.id.clone(),
+        result.reference.clone(),
+        result.title.clone(),
+    ];
+    if let Some(fields) = &result.matched_fields {
+        values.extend(
+            fields
+                .iter()
+                .filter(|field| identifier_confidence_label(&field.label.to_ascii_lowercase()))
+                .filter(|field| {
+                    !confidence_restricted_field_label(&field.label.to_ascii_lowercase())
+                })
+                .map(|field| field.value.clone()),
+        );
+    }
+    values
+}
+
+fn identifier_confidence_label(label: &str) -> bool {
+    [
+        "load number",
+        "pro",
+        "bol",
+        "po",
+        "pickup",
+        "delivery",
+        "reference",
+        "tender",
+        "invoice",
+        "email",
+        "phone",
+        "mc",
+        "dot",
+        "scac",
+        "vin",
+        "trailer",
+        "unit",
+        "order",
+        "tracking",
+        "event key",
+    ]
+    .iter()
+    .any(|needle| label.contains(needle))
+}
+
+fn strong_confidence_label(label: &str) -> bool {
+    [
+        "customer", "carrier", "shipper", "location", "status", "asset", "document", "template",
+        "contact",
+    ]
+    .iter()
+    .any(|needle| label.contains(needle))
+}
+
+fn confidence_restricted_field_label(label: &str) -> bool {
+    [
+        "private",
+        "internal",
+        "margin",
+        "cost",
+        "payload",
+        "credential",
+        "password",
+        "token",
+        "secret",
+        "coordinate",
+        "latitude",
+        "longitude",
+    ]
+    .iter()
+    .any(|needle| label.contains(needle))
+}
+
+fn normalized_identifier(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .map(|character| character.to_ascii_lowercase())
+        .collect()
+}
+
 fn sort_results(results: &mut [SearchResult], sort: SearchSort) {
     match sort {
-        SearchSort::UpdatedDesc | SearchSort::Relevance => {
+        SearchSort::UpdatedDesc => {
             results.sort_by(|left, right| right.updated.cmp(&left.updated));
+        }
+        SearchSort::Relevance => {
+            results.sort_by(|left, right| {
+                confidence_rank(left)
+                    .cmp(&confidence_rank(right))
+                    .then_with(|| right.updated.cmp(&left.updated))
+            });
         }
         SearchSort::UpdatedAsc => {
             results.sort_by(|left, right| left.updated.cmp(&right.updated));
@@ -1302,6 +2542,9 @@ fn export_headers() -> Vec<&'static str> {
         "Status",
         "Reference",
         "Updated At",
+        "Confidence",
+        "Freshness",
+        "Freshness Detail",
         "Summary",
         "Link",
     ]
@@ -1316,6 +2559,9 @@ fn export_row(result: &SearchResult) -> Vec<String> {
         safe_export_text(&result.status),
         safe_export_text(&result.reference),
         result.updated.to_rfc3339(),
+        safe_export_text(&result.confidence.label),
+        safe_export_text(&result.freshness.label),
+        safe_export_text(&result.freshness.detail),
         safe_export_text(&result.summary),
         safe_export_link(&result.href),
     ]
@@ -1594,7 +2840,9 @@ mod tests {
             "GET  /api/search?q={query}&scope={scope}",
             "GET  /api/search/export?q={query}&scope={scope}",
             "POST /api/search/open",
+            "GET  /api/search/health",
             "GET  /api/search/quality?hours={hours}",
+            "POST /api/search/quality/recovery",
             "GET  /api/search/recent",
             "GET  /api/search/recent/:id",
             "POST /api/search/recent",
@@ -1637,6 +2885,8 @@ mod tests {
             "/api/search/views",
             "/api/search/recent",
             "/api/search/alerts",
+            "/api/search/health",
+            "/api/search/quality/recovery",
             "/api/search/alerts/{}/test",
             "/api/search/export",
             "permission-disabled",
@@ -1843,6 +3093,231 @@ mod tests {
     }
 
     #[test]
+    fn restricted_results_warning_is_generic_and_count_free() {
+        let warning = restricted_results_warning();
+
+        assert_eq!(warning.code, "restricted_results_hidden");
+        assert_eq!(warning.source, "permissions");
+        assert_eq!(warning.message, "Some results are restricted.");
+        assert!(!warning.message.contains("load"));
+        assert!(!warning.message.contains("customer"));
+        assert!(!warning.message.contains("count"));
+        assert!(!warning.message.contains("1"));
+    }
+
+    #[test]
+    fn restricted_result_visibility_uses_only_scope_and_permission() {
+        let read_only = test_user(vec!["search.read"]);
+        let load_user = test_user(vec!["search.read", "search.loads"]);
+        let broad_user = test_user(vec![
+            "search.read",
+            "search.loads",
+            "search.network",
+            "search.documents",
+            "search.accounting",
+            "search.admin",
+        ]);
+
+        assert!(has_restricted_provider_visibility(
+            &read_only,
+            SearchScope::All
+        ));
+        assert!(has_restricted_provider_visibility(
+            &load_user,
+            SearchScope::All
+        ));
+        assert!(!has_restricted_provider_visibility(
+            &load_user,
+            SearchScope::Loads
+        ));
+        assert!(!has_restricted_provider_visibility(
+            &broad_user,
+            SearchScope::All
+        ));
+    }
+
+    #[test]
+    fn restricted_result_audit_marker_has_no_hidden_details() {
+        let filters = audit_filters_for_query_with_restriction(
+            &SearchQuery {
+                q: Some("SBR private customer".to_string()),
+                scope: Some("all".to_string()),
+                ..SearchQuery::default()
+            },
+            true,
+        );
+
+        assert_eq!(filters["restricted_results"], "hidden");
+        assert!(filters.get("restricted_count").is_none());
+        assert!(filters.get("restricted_scope").is_none());
+        assert!(filters.get("restricted_type").is_none());
+        assert!(filters.get("q").is_none());
+    }
+
+    #[test]
+    fn search_health_reports_healthy_state() {
+        let now = test_health_time();
+        let response = build_search_health_response(
+            now,
+            SearchHealthSignals {
+                database_state: SearchHealthDatabaseState::Healthy,
+                last_successful_refresh: Some(now - chrono::Duration::minutes(5)),
+                provider_events: Vec::new(),
+            },
+            vec!["loads".to_string(), "stloads".to_string()],
+            true,
+        );
+
+        assert_eq!(response.service_state, "healthy");
+        assert_eq!(response.index_freshness, "current");
+        assert!(response.delayed_integrations.is_empty());
+        assert_eq!(response.providers.len(), 2);
+        assert!(response
+            .providers
+            .iter()
+            .all(|provider| provider.state == "healthy"));
+    }
+
+    #[test]
+    fn search_health_reports_stale_state() {
+        let now = test_health_time();
+        let response = build_search_health_response(
+            now,
+            SearchHealthSignals {
+                database_state: SearchHealthDatabaseState::Healthy,
+                last_successful_refresh: Some(now - chrono::Duration::minutes(45)),
+                provider_events: Vec::new(),
+            },
+            vec!["loads".to_string()],
+            true,
+        );
+
+        assert_eq!(response.service_state, "stale");
+        assert_eq!(response.index_freshness, "stale");
+        assert!(response
+            .delayed_integrations
+            .contains(&"No recent successful Search refresh recorded".to_string()));
+    }
+
+    #[test]
+    fn search_health_reports_degraded_state_when_one_provider_fails() {
+        let now = test_health_time();
+        let response = build_search_health_response(
+            now,
+            SearchHealthSignals {
+                database_state: SearchHealthDatabaseState::Healthy,
+                last_successful_refresh: Some(now - chrono::Duration::minutes(3)),
+                provider_events: vec![SearchHealthProviderEvent {
+                    provider: "stloads".to_string(),
+                    event_type: "remote_provider_failed".to_string(),
+                    last_seen_at: now - chrono::Duration::minutes(1),
+                    count: 1,
+                }],
+            },
+            vec!["loads".to_string(), "stloads".to_string()],
+            true,
+        );
+
+        assert_eq!(response.service_state, "degraded");
+        assert!(response.service_message.contains("remains usable"));
+        assert_eq!(response.degraded_sources, vec!["STLoads".to_string()]);
+        assert!(response
+            .providers
+            .iter()
+            .any(|provider| provider.provider == "stloads" && provider.state == "failed"));
+        assert!(response
+            .providers
+            .iter()
+            .any(|provider| provider.provider == "loads" && provider.state == "healthy"));
+    }
+
+    #[test]
+    fn search_health_reports_failed_state_when_all_providers_fail() {
+        let now = test_health_time();
+        let response = build_search_health_response(
+            now,
+            SearchHealthSignals {
+                database_state: SearchHealthDatabaseState::Healthy,
+                last_successful_refresh: Some(now - chrono::Duration::minutes(3)),
+                provider_events: vec![
+                    SearchHealthProviderEvent {
+                        provider: "loads".to_string(),
+                        event_type: "provider_failed".to_string(),
+                        last_seen_at: now - chrono::Duration::minutes(1),
+                        count: 2,
+                    },
+                    SearchHealthProviderEvent {
+                        provider: "stloads".to_string(),
+                        event_type: "remote_provider_failed".to_string(),
+                        last_seen_at: now - chrono::Duration::minutes(1),
+                        count: 1,
+                    },
+                ],
+            },
+            vec!["loads".to_string(), "stloads".to_string()],
+            true,
+        );
+
+        assert_eq!(response.service_state, "failed");
+        assert_eq!(response.degraded_sources.len(), 2);
+    }
+
+    #[test]
+    fn search_health_hides_provider_details_without_detail_permission() {
+        let now = test_health_time();
+        let response = build_search_health_response(
+            now,
+            SearchHealthSignals {
+                database_state: SearchHealthDatabaseState::Healthy,
+                last_successful_refresh: Some(now - chrono::Duration::minutes(3)),
+                provider_events: vec![SearchHealthProviderEvent {
+                    provider: "stloads".to_string(),
+                    event_type: "remote_provider_failed".to_string(),
+                    last_seen_at: now - chrono::Duration::minutes(1),
+                    count: 1,
+                }],
+            },
+            vec!["loads".to_string(), "stloads".to_string()],
+            false,
+        );
+
+        assert_eq!(response.service_state, "degraded");
+        assert!(!response.details_available);
+        assert!(response.providers.is_empty());
+        assert_eq!(
+            response.degraded_sources,
+            vec!["Restricted source detail".to_string()]
+        );
+    }
+
+    #[test]
+    fn search_health_reports_no_database_state() {
+        let response = build_search_health_response(
+            test_health_time(),
+            SearchHealthSignals {
+                database_state: SearchHealthDatabaseState::NotConfigured,
+                last_successful_refresh: None,
+                provider_events: Vec::new(),
+            },
+            vec!["loads".to_string()],
+            true,
+        );
+
+        assert_eq!(response.service_state, "unavailable");
+        assert_eq!(response.index_freshness, "unavailable");
+        assert_eq!(response.degraded_sources, vec!["Local Search".to_string()]);
+        assert_eq!(response.providers[0].state, "unavailable");
+    }
+
+    #[test]
+    fn search_health_permission_denied_without_search_read() {
+        let user = test_user(Vec::new());
+
+        assert!(!has_search_access(&user));
+        assert!(!has_search_health_detail_access(&user));
+    }
+
+    #[test]
     fn pagination_returns_next_cursor_when_more_rows_exist() {
         let response = paginate_results(
             vec![
@@ -1889,17 +3364,209 @@ mod tests {
     }
 
     #[test]
+    fn historical_results_are_active_only_by_default() {
+        let mut active = test_result("active");
+        active.status = "entered".to_string();
+        let mut archived = test_result("archived");
+        archived.status = "archived".to_string();
+        let mut closed = test_result("closed");
+        closed.status = "Closed".to_string();
+        let mut canceled = test_result("canceled");
+        canceled.status = "cancelled".to_string();
+        let mut rejected = test_result("rejected");
+        rejected.status = "rejected".to_string();
+        let mut completed = test_result("completed");
+        completed.status = "completed".to_string();
+
+        let filtered = filter_historical_results(
+            vec![active, archived, closed, canceled, rejected, completed],
+            false,
+        );
+
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "active");
+    }
+
+    #[test]
+    fn historical_results_are_included_only_when_requested_and_permitted() {
+        let user = test_user(vec!["search.read"]);
+        let history_user = test_user(vec!["search.read", "search.history"]);
+        let admin_user = test_user(vec!["search.read", "search.admin"]);
+        let mut closed = test_result("closed");
+        closed.status = "closed".to_string();
+
+        assert!(!has_search_historical_access(&user));
+        assert!(has_search_historical_access(&history_user));
+        assert!(has_search_historical_access(&admin_user));
+        assert!(filter_historical_results(vec![closed.clone()], true)
+            .iter()
+            .any(|result| result.id == "closed"));
+        assert!(filter_historical_results(vec![closed], false).is_empty());
+    }
+
+    #[test]
+    fn result_freshness_labels_live_cached_stale_and_degraded_states() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-06-12T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut live = test_result("live");
+        live.updated = now - chrono::Duration::hours(2);
+        let mut cached = test_result("cached");
+        cached.updated = now - chrono::Duration::hours(30);
+        let mut stale = test_result("stale");
+        stale.updated = now - chrono::Duration::days(8);
+        let mut degraded = test_result("degraded");
+        degraded.updated = now - chrono::Duration::minutes(5);
+        degraded.source = SearchResultSource::Stloads;
+
+        assert_eq!(result_freshness(&live, now, false).state, "live");
+        assert_eq!(result_freshness(&cached, now, false).state, "cached");
+        assert_eq!(result_freshness(&stale, now, false).state, "stale");
+        assert_eq!(result_freshness(&degraded, now, true).state, "degraded");
+    }
+
+    #[test]
+    fn result_freshness_is_applied_from_provider_warnings() {
+        let mut remote = test_result("remote");
+        remote.source = SearchResultSource::Stloads;
+        let mut results = vec![remote];
+
+        apply_result_freshness(&mut results, &[remote_loadboard_warning("unavailable", 0)]);
+
+        assert_eq!(results[0].freshness.state, "degraded");
+        assert_eq!(results[0].freshness.label, "Degraded");
+        assert!(results[0].freshness.last_updated_at.is_some());
+    }
+
+    #[test]
+    fn result_confidence_prioritizes_exact_identifier_matches() {
+        let mut exact = test_result("load-1");
+        exact.reference = "SBR-100".to_string();
+        exact.matched_fields = Some(vec![MatchedField {
+            label: "Load Number".to_string(),
+            value: "SBR-100".to_string(),
+        }]);
+        let query = SearchQuerySpec::from_raw(Some("SBR-100")).unwrap();
+
+        assert_eq!(result_confidence(&exact, &query).label, "Exact match");
+    }
+
+    #[test]
+    fn result_confidence_distinguishes_strong_related_and_restricted_matches() {
+        let query = SearchQuerySpec::from_raw(Some("acme")).unwrap();
+        let mut strong = test_result("strong");
+        strong.matched_fields = Some(vec![MatchedField {
+            label: "Customer".to_string(),
+            value: "Acme Logistics".to_string(),
+        }]);
+        let mut restricted = test_result("restricted");
+        restricted.matched_fields = Some(vec![MatchedField {
+            label: "Private Notes".to_string(),
+            value: "Acme margin token".to_string(),
+        }]);
+
+        assert_eq!(result_confidence(&strong, &query).label, "Strong match");
+        assert_eq!(
+            result_confidence(&restricted, &query).label,
+            "Related match"
+        );
+    }
+
+    #[test]
+    fn relevance_sort_uses_confidence_before_updated_time() {
+        let query = SearchQuerySpec::from_raw(Some("SBR-100")).unwrap();
+        let mut related = test_result("related");
+        related.updated = chrono::Utc::now();
+        related.matched_fields = Some(vec![MatchedField {
+            label: "Summary".to_string(),
+            value: "SBR-100 nearby".to_string(),
+        }]);
+        let mut exact = test_result("exact");
+        exact.updated = chrono::Utc::now() - chrono::Duration::days(1);
+        exact.reference = "SBR-100".to_string();
+        exact.matched_fields = Some(vec![MatchedField {
+            label: "Load Number".to_string(),
+            value: "SBR-100".to_string(),
+        }]);
+        let mut results = vec![related, exact];
+
+        apply_result_confidence(&mut results, &query);
+        sort_results(&mut results, SearchSort::Relevance);
+
+        assert_eq!(results[0].id, "exact");
+        assert_eq!(results[0].confidence.label, "Exact match");
+    }
+
+    #[test]
+    fn export_body_uses_filtered_historical_results() {
+        let mut active = test_result("active");
+        active.status = "entered".to_string();
+        active.title = "Active Load".to_string();
+        let mut archived = test_result("archived");
+        archived.status = "archived".to_string();
+        archived.title = "Archived Load".to_string();
+
+        let active_only_rows =
+            filter_historical_results(vec![active.clone(), archived.clone()], false);
+        let history_rows = filter_historical_results(vec![active, archived], true);
+        let query = SearchQuery::default();
+        let active_only = export_body(
+            &active_only_rows,
+            SearchScope::All,
+            &query,
+            SearchExportFormat::Csv,
+            "2026-06-12T10:30:00Z",
+        );
+        let with_history = export_body(
+            &history_rows,
+            SearchScope::All,
+            &query,
+            SearchExportFormat::Csv,
+            "2026-06-12T10:30:00Z",
+        );
+
+        assert!(active_only.contains("Active Load"));
+        assert!(!active_only.contains("Archived Load"));
+        assert!(with_history.contains("Archived Load"));
+    }
+
+    #[test]
+    fn export_body_carries_freshness_columns() {
+        let mut result = test_result("fresh");
+        result.freshness = SearchFreshness {
+            state: "cached".to_string(),
+            label: "Cached".to_string(),
+            detail: "Last update is older than one day.".to_string(),
+            last_updated_at: Some(result.updated),
+        };
+
+        let csv = export_body(
+            &[result],
+            SearchScope::All,
+            &SearchQuery::default(),
+            SearchExportFormat::Csv,
+            "2026-06-12T10:30:00Z",
+        );
+
+        assert!(csv.contains("Updated At,Confidence,Freshness,Freshness Detail,Summary"));
+        assert!(csv.contains("Cached"));
+        assert!(csv.contains("Last update is older than one day."));
+    }
+
+    #[test]
     fn audit_filters_exclude_query_and_scope() {
         let filters = audit_filters_for_query(&SearchQuery {
             q: Some("SBR".to_string()),
             scope: Some("loads".to_string()),
             status: Some("entered".to_string()),
             limit: Some("25".to_string()),
+            include_history: Some("1".to_string()),
             ..SearchQuery::default()
         });
 
         assert_eq!(filters["status"], "entered");
         assert_eq!(filters["limit"], "25");
+        assert_eq!(filters["include_history"], "1");
         assert!(filters.get("q").is_none());
         assert!(filters.get("scope").is_none());
     }
@@ -1913,10 +3580,14 @@ mod tests {
             date_from: Some("2026-05-01".to_string()),
             limit: Some("25".to_string()),
             cursor: Some("50".to_string()),
+            include_history: Some("1".to_string()),
             ..SearchQuery::default()
         });
 
-        assert_eq!(names, vec!["status", "date_from", "limit", "cursor"]);
+        assert_eq!(
+            names,
+            vec!["status", "date_from", "limit", "cursor", "include_history"]
+        );
         assert!(!names.contains(&"q"));
         assert!(!names.contains(&"scope"));
     }
@@ -2130,12 +3801,142 @@ mod tests {
         assert!(csv.contains("Scope,loads\n"));
         assert!(csv.contains("Selected IDs,load-1\n"));
         assert!(csv.contains(
-            "Record ID,Result Type,Source,Title,Status,Reference,Updated At,Summary,Link\n"
+            "Record ID,Result Type,Source,Title,Status,Reference,Updated At,Confidence,Freshness,Freshness Detail,Summary,Link\n"
         ));
         assert!(csv.contains("Restricted"));
         assert!(!csv.contains("Private note"));
         assert!(!csv.contains("password"));
         assert!(!csv.contains("/api/internal"));
+    }
+
+    #[test]
+    fn duplicate_search_results_merge_same_operational_record_and_action() {
+        let mut load = test_result("load-1");
+        load.reference = "SBR-100".to_string();
+        load.title = "Load SBR-100".to_string();
+        load.result_type = SearchResultType::Load;
+        load.actions = Some(vec![test_action("Open", "/loads/load-1", "GET", "primary")]);
+
+        let mut tracking = test_result("tracking-1");
+        tracking.reference = "SBR 100".to_string();
+        tracking.title = "Tracking SBR-100".to_string();
+        tracking.result_type = SearchResultType::Tracking;
+        tracking.actions = Some(vec![test_action(
+            "Open",
+            "/tracking/tracking-1",
+            "GET",
+            "primary",
+        )]);
+        tracking.matched_fields = Some(vec![MatchedField {
+            label: "Tracking Id".to_string(),
+            value: "SBR-100".to_string(),
+        }]);
+
+        let results = deduplicate_search_results(vec![tracking, load]);
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].result_type, SearchResultType::Load);
+        assert!(results[0].summary.contains("Merged duplicate tracking"));
+        assert!(results[0]
+            .activity
+            .counts
+            .iter()
+            .any(|count| count.label == "tracking duplicates" && count.value == 1));
+        assert!(results[0]
+            .matched_fields
+            .as_ref()
+            .is_some_and(|fields| fields.iter().any(|field| field.label == "Tracking Id")));
+    }
+
+    #[test]
+    fn duplicate_search_results_keep_separate_when_next_action_differs() {
+        let mut left = test_result("load-1");
+        left.reference = "SBR-200".to_string();
+        left.actions = Some(vec![test_action("Open", "/loads/load-1", "GET", "primary")]);
+
+        let mut right = test_result("task-1");
+        right.result_type = SearchResultType::Task;
+        right.reference = "SBR-200".to_string();
+        right.actions = Some(vec![test_action(
+            "Complete",
+            "/tasks/task-1/complete",
+            "POST",
+            "secondary",
+        )]);
+
+        let results = deduplicate_search_results(vec![left, right]);
+
+        assert_eq!(results.len(), 2);
+    }
+
+    #[test]
+    fn duplicate_search_results_keep_separate_when_source_differs() {
+        let mut local = test_result("load-1");
+        local.reference = "SBR-300".to_string();
+
+        let mut remote = test_result("post-1");
+        remote.result_type = SearchResultType::LoadboardPost;
+        remote.reference = "SBR-300".to_string();
+        remote.source = SearchResultSource::Stloads;
+
+        let results = deduplicate_search_results(vec![local, remote]);
+
+        assert_eq!(results.len(), 2);
+    }
+
+    #[test]
+    fn duplicate_search_results_create_relationship_evidence_for_inspector() {
+        let mut primary = test_result("load-1");
+        primary.reference = "SBR-400".to_string();
+
+        let mut document = test_result("doc-1");
+        document.result_type = SearchResultType::Document;
+        document.reference = "SBR-400".to_string();
+
+        let results = deduplicate_search_results(vec![primary, document]);
+        let labels = results[0]
+            .activity
+            .counts
+            .iter()
+            .map(|count| count.label.as_str())
+            .collect::<Vec<_>>();
+
+        assert!(labels.contains(&"document duplicates"));
+        assert!(labels.contains(&"duplicate candidates"));
+    }
+
+    #[test]
+    fn duplicate_search_results_export_outputs_one_primary_row() {
+        let mut load = test_result("load-1");
+        load.reference = "SBR-500".to_string();
+        load.title = "Load SBR-500".to_string();
+        let mut ltl = test_result("ltl-1");
+        ltl.result_type = SearchResultType::LtlOrder;
+        ltl.reference = "SBR 500".to_string();
+        ltl.title = "LTL SBR-500".to_string();
+
+        let results = deduplicate_search_results(vec![load, ltl]);
+        let csv = export_body(
+            &results,
+            SearchScope::All,
+            &SearchQuery::default(),
+            SearchExportFormat::Csv,
+            "2026-06-12T10:30:00Z",
+        );
+
+        assert_eq!(results.len(), 1);
+        assert!(csv.contains("Load SBR-500"));
+        assert!(!csv.contains("LTL SBR-500"));
+        assert!(csv.contains("Merged duplicate ltl_order result"));
+    }
+
+    #[test]
+    fn duplicate_search_results_do_not_add_unscoped_data_access() {
+        let source = include_str!("search.rs");
+
+        assert!(source.contains("query_spec.for_company(user.company_name.as_deref())"));
+        assert!(source.contains("results = deduplicate_search_results(results);"));
+        assert!(source.contains("fn deduplicate_search_results(results: Vec<SearchResult>)"));
     }
 
     #[test]
@@ -2154,7 +3955,7 @@ mod tests {
         );
 
         assert!(body.contains(
-            "Record ID\tResult Type\tSource\tTitle\tStatus\tReference\tUpdated At\tSummary\tLink\n"
+            "Record ID\tResult Type\tSource\tTitle\tStatus\tReference\tUpdated At\tConfidence\tFreshness\tFreshness Detail\tSummary\tLink\n"
         ));
         assert!(!body.contains("Record ID,Result Type"));
         assert_eq!(
@@ -2185,7 +3986,7 @@ mod tests {
 
         assert!(csv.contains("Saber TMS Search Export\n"));
         assert!(csv.contains(
-            "Record ID,Result Type,Source,Title,Status,Reference,Updated At,Summary,Link\n"
+            "Record ID,Result Type,Source,Title,Status,Reference,Updated At,Confidence,Freshness,Freshness Detail,Summary,Link\n"
         ));
     }
 
@@ -2244,6 +4045,94 @@ mod tests {
     }
 
     #[test]
+    fn export_review_audit_filters_capture_review_outcome_without_raw_ids() {
+        let filters = audit_filters_for_export_review(
+            &SearchExportReviewRequest {
+                action: "confirmed".to_string(),
+                scope: "all".to_string(),
+                query: Some("SBR-100".to_string()),
+                format: "xlsx".to_string(),
+                row_count: 2500,
+                selected_count: 3,
+                included_scopes: vec!["loads".to_string(), "documents".to_string()],
+                include_history: true,
+                redaction_status: "redacted".to_string(),
+                permission_restrictions: vec!["restricted scopes hidden".to_string()],
+                confirmation_required: true,
+                risk_reasons: vec!["high row count".to_string()],
+                correlation_id: Some("review-1".to_string()),
+            },
+            SearchExportReviewAction::Confirmed,
+        );
+
+        assert_eq!(filters["operation"], "export_review");
+        assert_eq!(filters["review_action"], "confirmed");
+        assert_eq!(filters["scope"], "all");
+        assert_eq!(filters["format"], "excel");
+        assert_eq!(filters["row_count"], 2500);
+        assert_eq!(filters["selected_count"], 3);
+        assert_eq!(filters["include_history"], true);
+        assert_eq!(filters["redaction_status"], "redacted");
+        assert_eq!(filters["confirmation_required"], true);
+        assert_eq!(filters["risk_reasons"][0], "high row count");
+        assert!(filters.get("selected_ids").is_none());
+    }
+
+    #[test]
+    fn export_review_route_is_logged_and_documents_all_outcomes() {
+        let source = include_str!("search.rs");
+
+        assert!(source.contains(".route(\"/export/review\", post(record_export_review))"));
+        assert!(source.contains("POST /api/search/export/review"));
+        assert!(source.contains("export_review_confirmed"));
+        assert!(source.contains("export_review_canceled"));
+        assert!(source.contains("export_review_denied"));
+        assert!(source.contains("export_review_failed"));
+    }
+
+    #[test]
+    fn search_production_acceptance_gate_is_documented_and_repeatable() {
+        let gate_doc = include_str!("../../../docs/search-production-acceptance-gate.md");
+        let gate_script = include_str!("../../../scripts/search-production-acceptance-gate.ps1");
+        let package_json = include_str!("../../../package.json");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for term in [
+            "Search Production Acceptance Gate",
+            "search_acceptance_evidence_freshness_days",
+            "search_acceptance_signoff_owner",
+            "search_acceptance_release_blockers",
+            "docs/search-post-deploy-browser-smoke.md",
+            "scripts/search-post-deploy-browser-smoke-check.ps1",
+            "e2e/search_post_deploy_smoke.spec.ts",
+            "route documentation",
+            "scope controls",
+            "filters",
+            "inspector",
+            "saved views",
+            "recent searches",
+            "alerts",
+            "exports",
+            "provider health",
+            "permissions",
+            "redaction",
+            "keyboard access",
+            "post-deploy smoke",
+            "release is blocked",
+        ] {
+            assert!(gate_doc.contains(term), "missing gate doc term {term}");
+            assert!(
+                gate_script.contains(term),
+                "missing gate script term {term}"
+            );
+        }
+
+        assert!(package_json.contains("test:search:release-gate"));
+        assert!(routes.contains("Search final production acceptance gate"));
+        assert!(routes.contains("scripts/search-production-acceptance-gate.ps1"));
+    }
+
+    #[test]
     fn selected_record_ids_ignore_blank_values() {
         let query = SearchQuery {
             selected_ids: Some(" load-1, ,load-2, ".to_string()),
@@ -2266,6 +4155,27 @@ mod tests {
         }
     }
 
+    fn test_health_time() -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339("2026-06-12T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    }
+
+    fn test_action(
+        label: &str,
+        href: &str,
+        method: &str,
+        kind: &str,
+    ) -> crate::api::search_types::SearchAction {
+        crate::api::search_types::SearchAction {
+            label: label.to_string(),
+            href: href.to_string(),
+            method: method.to_string(),
+            permission: None,
+            kind: kind.to_string(),
+        }
+    }
+
     fn test_result(id: &str) -> SearchResult {
         SearchResult {
             id: id.to_string(),
@@ -2274,6 +4184,8 @@ mod tests {
             status: "entered".to_string(),
             reference: id.to_string(),
             updated: chrono::Utc::now(),
+            freshness: crate::api::search_types::SearchFreshness::unknown(),
+            confidence: crate::api::search_types::SearchConfidence::related(),
             summary: String::new(),
             match_reason: "Matched Load Number: test".to_string(),
             href: format!("/loads/{id}"),

@@ -21,6 +21,7 @@ pub struct SearchQuerySpec {
     pub limit: usize,
     pub cursor: usize,
     pub sort: SearchSort,
+    pub include_history: bool,
     pub company_name: Option<String>,
 }
 
@@ -44,6 +45,7 @@ impl SearchQuerySpec {
         let limit = parse_limit(input.limit)?;
         let cursor = parse_cursor(input.cursor)?;
         let sort = SearchSort::from_raw(input.sort)?;
+        let include_history = parse_include_history(input.include_history);
         let has_filter = status.is_some() || date_from.is_some() || date_to.is_some();
 
         if term.is_none() && !has_filter {
@@ -76,6 +78,7 @@ impl SearchQuerySpec {
             limit,
             cursor,
             sort,
+            include_history,
             company_name: None,
         }))
     }
@@ -121,6 +124,7 @@ pub struct SearchQueryInput<'a> {
     pub limit: Option<&'a str>,
     pub cursor: Option<&'a str>,
     pub sort: Option<&'a str>,
+    pub include_history: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -306,6 +310,13 @@ fn parse_cursor(raw: Option<&str>) -> Result<usize, SearchQueryError> {
     }
 }
 
+fn parse_include_history(raw: Option<&str>) -> bool {
+    matches!(
+        raw.unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "include" | "include_history" | "history" | "all"
+    )
+}
+
 fn parse_date_filter(
     raw: Option<&str>,
     error_code: &'static str,
@@ -425,6 +436,26 @@ mod tests {
         assert_eq!(query.term, "");
         assert_eq!(query.pattern, "%%");
         assert_eq!(query.status.as_deref(), Some("entered"));
+    }
+
+    #[test]
+    fn include_history_is_explicit_opt_in() {
+        let default_query = SearchQuerySpec::from_input(SearchQueryInput {
+            q: Some("SBR"),
+            ..SearchQueryInput::default()
+        })
+        .unwrap()
+        .unwrap();
+        let historical_query = SearchQuerySpec::from_input(SearchQueryInput {
+            q: Some("SBR"),
+            include_history: Some("all"),
+            ..SearchQueryInput::default()
+        })
+        .unwrap()
+        .unwrap();
+
+        assert!(!default_query.include_history);
+        assert!(historical_query.include_history);
     }
 
     #[test]

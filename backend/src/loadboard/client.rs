@@ -219,6 +219,8 @@ fn remote_result(result: RemoteLoadboardResult) -> SearchResult {
         status: result.status,
         reference: result.reference,
         updated: result.updated,
+        freshness: crate::api::search_types::SearchFreshness::unknown(),
+        confidence: crate::api::search_types::SearchConfidence::related(),
         summary: result.summary,
         match_reason,
         href: format!("/load-boards/{}", result.id),
