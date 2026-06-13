@@ -1106,7 +1106,7 @@ mod tests {
 
     #[test]
     fn shared_saved_view_migration_adds_scope_owner_and_indexes() {
-        let migration = include_str!("../../migrations/0338_search_shared_saved_views.sql")
+        let migration = include_str!("../../migrations/0353_search_shared_saved_views.sql")
             .to_ascii_lowercase();
 
         assert!(migration.contains("add column if not exists view_scope"));
@@ -1118,7 +1118,7 @@ mod tests {
 
     #[test]
     fn saved_view_governance_migration_adds_modifier_default_source_and_reason() {
-        let migration = include_str!("../../migrations/0339_search_saved_view_governance.sql")
+        let migration = include_str!("../../migrations/0354_search_saved_view_governance.sql")
             .to_ascii_lowercase();
 
         assert!(migration.contains("add column if not exists modified_by_label"));
